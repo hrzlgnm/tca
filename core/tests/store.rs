@@ -1,3 +1,6 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
 //! The local store (ADR 0006), through its public API only.
 
 use std::{fs, path::Path};
