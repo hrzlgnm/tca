@@ -7,7 +7,7 @@
 use std::{fmt, fs, io, ops::Range, path::Path};
 
 use jiff::{Timestamp, tz::TimeZone};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::ical::{EventResource, Occurrence, ParseError};
 
@@ -158,7 +158,7 @@ impl Store {
         if found > 0 && found < migrations.len() {
             back_up(&conn, path, found)?;
         }
-        migrate(&mut conn, migrations, found)?;
+        migrate(&mut conn, migrations)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         Ok(Self { conn })
     }
@@ -479,15 +479,21 @@ fn is_backup_of(name: &str, file: &str) -> bool {
         && digits(version.as_bytes())
 }
 
-fn migrate(conn: &mut Connection, migrations: &[&str], version: usize) -> Result<(), OpenError> {
-    for (done, sql) in migrations.iter().enumerate().skip(version) {
-        let tx = conn.transaction()?;
+/// Runs each missing migration in its own transaction. Each takes the write
+/// lock first and reads the version under it, so a concurrent open waits and
+/// then finds the work done instead of running a migration twice.
+fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<(), OpenError> {
+    loop {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version = user_version(&tx)?;
+        let Some(sql) = migrations.get(version) else {
+            return Ok(());
+        };
         tx.execute_batch(sql)?;
         check_foreign_keys(&tx)?;
-        set_user_version(&tx, done + 1)?;
+        set_user_version(&tx, version + 1)?;
         tx.commit()?;
     }
-    Ok(())
 }
 
 fn user_version(conn: &Connection) -> rusqlite::Result<usize> {
@@ -596,6 +602,17 @@ impl std::error::Error for StoreError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connection_that_read_an_old_version_does_not_migrate_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        let store = store_with_a_pending_change(&path, MIGRATIONS);
+        // A second open that read user_version before the first committed.
+        let mut late = Connection::open(&path).unwrap();
+        migrate(&mut late, MIGRATIONS).unwrap();
+        assert_eq!(store.pending_changes().unwrap().len(), 1);
+    }
 
     #[test]
     fn a_non_ascii_name_is_not_taken_for_a_backup() {
