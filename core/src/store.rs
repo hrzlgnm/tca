@@ -468,13 +468,15 @@ fn is_backup_of(name: &str, file: &str) -> bool {
     let Some((stamp, version)) = rest.split_once(".v") else {
         return false;
     };
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    // Bytes, not str slices: a non-ASCII name must not split a character.
+    let digits = |text: &[u8]| !text.is_empty() && text.iter().all(u8::is_ascii_digit);
+    let stamp = stamp.as_bytes();
     stamp.len() == 25
         && digits(&stamp[..8])
-        && &stamp[8..9] == "T"
+        && stamp[8] == b'T'
         && digits(&stamp[9..24])
-        && &stamp[24..] == "Z"
-        && digits(version)
+        && stamp[24] == b'Z'
+        && digits(version.as_bytes())
 }
 
 fn migrate(conn: &mut Connection, migrations: &[&str], version: usize) -> Result<(), OpenError> {
@@ -594,6 +596,19 @@ impl std::error::Error for StoreError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_non_ascii_name_is_not_taken_for_a_backup() {
+        assert!(is_backup_of(
+            "tca.db",
+            "tca.db.20261213T205533249869714Z.v1.bak"
+        ));
+        // 'é' is two bytes, spanning byte 8 where the 'T' belongs.
+        assert!(!is_backup_of(
+            "tca.db",
+            "tca.db.1234567é205533249869714Z.v1.bak"
+        ));
+    }
 
     const V1: &str = "CREATE TABLE notes (body TEXT NOT NULL) STRICT;";
 
