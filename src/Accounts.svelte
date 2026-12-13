@@ -62,7 +62,9 @@
       await step()
     } catch (err) {
       error = failure(err)
-      if (error.kind === 'needsServerUrl') showAdvanced = true
+      // Discovery can land on a server that isn't CalDAV (it can't tell
+      // without a login); let the user name the right URL instead.
+      if (['needsServerUrl', 'noCalendars', 'server'].includes(error.kind)) showAdvanced = true
     } finally {
       busy = false
     }

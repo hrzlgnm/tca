@@ -171,3 +171,27 @@ test('the form is locked while the server is looked up, and a changed address fo
   reply({ url: 'https://dav.other.example/', via: 'wellKnown' })
   await vi.waitFor(() => expect(field(/app password/i).value).toBe(''))
 })
+
+test('when the found server lists no calendars the Advanced URL field opens', async () => {
+  serve({
+    list_accounts: () => [],
+    preview_account_setup: () => ({ url: 'https://example.org/', via: 'input' }),
+    add_account: () => {
+      throw {
+        kind: 'noCalendars',
+        message: 'https://example.org/ has no calendars for events',
+        tried: [],
+      }
+    },
+  })
+  render(Accounts)
+
+  await fireEvent.input(field(/email or server/i), { target: { value: 'https://example.org/' } })
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+  await fireEvent.input(await screen.findByLabelText(/app password/i), { target: { value: 'pw' } })
+  expect(screen.queryByLabelText(/server url/i)).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: /add account/i }))
+
+  expect(await screen.findByText(/has no calendars for events/)).toBeTruthy()
+  expect(field(/server url/i)).toBeTruthy()
+})
