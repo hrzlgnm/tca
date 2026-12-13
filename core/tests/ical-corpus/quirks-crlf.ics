@@ -1,0 +1,22 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//tca//fixtures quirks//EN
+X-WR-CALNAME:Quirks
+BEGIN:VEVENT
+UID:quirks-1@tca.test
+DTSTAMP:20270101T000000Z
+DTSTART:20270104T080000Z
+DTEND:20270104T090000Z
+SUMMARY:A summary long enough that this client folded it at an odd po
+ int\, with an escaped comma
+DESCRIPTION:Gr
+ üße aus Köln – folded inside a multi-byte charac
+	ter with a tab continuation
+LOCATION;ALTREP="http://example.test/room?a=1;b=2":Room 1
+organizer;cn="Doe, Jane":mailto:jane@example.test
+CATEGORIES:work,planning
+X-NEXTCLOUD-SOMETHING;X-PARAM=1:opaque value
+X-EMPTY:
+END:VEVENT
+END:VCALENDAR
+

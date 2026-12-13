@@ -6,6 +6,11 @@ license.workspace = true
 description = "tca's Rust core: CalDAV, iCalendar, credentials and the local store (ADR 0001)"
 
 [dependencies]
+# Pinned exactly: the fixture corpus (core/tests/ical_corpus.rs) gates every
+# upgrade, since round-trips must stay byte for byte (ADR 0003). Only
+# `crate::ical` may use it.
+ical-rs = { version = "=0.7.3", default-features = false, features = ["parser", "tzdb"] }
+jiff = "=1.1.1"
 
 [dev-dependencies]
 reqwest = { version = "=0.13.5", default-features = false, features = ["blocking"] }
