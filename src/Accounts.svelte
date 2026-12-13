@@ -31,11 +31,15 @@
     advancedUrl: showAdvanced && advancedUrl.trim() ? advancedUrl.trim() : null,
   })
 
+  // Refreshes can finish out of order; only the newest may set the list.
+  let refreshes = 0
   async function refresh() {
+    const current = ++refreshes
     try {
-      accounts = await listAccounts()
+      const listed = await listAccounts()
+      if (current === refreshes) accounts = listed
     } catch (err) {
-      error = failure(err)
+      if (current === refreshes) error = failure(err)
     }
   }
   refresh()

@@ -271,8 +271,10 @@ impl AccountSetup {
         dav::calendars(&self.client, &url, &login)?;
         // Held while the password is written: `remove` takes the same lock,
         // so an Account removed meanwhile gets no orphaned password.
+        // The same Account, not just the same id: SQLite may hand a removed
+        // Account's id to a new one.
         let store = lock(store);
-        if store.account(id)?.is_none() {
+        if store.account(id)?.as_ref() != Some(&account) {
             return Err(SetupError::UnknownAccount);
         }
         entry(keyring, &account)?.set_password(password)?;
@@ -372,6 +374,15 @@ const KNOWN_PROVIDERS: &[(&str, &str)] = &[];
 
 /// Parses a URL and applies the TLS rule: https, or http to this machine only.
 pub(crate) fn checked_url(text: &str) -> Result<Url, SetupError> {
+    // Checked before parsing, so not even a parse error can echo a password.
+    if let Some((_, rest)) = text.split_once("://")
+        && rest
+            .split(['/', '?', '#'])
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    {
+        return Err(SetupError::CredentialsInUrl);
+    }
     let mut url = Url::parse(text).map_err(|_| SetupError::InvalidAddress(text.to_owned()))?;
     // Never sent to the server, so it must not make one server two Accounts.
     url.set_fragment(None);
@@ -483,6 +494,19 @@ mod tests {
             assert!(matches!(err, SetupError::CredentialsInUrl), "{url}");
             assert!(!err.to_string().contains("secret"));
         }
+    }
+
+    #[test]
+    fn an_unparsable_url_with_a_password_never_shows_it() {
+        for url in ["https://me:secret@/", "https://me:secret@:99999/dav"] {
+            let err = checked_url(url).unwrap_err();
+            assert!(
+                matches!(err, SetupError::CredentialsInUrl),
+                "{url}: {err:?}"
+            );
+        }
+        // An @ in the path is no login.
+        assert!(checked_url("https://dav.example.org/users/ada@example.org/").is_ok());
     }
 
     #[test]

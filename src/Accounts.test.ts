@@ -195,3 +195,35 @@ test('when the found server lists no calendars the Advanced URL field opens', as
   expect(await screen.findByText(/has no calendars for events/)).toBeTruthy()
   expect(field(/server url/i)).toBeTruthy()
 })
+
+test('an older Account list arriving late does not replace a newer one', async () => {
+  const replies: ((value: unknown) => void)[] = []
+  serve({
+    list_accounts: () => new Promise((resolve) => replies.push(resolve)),
+    preview_account_setup: () => ({ url: 'https://dav.example.org/', via: 'wellKnown' }),
+    add_account: () => ({ id: 1, url: 'https://dav.example.org/', calendars: ['Work'] }),
+  })
+  render(Accounts)
+  await vi.waitFor(() => expect(replies.length).toBe(1))
+
+  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@example.org' } })
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+  await fireEvent.input(await screen.findByLabelText(/app password/i), { target: { value: 'pw' } })
+  await fireEvent.click(screen.getByRole('button', { name: /add account/i }))
+  await vi.waitFor(() => expect(replies.length).toBe(2))
+
+  const account = {
+    id: 1,
+    label: 'ada@example.org',
+    url: 'https://dav.example.org/',
+    username: 'ada',
+    calendars: 1,
+    needsLogin: false,
+    unsyncedChanges: 0,
+  }
+  replies[1]([account])
+  expect(await screen.findByText('ada@example.org', { selector: '.name' })).toBeTruthy()
+  replies[0]([])
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(screen.queryByText('ada@example.org', { selector: '.name' })).toBeTruthy()
+})
