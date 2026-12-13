@@ -65,3 +65,17 @@ jobs:
       - name: sccache stats
         if: always()
         run: sccache --show-stats
+
+  all-required-green: # Does nothing; the ruleset on main requires it, so it alone names "CI passed".
+    name: CI Status
+    runs-on: ubuntu-slim
+    needs:
+      - typos
+      - frontend
+      - rust
+    if: always()
+    steps:
+      - name: Check whether the needed jobs succeeded or failed
+        uses: re-actors/alls-green@a638d6464689bbb24c325bb3fe9404d63a913030
+        with:
+          jobs: ${{ toJSON(needs) }}
