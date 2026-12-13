@@ -26,6 +26,9 @@
   let notice = $state('')
   let relogin = $state<Record<number, string>>({})
   let accountErrors = $state<Record<number, string>>({})
+  // Accounts with a re-login running: a second one could finish first and
+  // be overwritten by the older password.
+  let loggingIn = $state<Record<number, boolean>>({})
 
   const form = (): SetupForm => ({
     address,
@@ -96,6 +99,8 @@
     })
 
   async function reLogIn(account: Account) {
+    if (loggingIn[account.id]) return
+    loggingIn[account.id] = true
     try {
       await logInAgain(account.id, relogin[account.id] ?? '')
       relogin[account.id] = ''
@@ -103,6 +108,8 @@
       await refresh()
     } catch (err) {
       accountErrors[account.id] = failure(err).message
+    } finally {
+      loggingIn[account.id] = false
     }
   }
 
@@ -141,13 +148,15 @@
           {#if account.needsLogin}
             <form class="row" onsubmit={(e) => (e.preventDefault(), reLogIn(account))}>
               <span class="badge">Needs login</span>
-              <input
-                type="password"
-                aria-label={`New password for ${account.label}`}
-                autocomplete="current-password"
-                bind:value={relogin[account.id]}
-              />
-              <button type="submit">Log in</button>
+              <fieldset class="row" disabled={loggingIn[account.id]}>
+                <input
+                  type="password"
+                  aria-label={`New password for ${account.label}`}
+                  autocomplete="current-password"
+                  bind:value={relogin[account.id]}
+                />
+                <button type="submit">Log in</button>
+              </fieldset>
             </form>
           {/if}
           {#if accountErrors[account.id]}<p class="error" role="alert">

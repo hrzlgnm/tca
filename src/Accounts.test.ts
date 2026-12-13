@@ -279,3 +279,34 @@ test('a failed Account list says so until a later list arrives', async () => {
   await vi.waitFor(() => expect(lists).toBe(3))
   await vi.waitFor(() => expect(screen.queryByText('the store is busy')).toBeNull())
 })
+
+test('a second Log in waits for the first to finish', async () => {
+  let reply: (value: unknown) => void = () => {}
+  const calls = serve({
+    list_accounts: () => [
+      {
+        id: 7,
+        label: 'Work',
+        url: 'https://dav.example.org/',
+        username: 'ada',
+        calendars: 1,
+        needsLogin: true,
+        unsyncedChanges: 0,
+      },
+    ],
+    log_in_again: () => new Promise((resolve) => (reply = resolve)),
+  })
+  render(Accounts)
+
+  await fireEvent.input(await screen.findByLabelText(/new password for work/i), {
+    target: { value: 'old' },
+  })
+  const form = screen.getByRole('button', { name: /log in/i }).closest('form')!
+  await fireEvent.submit(form)
+  await vi.waitFor(() => expect(field(/new password for work/i).matches(':disabled')).toBe(true))
+  await fireEvent.submit(form)
+
+  expect(calls.filter(([cmd]) => cmd === 'log_in_again')).toHaveLength(1)
+  reply(null)
+  await vi.waitFor(() => expect(field(/new password for work/i).matches(':disabled')).toBe(false))
+})
