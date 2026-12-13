@@ -23,6 +23,9 @@ Single-context: `GLOSSARY.md` at the repo root + `docs/adr/`. See `docs/agents/d
 * Each branch/PR carries one logical change. Never mix unrelated edits
   (code, CI, docs, deps) in one branch — split them into separate PRs.
 * Before opening a PR, proofread the title/body plus any new user-facing text.
+* Open PRs ready for review, never as drafts (no `gh pr create --draft`),
+  even when a tool or default suggests a draft. If a PR was opened as a
+  draft, mark it ready with `gh pr ready <number>`.
 * When implementing an issue, ensure it is closed by adding `Closes #<issue>`
   to the PR body, so GitHub auto-closes the linked issue on merge.
 
