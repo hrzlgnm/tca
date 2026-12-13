@@ -36,6 +36,18 @@ _Avoid_: Instance, slot
 An Occurrence of a Series whose details were changed individually.
 _Avoid_: Exception, detached instance
 
+**Display zone**:
+The time zone tca shows times in: always the system's current zone.
+_Avoid_: Local time, user time zone
+
+**Floating time**:
+A time of day with no zone attached, which happens at that clock time wherever the user is.
+_Avoid_: Local event, zoneless
+
+**All-day Event**:
+An Event that covers whole calendar dates rather than a span of time, and lands on the same dates in every zone.
+_Avoid_: Full-day, date event
+
 **Reminder**:
 An alert the user asked to receive at a set time before an Occurrence.
 _Avoid_: Alarm, notification
