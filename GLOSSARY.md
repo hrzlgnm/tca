@@ -20,6 +20,14 @@ _Avoid_: Appointment, entry, item
 An Event that repeats according to a recurrence rule, together with its Overrides.
 _Avoid_: Recurring event, rule
 
+**Edit scope**:
+The Occurrences an edit to a Series applies to: this one, this and following, or all.
+_Avoid_: Range, edit mode
+
+**Split**:
+Cutting a Series in two at an Occurrence, so that Occurrence and the ones after it become a new, unrelated Series.
+_Avoid_: Fork, detach
+
 **Occurrence**:
 One concrete instance of an Event in time; a one-off Event has exactly one.
 _Avoid_: Instance, slot
