@@ -1,0 +1,721 @@
+//! The local store (ADR 0006): one SQLite file in the app-data dir.
+//!
+//! Each server resource's raw bytes are canonical, with its ETag beside
+//! them. Occurrences are never materialized: every range query expands them
+//! from `raw`.
+
+use std::{fmt, fs, io, ops::Range, path::Path};
+
+use jiff::{Timestamp, tz::TimeZone};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use crate::ical::{EventResource, Occurrence, ParseError};
+
+/// Schema migrations, in order: the database's `user_version` counts how
+/// many have run. Never edit one that has shipped; append a new one.
+const MIGRATIONS: &[&str] = &[r#"
+CREATE TABLE accounts (
+    id       INTEGER PRIMARY KEY,
+    base_url TEXT NOT NULL,
+    username TEXT NOT NULL,
+    label    TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE calendars (
+    id           INTEGER PRIMARY KEY,
+    account_id   INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    href         TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    UNIQUE (account_id, href)
+) STRICT;
+
+CREATE TABLE resources (
+    calendar_id INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
+    href        TEXT NOT NULL,
+    uid         TEXT NOT NULL,
+    etag        TEXT,
+    raw         BLOB NOT NULL,
+    deleted_at  INTEGER,
+    PRIMARY KEY (calendar_id, href)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX resources_uid ON resources (calendar_id, uid);
+
+CREATE TABLE pending_changes (
+    seq              INTEGER PRIMARY KEY AUTOINCREMENT,
+    calendar_id      INTEGER NOT NULL,
+    href             TEXT NOT NULL,
+    recurrence_id    TEXT NOT NULL,
+    kind             TEXT NOT NULL,
+    intent           TEXT NOT NULL,
+    state            TEXT NOT NULL DEFAULT 'pending'
+                     CHECK (state IN ('pending', 'conflict', 'reverted')),
+    conflict_reason  TEXT,
+    attempts         INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at  INTEGER,
+    notice_dismissed INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (calendar_id, href) REFERENCES resources (calendar_id, href) ON DELETE CASCADE
+) STRICT;
+
+CREATE INDEX pending_changes_target ON pending_changes (calendar_id, href);
+"#];
+
+/// An Account's row. It holds no secrets: credentials live in the keyring.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewAccount {
+    pub base_url: String,
+    pub username: String,
+    pub label: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AccountId(i64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CalendarId(i64);
+
+/// A resource as the server last gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerCopy {
+    pub etag: Option<String>,
+    pub raw: Vec<u8>,
+    /// The server no longer has it; kept only while something refers to it.
+    pub deleted: bool,
+}
+
+/// What a Pending change edits: one resource, and within it one Occurrence
+/// (its RECURRENCE-ID text as written in the resource) or, when
+/// `recurrence_id` is empty, the whole Event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub calendar: CalendarId,
+    pub href: String,
+    pub recurrence_id: String,
+}
+
+/// A Pending change's place in the global order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChangeId(i64);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangeState {
+    Pending,
+    /// The change no longer applies to the server's copy; the user decides.
+    Conflict(String),
+    /// The Calendar became read-only, so the server copy stands again.
+    Reverted,
+}
+
+/// A Pending change, in the order it was made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingChange {
+    pub id: ChangeId,
+    pub target: Target,
+    pub kind: String,
+    /// The versioned intent (`v` field); its Rust type owns the schema.
+    pub intent: serde_json::Value,
+    pub state: ChangeState,
+}
+
+/// An Occurrence with the resource it was expanded from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredOccurrence {
+    pub calendar: CalendarId,
+    pub href: String,
+    pub occurrence: Occurrence,
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    /// Opens the store at `path`, creating it (and its directory) if
+    /// missing, and migrates it to this binary's schema.
+    pub fn open(path: &Path) -> Result<Self, OpenError> {
+        Self::open_with(path, MIGRATIONS)
+    }
+
+    fn open_with(path: &Path, migrations: &[&str]) -> Result<Self, OpenError> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        create_private(path)?;
+        let mut conn = Connection::open(path)?;
+        // Nothing may write to the file before it is known to be ours and
+        // readable: a store we cannot read is refused, never wiped.
+        check_integrity(&conn)?;
+        let found = user_version(&conn)?;
+        if found > migrations.len() {
+            return Err(OpenError::NewerSchema {
+                found,
+                supported: migrations.len(),
+            });
+        }
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        // The bundled SQLite turns foreign keys on by default.
+        conn.pragma_update(None, "foreign_keys", false)?;
+        if found > 0 && found < migrations.len() {
+            back_up(&conn, path, found)?;
+        }
+        migrate(&mut conn, migrations, found)?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        Ok(Self { conn })
+    }
+
+    pub fn add_account(&self, account: &NewAccount) -> Result<AccountId, StoreError> {
+        self.conn.execute(
+            "INSERT INTO accounts (base_url, username, label) VALUES (?1, ?2, ?3)",
+            params![account.base_url, account.username, account.label],
+        )?;
+        Ok(AccountId(self.conn.last_insert_rowid()))
+    }
+
+    pub fn add_calendar(
+        &self,
+        account: AccountId,
+        href: &str,
+        display_name: &str,
+    ) -> Result<CalendarId, StoreError> {
+        self.conn.execute(
+            "INSERT INTO calendars (account_id, href, display_name) VALUES (?1, ?2, ?3)",
+            params![account.0, href, display_name],
+        )?;
+        Ok(CalendarId(self.conn.last_insert_rowid()))
+    }
+
+    /// Stores the server's copy of a resource, as fetched: its exact bytes
+    /// and its ETag, which Nextcloud sometimes omits.
+    pub fn record_server_copy(
+        &self,
+        calendar: CalendarId,
+        href: &str,
+        etag: Option<&str>,
+        raw: &[u8],
+    ) -> Result<(), StoreError> {
+        let uid = EventResource::parse(raw)?.uid().to_owned();
+        self.conn.execute(
+            "INSERT INTO resources (calendar_id, href, uid, etag, raw) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (calendar_id, href) DO UPDATE
+             SET uid = excluded.uid, etag = excluded.etag, raw = excluded.raw, deleted_at = NULL",
+            params![calendar.0, href, uid, etag, raw],
+        )?;
+        Ok(())
+    }
+
+    /// The server's copy of a resource, tombstoned or not.
+    pub fn server_copy(
+        &self,
+        calendar: CalendarId,
+        href: &str,
+    ) -> Result<Option<ServerCopy>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT etag, raw, deleted_at IS NOT NULL FROM resources
+                 WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, href],
+                |row| {
+                    Ok(ServerCopy {
+                        etag: row.get(0)?,
+                        raw: row.get(1)?,
+                        deleted: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Forgets a resource the server no longer has, keeping a tombstone
+    /// while anything local still refers to it.
+    pub fn record_server_deletion(
+        &mut self,
+        calendar: CalendarId,
+        href: &str,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE resources SET deleted_at = ?3 WHERE calendar_id = ?1 AND href = ?2",
+            params![calendar.0, href, Timestamp::now().as_second()],
+        )?;
+        purge_unreferenced_tombstones(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Queues a change behind every earlier one. Its target resource must
+    /// be in the store.
+    pub fn queue_change(
+        &self,
+        target: &Target,
+        kind: &str,
+        intent: &serde_json::Value,
+    ) -> Result<ChangeId, StoreError> {
+        self.conn.execute(
+            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                target.calendar.0,
+                target.href,
+                target.recurrence_id,
+                kind,
+                intent.to_string()
+            ],
+        )?;
+        Ok(ChangeId(self.conn.last_insert_rowid()))
+    }
+
+    /// Every Pending change, Conflicts and reverted ones included, oldest
+    /// first.
+    pub fn pending_changes(&self) -> Result<Vec<PendingChange>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, calendar_id, href, recurrence_id, kind, intent, state, conflict_reason
+             FROM pending_changes ORDER BY seq",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut changes = Vec::new();
+        while let Some(row) = rows.next()? {
+            let state = match row.get_ref(6)?.as_str()? {
+                "conflict" => ChangeState::Conflict(row.get(7)?),
+                "reverted" => ChangeState::Reverted,
+                _ => ChangeState::Pending,
+            };
+            changes.push(PendingChange {
+                id: ChangeId(row.get(0)?),
+                target: Target {
+                    calendar: CalendarId(row.get(1)?),
+                    href: row.get(2)?,
+                    recurrence_id: row.get(3)?,
+                },
+                kind: row.get(4)?,
+                intent: serde_json::from_str(row.get_ref(5)?.as_str()?)?,
+                state,
+            });
+        }
+        Ok(changes)
+    }
+
+    pub fn mark_conflict(&self, change: ChangeId, reason: &str) -> Result<(), StoreError> {
+        self.set_state(change, "conflict", Some(reason))
+    }
+
+    pub fn mark_reverted(&self, change: ChangeId) -> Result<(), StoreError> {
+        self.set_state(change, "reverted", None)
+    }
+
+    /// Drops a change: it reached the server, or the user discarded it.
+    pub fn remove_change(&mut self, change: ChangeId) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM pending_changes WHERE seq = ?1", [change.0])?;
+        purge_unreferenced_tombstones(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn set_state(
+        &self,
+        change: ChangeId,
+        state: &str,
+        reason: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE pending_changes SET state = ?2, conflict_reason = ?3 WHERE seq = ?1",
+            params![change.0, state, reason],
+        )?;
+        Ok(())
+    }
+
+    /// Every Occurrence overlapping `window`, expanded on demand, in time
+    /// order. Floating times happen at their clock time in `display`.
+    pub fn occurrences(
+        &self,
+        window: Range<Timestamp>,
+        display: &TimeZone,
+    ) -> Result<Vec<StoredOccurrence>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT calendar_id, href, raw FROM resources WHERE deleted_at IS NULL")?;
+        let mut rows = stmt.query([])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let calendar = CalendarId(row.get(0)?);
+            let href: String = row.get(1)?;
+            // Bytes were parsed when stored; if a newer parser rejects
+            // them, the other Events must still show. The raw bytes stay.
+            let Ok(event) = EventResource::parse(row.get_ref(2)?.as_blob()?) else {
+                continue;
+            };
+            found.extend(event.occurrences(window.clone(), display).into_iter().map(
+                |occurrence| StoredOccurrence {
+                    calendar,
+                    href: href.clone(),
+                    occurrence,
+                },
+            ));
+        }
+        found.sort_by_key(|stored| start(&stored.occurrence, display));
+        Ok(found)
+    }
+}
+
+/// Hard-deletes every tombstone nothing refers to any more. Every table
+/// that refers to resources must be checked here.
+fn purge_unreferenced_tombstones(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM resources AS r WHERE deleted_at IS NOT NULL AND NOT EXISTS (
+             SELECT 1 FROM pending_changes AS p
+             WHERE p.calendar_id = r.calendar_id AND p.href = r.href
+         )",
+        [],
+    )?;
+    Ok(())
+}
+
+fn start(occurrence: &Occurrence, display: &TimeZone) -> Timestamp {
+    match occurrence.when {
+        crate::ical::When::Timed { start, .. } => start,
+        crate::ical::When::AllDay { start, .. } => start
+            .to_zoned_datetime(display.clone())
+            .map_or(Timestamp::MIN, |zoned| zoned.timestamp()),
+    }
+}
+
+/// Creates the file readable by its owner only, before SQLite opens it:
+/// SQLite gives its WAL and shared-memory files the same mode.
+fn create_private(path: &Path) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    // An existing file keeps its mode on open; SQLite copies it to the WAL.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    drop(file);
+    Ok(())
+}
+
+fn check_integrity(conn: &Connection) -> Result<(), OpenError> {
+    let verdict: String = conn.pragma_query_value(None, "integrity_check", |row| row.get(0))?;
+    if verdict == "ok" {
+        Ok(())
+    } else {
+        Err(OpenError::Corrupt(verdict))
+    }
+}
+
+/// How many pre-migration backups are kept beside the store.
+const BACKUPS_KEPT: usize = 3;
+
+/// Copies the store to `<name>.<UTC time>.v<version>.bak` beside it, then
+/// deletes all but the newest few such copies. The names sort by time.
+fn back_up(conn: &Connection, path: &Path, version: usize) -> Result<(), OpenError> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::other("the store's file name is not UTF-8"))?;
+    let stamp = Timestamp::now().strftime("%Y%m%dT%H%M%S%NZ");
+    let backup = path.with_file_name(format!("{name}.{stamp}.v{version}.bak"));
+    let target = backup
+        .to_str()
+        .ok_or_else(|| io::Error::other("the backup path is not UTF-8"))?;
+    create_private(&backup)?;
+    if let Err(err) = conn.execute("VACUUM INTO ?1", [target]) {
+        // An empty file left behind would count as the newest backup.
+        let _ = fs::remove_file(&backup);
+        return Err(err.into());
+    }
+
+    let dir = backup.parent().unwrap_or(Path::new("."));
+    let mut old: Vec<_> = fs::read_dir(dir)?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|file| is_backup_of(name, file))
+        .collect();
+    old.sort();
+    for file in &old[..old.len().saturating_sub(BACKUPS_KEPT)] {
+        fs::remove_file(dir.join(file))?;
+    }
+    Ok(())
+}
+
+/// Migrations run with foreign keys off, as SQLite's table-rebuild recipe
+/// needs (with them on, dropping the old table would cascade); this checks
+/// that each migration left every reference intact before it commits.
+fn check_foreign_keys(tx: &Transaction<'_>) -> Result<(), OpenError> {
+    let broken: bool = tx.prepare("PRAGMA foreign_key_check")?.exists([])?;
+    if broken {
+        return Err(OpenError::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY),
+            Some("a migration broke a foreign key".into()),
+        )));
+    }
+    Ok(())
+}
+
+/// Whether `file` is named like one of `back_up`'s copies of `name`:
+/// `<name>.<YYYYMMDDTHHMMSS + 9 fraction digits>Z.v<version>.bak`.
+fn is_backup_of(name: &str, file: &str) -> bool {
+    let Some(rest) = file
+        .strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .and_then(|rest| rest.strip_suffix(".bak"))
+    else {
+        return false;
+    };
+    let Some((stamp, version)) = rest.split_once(".v") else {
+        return false;
+    };
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    stamp.len() == 25
+        && digits(&stamp[..8])
+        && &stamp[8..9] == "T"
+        && digits(&stamp[9..24])
+        && &stamp[24..] == "Z"
+        && digits(version)
+}
+
+fn migrate(conn: &mut Connection, migrations: &[&str], version: usize) -> Result<(), OpenError> {
+    for (done, sql) in migrations.iter().enumerate().skip(version) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        check_foreign_keys(&tx)?;
+        set_user_version(&tx, done + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn user_version(conn: &Connection) -> rusqlite::Result<usize> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    Ok(usize::try_from(version).unwrap_or(usize::MAX))
+}
+
+fn set_user_version(tx: &Transaction<'_>, version: usize) -> rusqlite::Result<()> {
+    tx.pragma_update(None, "user_version", version as i64)
+}
+
+/// Why the store could not be opened.
+#[derive(Debug)]
+pub enum OpenError {
+    Io(io::Error),
+    Sqlite(rusqlite::Error),
+    /// The file is not a readable SQLite database. It is left untouched.
+    Corrupt(String),
+    /// A newer tca wrote this store. It is left untouched.
+    NewerSchema {
+        found: usize,
+        supported: usize,
+    },
+}
+
+impl From<io::Error> for OpenError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+impl From<rusqlite::Error> for OpenError {
+    fn from(err: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        match err.sqlite_error_code() {
+            Some(NotADatabase | DatabaseCorrupt) => Self::Corrupt(err.to_string()),
+            _ => Self::Sqlite(err),
+        }
+    }
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(err) => write!(f, "cannot open the local store: {err}"),
+            Self::Sqlite(err) => write!(f, "cannot open the local store: {err}"),
+            Self::Corrupt(why) => {
+                write!(f, "the local store is damaged ({why}); it was left as is")
+            }
+            Self::NewerSchema { found, supported } => write!(
+                f,
+                "the local store was written by a newer tca (schema {found}, this one reads up to {supported}); it was left as is"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+/// Why a store operation failed.
+#[derive(Debug)]
+pub enum StoreError {
+    Sqlite(rusqlite::Error),
+    /// A stored intent is not valid JSON.
+    Intent(serde_json::Error),
+    /// A resource's bytes are not an Event tca can read.
+    Parse(ParseError),
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::Sqlite(err)
+    }
+}
+
+impl From<rusqlite::types::FromSqlError> for StoreError {
+    fn from(err: rusqlite::types::FromSqlError) -> Self {
+        Self::Sqlite(err.into())
+    }
+}
+
+impl From<serde_json::Error> for StoreError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::Intent(err)
+    }
+}
+
+impl From<ParseError> for StoreError {
+    fn from(err: ParseError) -> Self {
+        Self::Parse(err)
+    }
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sqlite(err) => write!(f, "local store: {err}"),
+            Self::Parse(err) => write!(f, "local store: {err}"),
+            Self::Intent(err) => write!(f, "local store: unreadable Pending change: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const V1: &str = "CREATE TABLE notes (body TEXT NOT NULL) STRICT;";
+
+    fn backups(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut found: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "bak"))
+            .collect();
+        found.sort();
+        found
+    }
+
+    const EVENT: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:a@tca\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261214T090000Z\r\n\
+DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    fn store_with_a_pending_change(path: &Path, migrations: &[&str]) -> Store {
+        let store = Store::open_with(path, migrations).unwrap();
+        let account = store
+            .add_account(&NewAccount {
+                base_url: "https://dav.example.org/".into(),
+                username: "me".into(),
+                label: "Work".into(),
+            })
+            .unwrap();
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        store
+            .record_server_copy(cal, "/cal/a.ics", None, EVENT)
+            .unwrap();
+        let target = Target {
+            calendar: cal,
+            href: "/cal/a.ics".into(),
+            recurrence_id: String::new(),
+        };
+        store
+            .queue_change(&target, "retitle", &serde_json::json!({"v": 1}))
+            .unwrap();
+        store
+    }
+
+    #[test]
+    fn rebuilding_a_table_in_a_migration_keeps_the_rows_that_refer_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        drop(store_with_a_pending_change(&path, &MIGRATIONS[..1]));
+        // SQLite's documented way to change a table: build a new one, copy,
+        // drop the old one, rename.
+        let rebuild = "CREATE TABLE resources_new (
+                calendar_id INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
+                href TEXT NOT NULL, uid TEXT NOT NULL, etag TEXT, raw BLOB NOT NULL,
+                deleted_at INTEGER, PRIMARY KEY (calendar_id, href)
+            ) STRICT, WITHOUT ROWID;
+            INSERT INTO resources_new SELECT * FROM resources;
+            DROP TABLE resources;
+            ALTER TABLE resources_new RENAME TO resources;";
+        let store = Store::open_with(&path, &[MIGRATIONS[0], rebuild]).unwrap();
+        assert_eq!(store.pending_changes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_resource_the_parser_no_longer_reads_does_not_hide_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with_a_pending_change(&dir.path().join("tca.db"), MIGRATIONS);
+        store
+            .conn
+            .execute(
+                "INSERT INTO resources (calendar_id, href, uid, raw)
+                 SELECT calendar_id, '/cal/broken.ics', 'broken', X'00' FROM resources",
+                [],
+            )
+            .unwrap();
+        let window =
+            "2026-12-14T00:00:00Z".parse().unwrap().."2026-12-15T00:00:00Z".parse().unwrap();
+        let found = store.occurrences(window, &TimeZone::UTC).unwrap();
+        assert_eq!(found.len(), 1);
+    }
+
+    #[test]
+    fn an_upgrade_backs_up_the_old_store_first_and_keeps_the_last_three() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        let fresh = Store::open_with(&path, &[V1]).unwrap();
+        fresh
+            .conn
+            .execute("INSERT INTO notes VALUES ('irreplaceable')", [])
+            .unwrap();
+        drop(fresh);
+        assert!(
+            backups(dir.path()).is_empty(),
+            "a new store needs no backup"
+        );
+        let users_own = dir.path().join("tca.db.0-manual.bak");
+        fs::write(&users_own, "mine").unwrap();
+
+        let mut migrations = vec![V1];
+        let upgrades = [
+            "CREATE TABLE a (x)",
+            "CREATE TABLE b (x)",
+            "CREATE TABLE c (x)",
+            "CREATE TABLE d (x)",
+        ];
+        for upgrade in upgrades {
+            migrations.push(upgrade);
+            drop(Store::open_with(&path, &migrations).unwrap());
+        }
+
+        assert!(users_own.exists(), "only tca's own backups are pruned");
+        fs::remove_file(&users_own).unwrap();
+        let kept = backups(dir.path());
+        assert_eq!(kept.len(), 3, "{kept:?}");
+        #[cfg(unix)]
+        for backup in &kept {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(backup).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{}", backup.display());
+        }
+        let oldest_kept = Connection::open(&kept[0]).unwrap();
+        assert_eq!(user_version(&oldest_kept).unwrap(), 2);
+        let note: String = oldest_kept
+            .query_row("SELECT body FROM notes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(note, "irreplaceable");
+    }
+}
