@@ -151,12 +151,26 @@ pub(crate) fn calendars(
         .transpose()?
         .unwrap_or(url);
     let (principal, body) = multistatus(client, &principal, 0, HOME_SET, login)?;
-    let home = href_in(&body, CALDAV, "calendar-home-set")?
-        .map(|href| join(&principal, &href))
-        .transpose()?
-        .unwrap_or(principal);
-    let (_, body) = multistatus(client, &home, 1, CALENDARS, login)?;
-    event_calendars(&body)
+    // RFC 4791 6.2.1: calendar-home-set holds any number of hrefs, e.g. a
+    // personal and a team home; read them all, each on this server.
+    let mut homes = hrefs_in(&body, CALDAV, "calendar-home-set")?
+        .iter()
+        .map(|href| join(&principal, href))
+        .collect::<Result<Vec<_>, _>>()?;
+    homes.dedup();
+    if homes.is_empty() {
+        homes.push(principal);
+    }
+    let mut found: Vec<RemoteCalendar> = Vec::new();
+    for home in &homes {
+        let (_, body) = multistatus(client, home, 1, CALENDARS, login)?;
+        for calendar in event_calendars(&body)? {
+            if !found.iter().any(|seen| seen.href == calendar.href) {
+                found.push(calendar);
+            }
+        }
+    }
+    Ok(found)
 }
 
 fn multistatus(
@@ -194,14 +208,20 @@ fn parse(body: &str) -> Result<roxmltree::Document<'_>, DavError> {
 
 /// The `href` inside the first found `<ns:name>` property, if any.
 fn href_in(body: &str, ns: &str, name: &str) -> Result<Option<String>, DavError> {
+    Ok(hrefs_in(body, ns, name)?.into_iter().next())
+}
+
+/// Every `DAV:href` inside the `ns:name` properties of a multistatus body.
+fn hrefs_in(body: &str, ns: &str, name: &str) -> Result<Vec<String>, DavError> {
     let doc = parse(body)?;
     Ok(doc
         .descendants()
         .filter(|node| node.has_tag_name((ns, name)))
         .flat_map(|node| node.children())
-        .find(|node| node.has_tag_name((DAV, "href")))
-        .and_then(|node| node.text())
-        .map(|text| text.trim().to_owned()))
+        .filter(|node| node.has_tag_name((DAV, "href")))
+        .filter_map(|node| node.text())
+        .map(|text| text.trim().to_owned())
+        .collect())
 }
 
 /// Calendar collections that take VEVENTs (or don't say what they take).
@@ -347,5 +367,69 @@ mod tests {
             elsewhere.accept().is_err(),
             "the other server was contacted"
         );
+    }
+
+    #[test]
+    fn calendars_from_every_home_are_listed_once() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            thread,
+        };
+
+        fn calendar(href: &str, name: &str) -> String {
+            format!(
+                "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:resourcetype>\
+                 <d:collection/><c:calendar/></d:resourcetype><d:displayname>{name}</d:displayname>\
+                 </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            )
+        }
+        // A principal with a personal and a team home; the team home also
+        // lists the personal calendar, which must appear once.
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
+        thread::spawn(move || {
+            for conn in server.incoming() {
+                let mut conn = conn.unwrap();
+                let mut request = [0; 8192];
+                let n = conn.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..n]);
+                let path = request.split_whitespace().nth(1).unwrap_or("/");
+                let props = match path {
+                    "/" => "<d:response><d:href>/</d:href><d:propstat><d:prop><d:current-user-principal>\
+                            <d:href>/p/</d:href></d:current-user-principal></d:prop>\
+                            <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        .to_owned(),
+                    "/p/" => "<d:response><d:href>/p/</d:href><d:propstat><d:prop><c:calendar-home-set>\
+                              <d:href>/me/</d:href><d:href>/team/</d:href></c:calendar-home-set></d:prop>\
+                              <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        .to_owned(),
+                    "/me/" => calendar("/me/work/", "Work"),
+                    "/team/" => calendar("/team/ops/", "Ops") + &calendar("/me/work/", "Work"),
+                    _ => String::new(),
+                };
+                let body = format!(
+                    "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" \
+                     xmlns:c=\"urn:ietf:params:xml:ns:caldav\">{props}</d:multistatus>"
+                );
+                let response = format!(
+                    "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = conn.write_all(response.as_bytes());
+            }
+        });
+
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        let names: Vec<_> = calendars(&client(), &url, &login)
+            .unwrap()
+            .into_iter()
+            .map(|cal| cal.display_name)
+            .collect();
+        assert_eq!(names, ["Work", "Ops"]);
     }
 }
