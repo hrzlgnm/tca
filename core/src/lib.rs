@@ -1,3 +1,6 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
 //! tca's Rust core. It owns CalDAV, iCalendar, credentials and the local store (ADR 0001).
 
 pub mod ical;

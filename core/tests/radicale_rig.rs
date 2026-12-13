@@ -1,3 +1,6 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
 //! The hermetic Radicale rig: `docker compose up -d --wait radicale` serves seeded fixtures.
 //! Point `TCA_TEST_RADICALE_URL` elsewhere to use another instance.
 

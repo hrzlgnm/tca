@@ -1,3 +1,6 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
 import { render, screen } from "@testing-library/svelte";
 import { expect, test } from "vitest";
 import App from "./App.svelte";

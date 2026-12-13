@@ -1,3 +1,6 @@
+# Copyright 2026 hrzlgnm
+# SPDX-License-Identifier: MIT
+
 name: CI
 
 on:
@@ -14,6 +17,13 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  spdx:
+    name: 📜 License headers
+    uses: hrzlgnm/actions/.github/workflows/spdx-reusable.yml@c15d4481dfbb0c6954ef5a1d11b0f56e760e96b9 # v2.16.0
+    with:
+      exclude: |
+        **/pnpm-lock.yaml
+
   typos:
     name: 📝 Check typos
     uses: hrzlgnm/actions/.github/workflows/typos-reusable.yml@c15d4481dfbb0c6954ef5a1d11b0f56e760e96b9 # v2.16.0
@@ -99,6 +109,7 @@ jobs:
     runs-on: ubuntu-slim
     needs:
       - changes
+      - spdx
       - typos
       - frontend
       - rust

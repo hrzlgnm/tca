@@ -1,3 +1,6 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
 //! The iCalendar fixture corpus (ADR 0003): every upgrade or fork of the
 //! iCalendar crate must pass it. It checks byte round-trips, Occurrences,
 //! Reminder times and minimal edit diffs through `tca_core::ical`, the only

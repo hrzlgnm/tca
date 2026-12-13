@@ -1,3 +1,6 @@
+# Copyright 2026 hrzlgnm
+# SPDX-License-Identifier: MIT
+
 name: "Setup pnpm"
 description: "Install pnpm on Node 26 and, when inputs.cache is true, restore/save the pnpm store via actions/cache with a per-job/per-run key so parallel jobs never race on the same cache save."
 inputs:

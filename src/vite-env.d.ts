@@ -1,2 +1,5 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
 /// <reference types="svelte" />
 /// <reference types="vite/client" />
