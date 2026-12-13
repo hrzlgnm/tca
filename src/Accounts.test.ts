@@ -1,0 +1,149 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
+import { fireEvent, render, screen } from '@testing-library/svelte'
+import { afterEach, expect, test, vi } from 'vitest'
+import Accounts from './Accounts.svelte'
+
+type Args = Record<string, unknown>
+
+function serve(handlers: Record<string, (args: Args) => unknown>) {
+  const calls: [string, Args][] = []
+  mockIPC((cmd, args) => {
+    calls.push([cmd, args as Args])
+    const handler = handlers[cmd]
+    if (!handler) throw new Error(`unexpected command ${cmd}`)
+    return handler(args as Args)
+  })
+  return calls
+}
+
+afterEach(() => {
+  clearMocks()
+  vi.restoreAllMocks()
+})
+
+const field = (name: RegExp) => screen.getByLabelText(name) as HTMLInputElement
+
+test('an email fills the user name, the URL is shown, then the password adds the Account', async () => {
+  let accounts: unknown[] = []
+  const calls = serve({
+    list_accounts: () => accounts,
+    preview_account_setup: () => ({ url: 'https://dav.example.org/', via: 'wellKnown' }),
+    add_account: () => {
+      accounts = [
+        {
+          id: 1,
+          label: 'ada@example.org',
+          url: 'https://dav.example.org/',
+          username: 'ada',
+          calendars: 2,
+          needsLogin: false,
+          unsyncedChanges: 0,
+        },
+      ]
+      return { id: 1, url: 'https://dav.example.org/', calendars: ['Work', 'Home'] }
+    },
+  })
+  render(Accounts)
+
+  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@example.org' } })
+  expect(field(/user name/i).value).toBe('ada')
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+
+  expect(await screen.findByText('https://dav.example.org/')).toBeTruthy()
+  await fireEvent.input(field(/app password/i), { target: { value: 's3cret' } })
+  await fireEvent.click(screen.getByRole('button', { name: /add account/i }))
+
+  expect(await screen.findByText(/added with Work, Home/i)).toBeTruthy()
+  expect(await screen.findByText('ada@example.org')).toBeTruthy()
+  expect(calls.find(([cmd]) => cmd === 'add_account')?.[1]).toMatchObject({
+    form: { address: 'ada@example.org', username: 'ada', advancedUrl: null },
+    password: 's3cret',
+  })
+})
+
+test('when discovery fails the Advanced URL field opens and says what failed', async () => {
+  serve({
+    list_accounts: () => [],
+    preview_account_setup: (args) => {
+      if ((args.form as Args).advancedUrl)
+        return { url: 'https://posteo.de:8443/', via: 'advanced' }
+      throw {
+        kind: 'needsServerUrl',
+        message: 'no calendar server was found',
+        tried: ['https://posteo.de/.well-known/caldav: the server answered 404 Not Found'],
+      }
+    },
+  })
+  render(Accounts)
+
+  expect(screen.queryByLabelText(/server url/i)).toBeNull()
+  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@posteo.de' } })
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+
+  expect(await screen.findByText(/well-known\/caldav: the server answered 404/)).toBeTruthy()
+  await fireEvent.input(field(/server url/i), { target: { value: 'https://posteo.de:8443/' } })
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+  expect(await screen.findByText('https://posteo.de:8443/')).toBeTruthy()
+})
+
+test('an Account that needs login says so and takes a new password', async () => {
+  let needsLogin = true
+  const calls = serve({
+    list_accounts: () => [
+      {
+        id: 7,
+        label: 'Work',
+        url: 'https://dav.example.org/',
+        username: 'ada',
+        calendars: 1,
+        needsLogin,
+        unsyncedChanges: 0,
+      },
+    ],
+    log_in_again: () => {
+      needsLogin = false
+      return null
+    },
+  })
+  render(Accounts)
+
+  expect(await screen.findByText(/needs login/i)).toBeTruthy()
+  await fireEvent.input(field(/new password for work/i), { target: { value: 'n3w' } })
+  await fireEvent.click(screen.getByRole('button', { name: /log in/i }))
+
+  await vi.waitFor(() => expect(screen.queryByText(/needs login/i)).toBeNull())
+  expect(calls.find(([cmd]) => cmd === 'log_in_again')?.[1]).toMatchObject({
+    id: 7,
+    password: 'n3w',
+  })
+})
+
+test('removing an Account with unsynced changes warns first and keeps it when declined', async () => {
+  const calls = serve({
+    list_accounts: () => [
+      {
+        id: 3,
+        label: 'Work',
+        url: 'https://dav.example.org/',
+        username: 'ada',
+        calendars: 1,
+        needsLogin: false,
+        unsyncedChanges: 2,
+      },
+    ],
+    remove_account: () => null,
+  })
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  render(Accounts)
+
+  await fireEvent.click(await screen.findByRole('button', { name: /remove work/i }))
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/2 changes .* not synced/i))
+  expect(calls.some(([cmd]) => cmd === 'remove_account')).toBe(false)
+
+  confirm.mockReturnValue(true)
+  await fireEvent.click(screen.getByRole('button', { name: /remove work/i }))
+  await vi.waitFor(() => expect(calls.some(([cmd]) => cmd === 'remove_account')).toBe(true))
+})

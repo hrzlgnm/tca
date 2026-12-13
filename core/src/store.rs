@@ -16,7 +16,8 @@ use crate::ical::{EventResource, Occurrence, ParseError};
 
 /// Schema migrations, in order: the database's `user_version` counts how
 /// many have run. Never edit one that has shipped; append a new one.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE accounts (
     id       INTEGER PRIMARY KEY,
     base_url TEXT NOT NULL,
@@ -61,7 +62,11 @@ CREATE TABLE pending_changes (
 ) STRICT;
 
 CREATE INDEX pending_changes_target ON pending_changes (calendar_id, href);
-"#];
+"#,
+    r#"
+ALTER TABLE accounts ADD COLUMN needs_login INTEGER NOT NULL DEFAULT 0;
+"#,
+];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +78,29 @@ pub struct NewAccount {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AccountId(i64);
+
+impl AccountId {
+    /// The id as an opaque number for the UI; [`AccountId::from_raw`] takes it back.
+    pub fn raw(self) -> i64 {
+        self.0
+    }
+
+    pub fn from_raw(raw: i64) -> Self {
+        Self(raw)
+    }
+}
+
+/// An Account as listed for the UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredAccount {
+    pub id: AccountId,
+    pub account: NewAccount,
+    pub calendars: u32,
+    /// The server refused the stored login; the user has to log in again.
+    pub needs_login: bool,
+    /// Pending changes and Conflicts that removing the Account would lose.
+    pub unsynced_changes: u32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CalendarId(i64);
@@ -172,6 +200,101 @@ impl Store {
             params![account.base_url, account.username, account.label],
         )?;
         Ok(AccountId(self.conn.last_insert_rowid()))
+    }
+
+    /// Saves an Account with its Calendars (`(href, display name)`) at once.
+    pub fn add_account_with_calendars(
+        &mut self,
+        account: &NewAccount,
+        calendars: &[(&str, &str)],
+    ) -> Result<AccountId, StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO accounts (base_url, username, label) VALUES (?1, ?2, ?3)",
+            params![account.base_url, account.username, account.label],
+        )?;
+        let id = tx.last_insert_rowid();
+        for (href, display_name) in calendars {
+            tx.execute(
+                "INSERT INTO calendars (account_id, href, display_name) VALUES (?1, ?2, ?3)",
+                params![id, href, display_name],
+            )?;
+        }
+        tx.commit()?;
+        Ok(AccountId(id))
+    }
+
+    pub fn find_account(
+        &self,
+        base_url: &str,
+        username: &str,
+    ) -> Result<Option<AccountId>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM accounts WHERE base_url = ?1 AND username = ?2",
+                params![base_url, username],
+                |row| row.get(0).map(AccountId),
+            )
+            .optional()?)
+    }
+
+    pub fn account(&self, id: AccountId) -> Result<Option<NewAccount>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT base_url, username, label FROM accounts WHERE id = ?1",
+                params![id.0],
+                |row| {
+                    Ok(NewAccount {
+                        base_url: row.get(0)?,
+                        username: row.get(1)?,
+                        label: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Every Account, oldest first.
+    pub fn accounts(&self) -> Result<Vec<StoredAccount>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.id, a.base_url, a.username, a.label, a.needs_login,
+                    (SELECT count(*) FROM calendars c WHERE c.account_id = a.id),
+                    (SELECT count(*) FROM pending_changes p
+                       JOIN calendars c ON c.id = p.calendar_id
+                      WHERE c.account_id = a.id AND p.state IN ('pending', 'conflict'))
+               FROM accounts a ORDER BY a.id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(StoredAccount {
+                id: AccountId(row.get(0)?),
+                account: NewAccount {
+                    base_url: row.get(1)?,
+                    username: row.get(2)?,
+                    label: row.get(3)?,
+                },
+                needs_login: row.get(4)?,
+                calendars: row.get(5)?,
+                unsynced_changes: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn set_needs_login(&self, id: AccountId, needs_login: bool) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE accounts SET needs_login = ?2 WHERE id = ?1",
+            params![id.0, needs_login],
+        )?;
+        Ok(())
+    }
+
+    /// Removes an Account with everything stored for it, unsynced changes included.
+    pub fn remove_account(&mut self, id: AccountId) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM accounts WHERE id = ?1", params![id.0])?;
+        Ok(())
     }
 
     pub fn add_calendar(

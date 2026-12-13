@@ -4,7 +4,12 @@
 // Prevents an additional console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accounts;
+
+use std::sync::{Arc, Mutex};
+
 use tauri::Manager;
+use tca_core::{account::AccountSetup, store::Store};
 
 fn main() {
     tauri::Builder::default()
@@ -16,6 +21,36 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            // A store that can't be opened (corrupt, or from a newer tca) is
+            // reported in the window rather than aborting the launch.
+            let path = dir.join("tca.db");
+            let store = Store::open(&path).map(Mutex::new).map_err(|err| {
+                format!(
+                    "the calendar store {} can't be opened: {err}",
+                    path.display()
+                )
+            });
+            // Installs the platform keyring as the default store; when it
+            // can't, Account setup stops with a clear message (decision #13).
+            if let Err(err) = keyring::Entry::store_status() {
+                eprintln!("tca: no keyring available: {err}");
+            }
+            app.manage(Arc::new(accounts::Accounts {
+                setup: AccountSetup::with_default_keyring(),
+                store,
+            }));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            accounts::preview_account_setup,
+            accounts::add_account,
+            accounts::list_accounts,
+            accounts::log_in_again,
+            accounts::remove_account,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tca");
 }

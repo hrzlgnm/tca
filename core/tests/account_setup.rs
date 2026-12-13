@@ -1,0 +1,203 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! Account setup (decision #13) against the hermetic Radicale rig
+//! (`docker compose up -d --wait radicale`), with an in-memory keyring.
+
+use std::sync::{Arc, Mutex};
+
+use keyring_core::{CredentialStore, mock};
+use tca_core::account::{AccountSetup, SetupError, SetupForm, Via};
+use tca_core::store::{Store, StoredAccount};
+
+fn rig_url() -> String {
+    std::env::var("TCA_TEST_RADICALE_URL").unwrap_or_else(|_| "http://127.0.0.1:5233".into())
+}
+
+fn form() -> SetupForm {
+    SetupForm {
+        address: rig_url(),
+        username: "tca".into(),
+        advanced_url: None,
+    }
+}
+
+fn new_store() -> (tempfile::TempDir, Mutex<Store>) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    (dir, Mutex::new(store))
+}
+
+fn setup() -> (AccountSetup, tempfile::TempDir, Mutex<Store>) {
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    let (dir, store) = new_store();
+    (AccountSetup::new(Some(keyring)), dir, store)
+}
+
+fn listed(setup: &AccountSetup, store: &Mutex<Store>) -> Vec<StoredAccount> {
+    setup.accounts(&store.lock().unwrap()).unwrap()
+}
+
+#[test]
+fn preview_resolves_the_server_through_well_known_without_a_password() {
+    let (setup, _dir, _store) = setup();
+    let preview = setup.preview(&form()).unwrap();
+    assert_eq!(preview.via, Via::WellKnown);
+    assert_eq!(preview.url, format!("{}/", rig_url()));
+}
+
+#[test]
+fn adding_saves_the_account_with_every_event_calendar_and_keeps_the_password_in_the_keyring() {
+    let (setup, _dir, store) = setup();
+    let added = setup.add(&store, &form(), "tca").unwrap();
+
+    assert_eq!(added.url, format!("{}/", rig_url()));
+    assert_eq!(added.calendars, ["Seed"]);
+    let accounts = listed(&setup, &store);
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].id, added.id);
+    assert_eq!(accounts[0].calendars, 1);
+    assert!(!accounts[0].needs_login);
+    assert_eq!(
+        setup.password(&accounts[0].account).unwrap().as_deref(),
+        Some("tca")
+    );
+}
+
+#[test]
+fn a_wrong_password_saves_nothing() {
+    let (setup, _dir, store) = setup();
+    assert!(matches!(
+        setup.add(&store, &form(), "wrong"),
+        Err(SetupError::WrongLogin)
+    ));
+    assert!(listed(&setup, &store).is_empty());
+}
+
+#[test]
+fn without_a_keyring_setup_stops_and_saves_nothing() {
+    let (_dir, store) = new_store();
+    let setup = AccountSetup::new(None);
+
+    assert!(matches!(setup.preview(&form()), Err(SetupError::NoKeyring)));
+    assert!(matches!(
+        setup.add(&store, &form(), "tca"),
+        Err(SetupError::NoKeyring)
+    ));
+    assert!(store.lock().unwrap().accounts().unwrap().is_empty());
+}
+
+#[test]
+fn the_same_login_on_the_same_server_is_added_once() {
+    let (setup, _dir, store) = setup();
+    setup.add(&store, &form(), "tca").unwrap();
+    assert!(matches!(
+        setup.add(&store, &form(), "tca"),
+        Err(SetupError::AccountExists)
+    ));
+}
+
+#[test]
+fn an_unreachable_server_asks_for_the_advanced_url_and_says_what_failed() {
+    let (setup, _dir, _store) = setup();
+    let unreachable = SetupForm {
+        address: "http://127.0.0.1:9/".into(),
+        username: "tca".into(),
+        advanced_url: None,
+    };
+    let Err(SetupError::NeedsServerUrl { tried }) = setup.preview(&unreachable) else {
+        panic!("expected NeedsServerUrl");
+    };
+    assert_eq!(tried.len(), 2, "{tried:?}");
+    assert!(
+        tried[0].starts_with("http://127.0.0.1:9/.well-known/caldav"),
+        "{tried:?}"
+    );
+}
+
+#[test]
+fn the_advanced_url_is_used_when_given() {
+    let (setup, _dir, store) = setup();
+    let advanced = SetupForm {
+        address: "tca@example.invalid".into(),
+        username: "tca".into(),
+        advanced_url: Some(format!("{}/", rig_url())),
+    };
+    assert_eq!(setup.preview(&advanced).unwrap().via, Via::Advanced);
+    assert_eq!(
+        setup.add(&store, &advanced, "tca").unwrap().calendars,
+        ["Seed"]
+    );
+}
+
+#[test]
+fn an_account_whose_login_was_refused_needs_login_until_it_logs_in_again() {
+    let (setup, _dir, store) = setup();
+    let id = setup.add(&store, &form(), "tca").unwrap().id;
+    store.lock().unwrap().set_needs_login(id, true).unwrap();
+    assert!(listed(&setup, &store)[0].needs_login);
+
+    assert!(matches!(
+        setup.log_in_again(&store, id, "wrong"),
+        Err(SetupError::WrongLogin)
+    ));
+    assert!(listed(&setup, &store)[0].needs_login);
+
+    setup.log_in_again(&store, id, "tca").unwrap();
+    assert!(!listed(&setup, &store)[0].needs_login);
+}
+
+#[test]
+fn removing_an_account_also_removes_its_password() {
+    let (setup, _dir, store) = setup();
+    let id = setup.add(&store, &form(), "tca").unwrap().id;
+    let account = listed(&setup, &store)[0].account.clone();
+
+    setup.remove(&mut store.lock().unwrap(), id).unwrap();
+    assert!(listed(&setup, &store).is_empty());
+    assert_eq!(setup.password(&account).unwrap(), None);
+}
+
+#[test]
+fn an_account_whose_password_left_the_keyring_needs_login() {
+    let (setup, _dir, store) = setup();
+    setup.add(&store, &form(), "tca").unwrap();
+
+    let fresh_keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    assert!(listed(&AccountSetup::new(Some(fresh_keyring)), &store)[0].needs_login);
+}
+
+#[test]
+fn without_a_keyring_accounts_stay_listed_as_needing_login_and_can_be_removed() {
+    let (setup, _dir, store) = setup();
+    let id = setup.add(&store, &form(), "tca").unwrap().id;
+
+    let no_keyring = AccountSetup::new(None);
+    let accounts = listed(&no_keyring, &store);
+    assert_eq!(accounts.len(), 1);
+    assert!(accounts[0].needs_login);
+
+    no_keyring.remove(&mut store.lock().unwrap(), id).unwrap();
+    assert!(listed(&no_keyring, &store).is_empty());
+}
+
+#[test]
+fn a_keyring_failure_on_removal_keeps_the_account_to_retry() {
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    let setup = AccountSetup::new(Some(Arc::clone(&keyring)));
+    let (_dir, store) = new_store();
+    let added = setup.add(&store, &form(), "tca").unwrap();
+    let entry = keyring
+        .build("tca", &format!("tca@{}", added.url), None)
+        .unwrap();
+    let cred: &mock::Cred = entry.as_any().downcast_ref().unwrap();
+    cred.set_error(keyring_core::Error::NoStorageAccess("locked".into()));
+
+    assert!(setup.remove(&mut store.lock().unwrap(), added.id).is_err());
+    let accounts = listed(&setup, &store);
+    assert_eq!(accounts.len(), 1, "the Account stays for a retry");
+    assert!(!accounts[0].needs_login, "and its password too");
+
+    setup.remove(&mut store.lock().unwrap(), added.id).unwrap();
+    assert!(listed(&setup, &store).is_empty());
+}

@@ -1,0 +1,254 @@
+<script lang="ts">
+  import {
+    addAccount,
+    failure,
+    listAccounts,
+    logInAgain,
+    previewAccountSetup,
+    removeAccount,
+    type Account,
+    type Failure,
+    type SetupForm,
+  } from './api'
+
+  let accounts = $state<Account[]>([])
+  let address = $state('')
+  let username = $state('')
+  let usernameEdited = $state(false)
+  let advancedUrl = $state('')
+  let showAdvanced = $state(false)
+  let password = $state('')
+  let resolvedUrl = $state<string | null>(null)
+  let busy = $state(false)
+  let error = $state<Failure | null>(null)
+  let notice = $state('')
+  let relogin = $state<Record<number, string>>({})
+  let accountErrors = $state<Record<number, string>>({})
+
+  const form = (): SetupForm => ({
+    address,
+    username,
+    advancedUrl: showAdvanced && advancedUrl.trim() ? advancedUrl.trim() : null,
+  })
+
+  async function refresh() {
+    try {
+      accounts = await listAccounts()
+    } catch (err) {
+      error = failure(err)
+    }
+  }
+  refresh()
+
+  function onAddress() {
+    resolvedUrl = null
+    if (!usernameEdited) {
+      const at = address.indexOf('@')
+      username = at > 0 && !address.includes('/') ? address.slice(0, at).trim() : ''
+    }
+  }
+
+  async function run(step: () => Promise<void>) {
+    busy = true
+    error = null
+    notice = ''
+    try {
+      await step()
+    } catch (err) {
+      error = failure(err)
+      if (error.kind === 'needsServerUrl') showAdvanced = true
+    } finally {
+      busy = false
+    }
+  }
+
+  const resolve = () =>
+    run(async () => {
+      resolvedUrl = (await previewAccountSetup(form())).url
+    })
+
+  const add = () =>
+    run(async () => {
+      const added = await addAccount(form(), password)
+      notice = `${address.trim()} added with ${added.calendars.join(', ') || 'no Calendars'}.`
+      address = username = advancedUrl = password = ''
+      usernameEdited = showAdvanced = false
+      resolvedUrl = null
+      await refresh()
+    })
+
+  async function reLogIn(account: Account) {
+    try {
+      await logInAgain(account.id, relogin[account.id] ?? '')
+      relogin[account.id] = ''
+      accountErrors[account.id] = ''
+      await refresh()
+    } catch (err) {
+      accountErrors[account.id] = failure(err).message
+    }
+  }
+
+  async function remove(account: Account) {
+    if (account.unsyncedChanges > 0) {
+      const ok = window.confirm(
+        `${account.unsyncedChanges} changes in ${account.label} are not synced yet and will be lost. Remove it anyway?`,
+      )
+      if (!ok) return
+    }
+    try {
+      await removeAccount(account.id)
+      await refresh()
+    } catch (err) {
+      accountErrors[account.id] = failure(err).message
+    }
+  }
+</script>
+
+<section class="accounts" aria-labelledby="accounts-title">
+  <h1 id="accounts-title">Accounts</h1>
+
+  {#if accounts.length}
+    <ul>
+      {#each accounts as account (account.id)}
+        <li>
+          <div class="name">{account.label}</div>
+          <div class="meta">
+            {account.username} · {account.url} · {account.calendars}
+            {account.calendars === 1 ? 'Calendar' : 'Calendars'}
+          </div>
+          {#if account.needsLogin}
+            <form class="row" onsubmit={(e) => (e.preventDefault(), reLogIn(account))}>
+              <span class="badge">Needs login</span>
+              <input
+                type="password"
+                aria-label={`New password for ${account.label}`}
+                autocomplete="current-password"
+                bind:value={relogin[account.id]}
+              />
+              <button type="submit">Log in</button>
+            </form>
+          {/if}
+          {#if accountErrors[account.id]}<p class="error" role="alert">
+              {accountErrors[account.id]}
+            </p>{/if}
+          <button
+            class="quiet"
+            aria-label={`Remove ${account.label}`}
+            onclick={() => remove(account)}
+          >
+            Remove
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
+  <form
+    class="setup"
+    onsubmit={(e) => {
+      e.preventDefault()
+      if (resolvedUrl) add()
+      else resolve()
+    }}
+  >
+    <label>
+      Email or server
+      <input
+        bind:value={address}
+        oninput={onAddress}
+        autocomplete="email"
+        placeholder="you@example.org"
+        required
+      />
+    </label>
+    <label>
+      User name
+      <input
+        bind:value={username}
+        oninput={() => (usernameEdited = true)}
+        autocomplete="username"
+      />
+    </label>
+    {#if showAdvanced}
+      <label>
+        Advanced: server URL
+        <input
+          bind:value={advancedUrl}
+          oninput={() => (resolvedUrl = null)}
+          type="url"
+          placeholder="https://dav.example.org/"
+        />
+      </label>
+    {/if}
+
+    {#if resolvedUrl}
+      <p class="resolved">Server: <code>{resolvedUrl}</code></p>
+      <label>
+        App password
+        <input bind:value={password} type="password" autocomplete="current-password" required />
+      </label>
+      <button type="submit" disabled={busy}>Add Account</button>
+    {:else}
+      <button type="submit" disabled={busy}>Continue</button>
+    {/if}
+
+    {#if error}
+      <div class="error" role="alert">
+        <p>{error.message}</p>
+        {#if error.tried.length}
+          <ul>
+            {#each error.tried as line}<li>{line}</li>{/each}
+          </ul>
+        {/if}
+      </div>
+    {/if}
+    {#if notice}<p role="status">{notice}</p>{/if}
+  </form>
+</section>
+
+<style>
+  .accounts {
+    max-width: 36rem;
+    margin: 2rem auto;
+    padding: 0 1rem;
+  }
+  ul {
+    list-style: none;
+    padding: 0;
+  }
+  li {
+    border-bottom: 1px solid var(--line);
+    padding: 0.5rem 0;
+  }
+  .meta,
+  .quiet {
+    color: var(--muted);
+  }
+  .setup,
+  label {
+    display: grid;
+    gap: 0.5rem;
+  }
+  .setup {
+    margin-top: 1rem;
+  }
+  .row {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+  }
+  .badge {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .error {
+    color: var(--accent);
+  }
+  .error ul {
+    padding-left: 1rem;
+    list-style: disc;
+  }
+  .error li {
+    border: none;
+  }
+</style>

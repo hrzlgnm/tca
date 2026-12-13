@@ -1,0 +1,455 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! Account setup (ADR 0007, decision #13): one smart form, discovery in a fixed
+//! order, credentials only in the keyring.
+
+use std::{
+    fmt,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use keyring_core::{CredentialStore, Entry};
+use reqwest::blocking::Client;
+use url::Url;
+
+use crate::{
+    dav::{self, DavError, Login},
+    store::{AccountId, NewAccount, Store, StoreError, StoredAccount},
+};
+
+/// The keyring service every tca password is filed under.
+const KEYRING_SERVICE: &str = "tca";
+
+/// Where the URL an Account ended up with came from, in the order they are tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    WellKnown,
+    Input,
+    KnownProvider,
+    Advanced,
+}
+
+/// What the setup form holds, the password aside.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetupForm {
+    /// An email address, a host name or a URL.
+    pub address: String,
+    pub username: String,
+    /// The "Advanced: server URL" field; when set, it is the only URL tried.
+    pub advanced_url: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum SetupError {
+    /// The address is neither an email address, a host name nor a URL.
+    InvalidAddress(String),
+    /// Plain http to anything but this machine.
+    Insecure(String),
+    /// No keyring (Secret Service) to keep the password in; nothing is saved.
+    NoKeyring,
+    /// Discovery found no CalDAV server; `tried` says what failed, one line
+    /// per URL, so the Advanced field can open with it.
+    NeedsServerUrl {
+        tried: Vec<String>,
+    },
+    WrongLogin,
+    /// This login on this server is already an Account.
+    AccountExists,
+    UnknownAccount,
+    Server(String),
+    Keyring(String),
+    Store(StoreError),
+}
+
+impl fmt::Display for SetupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidAddress(text) => {
+                write!(f, "{text:?} is no email address, server name or URL")
+            }
+            Self::Insecure(text) => write!(
+                f,
+                "{text} uses plain http; only https is allowed, except to this computer"
+            ),
+            Self::NoKeyring => f.write_str(
+                "no keyring is available to keep the password in; start a Secret Service \
+                 provider such as gnome-keyring and try again",
+            ),
+            Self::NeedsServerUrl { tried } => {
+                write!(f, "no calendar server was found: {}", tried.join("; "))
+            }
+            Self::WrongLogin => f.write_str("the server refused this user name and password"),
+            Self::AccountExists => f.write_str("this login on this server is already added"),
+            Self::UnknownAccount => f.write_str("the Account no longer exists"),
+            Self::Server(what) => write!(f, "the server failed: {what}"),
+            Self::Keyring(what) => write!(f, "the keyring failed: {what}"),
+            Self::Store(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for SetupError {}
+
+impl From<StoreError> for SetupError {
+    fn from(err: StoreError) -> Self {
+        Self::Store(err)
+    }
+}
+
+impl From<DavError> for SetupError {
+    fn from(err: DavError) -> Self {
+        match err {
+            DavError::Unauthorized => Self::WrongLogin,
+            other => Self::Server(other.to_string()),
+        }
+    }
+}
+
+impl From<keyring_core::Error> for SetupError {
+    fn from(err: keyring_core::Error) -> Self {
+        match err {
+            keyring_core::Error::NoDefaultStore | keyring_core::Error::NoStorageAccess(_) => {
+                Self::NoKeyring
+            }
+            other => Self::Keyring(other.to_string()),
+        }
+    }
+}
+
+/// The URL discovery settled on, shown before the password is asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preview {
+    pub url: String,
+    pub via: Via,
+}
+
+/// An Account just added, with the names of its Calendars.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    pub id: AccountId,
+    pub url: String,
+    pub calendars: Vec<String>,
+}
+
+/// Adds, lists and removes Accounts, keeping their passwords in the keyring
+/// and only there (decision #13).
+pub struct AccountSetup {
+    keyring: Option<Arc<CredentialStore>>,
+    client: Client,
+}
+
+impl AccountSetup {
+    /// `keyring` is `None` when the platform has no credential store; every
+    /// setup step then stops with [`SetupError::NoKeyring`].
+    pub fn new(keyring: Option<Arc<CredentialStore>>) -> Self {
+        Self {
+            keyring,
+            client: dav::client(),
+        }
+    }
+
+    /// Uses the platform keyring that `keyring` installed as the default
+    /// store, if it could; [`SetupError::NoKeyring`] otherwise.
+    pub fn with_default_keyring() -> Self {
+        Self::new(keyring_core::get_default_store())
+    }
+
+    /// Phase one: resolves the server URL without a password.
+    pub fn preview(&self, form: &SetupForm) -> Result<Preview, SetupError> {
+        self.keyring()?;
+        let (url, via) = self.resolve(form)?;
+        Ok(Preview {
+            url: url.into(),
+            via,
+        })
+    }
+
+    /// Phase two: resolves the URL, logs in, saves the Account with every
+    /// Calendar that takes Events and keeps the password in the keyring.
+    /// Nothing is saved when any step fails. The store is locked only to read
+    /// and write it, never while waiting on the server.
+    pub fn add(
+        &self,
+        store: &Mutex<Store>,
+        form: &SetupForm,
+        password: &str,
+    ) -> Result<Added, SetupError> {
+        let keyring = self.keyring()?;
+        let (url, _) = self.resolve(form)?;
+        let username = form.username.trim();
+        if lock(store).find_account(url.as_str(), username)?.is_some() {
+            return Err(SetupError::AccountExists);
+        }
+        let calendars = dav::calendars(&self.client, &url, &Login { username, password })?;
+        let mut store = lock(store);
+        // Checked again: another add may have finished while this one waited.
+        if store.find_account(url.as_str(), username)?.is_some() {
+            return Err(SetupError::AccountExists);
+        }
+        let account = NewAccount {
+            base_url: url.to_string(),
+            username: username.to_owned(),
+            label: label(form, &url),
+        };
+        let entry = entry(keyring, &account)?;
+        entry.set_password(password)?;
+        let pairs: Vec<_> = calendars
+            .iter()
+            .map(|cal| (cal.href.as_str(), cal.display_name.as_str()))
+            .collect();
+        let id = match store.add_account_with_calendars(&account, &pairs) {
+            Ok(id) => id,
+            Err(err) => {
+                let _ = entry.delete_credential();
+                return Err(err.into());
+            }
+        };
+        Ok(Added {
+            id,
+            url: account.base_url,
+            calendars: calendars.into_iter().map(|cal| cal.display_name).collect(),
+        })
+    }
+
+    /// Every Account. One whose password the keyring can't give (missing,
+    /// locked, or no keyring at all) needs login; the list itself never fails
+    /// on the keyring, so Accounts can still be seen and removed.
+    pub fn accounts(&self, store: &Store) -> Result<Vec<StoredAccount>, SetupError> {
+        let mut accounts = store.accounts()?;
+        for stored in &mut accounts {
+            if !stored.needs_login && !matches!(self.password(&stored.account), Ok(Some(_))) {
+                stored.needs_login = true;
+            }
+        }
+        Ok(accounts)
+    }
+
+    /// The Account's password, if the keyring still has it.
+    pub fn password(&self, account: &NewAccount) -> Result<Option<String>, SetupError> {
+        match entry(self.keyring()?, account)?.get_password() {
+            Ok(password) => Ok(Some(password)),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Checks a new password for an Account that needs login and, once the
+    /// server takes it, stores it and clears the state.
+    pub fn log_in_again(
+        &self,
+        store: &Mutex<Store>,
+        id: AccountId,
+        password: &str,
+    ) -> Result<(), SetupError> {
+        let keyring = self.keyring()?;
+        let account = lock(store).account(id)?.ok_or(SetupError::UnknownAccount)?;
+        let url = checked_url(&account.base_url)?;
+        let login = Login {
+            username: &account.username,
+            password,
+        };
+        dav::calendars(&self.client, &url, &login)?;
+        entry(keyring, &account)?.set_password(password)?;
+        lock(store).set_needs_login(id, false)?;
+        Ok(())
+    }
+
+    /// Removes an Account, its Calendars, unsynced changes and password. The
+    /// UI warns first when [`StoredAccount::unsynced_changes`] is not zero.
+    /// The password goes first, so a keyring failure leaves the Account
+    /// whole to retry; with no keyring at all there is none to delete.
+    pub fn remove(&self, store: &mut Store, id: AccountId) -> Result<(), SetupError> {
+        let account = store.account(id)?.ok_or(SetupError::UnknownAccount)?;
+        if let Some(keyring) = &self.keyring {
+            match entry(keyring, &account)?.delete_credential() {
+                Ok(()) | Err(keyring_core::Error::NoEntry) => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        store.remove_account(id)?;
+        Ok(())
+    }
+
+    fn keyring(&self) -> Result<&Arc<CredentialStore>, SetupError> {
+        self.keyring.as_ref().ok_or(SetupError::NoKeyring)
+    }
+
+    /// Tries the candidates in order; the first that answers like a WebDAV
+    /// server wins. Nothing is guessed: if none does, say what each did.
+    fn resolve(&self, form: &SetupForm) -> Result<(Url, Via), SetupError> {
+        let mut tried = Vec::new();
+        for (url, via) in candidates(form)? {
+            match dav::probe(&self.client, &url) {
+                Ok(found) => return Ok((found, via)),
+                Err(err) => tried.push(format!("{url}: {err}")),
+            }
+        }
+        Err(SetupError::NeedsServerUrl { tried })
+    }
+}
+
+fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
+    store
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// One keyring entry per Account, keyed by its login and server.
+fn entry(keyring: &Arc<CredentialStore>, account: &NewAccount) -> Result<Entry, SetupError> {
+    let user = format!("{}@{}", account.username, account.base_url);
+    Ok(keyring.build(KEYRING_SERVICE, &user, None)?)
+}
+
+/// The Account's name: the email address typed in, or else the server's host.
+fn label(form: &SetupForm, url: &Url) -> String {
+    let address = form.address.trim();
+    if address.contains('@') && !address.contains('/') {
+        address.to_owned()
+    } else {
+        url.host_str().unwrap_or_default().to_owned()
+    }
+}
+
+/// The URLs to try, in discovery order: `.well-known/caldav` on the host, the
+/// input as a URL, then the known-provider table. The Advanced URL replaces them all.
+fn candidates(form: &SetupForm) -> Result<Vec<(Url, Via)>, SetupError> {
+    if let Some(advanced) = form.advanced_url.as_deref().map(str::trim)
+        && !advanced.is_empty()
+    {
+        return Ok(vec![(checked_url(advanced)?, Via::Advanced)]);
+    }
+    let address = form.address.trim();
+    let input = match address.split_once('@') {
+        Some((local, domain)) if !address.contains('/') && !local.is_empty() => {
+            checked_url(&format!("https://{domain}/"))?
+        }
+        _ if address.contains("://") => checked_url(address)?,
+        _ => checked_url(&format!("https://{address}"))?,
+    };
+    let mut well_known = input.clone();
+    well_known.set_path("/.well-known/caldav");
+    well_known.set_query(None);
+    let mut found = vec![(well_known, Via::WellKnown), (input.clone(), Via::Input)];
+    let host = input.host_str().unwrap_or_default();
+    found.extend(
+        KNOWN_PROVIDERS
+            .iter()
+            .filter(|(domain, _)| *domain == host)
+            .filter_map(|(_, url)| Url::parse(url).ok())
+            .map(|url| (url, Via::KnownProvider)),
+    );
+    Ok(found)
+}
+
+/// Providers that can't be discovered, by host: `(host, CalDAV URL)`. Empty in v1.
+const KNOWN_PROVIDERS: &[(&str, &str)] = &[];
+
+/// Parses a URL and applies the TLS rule: https, or http to this machine only.
+pub(crate) fn checked_url(text: &str) -> Result<Url, SetupError> {
+    let url = Url::parse(text).map_err(|_| SetupError::InvalidAddress(text.to_owned()))?;
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err(SetupError::InvalidAddress(text.to_owned()));
+    }
+    match url.scheme() {
+        "https" => Ok(url),
+        "http" if is_local(&url) => Ok(url),
+        "http" => Err(SetupError::Insecure(text.to_owned())),
+        _ => Err(SetupError::InvalidAddress(text.to_owned())),
+    }
+}
+
+fn is_local(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(address: &str) -> SetupForm {
+        SetupForm {
+            address: address.into(),
+            ..SetupForm::default()
+        }
+    }
+
+    fn urls(form: &SetupForm) -> Vec<(String, Via)> {
+        candidates(form)
+            .unwrap()
+            .into_iter()
+            .map(|(url, via)| (url.to_string(), via))
+            .collect()
+    }
+
+    #[test]
+    fn an_email_address_tries_its_domain_well_known_first() {
+        assert_eq!(
+            urls(&form("ada@example.org")),
+            [
+                (
+                    "https://example.org/.well-known/caldav".into(),
+                    Via::WellKnown
+                ),
+                ("https://example.org/".into(), Via::Input),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bare_host_or_url_is_tried_as_given_after_its_well_known() {
+        assert_eq!(
+            urls(&form("dav.example.org/remote.php/dav")),
+            [
+                (
+                    "https://dav.example.org/.well-known/caldav".into(),
+                    Via::WellKnown
+                ),
+                ("https://dav.example.org/remote.php/dav".into(), Via::Input),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_advanced_url_is_the_only_one_tried() {
+        let form = SetupForm {
+            address: "ada@example.org".into(),
+            advanced_url: Some("https://posteo.de:8443/".into()),
+            ..SetupForm::default()
+        };
+        assert_eq!(
+            urls(&form),
+            [("https://posteo.de:8443/".into(), Via::Advanced)]
+        );
+    }
+
+    #[test]
+    fn plain_http_is_refused_except_to_this_machine() {
+        assert!(matches!(
+            candidates(&form("http://dav.example.org/")),
+            Err(SetupError::Insecure(_))
+        ));
+        for local in [
+            "http://localhost:5232/",
+            "http://127.0.0.1:5233/",
+            "http://[::1]/",
+        ] {
+            assert!(candidates(&form(local)).is_ok(), "{local}");
+        }
+    }
+
+    #[test]
+    fn something_that_is_no_address_is_refused() {
+        for bad in ["", "ftp://example.org/", "https://"] {
+            assert!(
+                matches!(candidates(&form(bad)), Err(SetupError::InvalidAddress(_))),
+                "{bad:?}"
+            );
+        }
+    }
+}

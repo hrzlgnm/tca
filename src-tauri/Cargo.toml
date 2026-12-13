@@ -14,3 +14,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2.13", features = [] }
 tauri-plugin-single-instance = "2"
+# Picks the platform keyring (Secret Service on Linux) as keyring-core's default store.
+keyring = "4.2"
+serde = { version = "1", features = ["derive"] }
+tca-core = { path = "../core" }

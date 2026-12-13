@@ -223,3 +223,93 @@ fn an_existing_store_readable_by_others_is_made_private() {
     drop(Store::open(&path).unwrap());
     assert_private(&path);
 }
+
+fn work_account() -> NewAccount {
+    NewAccount {
+        base_url: "https://dav.example.org/".into(),
+        username: "me".into(),
+        label: "Work".into(),
+    }
+}
+
+#[test]
+fn an_account_is_saved_with_its_calendars_and_found_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let id = store
+        .add_account_with_calendars(
+            &work_account(),
+            &[("/dav/me/work/", "Work"), ("/dav/me/home/", "Home")],
+        )
+        .unwrap();
+
+    assert_eq!(
+        store
+            .find_account("https://dav.example.org/", "me")
+            .unwrap(),
+        Some(id)
+    );
+    assert_eq!(
+        store
+            .find_account("https://dav.example.org/", "you")
+            .unwrap(),
+        None
+    );
+    let accounts = store.accounts().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].id, id);
+    assert_eq!(accounts[0].account, work_account());
+    assert_eq!(accounts[0].calendars, 2);
+    assert!(!accounts[0].needs_login);
+    assert_eq!(accounts[0].unsynced_changes, 0);
+}
+
+#[test]
+fn needs_login_is_remembered_until_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tca.db");
+    let mut store = Store::open(&path).unwrap();
+    let id = store
+        .add_account_with_calendars(&work_account(), &[])
+        .unwrap();
+
+    store.set_needs_login(id, true).unwrap();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    assert!(store.accounts().unwrap()[0].needs_login);
+
+    store.set_needs_login(id, false).unwrap();
+    assert!(!store.accounts().unwrap()[0].needs_login);
+}
+
+#[test]
+fn removing_an_account_drops_its_calendars_and_unsynced_changes() {
+    let (_dir, mut store, cal) = store_with_standup();
+    let target = Target {
+        calendar: cal,
+        href: STANDUP_HREF.into(),
+        recurrence_id: String::new(),
+    };
+    store
+        .queue_change(&target, "retitle", &json!({"v": 1, "summary": "Daily"}))
+        .unwrap();
+    let conflict = store
+        .queue_change(&target, "move", &json!({"v": 1, "by_minutes": 30}))
+        .unwrap();
+    store.mark_conflict(conflict, "gone").unwrap();
+    let reverted = store
+        .queue_change(&target, "move", &json!({"v": 1, "by_minutes": 15}))
+        .unwrap();
+    store.mark_reverted(reverted).unwrap();
+
+    let account = &store.accounts().unwrap()[0];
+    assert_eq!(
+        account.unsynced_changes, 2,
+        "pending and Conflict, not reverted"
+    );
+
+    store.remove_account(account.id).unwrap();
+    assert!(store.accounts().unwrap().is_empty());
+    assert!(store.pending_changes().unwrap().is_empty());
+    assert!(summaries(&store).is_empty());
+}
