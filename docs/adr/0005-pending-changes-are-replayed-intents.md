@@ -1,0 +1,10 @@
+# Pending changes are intents, replayed onto the server's copy
+
+A local edit is applied to the store at once, and what is queued for the server is the user's intent ("move this Occurrence +1h, scope this one", "Reply accepted to all", "Split at X"), not the finished body. When pushed, the intent is re-applied to the freshest server copy, so a 412 normally means re-fetch, replay and PUT again rather than a Conflict. We chose this over queuing bodies with a base ETag, which turns every concurrent edit (and every server-side body rewrite) into a Conflict for the user to resolve.
+
+## Consequences
+
+- A Conflict arises only when an intent no longer applies (its Occurrence or Event is gone, or the Event became read-only); when both sides changed the same field, tca's replay wins silently.
+- After every successful PUT the core GETs the resource and stores the server's bytes and ETag, because servers rewrite bodies (and Nextcloud may omit the ETag). Byte-faithfulness (ADR 0003) applies to what tca sends.
+- A Split is one Pending change with two writes: truncate first (`If-Match`), then create under a new UID and href (`If-None-Match: *`), retried until confirmed; a 412 on the truncate sends neither. This order never duplicates Occurrences.
+- Intents never expire, and edit logic is shared between the local apply and the replay, behind the iCalendar seam.

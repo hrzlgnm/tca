@@ -48,6 +48,14 @@ _Avoid_: Local event, zoneless
 An Event that covers whole calendar dates rather than a span of time, and lands on the same dates in every zone.
 _Avoid_: Full-day, date event
 
+**Pending change**:
+A change the user made that isn't on the server yet.
+_Avoid_: Outbox item, unsynced edit, dirty
+
+**Conflict**:
+A Pending change that can't be applied to the server's current version and waits for the user to decide.
+_Avoid_: Sync error, collision
+
 **Reminder**:
 An alert the user asked to receive at a set time before an Occurrence.
 _Avoid_: Alarm, notification
