@@ -148,3 +148,26 @@ test('removing an Account with unsynced changes warns first and keeps it when de
   await fireEvent.click(screen.getByRole('button', { name: /remove work/i }))
   await vi.waitFor(() => expect(calls.some(([cmd]) => cmd === 'remove_account')).toBe(true))
 })
+
+test('the form is locked while the server is looked up, and a changed address forgets the password', async () => {
+  let reply: (value: unknown) => void = () => {}
+  serve({
+    list_accounts: () => [],
+    preview_account_setup: () => new Promise((resolve) => (reply = resolve)),
+  })
+  render(Accounts)
+
+  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@example.org' } })
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+  await vi.waitFor(() => expect(field(/email or server/i).matches(':disabled')).toBe(true))
+
+  reply({ url: 'https://dav.example.org/', via: 'wellKnown' })
+  await vi.waitFor(() => expect(field(/email or server/i).matches(':disabled')).toBe(false))
+  await fireEvent.input(field(/app password/i), { target: { value: 's3cret' } })
+  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@other.example' } })
+  expect(screen.queryByLabelText(/app password/i)).toBeNull()
+
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+  reply({ url: 'https://dav.other.example/', via: 'wellKnown' })
+  await vi.waitFor(() => expect(field(/app password/i).value).toBe(''))
+})

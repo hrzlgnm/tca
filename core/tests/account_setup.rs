@@ -262,3 +262,21 @@ fn a_server_without_event_calendars_is_not_added() {
     ));
     assert!(listed(&setup, &store).is_empty());
 }
+
+#[test]
+fn a_keyring_failure_on_add_saves_nothing() {
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    let setup = AccountSetup::new(Some(Arc::clone(&keyring)));
+    let (_dir, store) = new_store();
+    let entry = keyring
+        .build("tca", &format!("tca@{}", previewed()), None)
+        .unwrap();
+    let cred: &mock::Cred = entry.as_any().downcast_ref().unwrap();
+    cred.set_error(keyring_core::Error::NoStorageAccess("locked".into()));
+
+    assert!(matches!(
+        setup.add(&store, &form(), &previewed(), "tca"),
+        Err(SetupError::NoKeyring)
+    ));
+    assert!(listed(&setup, &store).is_empty());
+}

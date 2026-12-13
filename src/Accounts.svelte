@@ -40,8 +40,14 @@
   }
   refresh()
 
-  function onAddress() {
+  // A password belongs to the server it was typed for: forget it with that server.
+  function forgetServer() {
     resolvedUrl = null
+    password = ''
+  }
+
+  function onAddress() {
+    forgetServer()
     if (!usernameEdited) {
       const at = address.indexOf('@')
       username = at > 0 && !address.includes('/') ? address.slice(0, at).trim() : ''
@@ -152,46 +158,49 @@
       else resolve()
     }}
   >
-    <label>
-      Email or server
-      <input
-        bind:value={address}
-        oninput={onAddress}
-        autocomplete="email"
-        placeholder="you@example.org"
-        required
-      />
-    </label>
-    <label>
-      User name
-      <input
-        bind:value={username}
-        oninput={() => (usernameEdited = true)}
-        autocomplete="username"
-      />
-    </label>
-    {#if showAdvanced}
+    <!-- Locked while a request runs, so a late reply can't pair with edited fields. -->
+    <fieldset disabled={busy}>
       <label>
-        Advanced: server URL
+        Email or server
         <input
-          bind:value={advancedUrl}
-          oninput={() => (resolvedUrl = null)}
-          type="url"
-          placeholder="https://dav.example.org/"
+          bind:value={address}
+          oninput={onAddress}
+          autocomplete="email"
+          placeholder="you@example.org"
+          required
         />
       </label>
-    {/if}
-
-    {#if resolvedUrl}
-      <p class="resolved" role="status">Server: <code>{resolvedUrl}</code></p>
       <label>
-        App password
-        <input bind:value={password} type="password" autocomplete="current-password" required />
+        User name
+        <input
+          bind:value={username}
+          oninput={() => (usernameEdited = true)}
+          autocomplete="username"
+        />
       </label>
-      <button type="submit" disabled={busy}>Add Account</button>
-    {:else}
-      <button type="submit" disabled={busy}>Continue</button>
-    {/if}
+      {#if showAdvanced}
+        <label>
+          Advanced: server URL
+          <input
+            bind:value={advancedUrl}
+            oninput={forgetServer}
+            type="url"
+            placeholder="https://dav.example.org/"
+          />
+        </label>
+      {/if}
+
+      {#if resolvedUrl}
+        <p class="resolved" role="status">Server: <code>{resolvedUrl}</code></p>
+        <label>
+          App password
+          <input bind:value={password} type="password" autocomplete="current-password" required />
+        </label>
+        <button type="submit" disabled={busy}>Add Account</button>
+      {:else}
+        <button type="submit" disabled={busy}>Continue</button>
+      {/if}
+    </fieldset>
 
     {#if error}
       <div class="error" role="alert">
@@ -226,12 +235,18 @@
     color: var(--muted);
   }
   .setup,
+  fieldset,
   label {
     display: grid;
     gap: 0.5rem;
   }
   .setup {
     margin-top: 1rem;
+  }
+  fieldset {
+    border: 0;
+    margin: 0;
+    padding: 0;
   }
   .row {
     display: flex;

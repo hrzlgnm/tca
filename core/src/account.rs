@@ -210,18 +210,18 @@ impl AccountSetup {
             label: label(form, &url),
         };
         let entry = entry(keyring, &account)?;
-        entry.set_password(password)?;
         let pairs: Vec<_> = calendars
             .iter()
             .map(|cal| (cal.href.as_str(), cal.display_name.as_str()))
             .collect();
-        let id = match store.add_account_with_calendars(&account, &pairs) {
-            Ok(id) => id,
-            Err(err) => {
-                let _ = entry.delete_credential();
-                return Err(err.into());
-            }
-        };
+        // The row first, then the password: undoing a row is reliable, undoing
+        // a keyring write is not. Interrupted in between, the Account shows
+        // Needs login instead of leaving a password nobody owns.
+        let id = store.add_account_with_calendars(&account, &pairs)?;
+        if let Err(err) = entry.set_password(password) {
+            store.remove_account(id)?;
+            return Err(err.into());
+        }
         Ok(Added {
             id,
             url: account.base_url,
