@@ -1,0 +1,11 @@
+# Test rig for `cargo test -p tca-core`: docker compose up -d --wait radicale
+services:
+  radicale:
+    build: core/tests/radicale
+    ports:
+      - "127.0.0.1:5233:5232"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:5232/.web/')"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
