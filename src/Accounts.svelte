@@ -234,6 +234,9 @@
   .quiet {
     color: var(--muted);
   }
+  .meta {
+    overflow-wrap: anywhere;
+  }
   .setup,
   fieldset,
   label {

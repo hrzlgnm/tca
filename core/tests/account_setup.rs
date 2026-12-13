@@ -40,7 +40,7 @@ fn setup() -> (AccountSetup, tempfile::TempDir, Mutex<Store>) {
 }
 
 fn listed(setup: &AccountSetup, store: &Mutex<Store>) -> Vec<StoredAccount> {
-    setup.accounts(&store.lock().unwrap()).unwrap()
+    setup.accounts(store).unwrap()
 }
 
 #[test]

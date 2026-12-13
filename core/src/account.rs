@@ -232,8 +232,10 @@ impl AccountSetup {
     /// Every Account. One whose password the keyring can't give (missing,
     /// locked, or no keyring at all) needs login; the list itself never fails
     /// on the keyring, so Accounts can still be seen and removed.
-    pub fn accounts(&self, store: &Store) -> Result<Vec<StoredAccount>, SetupError> {
-        let mut accounts = store.accounts()?;
+    /// The store is locked only to copy the rows: a keyring that is slow to
+    /// answer (an unlock prompt) must not hold up other store users.
+    pub fn accounts(&self, store: &Mutex<Store>) -> Result<Vec<StoredAccount>, SetupError> {
+        let mut accounts = lock(store).accounts()?;
         for stored in &mut accounts {
             if !stored.needs_login && !matches!(self.password(&stored.account), Ok(Some(_))) {
                 stored.needs_login = true;

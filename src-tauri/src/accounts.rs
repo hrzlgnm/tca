@@ -173,7 +173,7 @@ pub async fn add_account(
 pub async fn list_accounts(accounts: Shared<'_>) -> Result<Vec<Account>, Failure> {
     blocking(&accounts, |a| {
         Ok(a.setup
-            .accounts(&lock(a.store()?))?
+            .accounts(a.store()?)?
             .into_iter()
             .map(|stored| Account {
                 id: stored.id.raw(),
