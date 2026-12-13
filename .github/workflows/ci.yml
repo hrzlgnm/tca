@@ -18,8 +18,34 @@ jobs:
     name: 📝 Check typos
     uses: hrzlgnm/actions/.github/workflows/typos-reusable.yml@c15d4481dfbb0c6954ef5a1d11b0f56e760e96b9 # v2.16.0
 
+  changes:
+    name: 🔍 Detect changes
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+      pull-requests: read # dorny/paths-filter lists a PR's files via the API
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # Everything but docs counts as code, so a new build input can never be skipped by mistake.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '**'
+              - '!**/*.md'
+              - '!docs/**'
+              - '!research/**'
+
   frontend:
     name: Frontend
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -32,6 +58,8 @@ jobs:
 
   rust:
     name: Rust
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     env:
       # sccache caches per-crate compiler output in the GitHub Actions cache; it can't cache
@@ -70,6 +98,7 @@ jobs:
     name: CI Status
     runs-on: ubuntu-slim
     needs:
+      - changes
       - typos
       - frontend
       - rust
@@ -78,4 +107,5 @@ jobs:
       - name: Check whether the needed jobs succeeded or failed
         uses: re-actors/alls-green@a638d6464689bbb24c325bb3fe9404d63a913030
         with:
+          allowed-skips: frontend, rust
           jobs: ${{ toJSON(needs) }}
