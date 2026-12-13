@@ -1,0 +1,430 @@
+//! The iCalendar fixture corpus (ADR 0003): every upgrade or fork of the
+//! iCalendar crate must pass it. It checks byte round-trips, Occurrences,
+//! Reminder times and minimal edit diffs through `tca_core::ical`, the only
+//! code that sees the crate.
+//!
+//! The corpus is every `.ics` file in `tests/ical-corpus/` plus the Radicale
+//! seed Calendar, so a new fixture is round-tripped as soon as it is added.
+
+use std::{fs, path::PathBuf};
+
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use tca_core::ical::{Edit, EventResource, Occurrence, Reminder, When};
+
+fn corpus_dirs() -> [PathBuf; 2] {
+    let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests");
+    [
+        tests.join("ical-corpus"),
+        tests.join("radicale/seed/collection-root/tca/seed"),
+    ]
+}
+
+fn corpus() -> Vec<(PathBuf, String)> {
+    let mut files: Vec<_> = corpus_dirs()
+        .iter()
+        .flat_map(|dir| fs::read_dir(dir).expect("corpus dir"))
+        .map(|entry| entry.expect("corpus entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "ics"))
+        .map(|path| {
+            let raw = fs::read_to_string(&path).expect("fixture is UTF-8");
+            (path, raw)
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn every_fixture_round_trips_byte_for_byte() {
+    let files = corpus();
+    assert!(files.len() >= 4, "corpus went missing: {files:?}");
+    for (path, raw) in files {
+        let resource = EventResource::parse(raw.clone())
+            .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+        assert_eq!(
+            String::from_utf8(resource.to_bytes()).unwrap(),
+            raw,
+            "{}",
+            path.display()
+        );
+    }
+}
+
+fn fixture(name: &str) -> EventResource {
+    let path = corpus_dirs()
+        .into_iter()
+        .map(|dir| dir.join(name))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| panic!("no fixture {name}"));
+    EventResource::parse(fs::read(path).unwrap()).unwrap()
+}
+
+fn ts(at: &str) -> Timestamp {
+    at.parse().unwrap()
+}
+
+fn zone(name: &str) -> TimeZone {
+    TimeZone::get(name).unwrap()
+}
+
+fn timed(start: &str, end: &str, summary: &str, overridden: bool) -> Occurrence {
+    Occurrence {
+        when: When::Timed {
+            start: ts(start),
+            end: ts(end),
+        },
+        summary: summary.into(),
+        overridden,
+    }
+}
+
+fn all_day(start: Date, end: Date, summary: &str, overridden: bool) -> Occurrence {
+    Occurrence {
+        when: When::AllDay { start, end },
+        summary: summary.into(),
+        overridden,
+    }
+}
+
+fn date(y: i16, m: i8, d: i8) -> Date {
+    jiff::civil::date(y, m, d)
+}
+
+#[test]
+fn timed_series_places_overrides_and_skips_excluded_dates() {
+    let series = fixture("weekly-timed-series.ics");
+    let window = ts("2027-01-01T00:00Z")..ts("2027-02-01T00:00Z");
+    let s = "Weekly timed series";
+    assert_eq!(
+        series.occurrences(window, &zone("Europe/Berlin")),
+        vec![
+            timed("2027-01-05T09:00Z", "2027-01-05T09:30Z", s, false),
+            timed("2027-01-12T10:30Z", "2027-01-12T11:00Z", s, true),
+            timed("2027-01-26T09:00Z", "2027-01-26T09:30Z", s, false),
+        ]
+    );
+}
+
+#[test]
+fn timed_series_follows_its_zone_across_dst_and_stops_at_until() {
+    let series = fixture("weekly-timed-series.ics");
+    let window = ts("2027-04-01T00:00Z")..ts("2027-06-01T00:00Z");
+    let starts: Vec<_> = series
+        .occurrences(window, &zone("America/New_York"))
+        .into_iter()
+        .map(|occurrence| occurrence.when)
+        .collect();
+    let at = |day: &str| When::Timed {
+        start: ts(&format!("2027-04-{day}T08:00Z")),
+        end: ts(&format!("2027-04-{day}T08:30Z")),
+    };
+    assert_eq!(starts, vec![at("06"), at("13"), at("20"), at("27")]);
+}
+
+#[test]
+fn all_day_series_keeps_dates_and_override_details() {
+    let series = fixture("weekly-allday-series.ics");
+    let window = ts("2027-01-01T00:00Z")..ts("2027-03-01T00:00Z");
+    let s = "Weekly all-day series";
+    let expected = vec![
+        all_day(date(2027, 1, 4), date(2027, 1, 5), s, false),
+        all_day(date(2027, 1, 12), date(2027, 1, 13), s, true),
+        all_day(
+            date(2027, 1, 18),
+            date(2027, 1, 19),
+            "Weekly all-day series (renamed)",
+            true,
+        ),
+        all_day(date(2027, 2, 1), date(2027, 2, 2), s, false),
+        all_day(date(2027, 2, 8), date(2027, 2, 9), s, false),
+        all_day(date(2027, 2, 15), date(2027, 2, 16), s, false),
+        all_day(date(2027, 2, 22), date(2027, 2, 23), s, false),
+    ];
+    // An All-day Event lands on the same dates in every zone.
+    for display in ["Europe/Berlin", "Pacific/Auckland", "America/Los_Angeles"] {
+        assert_eq!(
+            series.occurrences(window.clone(), &zone(display)),
+            expected,
+            "{display}"
+        );
+    }
+}
+
+#[test]
+fn two_day_all_day_event_spans_both_dates() {
+    let event = fixture("two-day-allday.ics");
+    let window = ts("2027-01-15T12:00Z")..ts("2027-01-15T13:00Z");
+    assert_eq!(
+        event.occurrences(window, &zone("Europe/Berlin")),
+        vec![all_day(
+            date(2027, 1, 14),
+            date(2027, 1, 16),
+            "Two-day all-day event",
+            false
+        )]
+    );
+}
+
+#[test]
+fn floating_time_happens_at_that_clock_time_in_the_display_zone() {
+    let event = fixture("floating-lf-only.ics");
+    let window = ts("2027-01-01T00:00Z")..ts("2027-02-01T00:00Z");
+    let s = "Floating time, LF line endings";
+    assert_eq!(
+        event.occurrences(window.clone(), &zone("Europe/Berlin")),
+        vec![timed("2027-01-05T08:00Z", "2027-01-05T08:45Z", s, false)]
+    );
+    assert_eq!(
+        event.occurrences(window, &zone("America/New_York")),
+        vec![timed("2027-01-05T14:00Z", "2027-01-05T14:45Z", s, false)]
+    );
+}
+
+#[test]
+fn window_excludes_occurrences_outside_it() {
+    let event = fixture("invitation.ics");
+    let berlin = zone("Europe/Berlin");
+    assert!(
+        event
+            .occurrences(ts("2027-01-13T14:00Z")..ts("2027-01-14T00:00Z"), &berlin)
+            .is_empty(),
+        "an Occurrence ending where the window starts is outside it"
+    );
+    assert_eq!(
+        event
+            .occurrences(ts("2027-01-13T13:59Z")..ts("2027-01-14T00:00Z"), &berlin)
+            .len(),
+        1
+    );
+}
+
+fn reminder(at: &str, summary: &str) -> Reminder {
+    Reminder {
+        at: ts(at),
+        summary: summary.into(),
+    }
+}
+
+#[test]
+fn reminders_fire_before_each_occurrence_and_follow_overrides() {
+    // Europe/Berlin is defined by no VTIMEZONE here: the bundled database
+    // supplies it.
+    let series = fixture("reminder-series-db-zone.ics");
+    let window = ts("2027-03-01T00:00Z")..ts("2027-04-01T00:00Z");
+    assert_eq!(
+        series.reminders(window, &zone("America/New_York")),
+        vec![
+            reminder("2027-03-01T07:45Z", "Standup"),
+            reminder("2027-03-08T13:55Z", "Moved standup"),
+            reminder("2027-03-15T07:45Z", "Standup"),
+        ]
+    );
+}
+
+#[test]
+fn reminders_outside_the_window_are_left_out() {
+    let series = fixture("reminder-series-db-zone.ics");
+    let window = ts("2027-03-07T00:00Z")..ts("2027-03-15T07:45Z");
+    assert_eq!(
+        series.reminders(window, &zone("Europe/Berlin")),
+        vec![reminder("2027-03-08T13:55Z", "Moved standup")]
+    );
+}
+
+#[test]
+fn all_day_reminder_counts_from_midnight_in_the_display_zone() {
+    let event = fixture("reminder-allday.ics");
+    let window = ts("2027-03-01T00:00Z")..ts("2027-04-01T00:00Z");
+    assert_eq!(
+        event.reminders(window.clone(), &zone("Europe/Berlin")),
+        vec![reminder("2027-03-09T11:00Z", "Deadline")]
+    );
+    assert_eq!(
+        event.reminders(window, &zone("America/New_York")),
+        vec![reminder("2027-03-09T17:00Z", "Deadline")]
+    );
+}
+
+/// The lines `after` replaced in `before`: the differing run left once the
+/// common leading and trailing lines are cut off.
+fn changed_lines(before: &[u8], after: &[u8]) -> (Vec<String>, Vec<String>) {
+    let lines = |bytes: &[u8]| -> Vec<String> {
+        String::from_utf8(bytes.to_vec())
+            .unwrap()
+            .split_inclusive('\n')
+            .map(str::to_owned)
+            .collect()
+    };
+    let (mut before, mut after) = (lines(before), lines(after));
+    let head = before
+        .iter()
+        .zip(&after)
+        .take_while(|(b, a)| b == a)
+        .count();
+    before.drain(..head);
+    after.drain(..head);
+    while before.last().is_some() && before.last() == after.last() {
+        before.pop();
+        after.pop();
+    }
+    (before, after)
+}
+
+#[test]
+fn renaming_a_series_changes_only_its_summary_line() {
+    let raw = fs::read(corpus_dirs()[1].join("weekly-timed-series.ics")).unwrap();
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.apply(Edit::SetSummary("Team sync, weekly".into()));
+    // The Override carries the same summary and keeps it: only the Series'
+    // own line changes.
+    assert_eq!(
+        changed_lines(&raw, &series.to_bytes()),
+        (
+            vec!["SUMMARY:Weekly timed series\r\n".into()],
+            vec!["SUMMARY:Team sync\\, weekly\r\n".into()],
+        )
+    );
+    let window = ts("2027-01-01T00:00Z")..ts("2027-01-13T00:00Z");
+    let summaries: Vec<_> = series
+        .occurrences(window, &zone("Europe/Berlin"))
+        .into_iter()
+        .map(|occurrence| occurrence.summary)
+        .collect();
+    assert_eq!(summaries, ["Team sync, weekly", "Weekly timed series"]);
+}
+
+#[test]
+fn a_long_summary_replaces_a_folded_one_and_is_folded_again() {
+    let raw = fs::read(corpus_dirs()[0].join("quirks-crlf.ics")).unwrap();
+    let mut event = EventResource::parse(&raw).unwrap();
+    let long = "A much longer summary that will certainly not fit on one line of \
+                seventy-five octets, so it must be folded again";
+    event.apply(Edit::SetSummary(long.into()));
+    let after = event.to_bytes();
+
+    let (removed, added) = changed_lines(&raw, &after);
+    assert_eq!(
+        removed,
+        [
+            "SUMMARY:A summary long enough that this client folded it at an odd po\r\n",
+            " int\\, with an escaped comma\r\n",
+        ]
+    );
+    let unfolded = added.concat().replace("\r\n ", "");
+    // TEXT escapes its commas (RFC 5545 3.3.11).
+    assert_eq!(
+        unfolded,
+        format!("SUMMARY:{}\r\n", long.replace(',', "\\,"))
+    );
+    for line in &added {
+        assert!(line.len() <= 75 + 2, "an unfolded line: {line:?}");
+    }
+}
+
+#[test]
+fn a_summary_is_added_where_there_was_none() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//inline//EN\r\n\
+               BEGIN:VEVENT\r\nUID:no-summary@tca.test\r\nDTSTAMP:20270101T000000Z\r\n\
+               DTSTART:20270104T080000Z\r\n\
+               BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n\
+               END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let mut event = EventResource::parse(raw).unwrap();
+    event.apply(Edit::SetSummary("Named".into()));
+    // Properties come before subcomponents (RFC 5545 3.6).
+    assert_eq!(
+        String::from_utf8(event.to_bytes()).unwrap(),
+        raw.replace("BEGIN:VALARM", "SUMMARY:Named\r\nBEGIN:VALARM")
+    );
+}
+
+#[test]
+fn resources_that_are_not_one_event_are_refused() {
+    let wrap = |body: &str| format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n");
+    let todo = wrap("BEGIN:VTODO\r\nUID:t@tca.test\r\nEND:VTODO\r\n");
+    let no_uid = wrap("BEGIN:VEVENT\r\nDTSTART:20270104T080000Z\r\nEND:VEVENT\r\n");
+    let two_uids = wrap(
+        "BEGIN:VEVENT\r\nUID:a@tca.test\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:b@tca.test\r\nEND:VEVENT\r\n",
+    );
+    for raw in [todo.as_str(), &no_uid, &two_uids, "not iCalendar at all"] {
+        assert!(EventResource::parse(raw).is_err(), "{raw:?}");
+    }
+}
+
+fn calendar(body: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//inline//EN\r\n{body}END:VCALENDAR\r\n"
+    )
+}
+
+#[test]
+fn a_resource_holding_only_an_override_can_be_read_and_renamed() {
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:orphan@tca.test\r\nRECURRENCE-ID:20270112T090000Z\r\n\
+         DTSTART:20270112T100000Z\r\nDTEND:20270112T110000Z\r\nSUMMARY:One instance\r\n\
+         END:VEVENT\r\n",
+    );
+    let mut event = EventResource::parse(&raw).unwrap();
+    event.apply(Edit::SetSummary("Renamed".into()));
+    assert_eq!(
+        String::from_utf8(event.to_bytes()).unwrap(),
+        raw.replace("SUMMARY:One instance", "SUMMARY:Renamed")
+    );
+}
+
+#[test]
+fn occurrences_come_in_time_order_when_an_override_moves_one_past_others() {
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:moved@tca.test\r\nDTSTART:20270105T090000Z\r\n\
+         DTEND:20270105T093000Z\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:moved@tca.test\r\nRECURRENCE-ID:20270112T090000Z\r\n\
+         DTSTART:20270130T090000Z\r\nDTEND:20270130T093000Z\r\nSUMMARY:Moved\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(raw).unwrap();
+    let window = ts("2027-01-01T00:00Z")..ts("2027-02-01T00:00Z");
+    let summaries: Vec<_> = series
+        .occurrences(window, &zone("Europe/Berlin"))
+        .into_iter()
+        .map(|occurrence| occurrence.summary)
+        .collect();
+    assert_eq!(summaries, ["Weekly", "Weekly", "Weekly", "Moved"]);
+}
+
+#[test]
+fn an_unreadable_override_does_not_rename_the_series() {
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:bad-override@tca.test\r\nDTSTART:20270105T090000Z\r\n\
+         DTEND:20270105T093000Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:bad-override@tca.test\r\nRECURRENCE-ID:garbage\r\n\
+         SUMMARY:Broken override\r\nEND:VEVENT\r\n",
+    );
+    let event = EventResource::parse(raw).unwrap();
+    let window = ts("2027-01-01T00:00Z")..ts("2027-02-01T00:00Z");
+    assert_eq!(
+        event.occurrences(window, &zone("Europe/Berlin"))[0].summary,
+        "Standup"
+    );
+}
+
+#[test]
+fn dates_at_the_end_of_time_do_not_panic() {
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:end@tca.test\r\nDTSTART;VALUE=DATE:99991231\r\n\
+         SUMMARY:Last day\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:PT1H\r\nEND:VALARM\r\n\
+         END:VEVENT\r\n",
+    );
+    let event = EventResource::parse(raw).unwrap();
+    let berlin = zone("Europe/Berlin");
+    let all_time = Timestamp::MIN..Timestamp::MAX;
+    event.occurrences(all_time.clone(), &berlin);
+    event.reminders(all_time, &berlin);
+}
+
+#[test]
+fn a_resource_with_two_series_masters_is_refused() {
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:twice@tca.test\r\nSEQUENCE:0\r\nSUMMARY:Old\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:twice@tca.test\r\nSEQUENCE:1\r\nSUMMARY:New\r\nEND:VEVENT\r\n",
+    );
+    assert!(EventResource::parse(raw).is_err());
+}
