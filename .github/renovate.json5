@@ -23,9 +23,6 @@
         ":semanticCommitScopeDisabled",
         ":separateMajorReleases",
     ],
-    // tca is private on the free plan, so GitHub can't require checks (no branch protection).
-    // Renovate merges itself after all checks on its branch pass, instead of GitHub auto-merge.
-    platformAutomerge: false,
     packageRules: [
         {
             description: "Remove 3-day minimumReleaseAge for Tauri npm packages to stay in sync with Cargo crates (config:best-practices delays npm 3 days, crate 0 days)",

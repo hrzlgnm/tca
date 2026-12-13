@@ -20,7 +20,7 @@ jobs:
 
   frontend:
     name: Frontend
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Setup pnpm and cache store
@@ -32,7 +32,7 @@ jobs:
 
   rust:
     name: Rust
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       # sccache caches per-crate compiler output in the GitHub Actions cache; it can't cache
       # incremental builds, so incremental compilation is off.
@@ -65,3 +65,17 @@ jobs:
       - name: sccache stats
         if: always()
         run: sccache --show-stats
+
+  all-required-green: # Does nothing; the ruleset on main requires it, so it alone names "CI passed".
+    name: CI Status
+    runs-on: ubuntu-slim
+    needs:
+      - typos
+      - frontend
+      - rust
+    if: always()
+    steps:
+      - name: Check whether the needed jobs succeeded or failed
+        uses: re-actors/alls-green@a638d6464689bbb24c325bb3fe9404d63a913030
+        with:
+          jobs: ${{ toJSON(needs) }}
