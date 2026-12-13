@@ -67,3 +67,7 @@ _Avoid_: Clockodo account, integration
 **Time entry**:
 A span of work recorded in the Time tracker, shown next to Events but never one of them.
 _Avoid_: Clock entry, tracked event, booking
+
+**Tracking mapping**:
+The customer, project, service and billable choice remembered for an Event, so tracking it again books the same way.
+_Avoid_: Assignment, rule, template
