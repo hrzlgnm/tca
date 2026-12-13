@@ -12,5 +12,5 @@ The v1 spec is done: every question on the planning map ([#1](https://github.com
 - [docs/adr/](docs/adr/): architecture decisions.
 - [research/](research/): research behind the decisions (crates, server capabilities, Tauri on Linux, Clockodo API).
 - [prototypes/clockodo-probe/](prototypes/clockodo-probe/): script that probes the Clockodo API.
-- The throwaway week-view UI prototype stays on the `prototype/week-view` branch and is never merged; its chosen variants are recorded on the map.
+- The throwaway week-view UI prototype stays on the `prototype/week-view` branch and is never merged. The variants it chose are recorded in [ADR 0008](docs/adr/0008-ui-direction-from-week-view-prototype.md).
 - [AGENTS.md](AGENTS.md) and [docs/agents/](docs/agents/): conventions for coding agents.
