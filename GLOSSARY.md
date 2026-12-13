@@ -1,6 +1,6 @@
 # tca
 
-A personal desktop calendar that keeps CalDAV calendars in sync and makes them pleasant to look at and edit.
+A personal desktop calendar that keeps CalDAV calendars in sync and makes them pleasant to look at and edit, with tracked work time shown alongside.
 
 ## Language
 
@@ -59,3 +59,11 @@ _Avoid_: Invite, meeting request
 **Reply**:
 The user's answer to an Invitation: accepted, tentative or declined.
 _Avoid_: RSVP, response, participation status
+
+**Time tracker**:
+The connected Clockodo login whose tracked work tca shows; there is at most one.
+_Avoid_: Clockodo account, integration
+
+**Time entry**:
+A span of work recorded in the Time tracker, shown next to Events but never one of them.
+_Avoid_: Clock entry, tracked event, booking
