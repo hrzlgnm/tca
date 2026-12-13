@@ -4,10 +4,23 @@ A beautiful, local-first desktop calendar for CalDAV Events on Nextcloud and SOG
 
 ## Status
 
-The v1 spec is done: every question on the planning map ([#1](https://github.com/hrzlgnm/tca/issues/1), label `wayfinder:map`) is resolved and nothing is left unspecified. Implementation is next, cut into issues [#28](https://github.com/hrzlgnm/tca/issues/28)–[#46](https://github.com/hrzlgnm/tca/issues/46), starting with scaffolding the app and CI. No application code exists yet.
+The v1 spec is done: every question on the planning map ([#1](https://github.com/hrzlgnm/tca/issues/1), label `wayfinder:map`) is resolved and nothing is left unspecified. Implementation is cut into issues [#28](https://github.com/hrzlgnm/tca/issues/28)–[#46](https://github.com/hrzlgnm/tca/issues/46). The app and CI are scaffolded; features come next.
+
+## Develop
+
+Needs Rust, pnpm, Docker and the WebKitGTK 4.1 dev libraries.
+
+```sh
+pnpm install
+pnpm tauri dev                          # run the app
+pnpm check && pnpm test                 # type-check and Vitest
+docker compose up -d --wait radicale    # Radicale rig with seeded fixtures, on 127.0.0.1:5233
+cargo test --workspace                  # needs the rig; rebuild it with --build after changing fixtures
+```
 
 ## Where things live
 
+- `src/`: the Svelte 5 UI. `src-tauri/`: the Tauri app. `core/`: the Rust core (ADR 0001), with the Radicale rig and fixtures in `core/tests/radicale/`.
 - [GLOSSARY.md](GLOSSARY.md): domain vocabulary (Account, Calendar, Event, Series, Occurrence, Time entry, …).
 - [docs/adr/](docs/adr/): architecture decisions.
 - [research/](research/): research behind the decisions (crates, server capabilities, Tauri on Linux, Clockodo API).
