@@ -1,3 +1,6 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
 //! The iCalendar seam (ADR 0003): the only code that sees the `ical-rs`
 //! crate. Everything it exposes speaks tca's domain (Event, Series,
 //! Override, Occurrence, Reminder), never crate types.

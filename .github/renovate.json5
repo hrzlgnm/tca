@@ -1,3 +1,6 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
 // Adapted from hrzlgnm/mdns-browser.
 {
     $schema: "https://docs.renovatebot.com/renovate-schema.json",

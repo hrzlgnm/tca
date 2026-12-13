@@ -1,3 +1,6 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
 //! The local store (ADR 0006): one SQLite file in the app-data dir.
 //!
 //! Each server resource's raw bytes are canonical, with its ETag beside
