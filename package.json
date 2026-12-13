@@ -9,6 +9,8 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "test": "vitest run",
     "tauri": "tauri"
   },
@@ -17,6 +19,8 @@
     "@tauri-apps/cli": "2.13.1",
     "@testing-library/svelte": "5.4.2",
     "jsdom": "31.2.0",
+    "prettier": "3.10.2",
+    "prettier-plugin-svelte": "4.2.0",
     "svelte": "5.60.2",
     "svelte-check": "4.8.0",
     "typescript": "6.0.3",

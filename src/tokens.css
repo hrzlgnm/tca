@@ -1,9 +1,9 @@
 /* Design tokens: Geist with a violet accent; light and dark follow the system (ADR 0008). */
-@import "@fontsource-variable/geist";
+@import '@fontsource-variable/geist';
 
 :root {
   color-scheme: light dark;
-  --font: "Geist Variable", system-ui, sans-serif;
+  --font: 'Geist Variable', system-ui, sans-serif;
   --bg: #fafafb;
   --fg: #16171d;
   --muted: #8b8d98;
