@@ -14,6 +14,7 @@ Needs Rust, pnpm, Docker and the WebKitGTK 4.1 dev libraries.
 pnpm install
 pnpm tauri dev                          # run the app
 pnpm check && pnpm test                 # type-check and Vitest
+pnpm format                             # Prettier (CI runs pnpm format:check)
 docker compose up -d --wait radicale    # Radicale rig with seeded fixtures, on 127.0.0.1:5233
 cargo test --workspace                  # needs the rig; rebuild it with --build after changing fixtures
 ```

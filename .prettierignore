@@ -1,0 +1,14 @@
+dist/
+target/
+node_modules/
+src-tauri/
+core/
+prototypes/
+docs/
+research/
+.github/
+.claude/
+pnpm-lock.yaml
+*.md
+*.yaml
+*.yml
