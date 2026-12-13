@@ -8,6 +8,24 @@ Issues and specs live as GitHub issues in hrzlgnm/tca (gh CLI). See `docs/agents
 
 Single-context: `GLOSSARY.md` at the repo root + `docs/adr/`. See `docs/agents/domain.md`.
 
+## Workflow
+
+* Before making any change for a new task, run `git fetch origin`, then
+  `git worktree add --no-track -b <branch> ../tca-wt-<topic> origin/main`: a
+  worktree created for this task, never one left from an earlier task, on a
+  new branch cut from `origin/main`. `--no-track` keeps the branch from
+  tracking `main`; publish it with `git push -u origin <branch>`.
+* Do all edits in the task's worktree, leaving the primary checkout as is.
+  Continue an open pull request's branch where `git worktree list` shows it
+  checked out; if nowhere, recreate a worktree with
+  `git worktree add ../tca-wt-<topic> <branch>`.
+* Changes land via pull requests against `main`; never push to `main` directly.
+* Each branch/PR carries one logical change. Never mix unrelated edits
+  (code, CI, docs, deps) in one branch — split them into separate PRs.
+* Before opening a PR, proofread the title/body plus any new user-facing text.
+* When implementing an issue, ensure it is closed by adding `Closes #<issue>`
+  to the PR body, so GitHub auto-closes the linked issue on merge.
+
 ## Commits and releases
 
 PRs are squash-merged, and the PR title becomes the commit on `main`, so every PR title must be a [Conventional Commit](https://www.conventionalcommits.org/): `<type>(<optional scope>): <summary>`, with `!` before the colon for a breaking change. CI (`.github/workflows/pr-title.yml`) rejects other titles. Use branch commit messages of the same form too.
