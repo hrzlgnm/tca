@@ -1,6 +1,6 @@
 [package]
 name = "tca-core"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "tca's Rust core: CalDAV, iCalendar, credentials and the local store (ADR 0001)"
