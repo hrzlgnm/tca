@@ -26,6 +26,10 @@ Single-context: `GLOSSARY.md` at the repo root + `docs/adr/`. See `docs/agents/d
 * When implementing an issue, ensure it is closed by adding `Closes #<issue>`
   to the PR body, so GitHub auto-closes the linked issue on merge.
 
+## Spelling
+
+CI spell-checks the repo with [typos](https://github.com/crate-ci/typos); run `typos` at the repo root to check locally. Fix real typos; add true false positives to `typos.toml` with a comment saying why.
+
 ## Commits and releases
 
 PRs are squash-merged, and the PR title becomes the commit on `main`, so every PR title must be a [Conventional Commit](https://www.conventionalcommits.org/): `<type>(<optional scope>): <summary>`, with `!` before the colon for a breaking change. CI (`.github/workflows/pr-title.yml`) rejects other titles. Use branch commit messages of the same form too.
