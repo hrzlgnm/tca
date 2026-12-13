@@ -428,3 +428,105 @@ fn a_resource_with_two_series_masters_is_refused() {
     );
     assert!(EventResource::parse(raw).is_err());
 }
+
+// Recorded from Nextcloud (Calendar app 6.7.1) and SOGo 5.11.2, redacted
+// with same-length replacements so every fold stays where the server put it.
+
+#[test]
+fn nextcloud_all_day_series_with_moved_renamed_and_excluded_occurrences() {
+    let series = fixture("nextcloud-weekly-allday-series.ics");
+    let window = ts("2026-12-14T00:00Z")..ts("2027-01-19T00:00Z");
+    assert_eq!(
+        series.occurrences(window, &zone("Europe/Berlin")),
+        vec![
+            all_day(date(2026, 12, 14), date(2026, 12, 15), "Weekly", false),
+            all_day(date(2026, 12, 22), date(2026, 12, 23), "Weekly", true),
+            all_day(date(2026, 12, 28), date(2026, 12, 29), "Rename", true),
+            all_day(date(2027, 1, 11), date(2027, 1, 12), "Weekly", false),
+            all_day(date(2027, 1, 18), date(2027, 1, 19), "Weekly", false),
+        ]
+    );
+}
+
+#[test]
+fn sogo_timed_series_with_utc_exdate_and_override() {
+    let series = fixture("sogo-weekly-timed-series.ics");
+    let window = ts("2026-12-14T00:00Z")..ts("2027-01-12T00:00Z");
+    let at = |day: &str, overridden| {
+        timed(
+            &format!("{day}T08:00Z"),
+            &format!("{day}T08:30Z"),
+            "Weekly",
+            overridden,
+        )
+    };
+    assert_eq!(
+        series.occurrences(window.clone(), &zone("Europe/Berlin")),
+        vec![
+            at("2026-12-14", false),
+            at("2026-12-22", true),
+            at("2027-01-04", false),
+            at("2027-01-11", false),
+        ]
+    );
+    // The Series and its Override each carry a five-minute VALARM.
+    assert_eq!(
+        series.reminders(window, &zone("Europe/Berlin")),
+        ["2026-12-14", "2026-12-22", "2027-01-04", "2027-01-11"]
+            .map(|day| reminder(&format!("{day}T07:55Z"), "Weekly"))
+    );
+}
+
+#[test]
+fn sogo_all_day_reminder_fires_before_midnight_in_the_display_zone() {
+    let event = fixture("sogo-two-day-allday.ics");
+    let window = ts("2026-12-01T00:00Z")..ts("2027-01-01T00:00Z");
+    let berlin = zone("Europe/Berlin");
+    assert_eq!(
+        event.occurrences(window.clone(), &berlin),
+        vec![all_day(
+            date(2026, 12, 16),
+            date(2026, 12, 18),
+            "2 Days",
+            false
+        )]
+    );
+    assert_eq!(
+        event.reminders(window, &berlin),
+        vec![reminder("2026-12-15T22:55Z", "2 Days")]
+    );
+}
+
+#[test]
+fn invitation_is_placed_in_its_organizers_zone() {
+    let window = ts("2026-12-01T00:00Z")..ts("2027-01-01T00:00Z");
+    for name in ["nextcloud-invitation.ics", "sogo-invitation-organizer.ics"] {
+        assert_eq!(
+            fixture(name).occurrences(window.clone(), &zone("America/New_York")),
+            vec![timed(
+                "2026-12-15T07:00Z",
+                "2026-12-15T07:45Z",
+                "invite posteo and nextcloud",
+                false
+            )],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn renaming_a_nextcloud_event_keeps_its_missing_final_line_ending() {
+    let raw = fs::read(corpus_dirs()[0].join("nextcloud-two-day-allday.ics")).unwrap();
+    assert!(raw.ends_with(b"END:VCALENDAR"), "Nextcloud's own quirk");
+    let mut event = EventResource::parse(&raw).unwrap();
+    event.apply(Edit::SetSummary("Two days".into()));
+    let after = event.to_bytes();
+    assert_eq!(
+        changed_lines(&raw, &after),
+        (
+            vec!["SUMMARY:2 Days\r\n".into()],
+            vec!["SUMMARY:Two days\r\n".into()]
+        )
+    );
+    assert!(after.ends_with(b"END:VCALENDAR"));
+}
