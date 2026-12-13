@@ -20,7 +20,7 @@ jobs:
 
   frontend:
     name: Frontend
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Setup pnpm and cache store
@@ -32,7 +32,7 @@ jobs:
 
   rust:
     name: Rust
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       # sccache caches per-crate compiler output in the GitHub Actions cache; it can't cache
       # incremental builds, so incremental compilation is off.
