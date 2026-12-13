@@ -180,7 +180,11 @@
         User name
         <input
           bind:value={username}
-          oninput={() => (usernameEdited = true)}
+          oninput={() => {
+            usernameEdited = true
+            // The password was typed for the previous user.
+            password = ''
+          }}
           autocomplete="username"
         />
       </label>

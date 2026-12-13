@@ -227,3 +227,21 @@ test('an older Account list arriving late does not replace a newer one', async (
   await new Promise((resolve) => setTimeout(resolve, 20))
   expect(screen.queryByText('ada@example.org', { selector: '.name' })).toBeTruthy()
 })
+
+test('a changed user name forgets the typed password', async () => {
+  serve({
+    list_accounts: () => [],
+    preview_account_setup: () => ({ url: 'https://dav.example.org/', via: 'wellKnown' }),
+  })
+  render(Accounts)
+
+  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@example.org' } })
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+  await fireEvent.input(await screen.findByLabelText(/app password/i), {
+    target: { value: 's3cret' },
+  })
+  await fireEvent.input(field(/user name/i), { target: { value: 'bob' } })
+
+  expect(field(/app password/i).value).toBe('')
+  expect(screen.getByText('https://dav.example.org/')).toBeTruthy()
+})
