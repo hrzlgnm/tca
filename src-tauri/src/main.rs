@@ -11,6 +11,22 @@ use std::sync::{Arc, Mutex};
 use tauri::Manager;
 use tca_core::{account::AccountSetup, store::Store};
 
+fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("tca has no folder for its data: {err}"))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| format!("the folder {} can't be created: {err}", dir.display()))?;
+    let path = dir.join("tca.db");
+    Store::open(&path).map(Mutex::new).map_err(|err| {
+        format!(
+            "the calendar store {} can't be opened: {err}",
+            path.display()
+        )
+    })
+}
+
 fn main() {
     tauri::Builder::default()
         // Must be registered first: a second launch focuses the running instance and exits.
@@ -22,17 +38,9 @@ fn main() {
             }
         }))
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&dir)?;
-            // A store that can't be opened (corrupt, or from a newer tca) is
-            // reported in the window rather than aborting the launch.
-            let path = dir.join("tca.db");
-            let store = Store::open(&path).map(Mutex::new).map_err(|err| {
-                format!(
-                    "the calendar store {} can't be opened: {err}",
-                    path.display()
-                )
-            });
+            // A store that can't be opened (no data folder, corrupt, or from
+            // a newer tca) is reported in the window rather than aborting.
+            let store = open_store(app);
             // Installs the platform keyring as the default store; when it
             // can't, Account setup stops with a clear message (decision #13).
             if let Err(err) = keyring::Entry::store_status() {

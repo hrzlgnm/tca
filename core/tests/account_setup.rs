@@ -22,6 +22,11 @@ fn form() -> SetupForm {
     }
 }
 
+/// The URL preview resolves the rig to, which `add` is then given.
+fn previewed() -> String {
+    format!("{}/", rig_url())
+}
+
 fn new_store() -> (tempfile::TempDir, Mutex<Store>) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
@@ -49,7 +54,7 @@ fn preview_resolves_the_server_through_well_known_without_a_password() {
 #[test]
 fn adding_saves_the_account_with_every_event_calendar_and_keeps_the_password_in_the_keyring() {
     let (setup, _dir, store) = setup();
-    let added = setup.add(&store, &form(), "tca").unwrap();
+    let added = setup.add(&store, &form(), &previewed(), "tca").unwrap();
 
     assert_eq!(added.url, format!("{}/", rig_url()));
     assert_eq!(added.calendars, ["Seed"]);
@@ -68,7 +73,7 @@ fn adding_saves_the_account_with_every_event_calendar_and_keeps_the_password_in_
 fn a_wrong_password_saves_nothing() {
     let (setup, _dir, store) = setup();
     assert!(matches!(
-        setup.add(&store, &form(), "wrong"),
+        setup.add(&store, &form(), &previewed(), "wrong"),
         Err(SetupError::WrongLogin)
     ));
     assert!(listed(&setup, &store).is_empty());
@@ -81,7 +86,7 @@ fn without_a_keyring_setup_stops_and_saves_nothing() {
 
     assert!(matches!(setup.preview(&form()), Err(SetupError::NoKeyring)));
     assert!(matches!(
-        setup.add(&store, &form(), "tca"),
+        setup.add(&store, &form(), &previewed(), "tca"),
         Err(SetupError::NoKeyring)
     ));
     assert!(store.lock().unwrap().accounts().unwrap().is_empty());
@@ -90,9 +95,9 @@ fn without_a_keyring_setup_stops_and_saves_nothing() {
 #[test]
 fn the_same_login_on_the_same_server_is_added_once() {
     let (setup, _dir, store) = setup();
-    setup.add(&store, &form(), "tca").unwrap();
+    setup.add(&store, &form(), &previewed(), "tca").unwrap();
     assert!(matches!(
-        setup.add(&store, &form(), "tca"),
+        setup.add(&store, &form(), &previewed(), "tca"),
         Err(SetupError::AccountExists)
     ));
 }
@@ -125,7 +130,10 @@ fn the_advanced_url_is_used_when_given() {
     };
     assert_eq!(setup.preview(&advanced).unwrap().via, Via::Advanced);
     assert_eq!(
-        setup.add(&store, &advanced, "tca").unwrap().calendars,
+        setup
+            .add(&store, &advanced, &previewed(), "tca")
+            .unwrap()
+            .calendars,
         ["Seed"]
     );
 }
@@ -133,7 +141,7 @@ fn the_advanced_url_is_used_when_given() {
 #[test]
 fn an_account_whose_login_was_refused_needs_login_until_it_logs_in_again() {
     let (setup, _dir, store) = setup();
-    let id = setup.add(&store, &form(), "tca").unwrap().id;
+    let id = setup.add(&store, &form(), &previewed(), "tca").unwrap().id;
     store.lock().unwrap().set_needs_login(id, true).unwrap();
     assert!(listed(&setup, &store)[0].needs_login);
 
@@ -150,7 +158,7 @@ fn an_account_whose_login_was_refused_needs_login_until_it_logs_in_again() {
 #[test]
 fn removing_an_account_also_removes_its_password() {
     let (setup, _dir, store) = setup();
-    let id = setup.add(&store, &form(), "tca").unwrap().id;
+    let id = setup.add(&store, &form(), &previewed(), "tca").unwrap().id;
     let account = listed(&setup, &store)[0].account.clone();
 
     setup.remove(&mut store.lock().unwrap(), id).unwrap();
@@ -161,7 +169,7 @@ fn removing_an_account_also_removes_its_password() {
 #[test]
 fn an_account_whose_password_left_the_keyring_needs_login() {
     let (setup, _dir, store) = setup();
-    setup.add(&store, &form(), "tca").unwrap();
+    setup.add(&store, &form(), &previewed(), "tca").unwrap();
 
     let fresh_keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     assert!(listed(&AccountSetup::new(Some(fresh_keyring)), &store)[0].needs_login);
@@ -170,7 +178,7 @@ fn an_account_whose_password_left_the_keyring_needs_login() {
 #[test]
 fn without_a_keyring_accounts_stay_listed_as_needing_login_and_can_be_removed() {
     let (setup, _dir, store) = setup();
-    let id = setup.add(&store, &form(), "tca").unwrap().id;
+    let id = setup.add(&store, &form(), &previewed(), "tca").unwrap().id;
 
     let no_keyring = AccountSetup::new(None);
     let accounts = listed(&no_keyring, &store);
@@ -186,7 +194,7 @@ fn a_keyring_failure_on_removal_keeps_the_account_to_retry() {
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     let setup = AccountSetup::new(Some(Arc::clone(&keyring)));
     let (_dir, store) = new_store();
-    let added = setup.add(&store, &form(), "tca").unwrap();
+    let added = setup.add(&store, &form(), &previewed(), "tca").unwrap();
     let entry = keyring
         .build("tca", &format!("tca@{}", added.url), None)
         .unwrap();
@@ -199,5 +207,58 @@ fn a_keyring_failure_on_removal_keeps_the_account_to_retry() {
     assert!(!accounts[0].needs_login, "and its password too");
 
     setup.remove(&mut store.lock().unwrap(), added.id).unwrap();
+    assert!(listed(&setup, &store).is_empty());
+}
+
+#[test]
+fn add_logs_in_at_the_previewed_url_without_discovering_again() {
+    let (setup, _dir, store) = setup();
+    // Discovery would fail for this address; add must not try it.
+    let unreachable = SetupForm {
+        address: "http://127.0.0.1:9/".into(),
+        username: "tca".into(),
+        advanced_url: None,
+    };
+    let added = setup
+        .add(&store, &unreachable, &previewed(), "tca")
+        .unwrap();
+    assert_eq!(added.url, previewed());
+    assert!(matches!(
+        setup.add(&store, &form(), "http://dav.example.org/", "tca"),
+        Err(SetupError::Insecure(_))
+    ));
+}
+
+#[test]
+fn a_server_without_event_calendars_is_not_added() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    // A plain WebDAV server: every PROPFIND answers 207 with no calendars.
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", server.local_addr().unwrap());
+    thread::spawn(move || {
+        for conn in server.incoming() {
+            let mut conn = conn.unwrap();
+            let mut request = [0; 8192];
+            let _ = conn.read(&mut request);
+            let body = r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+            let response = format!(
+                "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = conn.write_all(response.as_bytes());
+        }
+    });
+
+    let (setup, _dir, store) = setup();
+    assert!(matches!(
+        setup.add(&store, &form(), &url, "pw"),
+        Err(SetupError::NoCalendars(_))
+    ));
     assert!(listed(&setup, &store).is_empty());
 }

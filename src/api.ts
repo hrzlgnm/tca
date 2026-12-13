@@ -41,8 +41,9 @@ export interface Failure {
 
 export const previewAccountSetup = (form: SetupForm) =>
   invoke<Preview>('preview_account_setup', { form })
-export const addAccount = (form: SetupForm, password: string) =>
-  invoke<Added>('add_account', { form, password })
+/** `url` is the one the preview showed: add logs in there, never elsewhere. */
+export const addAccount = (form: SetupForm, url: string, password: string) =>
+  invoke<Added>('add_account', { form, url, password })
 export const listAccounts = () => invoke<Account[]>('list_accounts')
 export const logInAgain = (id: number, password: string) =>
   invoke<null>('log_in_again', { id, password })

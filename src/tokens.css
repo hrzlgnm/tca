@@ -6,7 +6,7 @@
   --font: 'Geist Variable', system-ui, sans-serif;
   --bg: #fafafb;
   --fg: #16171d;
-  --muted: #8b8d98;
+  --muted: #71737e;
   --line: rgb(22 23 29 / 0.06);
   --line2: rgb(22 23 29 / 0.1);
   --surface: #ffffff;
@@ -18,7 +18,7 @@
   :root {
     --bg: #0f1014;
     --fg: #eeeef2;
-    --muted: #6f7180;
+    --muted: #797b8a;
     --line: rgb(255 255 255 / 0.045);
     --line2: rgb(255 255 255 / 0.09);
     --surface: #17181e;

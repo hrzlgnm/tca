@@ -60,6 +60,7 @@ test('an email fills the user name, the URL is shown, then the password adds the
   expect(await screen.findByText('ada@example.org')).toBeTruthy()
   expect(calls.find(([cmd]) => cmd === 'add_account')?.[1]).toMatchObject({
     form: { address: 'ada@example.org', username: 'ada', advancedUrl: null },
+    url: 'https://dav.example.org/',
     password: 's3cret',
   })
 })

@@ -46,6 +46,9 @@ pub enum SetupError {
     InvalidAddress(String),
     /// Plain http to anything but this machine.
     Insecure(String),
+    /// A URL with a user name or password in it; the text is not kept, so
+    /// the password can't leak through the message.
+    CredentialsInUrl,
     /// No keyring (Secret Service) to keep the password in; nothing is saved.
     NoKeyring,
     /// Discovery found no CalDAV server; `tried` says what failed, one line
@@ -54,6 +57,8 @@ pub enum SetupError {
         tried: Vec<String>,
     },
     WrongLogin,
+    /// The login worked, but the server offers no Calendar for Events there.
+    NoCalendars(String),
     /// This login on this server is already an Account.
     AccountExists,
     UnknownAccount,
@@ -83,6 +88,10 @@ impl fmt::Display for SetupError {
             Self::AccountExists => f.write_str("this login on this server is already added"),
             Self::UnknownAccount => f.write_str("the Account no longer exists"),
             Self::Server(what) => write!(f, "the server failed: {what}"),
+            Self::CredentialsInUrl => f.write_str(
+                "the URL contains a user name or password; enter them in their own fields",
+            ),
+            Self::NoCalendars(url) => write!(f, "{url} has no calendars for events"),
             Self::Keyring(what) => write!(f, "the keyring failed: {what}"),
             Self::Store(err) => write!(f, "{err}"),
         }
@@ -165,23 +174,31 @@ impl AccountSetup {
         })
     }
 
-    /// Phase two: resolves the URL, logs in, saves the Account with every
-    /// Calendar that takes Events and keeps the password in the keyring.
-    /// Nothing is saved when any step fails. The store is locked only to read
-    /// and write it, never while waiting on the server.
+    /// Phase two: logs in at `url`, the URL [`AccountSetup::preview`] showed
+    /// (never discovered again, so the password goes nowhere the user didn't
+    /// see), saves the Account with every Calendar that takes Events and keeps
+    /// the password in the keyring. Nothing is saved when any step fails. The
+    /// store is locked only to read and write it, never while waiting on the
+    /// server.
     pub fn add(
         &self,
         store: &Mutex<Store>,
         form: &SetupForm,
+        url: &str,
         password: &str,
     ) -> Result<Added, SetupError> {
         let keyring = self.keyring()?;
-        let (url, _) = self.resolve(form)?;
+        let url = checked_url(url)?;
         let username = form.username.trim();
         if lock(store).find_account(url.as_str(), username)?.is_some() {
             return Err(SetupError::AccountExists);
         }
         let calendars = dav::calendars(&self.client, &url, &Login { username, password })?;
+        if calendars.is_empty() {
+            // A plain WebDAV server passes discovery; an Account with
+            // nothing to show is no use, and v1 can't create Calendars.
+            return Err(SetupError::NoCalendars(url.to_string()));
+        }
         let mut store = lock(store);
         // Checked again: another add may have finished while this one waited.
         if store.find_account(url.as_str(), username)?.is_some() {
@@ -250,8 +267,14 @@ impl AccountSetup {
             password,
         };
         dav::calendars(&self.client, &url, &login)?;
+        // Held while the password is written: `remove` takes the same lock,
+        // so an Account removed meanwhile gets no orphaned password.
+        let store = lock(store);
+        if store.account(id)?.is_none() {
+            return Err(SetupError::UnknownAccount);
+        }
         entry(keyring, &account)?.set_password(password)?;
-        lock(store).set_needs_login(id, false)?;
+        store.set_needs_login(id, false)?;
         Ok(())
     }
 
@@ -348,6 +371,9 @@ const KNOWN_PROVIDERS: &[(&str, &str)] = &[];
 /// Parses a URL and applies the TLS rule: https, or http to this machine only.
 pub(crate) fn checked_url(text: &str) -> Result<Url, SetupError> {
     let url = Url::parse(text).map_err(|_| SetupError::InvalidAddress(text.to_owned()))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(SetupError::CredentialsInUrl);
+    }
     if url.host_str().is_none_or(str::is_empty) {
         return Err(SetupError::InvalidAddress(text.to_owned()));
     }
@@ -440,6 +466,18 @@ mod tests {
             "http://[::1]/",
         ] {
             assert!(candidates(&form(local)).is_ok(), "{local}");
+        }
+    }
+
+    #[test]
+    fn a_url_with_a_login_in_it_is_refused_without_repeating_it() {
+        for url in [
+            "https://me:secret@dav.example.org/",
+            "https://me@dav.example.org/",
+        ] {
+            let err = checked_url(url).unwrap_err();
+            assert!(matches!(err, SetupError::CredentialsInUrl), "{url}");
+            assert!(!err.to_string().contains("secret"));
         }
     }
 

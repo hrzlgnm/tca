@@ -70,6 +70,8 @@ impl From<SetupError> for Failure {
         let (kind, tried) = match err {
             SetupError::InvalidAddress(_) => ("invalidAddress", vec![]),
             SetupError::Insecure(_) => ("insecure", vec![]),
+            SetupError::CredentialsInUrl => ("credentialsInUrl", vec![]),
+            SetupError::NoCalendars(_) => ("noCalendars", vec![]),
             SetupError::NoKeyring => ("noKeyring", vec![]),
             SetupError::NeedsServerUrl { tried } => ("needsServerUrl", tried),
             SetupError::WrongLogin => ("wrongLogin", vec![]),
@@ -153,10 +155,11 @@ pub async fn preview_account_setup(accounts: Shared<'_>, form: Form) -> Result<P
 pub async fn add_account(
     accounts: Shared<'_>,
     form: Form,
+    url: String,
     password: String,
 ) -> Result<Added, Failure> {
     blocking(&accounts, move |a| {
-        let added = a.setup.add(a.store()?, &form.into(), &password)?;
+        let added = a.setup.add(a.store()?, &form.into(), &url, &password)?;
         Ok(Added {
             id: added.id.raw(),
             url: added.url,

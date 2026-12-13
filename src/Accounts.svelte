@@ -69,7 +69,8 @@
 
   const add = () =>
     run(async () => {
-      const added = await addAccount(form(), password)
+      if (!resolvedUrl) return
+      const added = await addAccount(form(), resolvedUrl, password)
       notice = `${address.trim()} added with ${added.calendars.join(', ') || 'no Calendars'}.`
       address = username = advancedUrl = password = ''
       usernameEdited = showAdvanced = false
@@ -182,7 +183,7 @@
     {/if}
 
     {#if resolvedUrl}
-      <p class="resolved">Server: <code>{resolvedUrl}</code></p>
+      <p class="resolved" role="status">Server: <code>{resolvedUrl}</code></p>
       <label>
         App password
         <input bind:value={password} type="password" autocomplete="current-password" required />
@@ -234,6 +235,7 @@
   }
   .row {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.5rem;
     align-items: center;
   }
