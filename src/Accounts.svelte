@@ -21,6 +21,8 @@
   let resolvedUrl = $state<string | null>(null)
   let busy = $state(false)
   let error = $state<Failure | null>(null)
+  // Kept apart from setup errors, so a list that loads again clears only its own.
+  let listError = $state<Failure | null>(null)
   let notice = $state('')
   let relogin = $state<Record<number, string>>({})
   let accountErrors = $state<Record<number, string>>({})
@@ -37,9 +39,12 @@
     const current = ++refreshes
     try {
       const listed = await listAccounts()
-      if (current === refreshes) accounts = listed
+      if (current === refreshes) {
+        accounts = listed
+        listError = null
+      }
     } catch (err) {
-      if (current === refreshes) error = failure(err)
+      if (current === refreshes) listError = failure(err)
     }
   }
   refresh()
@@ -119,6 +124,10 @@
 
 <section class="accounts" aria-labelledby="accounts-title">
   <h1 id="accounts-title">Accounts</h1>
+
+  {#if listError}
+    <p class="error" role="alert">{listError.message}</p>
+  {/if}
 
   {#if accounts.length}
     <ul>

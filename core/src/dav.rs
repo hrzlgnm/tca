@@ -164,7 +164,10 @@ pub(crate) fn calendars(
     let mut found: Vec<RemoteCalendar> = Vec::new();
     for home in &homes {
         let (_, body) = multistatus(client, home, 1, CALENDARS, login)?;
-        for calendar in event_calendars(&body)? {
+        for mut calendar in event_calendars(&body)? {
+            // One spelling per Calendar: a server may give it as a full URL in
+            // one home and as a path in another. Elsewhere is refused.
+            calendar.href = join(home, &calendar.href)?.path().to_owned();
             if !found.iter().any(|seen| seen.href == calendar.href) {
                 found.push(calendar);
             }
@@ -385,9 +388,10 @@ mod tests {
             )
         }
         // A principal with a personal and a team home; the team home also
-        // lists the personal calendar, which must appear once.
+        // lists the personal calendar, as a full URL, which must appear once.
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = Url::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
+        let absolute_work = url.join("/me/work/").unwrap().to_string();
         thread::spawn(move || {
             for conn in server.incoming() {
                 let mut conn = conn.unwrap();
@@ -405,7 +409,7 @@ mod tests {
                               <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
                         .to_owned(),
                     "/me/" => calendar("/me/work/", "Work"),
-                    "/team/" => calendar("/team/ops/", "Ops") + &calendar("/me/work/", "Work"),
+                    "/team/" => calendar("/team/ops/", "Ops") + &calendar(&absolute_work, "Work"),
                     _ => String::new(),
                 };
                 let body = format!(

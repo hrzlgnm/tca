@@ -284,15 +284,15 @@ impl AccountSetup {
 
     /// Removes an Account, its Calendars, unsynced changes and password. The
     /// UI warns first when [`StoredAccount::unsynced_changes`] is not zero.
-    /// The password goes first, so a keyring failure leaves the Account
-    /// whole to retry; with no keyring at all there is none to delete.
+    /// The password goes first, so a keyring failure, or no keyring at all,
+    /// leaves the Account whole to retry.
     pub fn remove(&self, store: &mut Store, id: AccountId) -> Result<(), SetupError> {
         let account = store.account(id)?.ok_or(SetupError::UnknownAccount)?;
-        if let Some(keyring) = &self.keyring {
-            match entry(keyring, &account)?.delete_credential() {
-                Ok(()) | Err(keyring_core::Error::NoEntry) => {}
-                Err(err) => return Err(err.into()),
-            }
+        // Without a keyring the password can't be deleted; the Account stays
+        // so it can still be removed later, password and all.
+        match entry(self.keyring()?, &account)?.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => {}
+            Err(err) => return Err(err.into()),
         }
         store.remove_account(id)?;
         Ok(())

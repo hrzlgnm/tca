@@ -245,3 +245,37 @@ test('a changed user name forgets the typed password', async () => {
   expect(field(/app password/i).value).toBe('')
   expect(screen.getByText('https://dav.example.org/')).toBeTruthy()
 })
+
+test('a failed Account list says so until a later list arrives', async () => {
+  let lists = 0
+  serve({
+    list_accounts: () => {
+      lists += 1
+      if (lists === 2) throw { kind: 'store', message: 'the store is busy', tried: [] }
+      return [
+        {
+          id: 7,
+          label: 'Work',
+          url: 'https://dav.example.org/',
+          username: 'ada',
+          calendars: 1,
+          needsLogin: true,
+          unsyncedChanges: 0,
+        },
+      ]
+    },
+    log_in_again: () => null,
+  })
+  render(Accounts)
+  const logIn = async () => {
+    await fireEvent.input(field(/new password for work/i), { target: { value: 'n3w' } })
+    await fireEvent.click(screen.getByRole('button', { name: /log in/i }))
+  }
+
+  await screen.findByText(/needs login/i)
+  await logIn()
+  expect(await screen.findByText('the store is busy')).toBeTruthy()
+  await logIn()
+  await vi.waitFor(() => expect(lists).toBe(3))
+  await vi.waitFor(() => expect(screen.queryByText('the store is busy')).toBeNull())
+})

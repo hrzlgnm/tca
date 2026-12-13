@@ -176,7 +176,7 @@ fn an_account_whose_password_left_the_keyring_needs_login() {
 }
 
 #[test]
-fn without_a_keyring_accounts_stay_listed_as_needing_login_and_can_be_removed() {
+fn without_a_keyring_accounts_stay_listed_as_needing_login_and_are_kept_until_it_returns() {
     let (setup, _dir, store) = setup();
     let id = setup.add(&store, &form(), &previewed(), "tca").unwrap().id;
 
@@ -185,8 +185,15 @@ fn without_a_keyring_accounts_stay_listed_as_needing_login_and_can_be_removed() 
     assert_eq!(accounts.len(), 1);
     assert!(accounts[0].needs_login);
 
-    no_keyring.remove(&mut store.lock().unwrap(), id).unwrap();
-    assert!(listed(&no_keyring, &store).is_empty());
+    // Removing it now would strand its password in the keyring.
+    assert!(matches!(
+        no_keyring.remove(&mut store.lock().unwrap(), id),
+        Err(SetupError::NoKeyring)
+    ));
+    assert_eq!(listed(&no_keyring, &store).len(), 1);
+
+    setup.remove(&mut store.lock().unwrap(), id).unwrap();
+    assert!(listed(&setup, &store).is_empty());
 }
 
 #[test]
