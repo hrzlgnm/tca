@@ -42,7 +42,7 @@ jobs:
         with:
           ref: ${{ env.RELEASE_BRANCH }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       # Minimal sync: only the workspace crates' versions. Transitive upgrades don't belong in release PRs.
       - run: cargo update --workspace
       - name: Commit Cargo.lock if changed
