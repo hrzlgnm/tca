@@ -370,7 +370,9 @@ const KNOWN_PROVIDERS: &[(&str, &str)] = &[];
 
 /// Parses a URL and applies the TLS rule: https, or http to this machine only.
 pub(crate) fn checked_url(text: &str) -> Result<Url, SetupError> {
-    let url = Url::parse(text).map_err(|_| SetupError::InvalidAddress(text.to_owned()))?;
+    let mut url = Url::parse(text).map_err(|_| SetupError::InvalidAddress(text.to_owned()))?;
+    // Never sent to the server, so it must not make one server two Accounts.
+    url.set_fragment(None);
     if !url.username().is_empty() || url.password().is_some() {
         return Err(SetupError::CredentialsInUrl);
     }
@@ -479,6 +481,14 @@ mod tests {
             assert!(matches!(err, SetupError::CredentialsInUrl), "{url}");
             assert!(!err.to_string().contains("secret"));
         }
+    }
+
+    #[test]
+    fn a_fragment_is_dropped_so_one_server_is_one_url() {
+        let a = checked_url("https://dav.example.org/dav/#a").unwrap();
+        let b = checked_url("https://dav.example.org/dav/#b").unwrap();
+        assert_eq!(a.as_str(), "https://dav.example.org/dav/");
+        assert_eq!(a, b);
     }
 
     #[test]
