@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write # to open Release PRs, tag, and create draft releases
+  issues: write # to manage autorelease labels on Release PRs
+  pull-requests: write # to open and update Release PRs
+
+env:
+  # release-please names its branch after the package name in package.json.
+  RELEASE_BRANCH: release-please--branches--main--components--tca
+
+jobs:
+  release-please:
+    name: Release Please
+    runs-on: ubuntu-slim
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      prs_created: ${{ steps.release.outputs.prs_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
+        id: release
+        with:
+          # Tags are created only by release-please (force-tag-creation), alongside the draft release.
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  sync-cargo-lock:
+    needs: [release-please]
+    if: needs.release-please.outputs.prs_created == 'true'
+    name: Sync Cargo.lock
+    runs-on: ubuntu-slim
+    permissions:
+      contents: write # update the Release PR branch via the Contents API so the commit is signed by GitHub
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.RELEASE_BRANCH }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      # Minimal sync: only the workspace crates' versions. Transitive upgrades don't belong in release PRs.
+      - run: cargo update --workspace
+      - name: Commit Cargo.lock if changed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FILE_PATH: Cargo.lock
+        run: |
+          if git diff --quiet -- "$FILE_PATH"; then
+            echo "Cargo.lock already in sync"
+            exit 0
+          fi
+          # The Contents API commits as github-actions[bot] with GitHub's verified signature.
+          # The payload is streamed from files because it exceeds the single-argument limit.
+          SHA=$(gh api "repos/${GITHUB_REPOSITORY}/contents/${FILE_PATH}?ref=${RELEASE_BRANCH}" --jq .sha)
+          base64 -w0 "$FILE_PATH" > "$RUNNER_TEMP/payload.b64"
+          jq -n --rawfile content "$RUNNER_TEMP/payload.b64" --arg sha "$SHA" --arg branch "$RELEASE_BRANCH" \
+            '{message: "chore: sync Cargo.lock", content: $content, sha: $sha, branch: $branch}' > "$RUNNER_TEMP/body.json"
+          gh api --method PUT "repos/${GITHUB_REPOSITORY}/contents/${FILE_PATH}" --input "$RUNNER_TEMP/body.json"
+
+  # PRs opened with GITHUB_TOKEN don't trigger CI on their own; approve their workflow runs.
+  approve-release-pr:
+    needs: [release-please, sync-cargo-lock]
+    if: needs.release-please.outputs.prs_created == 'true'
+    name: Approve Release PR workflows
+    permissions:
+      actions: write # needed to approve workflow runs
+      contents: read
+      pull-requests: read
+    uses: hrzlgnm/actions/.github/workflows/approve-bot-pr-reusable.yml@c15d4481dfbb0c6954ef5a1d11b0f56e760e96b9 # v2.16.0
+    with:
+      branch: release-please--branches--main--components--tca
