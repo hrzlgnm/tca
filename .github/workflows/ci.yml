@@ -18,11 +18,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
-        with:
-          runtime: "node@26"
-          cache: false
-          install: false
+      - name: Setup pnpm and cache store
+        uses: ./.github/actions/pnpm-setup
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm test
@@ -31,6 +28,12 @@ jobs:
   rust:
     name: Rust
     runs-on: ubuntu-24.04
+    env:
+      # sccache caches per-crate compiler output in the GitHub Actions cache; it can't cache
+      # incremental builds, so incremental compilation is off.
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install WebKitGTK build deps
@@ -40,7 +43,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy, rustfmt
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      # Saved only from main: PR-scoped caches are invisible to other PRs and would evict the
+      # main cache they all restore from.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: stable-ubuntu-24.04
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Start Radicale rig
         run: docker compose up -d --build --wait radicale
       # tauri::generate_context! embeds the frontend, so dist/ must exist for the app crate to compile.
@@ -48,3 +57,6 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
