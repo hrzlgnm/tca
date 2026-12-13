@@ -60,6 +60,10 @@ _Avoid_: Invite, meeting request
 The user's answer to an Invitation: accepted, tentative or declined.
 _Avoid_: RSVP, response, participation status
 
+**Reply state**:
+Whether the most recent Reply is still pending, was recorded by the server as sent, or failed and can be retried. Sent means the server accepted the Reply and stored the new PARTSTAT; a server-reported delivery failure overrides it to failed.
+_Avoid_: Delivery state, acknowledgement
+
 **Time tracker**:
 The connected Clockodo login whose tracked work tca shows; there is at most one.
 _Avoid_: Clockodo account, integration
