@@ -1,0 +1,50 @@
+// Adapted from hrzlgnm/mdns-browser.
+{
+    $schema: "https://docs.renovatebot.com/renovate-schema.json",
+    extends: [
+        "config:best-practices",
+        "monorepo:tauri",
+        "group:tauriMonorepo",
+        // Minor, patch and digest updates merge themselves once every check is green; majors wait for review.
+        ":automergeDigest",
+        ":automergeMinor",
+        ":automergePr",
+        ":automergeRequireAllStatusChecks",
+        ":combinePatchMinorReleases",
+        ":docker",
+        ":enableVulnerabilityAlerts",
+        ":maintainLockFilesWeekly",
+        ":prConcurrentLimitNone",
+        ":prImmediately",
+        ":rebaseStalePrs",
+        // PR titles must be Conventional Commits (see AGENTS.md): "deps: …"
+        ":semanticCommits",
+        ":semanticCommitTypeAll(deps)",
+        ":semanticCommitScopeDisabled",
+        ":separateMajorReleases",
+    ],
+    // tca is private on the free plan, so GitHub can't require checks (no branch protection).
+    // Renovate merges itself after all checks on its branch pass, instead of GitHub auto-merge.
+    platformAutomerge: false,
+    packageRules: [
+        {
+            description: "Remove 3-day minimumReleaseAge for Tauri npm packages to stay in sync with Cargo crates (config:best-practices delays npm 3 days, crate 0 days)",
+            matchDatasources: ["npm"],
+            matchSourceUrls: [
+                "https://github.com/tauri-apps/tauri",
+                "https://github.com/tauri-apps/plugins-workspace",
+            ],
+            minimumReleaseAge: null,
+        },
+        {
+            description: "Group Tauri plugins-workspace with tauri monorepo (group:tauriMonorepo only covers tauri, not plugins)",
+            matchSourceUrls: ["https://github.com/tauri-apps/plugins-workspace"],
+            groupName: "tauri monorepo",
+        },
+        {
+            description: "TypeScript stays on 6 until svelte-check supports 7.0 (it needs 7.1+)",
+            matchPackageNames: ["typescript"],
+            allowedVersions: "<7",
+        },
+    ],
+}
