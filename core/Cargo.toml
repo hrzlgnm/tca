@@ -14,10 +14,14 @@ description = "tca's Rust core: CalDAV, iCalendar, credentials and the local sto
 # `crate::ical` may use it.
 ical-rs = { version = "=0.7.3", default-features = false, features = ["parser", "tzdb"] }
 jiff = "=1.1.1"
+keyring-core = "=1.1.0"
+# Strict TLS through rustls and the platform verifier; redirects are followed by hand (crate::dav).
+reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "rustls"] }
+roxmltree = "=0.21.3"
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
 serde_json = "=1.0.157"
+url = "=2.5.9"
 
 [dev-dependencies]
-reqwest = { version = "=0.13.5", default-features = false, features = ["blocking"] }
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
 tempfile = "=3.27.0"

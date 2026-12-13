@@ -1,0 +1,302 @@
+<script lang="ts">
+  import {
+    addAccount,
+    failure,
+    listAccounts,
+    logInAgain,
+    previewAccountSetup,
+    removeAccount,
+    type Account,
+    type Failure,
+    type SetupForm,
+  } from './api'
+
+  let accounts = $state<Account[]>([])
+  let address = $state('')
+  let username = $state('')
+  let usernameEdited = $state(false)
+  let advancedUrl = $state('')
+  let showAdvanced = $state(false)
+  let password = $state('')
+  let resolvedUrl = $state<string | null>(null)
+  let busy = $state(false)
+  let error = $state<Failure | null>(null)
+  // Kept apart from setup errors, so a list that loads again clears only its own.
+  let listError = $state<Failure | null>(null)
+  let notice = $state('')
+  let relogin = $state<Record<number, string>>({})
+  let accountErrors = $state<Record<number, string>>({})
+  // Accounts with a re-login running: a second one could finish first and
+  // be overwritten by the older password.
+  let loggingIn = $state<Record<number, boolean>>({})
+
+  const form = (): SetupForm => ({
+    address,
+    username,
+    advancedUrl: showAdvanced && advancedUrl.trim() ? advancedUrl.trim() : null,
+  })
+
+  // Refreshes can finish out of order; only the newest may set the list.
+  let refreshes = 0
+  async function refresh() {
+    const current = ++refreshes
+    try {
+      const listed = await listAccounts()
+      if (current === refreshes) {
+        accounts = listed
+        listError = null
+      }
+    } catch (err) {
+      if (current === refreshes) listError = failure(err)
+    }
+  }
+  refresh()
+
+  // A password belongs to the server it was typed for: forget it with that server.
+  function forgetServer() {
+    resolvedUrl = null
+    password = ''
+  }
+
+  function onAddress() {
+    forgetServer()
+    if (!usernameEdited) {
+      const at = address.indexOf('@')
+      username = at > 0 && !address.includes('/') ? address.slice(0, at).trim() : ''
+    }
+  }
+
+  async function run(step: () => Promise<void>) {
+    busy = true
+    error = null
+    notice = ''
+    try {
+      await step()
+    } catch (err) {
+      error = failure(err)
+      // Discovery can land on a server that isn't CalDAV (it can't tell
+      // without a login); let the user name the right URL instead.
+      if (['needsServerUrl', 'noCalendars', 'server'].includes(error.kind)) showAdvanced = true
+    } finally {
+      busy = false
+    }
+  }
+
+  const resolve = () =>
+    run(async () => {
+      resolvedUrl = (await previewAccountSetup(form())).url
+    })
+
+  const add = () =>
+    run(async () => {
+      if (!resolvedUrl) return
+      const added = await addAccount(form(), resolvedUrl, password)
+      notice = `${address.trim()} added with ${added.calendars.join(', ') || 'no Calendars'}.`
+      address = username = advancedUrl = password = ''
+      usernameEdited = showAdvanced = false
+      resolvedUrl = null
+      await refresh()
+    })
+
+  async function reLogIn(account: Account) {
+    if (loggingIn[account.id]) return
+    loggingIn[account.id] = true
+    try {
+      await logInAgain(account.id, relogin[account.id] ?? '')
+      relogin[account.id] = ''
+      accountErrors[account.id] = ''
+      await refresh()
+    } catch (err) {
+      accountErrors[account.id] = failure(err).message
+    } finally {
+      loggingIn[account.id] = false
+    }
+  }
+
+  async function remove(account: Account) {
+    if (account.unsyncedChanges > 0) {
+      const ok = window.confirm(
+        `${account.unsyncedChanges} changes in ${account.label} are not synced yet and will be lost. Remove it anyway?`,
+      )
+      if (!ok) return
+    }
+    try {
+      await removeAccount(account.id)
+      await refresh()
+    } catch (err) {
+      accountErrors[account.id] = failure(err).message
+    }
+  }
+</script>
+
+<section class="accounts" aria-labelledby="accounts-title">
+  <h1 id="accounts-title">Accounts</h1>
+
+  {#if listError}
+    <p class="error" role="alert">{listError.message}</p>
+  {/if}
+
+  {#if accounts.length}
+    <ul>
+      {#each accounts as account (account.id)}
+        <li>
+          <div class="name">{account.label}</div>
+          <div class="meta">
+            {account.username} · {account.url} · {account.calendars}
+            {account.calendars === 1 ? 'Calendar' : 'Calendars'}
+          </div>
+          {#if account.needsLogin}
+            <form class="row" onsubmit={(e) => (e.preventDefault(), reLogIn(account))}>
+              <span class="badge">Needs login</span>
+              <fieldset class="row" disabled={loggingIn[account.id]}>
+                <input
+                  type="password"
+                  aria-label={`New password for ${account.label}`}
+                  autocomplete="current-password"
+                  bind:value={relogin[account.id]}
+                />
+                <button type="submit">Log in</button>
+              </fieldset>
+            </form>
+          {/if}
+          {#if accountErrors[account.id]}<p class="error" role="alert">
+              {accountErrors[account.id]}
+            </p>{/if}
+          <button
+            class="quiet"
+            aria-label={`Remove ${account.label}`}
+            onclick={() => remove(account)}
+          >
+            Remove
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
+  <form
+    class="setup"
+    onsubmit={(e) => {
+      e.preventDefault()
+      if (resolvedUrl) add()
+      else resolve()
+    }}
+  >
+    <!-- Locked while a request runs, so a late reply can't pair with edited fields. -->
+    <fieldset disabled={busy}>
+      <label>
+        Email or server
+        <input
+          bind:value={address}
+          oninput={onAddress}
+          autocomplete="email"
+          placeholder="you@example.org"
+          required
+        />
+      </label>
+      <label>
+        User name
+        <input
+          bind:value={username}
+          oninput={() => {
+            usernameEdited = true
+            // The password was typed for the previous user.
+            password = ''
+          }}
+          autocomplete="username"
+        />
+      </label>
+      {#if showAdvanced}
+        <label>
+          Advanced: server URL
+          <input
+            bind:value={advancedUrl}
+            oninput={forgetServer}
+            type="url"
+            placeholder="https://dav.example.org/"
+          />
+        </label>
+      {/if}
+
+      {#if resolvedUrl}
+        <p class="resolved" role="status">Server: <code>{resolvedUrl}</code></p>
+        <label>
+          App password
+          <input bind:value={password} type="password" autocomplete="current-password" required />
+        </label>
+        <button type="submit" disabled={busy}>Add Account</button>
+      {:else}
+        <button type="submit" disabled={busy}>Continue</button>
+      {/if}
+    </fieldset>
+
+    {#if error}
+      <div class="error" role="alert">
+        <p>{error.message}</p>
+        {#if error.tried.length}
+          <ul>
+            {#each error.tried as line}<li>{line}</li>{/each}
+          </ul>
+        {/if}
+      </div>
+    {/if}
+    {#if notice}<p role="status">{notice}</p>{/if}
+  </form>
+</section>
+
+<style>
+  .accounts {
+    max-width: 36rem;
+    margin: 2rem auto;
+    padding: 0 1rem;
+  }
+  ul {
+    list-style: none;
+    padding: 0;
+  }
+  li {
+    border-bottom: 1px solid var(--line);
+    padding: 0.5rem 0;
+  }
+  .meta,
+  .quiet {
+    color: var(--muted);
+  }
+  .meta {
+    overflow-wrap: anywhere;
+  }
+  .setup,
+  fieldset,
+  label {
+    display: grid;
+    gap: 0.5rem;
+  }
+  .setup {
+    margin-top: 1rem;
+  }
+  fieldset {
+    border: 0;
+    margin: 0;
+    padding: 0;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+  }
+  .badge {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .error {
+    color: var(--accent);
+  }
+  .error ul {
+    padding-left: 1rem;
+    list-style: disc;
+  }
+  .error li {
+    border: none;
+  }
+</style>
