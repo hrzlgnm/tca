@@ -104,6 +104,11 @@ impl EventResource {
         })
     }
 
+    /// The UID the master and every Override in the resource share.
+    pub fn uid(&self) -> &str {
+        &self.uid
+    }
+
     /// The resource's bytes: exactly the parsed ones, unless an edit changed
     /// the lines it touched.
     pub fn to_bytes(&self) -> Vec<u8> {
