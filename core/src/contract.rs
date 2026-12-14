@@ -493,8 +493,19 @@ pub fn update_event(
     display_zone: &str,
 ) -> Result<MutationResult, ApiError> {
     let display = self::display_zone(display_zone)?;
-    let changes = changes_of(fields, &display)?;
+    if *fields == EventFields::default() {
+        return Err(ApiError::validation("the edit changes nothing"));
+    }
     let local = editable(store, id, scope)?;
+    // Floating time belongs to no zone: the wall clock told is the one
+    // written, whichever zone the user is in (the seam reads a floating
+    // value as that wall clock on UTC).
+    let clock = if local.event.is_floating() {
+        TimeZone::UTC
+    } else {
+        display.clone()
+    };
+    let changes = changes_of(fields, &clock)?;
     if changes.times.is_some() && local.event.is_series() {
         return Err(ApiError::validation(
             "moving a Series comes with Series editing",
@@ -535,8 +546,9 @@ fn upserted(
         .collect()
 }
 
-/// Reads [`EventFields`] into the seam's [`Changes`], validating them.
-fn changes_of(fields: &EventFields, display: &TimeZone) -> Result<Changes, ApiError> {
+/// Reads [`EventFields`] into the seam's [`Changes`], validating them;
+/// wall times are read on `clock`.
+fn changes_of(fields: &EventFields, clock: &TimeZone) -> Result<Changes, ApiError> {
     let summary = match fields.title.as_deref().map(str::trim) {
         Some("") => return Err(ApiError::validation("a title can't be empty")),
         title => title.map(str::to_owned),
@@ -544,7 +556,7 @@ fn changes_of(fields: &EventFields, display: &TimeZone) -> Result<Changes, ApiEr
     let instant = |text: &str| {
         text.parse::<jiff::civil::DateTime>()
             .ok()
-            .and_then(|civil| civil.to_zoned_datetime(display.clone()).ok())
+            .and_then(|civil| civil.to_zoned_datetime(clock.clone()).ok())
             .map(|zoned| zoned.timestamp().as_second())
             .ok_or_else(|| ApiError::validation(format!("{text:?} is not a YYYY-MM-DDTHH:MM time")))
     };

@@ -50,6 +50,7 @@
     splitWall,
     wallAt,
     wallClock,
+    wallMinutes,
     wallTime,
     weekDays,
     zonedInstant,
@@ -245,11 +246,19 @@
   })
 
   /** Wall start and end of a timed Occurrence, as shown. */
-  function span(occurrence: OccurrenceView): { start: WallTime; end: WallTime } | null {
+  /** Wall start and end of a timed Occurrence, as shown, and how long it
+   * really lasts: across a fall-back the shown end can read before the
+   * start. */
+  function span(
+    occurrence: OccurrenceView,
+  ): { start: WallTime; end: WallTime; length: number } | null {
     if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string') return null
+    const { instantUtc: from } = occurrence.start
+    const { instantUtc: to } = occurrence.end
     return {
-      start: wallAt(occurrence.start.instantUtc, zone),
-      end: wallAt(occurrence.end.instantUtc, zone),
+      start: wallAt(from, zone),
+      end: wallAt(to, zone),
+      length: Math.round((Date.parse(to) - Date.parse(from)) / 60_000),
     }
   }
 
@@ -338,9 +347,11 @@
   async function redo() {
     const entry = undone.at(-1)
     if (!entry) return
-    undone = undone.slice(0, -1)
     try {
       const result = await entry.apply()
+      // Off the redo list only once it is done again: a refused redo
+      // stays to try later.
+      undone = undone.filter((other) => other !== entry)
       const again = { ...entry, changeId: result.changeId }
       done = [...done, again]
       absorb(result)
@@ -360,6 +371,9 @@
   const cardElement = (occurrence: OccurrenceView | null) =>
     document.querySelector(`[data-key="${CSS.escape(occurrence ? key(occurrence) : 'ghost')}"]`)
 
+  const stillOpen = (occurrence: OccurrenceView) =>
+    !!editing?.occurrence && key(editing.occurrence) === key(occurrence)
+
   async function openPopover(occurrence: OccurrenceView) {
     select(occurrence)
     const times = span(occurrence) ?? {
@@ -376,9 +390,11 @@
     editing = { occurrence, detail: null, draft }
     try {
       const detail = await getOccurrence(occurrence.id)
-      if (!editing?.occurrence || key(editing.occurrence) !== key(occurrence)) return
+      if (!stillOpen(occurrence)) return
       editing = { occurrence, detail, draft: { ...draft, location: detail.location ?? '' } }
     } catch (err) {
+      // An older request failing must not close a newer popover.
+      if (!stillOpen(occurrence)) return
       editing = null
       fail(err)
     }
@@ -386,6 +402,10 @@
 
   /** Opens a new Event's popover on the ghost. */
   function openNew(start: WallTime, end: WallTime, title = '', calendarId?: number) {
+    if (calendars.length === 0) {
+      ghost = null
+      return say('Add an Account first')
+    }
     ghost = { title, start, end }
     select(null)
     editing = {
@@ -396,7 +416,7 @@
         location: '',
         start,
         end,
-        calendarId: calendarId ?? calendars[0]?.id ?? -1,
+        calendarId: calendarId ?? calendars[0].id,
       },
     }
     // The ghost card is drawn after this tick.
@@ -522,7 +542,7 @@
     y: number
     /** Minutes from the pointer to the card's start, for a move. */
     grip: number
-    origin: { start: WallTime; end: WallTime }
+    origin: { start: WallTime; end: WallTime; length: number }
     travelled: boolean
   } | null = null
 
@@ -548,7 +568,7 @@
     const point = pointAt(event.clientX, event.clientY)
     if (!point) return
     let kind: 'create' | 'move' | 'resize' = 'create'
-    let origin = { start: point, end: shiftWall(point, SNAP) }
+    let origin = { start: point, end: shiftWall(point, SNAP), length: SNAP }
     if (occurrence) {
       const times = span(occurrence)
       if (!times) return
@@ -556,7 +576,8 @@
       const box = card!.getBoundingClientRect()
       kind = movable(occurrence) && event.clientY > box.bottom - 6 ? 'resize' : 'move'
     }
-    const grip = splitWall(point).minutes - splitWall(origin.start).minutes
+    // Days count too: the press may be on a later day's piece of the card.
+    const grip = wallMinutes(origin.start, point)
     drag = { kind, occurrence, x: event.clientX, y: event.clientY, grip, origin, travelled: false }
     grid?.setPointerCapture?.(event.pointerId)
   }
@@ -576,11 +597,8 @@
         const end = point > origin.start ? point : shiftWall(origin.start, SNAP)
         show(occurrence, origin.start, end)
       } else {
-        const length = splitWall(origin.end).minutes - splitWall(origin.start).minutes
-        const lengthDays =
-          (Date.parse(origin.end.slice(0, 10)) - Date.parse(origin.start.slice(0, 10))) / 86_400_000
         const start = shiftWall(point, -drag.grip)
-        show(occurrence, start, shiftWall(start, length + lengthDays * 24 * 60))
+        show(occurrence, start, shiftWall(start, origin.length))
       }
     }
   }
@@ -891,6 +909,7 @@
         onpointerup={onGridUp}
         onpointercancel={() => {
           if (drag?.occurrence) unmove(drag.occurrence)
+          else if (drag) ghost = null
           drag = null
         }}
         ondblclick={onGridDouble}

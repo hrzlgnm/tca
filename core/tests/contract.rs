@@ -1162,3 +1162,66 @@ fn update_event_refuses_moves_it_cannot_make_yet() {
     assert_eq!(err.kind, ErrorKind::Validation);
     assert_eq!(f.store.pending_changes().unwrap(), vec![]);
 }
+
+const FLOATING: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:floating@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261217T090000\r\n\
+DTEND:20261217T100000\r\n\
+SUMMARY:Gym\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+#[test]
+fn moving_a_floating_event_keeps_the_wall_clock_it_was_told() {
+    let mut f = fixture();
+    let href = "/dav/calendars/me/work/floating.ics";
+    f.store
+        .record_server_copy(f.cal, href, Some("\"1\""), FLOATING.as_bytes())
+        .unwrap();
+    let gym = id(f.cal, "floating@tca", None);
+    let times = Some(("2026-12-17T10:00", "2026-12-17T11:30"));
+    let result = json_of(
+        contract::update_event(
+            &mut f.store,
+            &gym,
+            &fields(None, None, times),
+            Scope::All,
+            "Europe/Berlin",
+        )
+        .unwrap(),
+    );
+    // Floating time belongs to no zone: told 10:00, it reads 10:00 on
+    // any clock.
+    let moved = &result["upserted"][0];
+    assert_eq!(moved["start"]["local"], "2026-12-17T10:00:00");
+    assert_eq!(moved["start"]["zoneId"], Value::Null);
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "America/New_York")).unwrap());
+    let gym = range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["title"] == "Gym")
+        .unwrap();
+    assert_eq!(gym["start"]["local"], "2026-12-17T10:00:00");
+    assert_eq!(gym["end"]["local"], "2026-12-17T11:30:00");
+}
+
+#[test]
+fn an_update_that_changes_nothing_is_refused() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    let err = contract::update_event(
+        &mut f.store,
+        &standup,
+        &fields(None, None, None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}

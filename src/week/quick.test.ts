@@ -50,3 +50,13 @@ test('text without a day or time, or without a title, is no Event', () => {
   expect(parseQuick('fri 13-14', today, calendars)).toBeNull()
   expect(parseQuick('Lunch 25-26', today, calendars)).toBeNull()
 })
+
+test('an end without am/pm takes the half of the day that follows the start', () => {
+  const at = (text: string) => {
+    const found = parseQuick(text, today, calendars)
+    return found && [found.start, found.end]
+  }
+  expect(at('Lunch fri 1pm-2')).toEqual(['2026-12-18T13:00', '2026-12-18T14:00'])
+  expect(at('Talk fri 11am-1')).toEqual(['2026-12-18T11:00', '2026-12-18T13:00'])
+  expect(at('Review fri 9-17')).toEqual(['2026-12-18T09:00', '2026-12-18T17:00'])
+})

@@ -73,7 +73,12 @@ export function parseQuick(
   const range = new RegExp(String.raw`\s(?:at\s+)?${TIME}\s*(?:-|–|to)\s*${TIME}(?=\s)`, 'i')
   let timed = take(range, (match) => {
     const from = minutesOf(match[1], match[2], match[3] ?? match[6])
-    const to = minutesOf(match[4], match[5], match[6])
+    let to = minutesOf(match[4], match[5], match[6] ?? match[3])
+    // `11am-1` means 13:00: an end without its own am/pm that would fall
+    // before the start takes the other half of the day.
+    if (to !== null && from !== null && !match[6] && to <= from && to + 12 * 60 > from) {
+      to += 12 * 60
+    }
     if (from === null || to === null) return false
     start = from
     end = to > from ? to : to + 24 * 60

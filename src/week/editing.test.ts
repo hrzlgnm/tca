@@ -69,7 +69,7 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
   const sent: [string, Args][] = []
   mockIPC(
     (cmd, args) => {
-      if (cmd === 'list_calendars') return calendars
+      if (cmd === 'list_calendars') return more.list_calendars?.(args as Args) ?? calendars
       if (cmd === 'get_range') return { occurrences }
       if (cmd === 'get_occurrence') {
         const { id } = args as { id: OccurrenceView['id'] }
@@ -343,4 +343,115 @@ test('Delete on a one-off deletes it, and Ctrl Z undoes the last change', async 
   expect(sent[0]).toEqual(['delete_event', { id: standup().id, scope: 'all', displayZone: 'UTC' }])
   await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
   await waitFor(() => expect(sent.at(-1)).toEqual(['undo_change', { changeId: 9 }]))
+})
+
+/** Clicks a card: a press and release on the sized grid without travel. */
+async function click(card: Element, at: { clientX: number; clientY: number }) {
+  const grid = document.querySelector('.grid')!
+  await fireEvent.pointerDown(card, { ...at, button: 0, pointerId: 1 })
+  await fireEvent.pointerUp(grid, { ...at, pointerId: 1 })
+}
+
+test('a redo the core refuses stays on the redo list', async () => {
+  let refuse = true
+  const sent = serve([standup()], {
+    delete_event: () => {
+      if (sent.filter(([cmd]) => cmd === 'delete_event').length === 2 && refuse) {
+        refuse = false
+        throw { kind: 'network', message: 'offline' }
+      }
+      return result(8)
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  await waitFor(() => expect(sent.map(([cmd]) => cmd)).toEqual(['delete_event']))
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+  await waitFor(() => expect(sent.map(([cmd]) => cmd)).toContain('undo_change'))
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true })
+  expect((await screen.findByRole('status')).textContent).toContain('offline')
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true })
+  await waitFor(() => expect(sent.filter(([cmd]) => cmd === 'delete_event')).toHaveLength(3))
+})
+
+test('an older popover failing to load does not close a newer one', async () => {
+  let failOld: (err: unknown) => void = () => {}
+  const dentist = timed('Dentist', '2026-12-16T15:00:00Z', '2026-12-16T16:00:00Z')
+  serve([standup(), dentist], {
+    get_occurrence: (args) =>
+      (args.id as { uid: string }).uid === 'Standup'
+        ? new Promise((_, reject) => (failOld = reject))
+        : undefined,
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  await fireEvent.keyDown(
+    within(await screen.findByRole('dialog', { name: 'Standup' })).getByRole('textbox', {
+      name: 'Title',
+    }),
+    { key: 'Escape' },
+  )
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  await screen.findByRole('dialog', { name: 'Dentist' })
+  failOld({ kind: 'network', message: 'offline' })
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.getByRole('dialog', { name: 'Dentist' })).toBeTruthy()
+})
+
+test('without a Calendar, creating on the grid says to add an Account', async () => {
+  const sent = serve([], { list_calendars: () => [] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  expect((await screen.findByRole('status')).textContent).toContain('Add an Account first')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByRole('article', { name: /New Event/ })).toBeNull()
+  expect(sent).toEqual([])
+})
+
+test('a cancelled drag on empty grid leaves no new Event behind', async () => {
+  serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await fireEvent.pointerDown(grid, { ...point(3, 13), button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { ...point(3, 14), pointerId: 1 })
+  expect(await screen.findByRole('article', { name: /New Event/ })).toBeTruthy()
+  await fireEvent.pointerCancel(grid, { pointerId: 1 })
+  expect(screen.queryByRole('article', { name: /New Event/ })).toBeNull()
+})
+
+test('dragging the later day of an overnight card moves it by what the pointer moved', async () => {
+  const sent = serve([timed('Late', '2026-12-15T22:00:00Z', '2026-12-16T02:00:00Z')])
+  render(WeekView, { zone: 'UTC' })
+  const pieces = await screen.findAllByRole('article', { name: /Late/ })
+  sizeGrid()
+  // Wednesday's piece, 00:00–02:00.
+  pieces[1].getBoundingClientRect = () => new DOMRect(0, 0, 50, 2 * HOUR)
+  await drag(pieces[1], point(2, 1), point(2, 2))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({ start: '2026-12-15T23:00', end: '2026-12-16T03:00' })
+})
+
+test('renaming an Event that ends in the repeated fall-back hour leaves its times', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  // 02:30 summer time to 02:15 winter time, Berlin: 45 minutes.
+  const overnight = timed('Shift', '2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')
+  const sent = serve([overnight])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Shift/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Shift' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Night shift' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({ title: 'Night shift' })
 })

@@ -97,12 +97,18 @@
     const start = `${day}T${from}`
     let end = `${addDays(day, extraDays)}T${to}`
     if (end <= start) end = shiftWall(end, 24 * 60)
+    // Times go only when one was touched: across a fall-back the shown
+    // end can read before the start, and must not be "fixed" a day on.
+    const timesTouched =
+      day !== splitWall(draft.start).day ||
+      from !== draft.start.slice(11, 16) ||
+      to !== draft.end.slice(11, 16)
     const changed: EventFields = {}
     if (isNew || title.trim() !== draft.title) changed.title = title.trim()
     if (isNew ? location.trim() : location.trim() !== draft.location) {
       changed.location = location.trim()
     }
-    if (!allDay && (isNew || start !== draft.start || end !== draft.end)) {
+    if (!allDay && (isNew || timesTouched)) {
       changed.start = start
       changed.end = end
     }

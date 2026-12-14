@@ -812,6 +812,19 @@ impl EventResource {
         Ok((start_text, end))
     }
 
+    /// Whether the master starts in Floating time: a date-time with
+    /// neither a TZID nor UTC's `Z`.
+    pub fn is_floating(&self) -> bool {
+        self.master()
+            .and_then(|master| prop_line(master, "DTSTART"))
+            .is_some_and(|line| {
+                let text = line.raw_value_str();
+                text.contains(['T', 't'])
+                    && !text.trim().ends_with(['Z', 'z'])
+                    && line.param::<TZID>().is_none()
+            })
+    }
+
     /// The master's start and end as instants (Unix seconds), read on
     /// each line's own clock: what an [`Edit::Update`] of times wrote.
     pub fn times(&self) -> Option<(i64, i64)> {

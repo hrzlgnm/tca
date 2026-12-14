@@ -46,6 +46,10 @@ export function splitWall(wall: WallTime): { day: IsoDate; minutes: number } {
   return { day: wall.slice(0, 10), minutes: +wall.slice(11, 13) * 60 + +wall.slice(14, 16) }
 }
 
+/** Minutes from `from` to `to` on the wall clock, days included. */
+export const wallMinutes = (from: WallTime, to: WallTime) =>
+  (Date.parse(`${to}:00Z`) - Date.parse(`${from}:00Z`)) / 60_000
+
 /** `wall` moved by `minutes`, on the wall clock. */
 export function shiftWall(wall: WallTime, minutes: number): WallTime {
   const { day, minutes: at } = splitWall(wall)
