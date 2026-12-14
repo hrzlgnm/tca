@@ -157,10 +157,12 @@ pub fn queue_delete(store: &mut Store, target: &Target) -> Result<Option<ChangeI
         });
         if unclaimed_create {
             // Preserve any Split tail already composed from this head
-            // as a Create of its own, before the cascade below removes
-            // the Split intent that owns it: a visible local row must
-            // never be left without an intent to push it.
-            let tails: Vec<String> = store
+            // as a Create of its own, in the same transaction as the
+            // cancellation: a visible local row must never be left
+            // without an intent to push it, and a failure mid-way
+            // rolls the whole cancel back (no duplicate tail intent
+            // on retry).
+            let tail_creates: Vec<(String, serde_json::Value)> = store
                 .pending_changes()?
                 .iter()
                 .filter(|change| change.target == *target)
@@ -170,29 +172,23 @@ pub fn queue_delete(store: &mut Store, target: &Target) -> Result<Option<ChangeI
                         _ => None,
                     },
                 )
-                .collect();
-            for tail_href in tails {
-                if let Some(tail_row) = store.server_copy(target.calendar, &tail_href)? {
-                    let tail_uid = EventResource::parse(&tail_row.raw)
+                .filter_map(|tail_href| {
+                    let row = store
+                        .server_copy(target.calendar, &tail_href)
+                        .ok()
+                        .flatten()?;
+                    let tail_uid = EventResource::parse(&row.raw)
                         .map(|event| event.uid().to_owned())
-                        .unwrap_or_default();
-                    let (kind, payload) = Intent::Create {
+                        .ok()?;
+                    let (_, payload) = Intent::Create {
                         uid: tail_uid,
                         claimed: false,
                     }
                     .to_stored();
-                    store.queue_change(
-                        &Target {
-                            calendar: target.calendar,
-                            href: tail_href,
-                            recurrence_id: String::new(),
-                        },
-                        kind,
-                        &payload,
-                    )?;
-                }
-            }
-            store.remove_resource(target.calendar, &target.href)?;
+                    Some((tail_href, payload))
+                })
+                .collect();
+            store.cancel_local_create(target.calendar, &target.href, &tail_creates)?;
             return Ok(None);
         }
     }
@@ -386,6 +382,13 @@ pub fn resolve_restore(
 /// intent on top — what the user would have sent, in full.
 pub fn change_bytes(store: &Store, change: ChangeId) -> Result<Vec<u8>, PendingError> {
     let found = find_change(store, change)?;
+    // A Split's user version is its tail: the head copy alone would
+    // export the truncated Series and lose the future it was cut for.
+    if let Some(Intent::Split { href, .. }) = Intent::from_stored(&found.kind, &found.intent)
+        && let Some(tail) = store.server_copy(found.target.calendar, &href)?
+    {
+        return Ok(tail.raw);
+    }
     // A Split's user version is its tail: the head copy alone would
     // export the truncated Series and lose the future it was cut for.
     if let Some(Intent::Split { href, .. }) = Intent::from_stored(&found.kind, &found.intent)

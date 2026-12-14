@@ -554,6 +554,7 @@ fn scripted(
             let Some(mut conn) = accept(&server) else {
                 return;
             };
+            conn.set_nonblocking(false).unwrap();
             conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut raw = Vec::new();
             let mut buf = [0; 4096];
@@ -607,6 +608,7 @@ fn scripted(
         // recorded on the extra channel instead of vanishing into a
         // closed listener, so the test can fail on it.
         while let Some(mut conn) = accept(&server) {
+            conn.set_nonblocking(false).unwrap();
             conn.set_read_timeout(Some(Duration::from_millis(500)))
                 .unwrap();
             let mut buf = [0u8; 8192];
@@ -1514,7 +1516,7 @@ fn a_claimed_create_reconciles_before_its_delete_without_a_spurious_conflict() {
             path: "/cal/fresh.ics",
             status: "201 Created",
             body: "",
-            headers: vec![],
+            headers: vec![("ETag", "\"9\"")],
         },
         Exchange {
             method: "GET",
@@ -1744,7 +1746,7 @@ fn a_delete_queued_during_the_create_put_reconciles_instead_of_cancelling() {
         let _ = signal_tx.send(());
         thread::sleep(Duration::from_millis(400));
         let _ = conn
-            .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nETag: \"9\"\r\nConnection: close\r\n\r\n");
         // Create read-back, delete recheck fetch, DELETE.
         respond("200 OK", &fresh_for_thread);
         respond("200 OK", &fresh_for_thread);
@@ -1792,4 +1794,234 @@ fn a_delete_queued_during_the_create_put_reconciles_instead_of_cancelling() {
     assert!(lock(&store).pending_changes().unwrap().is_empty());
     // And locally the event is gone: only the fake store's own a.ics shows.
     assert_eq!(summaries(&store).len(), 1);
+}
+
+#[test]
+fn a_create_baseline_from_the_put_response_survives_later_pulls() {
+    // Create lands with ETag 9 (attributable: PUT and read-back agree),
+    // the waiting Delete persists 9 as its baseline, its first fetch
+    // fails (503), a pull then stores ETag 10 — the next attempt must
+    // still compare against 9 and conflict, never adopt 10 silently.
+    let fresh_body: &'static str = Box::leak(
+        String::from_utf8(event("fresh@tca"))
+            .unwrap()
+            .into_boxed_str(),
+    );
+    let (base, _requests, extra, _guard) = scripted(vec![
+        Exchange {
+            method: "PUT",
+            path: "/cal/fresh.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/fresh.ics",
+            status: "201 Created",
+            body: "",
+            headers: vec![("ETag", "\"9\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/fresh.ics",
+            status: "200 OK",
+            body: fresh_body,
+            headers: vec![("ETag", "\"9\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/fresh.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/fresh.ics",
+            status: "200 OK",
+            body: fresh_body,
+            headers: vec![("ETag", "\"10\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_create(
+        &mut lock(&store),
+        cal,
+        "/cal/fresh.ics",
+        &event("fresh@tca"),
+    )
+    .unwrap();
+    let at = now();
+    Sync::new().push_pending(&store, &creds, at).unwrap(); // claim + 500
+    let delete = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics"))
+        .unwrap()
+        .expect("claimed");
+    let _ = delete;
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let landed = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!(
+        (landed.pushed, landed.conflicts, landed.deferred),
+        (1, 0, 1)
+    );
+    let delete_intent = lock(&store)
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.kind == "delete")
+        .unwrap()
+        .intent;
+    assert_eq!(
+        delete_intent["etag"], "\"9\"",
+        "persisted at landing: {delete_intent}"
+    );
+    assert_eq!(delete_intent["await_create"], false);
+
+    // A pull then stores a newer ETag on the row.
+    lock(&store)
+        .record_server_copy(cal, "/cal/fresh.ics", Some("\"10\""), fresh_body.as_bytes())
+        .unwrap();
+    let again_at = later
+        .checked_add(jiff::SignedDuration::from_secs(31))
+        .unwrap();
+    let again = Sync::new().push_pending(&store, &creds, again_at).unwrap();
+    assert_eq!((again.pushed, again.conflicts), (0, 1));
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes[0].state,
+        ChangeState::Conflict(pending::DELETE_RACES_EDIT.into())
+    );
+    assert!(
+        extra
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "no DELETE was sent against the adopted ETag"
+    );
+}
+
+#[test]
+fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
+    // Create PUT lands but its response is lost; another client edits
+    // the Event; the retry adopts by UID at the edited ETag — that ETag
+    // is not attributable to our Create, so the waiting Delete must
+    // conflict (DELETE_RACES_EDIT) and send no DELETE.
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+        thread,
+        time::Duration,
+    };
+    let fresh_body = String::from_utf8(event("fresh@tca")).unwrap();
+    let edited_body = fresh_body.replace("SUMMARY:Synced", "SUMMARY:Edited by someone else");
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    let (count_tx, count_rx) = mpsc::channel::<u32>();
+    thread::spawn(move || {
+        let read_request = |conn: &mut std::net::TcpStream| {
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = conn.read(&mut buf).unwrap_or(0);
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                    let length = text[..end]
+                        .lines()
+                        .filter_map(|line| {
+                            line.split_once(':').and_then(|(name, value)| {
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                            })
+                        })
+                        .flatten()
+                        .next()
+                        .unwrap_or(0);
+                    raw.len() >= end + 4 + length || n == 0
+                });
+                if complete {
+                    break;
+                }
+            }
+            raw
+        };
+        let respond = |status: &str, body: &str, etag: &str| {
+            let (mut conn, _) = server.accept().unwrap();
+            let _ = read_request(&mut conn);
+            let _ = conn.write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            let _ = conn.write_all(body.as_bytes());
+        };
+        // PUT #1: read and vanish (response lost, write landed).
+        let (mut conn, _) = server.accept().unwrap();
+        let _ = read_request(&mut conn);
+        drop(conn);
+        // PUT #2 (retry): collision. Then adoption GET + delete fetch.
+        respond("412 Precondition Failed", "", "\"9\"");
+        respond("200 OK", &edited_body, "\"9\"");
+        respond("200 OK", &edited_body, "\"9\"");
+        // Anything else (a DELETE) is counted, never answered 2xx.
+        server.set_nonblocking(true).unwrap();
+        let mut deletes = 0u32;
+        let deadline = std::time::Instant::now() + Duration::from_millis(800);
+        while std::time::Instant::now() < deadline {
+            match server.accept() {
+                Ok((mut conn, _)) => {
+                    conn.set_nonblocking(false).unwrap();
+                    let _ = read_request(&mut conn);
+                    deletes += 1;
+                    let _ = conn.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+                Err(_) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        let _ = count_tx.send(deletes);
+    });
+
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_create(
+        &mut lock(&store),
+        cal,
+        "/cal/fresh.ics",
+        &event("fresh@tca"),
+    )
+    .unwrap();
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!(
+        (first.pushed, first.deferred),
+        (0, 1),
+        "lost response backs off"
+    );
+
+    let delete = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics"))
+        .unwrap()
+        .expect("claimed");
+    let _ = delete;
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!(
+        (second.pushed, second.conflicts),
+        (1, 1),
+        "adopted create lands, delete conflicts"
+    );
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        changes[0].state,
+        ChangeState::Conflict(pending::DELETE_RACES_EDIT.into())
+    );
+    assert_eq!(
+        count_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        0,
+        "no DELETE sent"
+    );
 }

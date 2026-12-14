@@ -476,6 +476,73 @@ impl Store {
         Ok(())
     }
 
+    /// Stores a server copy, preserving a queued Delete's tombstone in
+    /// the same transaction: the upsert and the tombstone land together,
+    /// so no reader can catch the Event resurrected between them, and a
+    /// crash leaves the delete queued on a hidden Event, not a visible
+    /// one with its delete intent already gone.
+    pub fn record_server_copy_keeping_delete(
+        &mut self,
+        calendar: CalendarId,
+        href: &str,
+        etag: Option<&str>,
+        raw: &[u8],
+    ) -> Result<(), StoreError> {
+        let uid = EventResource::parse(raw)?.uid().to_owned();
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'server')
+             ON CONFLICT (calendar_id, href) DO UPDATE
+             SET uid = excluded.uid, etag = excluded.etag, raw = excluded.raw,
+                 deleted_at = NULL, origin = 'server'",
+            params![calendar.0, href, uid, etag, raw],
+        )?;
+        let delete_pending: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_changes
+              WHERE calendar_id = ?1 AND href = ?2 AND kind = 'delete'
+                AND state = 'pending')",
+            params![calendar.0, href],
+            |row| row.get(0),
+        )?;
+        if delete_pending {
+            tx.execute(
+                "UPDATE resources SET deleted_at = ?3
+                  WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, href, Timestamp::now().as_second()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records a server deletion — unless the row has become locally
+    /// composed since the fetch that observed the deletion: a Create
+    /// queued at this href during the GET owns the row, and tombstoning
+    /// it would hide an unsent Event. Check and write share one lock.
+    /// Whether the deletion was recorded.
+    pub fn record_server_deletion_if_server(
+        &mut self,
+        calendar: CalendarId,
+        href: &str,
+    ) -> Result<bool, StoreError> {
+        let local: bool = self
+            .conn
+            .query_row(
+                "SELECT origin = 'local' FROM resources
+              WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, href],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if local {
+            return Ok(false);
+        }
+        self.record_server_deletion(calendar, href)?;
+        Ok(true)
+    }
+
     /// Every live server resource's href and ETag in one Calendar, for
     /// the sync's ETag reconcile. Tombstoned resources stay out: the
     /// Pending changes that keep them own their fate until they reach
@@ -698,6 +765,35 @@ impl Store {
         tx.execute(
             "DELETE FROM resources WHERE calendar_id = ?1 AND href = ?2",
             params![calendar.0, href],
+        )?;
+        purge_unreferenced_tombstones(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Cancels an unclaimed local Create whole: queues a Create intent
+    /// for each surviving Split tail (`(href, payload)` pairs), then
+    /// removes the head row — cascading its Create/Split intents — all
+    /// in one transaction, so a failure or crash mid-way rolls back to
+    /// the pre-cancel state instead of stranding a tail or duplicating
+    /// its intent on retry.
+    pub fn cancel_local_create(
+        &mut self,
+        calendar: CalendarId,
+        head_href: &str,
+        tail_creates: &[(String, serde_json::Value)],
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        for (href, payload) in tail_creates {
+            tx.execute(
+                "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent)
+                 VALUES (?1, ?2, '', 'create', ?3)",
+                params![calendar.0, href, payload.to_string()],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM resources WHERE calendar_id = ?1 AND href = ?2",
+            params![calendar.0, head_href],
         )?;
         purge_unreferenced_tombstones(&tx)?;
         tx.commit()?;
@@ -1056,29 +1152,58 @@ impl Store {
         Ok(updated == 1)
     }
 
-    /// Rewrites a change's intent only when its stored phase still
-    /// equals `expected_phase`: the compare and the write share one
-    /// lock, so a concurrent push confirming a Split cannot have its
-    /// Confirmed phase cleared by another push's stale snapshot.
-    /// Whether the row was updated.
-    pub fn set_intent_if_phase(
+    /// Rewrites a change's intent only at the expected revision,
+    /// bumping it: the compare and the write share one lock, so a
+    /// concurrent push cannot clear or confirm over this push's
+    /// attempt. Returns the new revision, or `None` when the row is
+    /// gone or another transition landed first.
+    pub fn set_intent_at_revision(
         &self,
         change: ChangeId,
-        expected_phase: &str,
+        expected_revision: u32,
         intent: &serde_json::Value,
-    ) -> Result<bool, StoreError> {
-        let current: Option<String> = self
-            .conn
+    ) -> Result<Option<u32>, StoreError> {
+        let updated = self.conn.execute(
+            "UPDATE pending_changes
+              SET intent = ?2, revision = revision + 1
+              WHERE seq = ?1 AND revision = ?3",
+            params![change.0, intent.to_string(), i64::from(expected_revision)],
+        )?;
+        Ok((updated == 1).then(|| expected_revision + 1))
+    }
+
+    /// Marks a Split Attempted and saves its recomposed tail row in one
+    /// transaction, only from the expected phase+revision: a discard
+    /// or a concurrent push's transition since the snapshot aborts the
+    /// whole thing (no tail written, no phase marked), and a landed
+    /// mark makes the tail's existence and the phase agree atomically.
+    /// Returns the new revision.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_split_tail_attempt(
+        &mut self,
+        change: ChangeId,
+        expected_phase: &str,
+        expected_revision: u32,
+        intent: &serde_json::Value,
+        calendar: CalendarId,
+        tail_href: &str,
+        tail_raw: &[u8],
+    ) -> Result<Option<u32>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let current: Option<(String, i64)> = tx
             .query_row(
-                "SELECT intent FROM pending_changes WHERE seq = ?1",
+                "SELECT intent, revision FROM pending_changes WHERE seq = ?1",
                 [change.0],
-                |row| row.get(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
             )
             .optional()?;
-        let Some(current) = current else {
-            return Ok(false);
+        let Some((current_intent, revision)) = current else {
+            return Ok(None);
         };
-        let phase = serde_json::from_str::<serde_json::Value>(&current)
+        if revision != i64::from(expected_revision) {
+            return Ok(None);
+        }
+        let phase = serde_json::from_str::<serde_json::Value>(&current_intent)
             .ok()
             .map(
                 |value| match value.get("phase").and_then(serde_json::Value::as_str) {
@@ -1095,13 +1220,35 @@ impl Store {
             )
             .unwrap_or_else(|| "none".to_owned());
         if phase != expected_phase {
-            return Ok(false);
+            return Ok(None);
         }
-        let updated = self.conn.execute(
-            "UPDATE pending_changes SET intent = ?2 WHERE seq = ?1 AND intent = ?3",
-            params![change.0, intent.to_string(), current],
+        let uid = EventResource::parse(tail_raw)?.uid().to_owned();
+        tx.execute(
+            "UPDATE pending_changes SET intent = ?2, revision = revision + 1
+              WHERE seq = ?1",
+            params![change.0, intent.to_string()],
         )?;
-        Ok(updated == 1)
+        // A server-origin tail row (a concurrent push already created
+        // it) is left standing; only a purely local tail is rewritten.
+        let tail_origin: Option<bool> = tx
+            .query_row(
+                "SELECT origin = 'server' FROM resources
+                  WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, tail_href],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?;
+        if tail_origin != Some(true) {
+            tx.execute(
+                "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
+                 VALUES (?1, ?2, ?3, NULL, ?4, 'local')
+                 ON CONFLICT (calendar_id, href) DO UPDATE
+                 SET uid = excluded.uid, raw = excluded.raw, deleted_at = NULL",
+                params![calendar.0, tail_href, uid, tail_raw],
+            )?;
+        }
+        tx.commit()?;
+        Ok(Some(expected_revision + 1))
     }
 
     pub fn mark_conflict(&self, change: ChangeId, reason: &str) -> Result<(), StoreError> {

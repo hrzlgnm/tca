@@ -512,6 +512,10 @@ fn path_of(calendar: &Url, href: &str) -> String {
 pub(crate) struct Fetched {
     pub raw: Vec<u8>,
     pub etag: Option<String>,
+    /// The ETag the PUT itself answered with, when the write was
+    /// directly confirmed: the validator attributable to that write,
+    /// as opposed to whatever a later edit may have stored since.
+    pub put_etag: Option<String>,
 }
 
 /// GETs a resource; `None` means the server no longer has it.
@@ -534,6 +538,7 @@ pub(crate) fn get(
             Ok(Some(Fetched {
                 raw: response.bytes()?.to_vec(),
                 etag,
+                put_etag: None,
             }))
         }
         StatusCode::NOT_FOUND => Ok(None),
@@ -563,8 +568,7 @@ pub(crate) fn put_only(
     body: &[u8],
     etag: Option<&str>,
 ) -> Result<PutOutcome, DavError> {
-    let (url, confirmed) = put(client, url, login, body, etag, false)?;
-    Ok(PutOutcome { url, confirmed })
+    put(client, url, login, body, etag, false)
 }
 
 /// What a PUT-only write established: whether its answer proves the
@@ -576,6 +580,8 @@ pub(crate) fn put_only(
 pub(crate) struct PutOutcome {
     pub url: Url,
     pub confirmed: bool,
+    /// The ETag the PUT response carried, when directly confirmed.
+    pub etag: Option<String>,
 }
 
 pub(crate) fn put_then_get(
@@ -585,9 +591,11 @@ pub(crate) fn put_then_get(
     body: &[u8],
     etag: Option<&str>,
 ) -> Result<Fetched, DavError> {
-    let (url, _) = put(client, url, login, body, etag, false)?;
-    get(client, &url, login)?
-        .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))
+    let outcome = put(client, url, login, body, etag, false)?;
+    let mut fetched = get(client, &outcome.url, login)?
+        .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))?;
+    fetched.put_etag = outcome.etag;
+    Ok(fetched)
 }
 
 /// PUTs a resource that must not exist yet (`If-None-Match: *`) and GETs back
@@ -598,9 +606,11 @@ pub(crate) fn create_then_get(
     login: &Login<'_>,
     body: &[u8],
 ) -> Result<Fetched, DavError> {
-    let (url, _) = put(client, url, login, body, None, true)?;
-    get(client, &url, login)?
-        .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))
+    let outcome = put(client, url, login, body, None, true)?;
+    let mut fetched = get(client, &outcome.url, login)?
+        .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))?;
+    fetched.put_etag = outcome.etag;
+    Ok(fetched)
 }
 
 fn put(
@@ -610,7 +620,7 @@ fn put(
     body: &[u8],
     etag: Option<&str>,
     create: bool,
-) -> Result<(Url, bool), DavError> {
+) -> Result<PutOutcome, DavError> {
     let precondition = create
         .then_some(("If-None-Match", "*"))
         .or_else(|| etag.map(|etag| ("If-Match", etag)));
@@ -627,17 +637,36 @@ fn put(
     // Read back from where the resource lives: a 303 names a receipt or
     // status resource instead, and its bytes are not the stored copy.
     let (url, response) = (sent.resource, sent.response);
+    let put_etag = response
+        .headers()
+        .get(ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|etag| !etag.is_empty())
+        .map(str::to_owned);
     match response.status() {
         // A direct answer confirms the write; a receipt-chain answer
         // (even a 2xx from the receipt itself) does not establish the
         // mutation — only reading the target back decides it.
-        StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok((url, !sent.receipt)),
+        StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(PutOutcome {
+            url,
+            confirmed: !sent.receipt,
+            etag: if sent.receipt { None } else { put_etag },
+        }),
+        // Any other answer from the receipt chain says nothing about
+        // the mutation itself — a receipt 412 did not reject the PUT,
+        // a receipt 401 is not the target refusing. Uncertain: only
+        // reading the target back decides, never an error mapping.
+        _ if sent.receipt => Ok(PutOutcome {
+            url,
+            confirmed: false,
+            etag: None,
+        }),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::FORBIDDEN => Err(DavError::Forbidden),
         // A 404 from the receipt chain says the receipt vanished, not that
         // the resource did: read back from the resource and let its answer
         // decide.
-        StatusCode::NOT_FOUND if sent.receipt => Ok((url, false)),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
         StatusCode::PRECONDITION_FAILED => Err(if create {
             DavError::AlreadyExists

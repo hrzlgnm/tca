@@ -596,31 +596,35 @@ fn a_phase_transition_only_applies_from_the_expected_phase() {
         "v": 1, "at": "20270126T090000", "uid": "tail@tca",
         "href": "/dav/calendars/me/work/tail.ics", "phase": "confirmed"
     });
-    assert!(
-        !store
-            .set_intent_if_phase(change, "attempted", &confirmed)
-            .unwrap()
+    // Wrong revision (a stale snapshot): refused, intent untouched.
+    assert_eq!(
+        store
+            .set_intent_at_revision(change, 999, &attempted)
+            .unwrap(),
+        None
     );
     assert_eq!(store.pending_changes().unwrap()[0].intent["phase"], "none");
-    assert!(
-        store
-            .set_intent_if_phase(change, "none", &attempted)
-            .unwrap()
+    // Right revision applies and bumps it; the replayed old revision
+    // then refuses, so a stale pusher cannot clear a confirmed phase.
+    assert_eq!(
+        store.set_intent_at_revision(change, 0, &attempted).unwrap(),
+        Some(1)
     );
-    assert!(
-        store
-            .set_intent_if_phase(change, "attempted", &confirmed)
-            .unwrap()
+    assert_eq!(
+        store.set_intent_at_revision(change, 0, &confirmed).unwrap(),
+        None
     );
-    // A stale pusher clearing from attempted must not wipe confirmed.
+    assert_eq!(
+        store.set_intent_at_revision(change, 1, &confirmed).unwrap(),
+        Some(2)
+    );
     let cleared = json!({
         "v": 1, "at": "20270126T090000", "uid": "tail@tca",
         "href": "/dav/calendars/me/work/tail.ics", "phase": "none"
     });
-    assert!(
-        !store
-            .set_intent_if_phase(change, "attempted", &cleared)
-            .unwrap()
+    assert_eq!(
+        store.set_intent_at_revision(change, 1, &cleared).unwrap(),
+        None
     );
     assert_eq!(
         store.pending_changes().unwrap()[0].intent["phase"],
@@ -656,4 +660,94 @@ fn confirming_a_truncate_is_the_users_recovery_for_an_attempted_split() {
     let changes = store.pending_changes().unwrap();
     assert_eq!(changes[0].state, ChangeState::Pending);
     assert_eq!(changes[0].intent["phase"], "confirmed");
+}
+
+#[test]
+fn a_server_deletion_never_tombstones_a_local_row() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let href = "/dav/calendars/me/work/fresh.ics";
+    let fresh = STANDUP.replace("standup@tca", "fresh@tca");
+    pending::queue_create(&mut store, cal, href, fresh.as_bytes()).unwrap();
+
+    // A pull that observed 404 (queued during its GET) must not hide
+    // the unsent local Event.
+    assert!(!store.record_server_deletion_if_server(cal, href).unwrap());
+    let row = store.server_copy(cal, href).unwrap().unwrap();
+    assert!(row.local && !row.deleted);
+
+    // The server-origin row beside it records the deletion normally
+    // (and, with nothing referencing it, is purged outright).
+    assert!(
+        store
+            .record_server_deletion_if_server(cal, STANDUP_HREF)
+            .unwrap()
+    );
+    assert!(store.server_copy(cal, STANDUP_HREF).unwrap().is_none());
+}
+
+#[test]
+fn cancelling_a_create_rolls_back_when_a_tail_insert_fails() {
+    let (_dir, mut store, cal) = store_with(SERIES.as_bytes(), SERIES_HREF);
+    let head = "/dav/calendars/me/work/head.ics";
+    pending::queue_create(&mut store, cal, head, SERIES.as_bytes()).unwrap();
+    // A tail href with no stored row violates the pending_changes FK:
+    // the whole cancel transaction must roll back.
+    let result = store.cancel_local_create(
+        cal,
+        head,
+        &[(
+            "/dav/calendars/me/work/missing.ics".into(),
+            json!({"v": 1, "uid": "x@tca", "claimed": false}),
+        )],
+    );
+    assert!(result.is_err());
+    assert!(
+        store.server_copy(cal, head).unwrap().is_some(),
+        "head intact"
+    );
+    assert_eq!(
+        store.pending_changes().unwrap().len(),
+        1,
+        "create intent intact"
+    );
+}
+
+#[test]
+fn saving_a_split_tail_attempt_only_applies_from_the_expected_revision() {
+    let (_dir, mut store, cal) = store_with(SERIES.as_bytes(), SERIES_HREF);
+    let change = pending::queue_split(
+        &mut store,
+        &target(cal, SERIES_HREF),
+        "20270126T090000",
+        "tail@tca",
+        "/dav/calendars/me/work/tail.ics",
+    )
+    .unwrap();
+    let tail_raw = store
+        .server_copy(cal, "/dav/calendars/me/work/tail.ics")
+        .unwrap()
+        .unwrap()
+        .raw
+        .clone();
+    let attempted = json!({
+        "v": 1, "at": "20270126T090000", "uid": "tail@tca",
+        "href": "/dav/calendars/me/work/tail.ics", "phase": "attempted"
+    });
+    // Stale revision: refused, and no tail row is written.
+    let missing = "/dav/calendars/me/work/other-tail.ics";
+    assert_eq!(
+        store
+            .save_split_tail_attempt(change, "none", 999, &attempted, cal, missing, &tail_raw)
+            .unwrap(),
+        None
+    );
+    assert!(store.server_copy(cal, missing).unwrap().is_none());
+    // Right revision at the right phase: applies atomically.
+    assert_eq!(
+        store
+            .save_split_tail_attempt(change, "none", 0, &attempted, cal, missing, &tail_raw)
+            .unwrap(),
+        Some(1)
+    );
+    assert!(store.server_copy(cal, missing).unwrap().is_some());
 }
