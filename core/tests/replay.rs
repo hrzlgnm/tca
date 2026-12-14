@@ -676,7 +676,7 @@ fn a_forbidden_write_reverts_the_calendars_pending_changes_with_a_notice() {
 
 #[test]
 fn a_failed_push_backs_off_and_is_not_retried_before_its_time() {
-    let (base, requests, _extra) = scripted(vec![Exchange {
+    let (base, requests, extra) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/a.ics",
         status: "500 Internal Server Error",
@@ -706,6 +706,14 @@ fn a_failed_push_backs_off_and_is_not_retried_before_its_time() {
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("the fake served its one exchange");
     assert_eq!(seen.len(), 1, "{seen:?}");
+    // The seen channel only carries scripted exchanges; a retry would
+    // land on the extra channel instead — it must stay empty.
+    assert!(
+        extra
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "no request reached the fake after the script ran out"
+    );
 }
 
 #[test]
@@ -973,6 +981,11 @@ fn a_split_retries_its_truncate_after_a_412_and_completes() {
     // truncates again, confirmed by the 2xx.
     let truncated_body: &'static str = Box::leak(
         SERIES
+            .replacen(
+                "SUMMARY:Weekly",
+                "LOCATION:Edited room\r\nSUMMARY:Weekly (edited)",
+                1,
+            )
             .replace(
                 "RRULE:FREQ=WEEKLY;COUNT=6",
                 "RRULE:FREQ=WEEKLY;UNTIL=20270112T090000Z",
@@ -993,6 +1006,11 @@ fn a_split_retries_its_truncate_after_a_412_and_completes() {
     );
     let tail_body: &'static str = Box::leak(
         SERIES
+            .replacen(
+                "SUMMARY:Weekly",
+                "LOCATION:Edited room\r\nSUMMARY:Weekly (edited)",
+                1,
+            )
             .replace("series@tca", "tail@tca")
             .replace("DTSTART:20270105T090000Z", "DTSTART:20270126T090000Z")
             .replace("DTEND:20270105T093000Z", "DTEND:20270126T093000Z")
@@ -1083,6 +1101,8 @@ fn a_split_retries_its_truncate_after_a_412_and_completes() {
     assert!(!tail.local && tail.etag.as_deref() == Some("\"4\""));
     let tail_text = String::from_utf8_lossy(&tail.raw);
     assert!(tail_text.contains("UID:tail@tca"), "{tail_text}");
+    assert!(tail_text.contains("SUMMARY:Weekly (edited)"), "{tail_text}");
+    assert!(tail_text.contains("LOCATION:Edited room"), "{tail_text}");
     assert!(
         tail_text.contains("DTSTART:20270126T090000Z"),
         "{tail_text}"
@@ -1193,4 +1213,285 @@ fn a_truncate_put_whose_response_is_lost_stays_attempted() {
         pending::discard_change(&mut lock(&store), change),
         Err(pending::PendingError::WrongState(_))
     ));
+}
+
+#[test]
+fn a_412_after_a_lost_response_does_not_clear_the_uncertain_attempt() {
+    // Attempt 1's response is lost (the PUT may have landed). On retry
+    // the head still reads old, the new PUT loses its race (412) — that
+    // rejection proves only this attempt landed nothing, so the earlier
+    // uncertainty survives: when the cut then reads gone, the Split
+    // conflicts with its tail preserved and discard still refused.
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+    let truncated_body: String = SERIES.replace(
+        "RRULE:FREQ=WEEKLY;COUNT=6",
+        "RRULE:FREQ=WEEKLY;UNTIL=20270112T090000Z",
+    );
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    thread::spawn(move || {
+        let read_request = |conn: &mut std::net::TcpStream| {
+            conn.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = conn.read(&mut buf).unwrap_or(0);
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                    let length = text[..end]
+                        .lines()
+                        .filter_map(|line| {
+                            line.split_once(':').and_then(|(name, value)| {
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                            })
+                        })
+                        .flatten()
+                        .next()
+                        .unwrap_or(0);
+                    raw.len() >= end + 4 + length || n == 0
+                });
+                if complete {
+                    break;
+                }
+            }
+            raw
+        };
+        let respond = |status: &str, body: &str, etag: &str| {
+            let (mut conn, _) = server.accept().unwrap();
+            let _ = read_request(&mut conn);
+            let _ = conn.write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            let _ = conn.write_all(body.as_bytes());
+        };
+        // Push 1: fresh head, then the PUT is read and dropped.
+        respond("200 OK", SERIES, "\"1\"");
+        let (mut conn, _) = server.accept().unwrap();
+        let _ = read_request(&mut conn);
+        drop(conn);
+        // Push 2: the head still reads old, the PUT loses its race, and
+        // by the next fetch the first PUT has landed (cut gone).
+        respond("200 OK", SERIES, "\"1\"");
+        respond("412 Precondition Failed", "", "\"2\"");
+        respond("200 OK", &truncated_body, "\"3\"");
+    });
+
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    let change = pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    // Push 1: the lost response leaves the phase Attempted.
+    let at = now();
+    let report = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 1)
+    );
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].intent["phase"],
+        "attempted"
+    );
+
+    // Push 2 (backoff elapsed): 412, then the cut reads gone. The
+    // earlier uncertainty is preserved — Conflict, tail kept, no
+    // discard, and crucially no tail create from an adoption guess.
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let report = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes[0].state,
+        ChangeState::Conflict(pending::OCCURRENCE_GONE.into())
+    );
+    assert_eq!(
+        changes[0].intent["phase"], "attempted",
+        "the earlier attempt stands"
+    );
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/tail.ics")
+            .unwrap()
+            .is_some()
+    );
+    assert!(matches!(
+        pending::discard_change(&mut lock(&store), change),
+        Err(pending::PendingError::WrongState(_))
+    ));
+}
+
+#[test]
+fn a_cut_removed_by_another_client_after_412s_is_not_adopted() {
+    // Three definitively rejected truncates clear the phase; when the
+    // cut then reads gone at the same bound another client wrote, the
+    // retry conflicts instead of adopting that truncate — and the
+    // phase being None again, discard works.
+    let truncated_body: &'static str = Box::leak(
+        SERIES
+            .replace(
+                "RRULE:FREQ=WEEKLY;COUNT=6",
+                "RRULE:FREQ=WEEKLY;UNTIL=20270112T090000Z",
+            )
+            .into_boxed_str(),
+    );
+    let round = |etag: &'static str| {
+        vec![
+            Exchange {
+                method: "GET",
+                path: "/cal/series.ics",
+                status: "200 OK",
+                body: SERIES,
+                headers: vec![("ETag", etag)],
+            },
+            Exchange {
+                method: "PUT",
+                path: "/cal/series.ics",
+                status: "412 Precondition Failed",
+                body: "",
+                headers: vec![],
+            },
+        ]
+    };
+    let mut exchanges = round("\"1\"");
+    exchanges.extend(round("\"2\""));
+    exchanges.extend(round("\"3\""));
+    exchanges.push(Exchange {
+        method: "GET",
+        path: "/cal/series.ics",
+        status: "200 OK",
+        body: truncated_body,
+        headers: vec![("ETag", "\"4\"")],
+    });
+    let (base, _requests, extra) = scripted(exchanges);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    let change = pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(report.conflicts, 1);
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].intent["phase"],
+        "none",
+        "definitive rejections cleared the attempt"
+    );
+
+    pending::retry_change(&lock(&store), change).unwrap();
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].state,
+        ChangeState::Conflict(pending::OCCURRENCE_GONE.into())
+    );
+    assert!(
+        extra
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "no tail create was sent from the adopted bound"
+    );
+    pending::discard_change(&mut lock(&store), change).unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_claimed_create_reconciles_before_its_delete_without_a_spurious_conflict() {
+    // Push 1 claims the Create and fails (500): the claim is persisted
+    // before the PUT, so the later delete queues instead of cancelling.
+    // Push 2 lands the Create, then the delete reconciles against the
+    // ETag it landed with — no DELETE_RACES_EDIT, no server edit raced.
+    let fresh_body: &'static str = Box::leak(
+        String::from_utf8(event("fresh@tca"))
+            .unwrap()
+            .into_boxed_str(),
+    );
+    let (base, _requests, _extra) = scripted(vec![
+        Exchange {
+            method: "PUT",
+            path: "/cal/fresh.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/fresh.ics",
+            status: "201 Created",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/fresh.ics",
+            status: "200 OK",
+            body: fresh_body,
+            headers: vec![("ETag", "\"9\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/fresh.ics",
+            status: "200 OK",
+            body: fresh_body,
+            headers: vec![("ETag", "\"9\"")],
+        },
+        Exchange {
+            method: "DELETE",
+            path: "/cal/fresh.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_create(
+        &mut lock(&store),
+        cal,
+        "/cal/fresh.ics",
+        &event("fresh@tca"),
+    )
+    .unwrap();
+
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((first.pushed, first.deferred), (0, 1));
+    assert!(
+        lock(&store).pending_changes().unwrap()[0].attempts > 0,
+        "the claim was persisted before the PUT went out"
+    );
+
+    let delete = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics"))
+        .unwrap()
+        .expect("a claimed create reconciles through the queued delete");
+    let _ = delete;
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((second.pushed, second.conflicts), (2, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
 }

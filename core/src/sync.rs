@@ -323,9 +323,7 @@ impl Sync {
         match intent {
             Intent::Create { uid } => self.push_create(store, creds, calendar, change, &uid),
             Intent::Edit(_) => self.push_edit(store, creds, calendar, change, &intent),
-            Intent::Delete { force, base_etag } => {
-                self.push_delete(store, creds, calendar, change, force, base_etag)
-            }
+            Intent::Delete { .. } => self.push_delete(store, creds, calendar, change, &intent),
             Intent::Split { .. } => self.push_split(store, creds, calendar, change, &intent),
         }
     }
@@ -477,6 +475,14 @@ impl Sync {
             return Ok(Outcome::Conflict(pending::rejected(412)));
         }
         let url = resource_url_for(creds, calendar, &change.target.href)?;
+        // Claim before sending: attempts is bumped ahead of the PUT, so
+        // a delete racing this push sees a claimed Create (its outcome
+        // may yet land) instead of cancelling a row whose PUT is
+        // already on the wire. A discard that removed the intent
+        // meanwhile stops the push here, before anything is sent.
+        if !lock(store).note_attempt_at_revision(change.id, change.revision, None)? {
+            return Ok(Outcome::Discarded);
+        }
         match self.create_resource(creds, &url, &row.raw) {
             Ok(stored) => {
                 lock(store).record_server_copy(
@@ -506,13 +512,32 @@ impl Sync {
         creds: &Credentials,
         calendar: &StoredCalendar,
         change: &PendingChange,
-        force: bool,
-        base_etag: Option<String>,
+        intent: &Intent,
     ) -> Result<Outcome, SyncError> {
+        let Intent::Delete {
+            force,
+            base_etag,
+            await_create,
+        } = intent
+        else {
+            unreachable!("push_delete is only called for a Delete intent")
+        };
+        let force = *force;
+        let await_create = *await_create;
+        let base_etag = base_etag.clone();
         // The baseline is the copy's ETag when this delete was queued,
         // persisted in the intent: earlier intents replaying onto the
-        // row meanwhile cannot move the evidence.
-        let known_etag = base_etag;
+        // row meanwhile cannot move the evidence. Behind a claimed
+        // Create there was no ETag at queue time: the baseline is the
+        // ETag that Create landed with, reconciled from the stored row
+        // now — a later server edit still differs and still races.
+        let known_etag = if await_create && base_etag.is_none() {
+            lock(store)
+                .server_copy(calendar.id, &change.target.href)?
+                .and_then(|row| row.etag)
+        } else {
+            base_etag
+        };
         let url = resource_url_for(creds, calendar, &change.target.href)?;
         for _ in 0..REPLAYS {
             let fresh = match self.read_resource(creds, &url) {
@@ -584,6 +609,11 @@ impl Sync {
         let mut tail_bytes: Option<Vec<u8>> = None;
         let mut truncate_done = false;
         let mut phase = *start_phase;
+        // An Attempted phase carried into this push is an earlier
+        // attempt whose outcome was never answered: a 412 on *this*
+        // attempt definitively rejects only this attempt, and must not
+        // clear the earlier uncertainty along with it.
+        let uncertain_outstanding = phase == SplitPhase::Attempted;
         // Persists this Split's phase evidence, reporting whether the
         // row was there to mark: a change discarded while its fetch was
         // in flight has no row left, and the push must stop before any
@@ -712,8 +742,13 @@ impl Sync {
                     // Definitively rejected: this attempt landed nothing.
                     // Clear it at once — before the retry's fetch — so a
                     // later missing cut can never be attributed to it.
-                    let _ = persist_phase(store, SplitPhase::None)?;
-                    phase = SplitPhase::None;
+                    // Unless an earlier attempt is still uncertain: its
+                    // PUT may yet land, and clearing would let a later
+                    // discard strand the tail it truncated.
+                    if !uncertain_outstanding {
+                        let _ = persist_phase(store, SplitPhase::None)?;
+                        phase = SplitPhase::None;
+                    }
                     continue;
                 }
                 Err(err) => {
@@ -721,7 +756,9 @@ impl Sync {
                     // landed: clear the attempt so discard works again.
                     // Anything else (network, 5xx) stays uncertain and
                     // keeps the Attempted protection.
-                    if matches!(err, SyncError::Rejected(_) | SyncError::Forbidden) {
+                    if !uncertain_outstanding
+                        && matches!(err, SyncError::Rejected(_) | SyncError::Forbidden)
+                    {
                         let _ = persist_phase(store, SplitPhase::None)?;
                     }
                     return classify(err);
@@ -735,7 +772,9 @@ impl Sync {
             // through the Conflict path (issue #7): the Series moved
             // under the cut three times, and the user decides whether
             // the Split still applies.
-            let _ = persist_phase(store, SplitPhase::None)?;
+            if !uncertain_outstanding {
+                let _ = persist_phase(store, SplitPhase::None)?;
+            }
             return Ok(Outcome::Conflict(pending::SPLIT_RACED.into()));
         }
         // The truncate stands (or stood already); the create is what may

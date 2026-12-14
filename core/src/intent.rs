@@ -70,10 +70,13 @@ pub enum Intent {
     /// the baseline the race check compares against, immune to whatever
     /// earlier intents replayed onto the row meanwhile. `None` when the
     /// copy carried no ETag then — an unverifiable baseline, never a
-    /// silent match.
+    /// silent match. `await_create` marks a delete queued behind a
+    /// claimed local Create: its baseline is the ETag that Create lands
+    /// with, reconciled when the delete's turn comes.
     Delete {
         force: bool,
         base_etag: Option<String>,
+        await_create: bool,
     },
     /// A Split: the old Series truncated at `at`'s Occurrence, and a new
     /// one under `uid` at `href`, its bytes already the local row's.
@@ -115,6 +118,10 @@ impl Intent {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 base_etag: text("etag"),
+                await_create: intent
+                    .get("await_create")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             },
             "split" => Self::Split {
                 at: text("at")?,
@@ -152,9 +159,14 @@ impl Intent {
                 "reply",
                 json!({"v": 1, "attendee": attendee, "partstat": partstat}),
             ),
-            Self::Delete { force, base_etag } => {
-                ("delete", json!({"v": 1, "force": force, "etag": base_etag}))
-            }
+            Self::Delete {
+                force,
+                base_etag,
+                await_create,
+            } => (
+                "delete",
+                json!({"v": 1, "force": force, "etag": base_etag, "await_create": await_create}),
+            ),
             Self::Split {
                 at,
                 uid,
