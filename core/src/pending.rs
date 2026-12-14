@@ -172,7 +172,8 @@ pub fn queue_split(
         at: at.into(),
         uid: uid.into(),
         href: tail_href.into(),
-        truncated: false,
+        phase: crate::intent::SplitPhase::None,
+        until: None,
     };
     let (kind, payload) = intent.to_stored();
     Ok(store.queue_local_row(target.calendar, tail_href, &tail, target, kind, &payload)?)
@@ -189,17 +190,15 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
             // Cascades the create intent away with the row.
             store.remove_resource(found.target.calendar, &found.target.href)?;
         }
-        Some(Intent::Split {
-            href, truncated, ..
-        }) => {
-            if truncated {
-                // The head is already truncated on the server: dropping
-                // the tail now would discard Occurrences only it still
-                // holds. Complete the Split (retry) instead of
-                // discarding it.
+        Some(Intent::Split { href, phase, .. }) => {
+            if phase != crate::intent::SplitPhase::None {
+                // A truncate was attempted (and may have landed): dropping
+                // the tail now could discard Occurrences only it still
+                // holds. Complete the Split (retry) instead — a
+                // definitively rejected attempt clears the phase first,
+                // so an ordinary discard stays available then.
                 return Err(PendingError::WrongState(
-                    "this Split already truncated the Series on the server; retry it to finish"
-                        .into(),
+                    "this Split's truncate is in flight on the server; retry it to finish".into(),
                 ));
             }
             // Intent and still-local tail go in one transaction; a tail

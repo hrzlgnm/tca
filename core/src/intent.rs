@@ -41,6 +41,18 @@ impl From<SplitError> for ReplayError {
     }
 }
 
+/// How far a Split's truncate has provably got. Persisted before the
+/// PUT goes out (Attempted), confirmed only when the PUT answers 2xx
+/// (Confirmed), and cleared when every attempt was definitively
+/// rejected (None) — an attempt marker alone never proves ownership.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SplitPhase {
+    #[default]
+    None,
+    Attempted,
+    Confirmed,
+}
+
 /// One queued change, as the user made it. The store's `kind` text and the
 /// versioned `v1` JSON payload spell the same thing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,14 +77,19 @@ pub enum Intent {
     },
     /// A Split: the old Series truncated at `at`'s Occurrence, and a new
     /// one under `uid` at `href`, its bytes already the local row's.
-    /// `truncated` records that this Split's own truncate landed on the
-    /// server: the evidence that distinguishes "already truncated by us,
-    /// create still owes" from "another client ended the Series".
+    /// `phase` records how far this Split's own truncate got: attempted
+    /// (persisted before the PUT, so an uncertain outcome protects the
+    /// tail) vs confirmed (the PUT answered 2xx). Only confirmed proves
+    /// a missing cut is this Split's doing; a definitively rejected PUT
+    /// clears the phase back to none. `until` is the bound the attempt
+    /// wrote, the evidence a retry reconciles an uncertain outcome
+    /// against.
     Split {
         at: String,
         uid: String,
         href: String,
-        truncated: bool,
+        phase: SplitPhase,
+        until: Option<String>,
     },
 }
 
@@ -105,10 +122,21 @@ impl Intent {
                 at: text("at")?,
                 uid: text("uid")?,
                 href: text("href")?,
-                truncated: intent
-                    .get("truncated")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                phase: match intent.get("phase").and_then(Value::as_str) {
+                    Some("attempted") => SplitPhase::Attempted,
+                    Some("confirmed") => SplitPhase::Confirmed,
+                    // Payloads written before phases existed: the old
+                    // boolean could only mean an attempt was recorded.
+                    _ if intent
+                        .get("truncated")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false) =>
+                    {
+                        SplitPhase::Attempted
+                    }
+                    _ => SplitPhase::None,
+                },
+                until: text("until"),
             },
             _ => return None,
         })
@@ -134,10 +162,17 @@ impl Intent {
                 at,
                 uid,
                 href,
-                truncated,
+                phase,
+                until,
             } => (
                 "split",
-                json!({"v": 1, "at": at, "uid": uid, "href": href, "truncated": truncated}),
+                json!({"v": 1, "at": at, "uid": uid, "href": href,
+                       "phase": match phase {
+                           SplitPhase::None => "none",
+                           SplitPhase::Attempted => "attempted",
+                           SplitPhase::Confirmed => "confirmed",
+                       },
+                       "until": until}),
             ),
         }
     }

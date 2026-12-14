@@ -293,7 +293,8 @@ fn a_split_shows_both_series_in_the_local_view_before_any_push() {
             "at": "20270126T090000",
             "uid": "tail@tca",
             "href": "/dav/calendars/me/work/tail.ics",
-            "truncated": false
+            "phase": "none",
+            "until": null
         })
     );
 }
@@ -362,7 +363,8 @@ fn a_split_whose_cut_left_the_series_does_not_truncate_the_local_view() {
         at: "20270126T090000".into(),
         uid: "tail@tca".into(),
         href: "/dav/calendars/me/work/tail.ics".into(),
-        truncated: false,
+        phase: tca_core::intent::SplitPhase::None,
+        until: None,
     };
     assert!(intent.replay_over(&mut event).is_err());
     assert_eq!(event.to_bytes(), excluded.as_bytes());
@@ -385,7 +387,7 @@ fn a_truncated_split_cannot_be_discarded_away() {
             change,
             &json!({
                 "v": 1, "at": "20270126T090000", "uid": "tail@tca",
-                "href": "/dav/calendars/me/work/tail.ics", "truncated": true
+                "href": "/dav/calendars/me/work/tail.ics", "phase": "confirmed", "until": "20270112T090000Z"
             }),
         )
         .unwrap();

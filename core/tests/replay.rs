@@ -705,7 +705,7 @@ fn a_split_whose_truncate_keeps_losing_its_race_conflicts_without_writing() {
     lock(&store)
         .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
         .unwrap();
-    pending::queue_split(
+    let change = pending::queue_split(
         &mut lock(&store),
         &target(cal, "/cal/series.ics"),
         "20270126T090000",
@@ -730,6 +730,24 @@ fn a_split_whose_truncate_keeps_losing_its_race_conflicts_without_writing() {
         .expect("the fake served every exchange");
     assert_eq!(seen.len(), 6, "{seen:?}");
     assert!(seen[5].starts_with("PUT /cal/series.ics"), "{seen:?}");
+
+    // Every PUT was definitively rejected (412): nothing landed, the
+    // phase cleared, and discarding the Split is available again — the
+    // tail row goes with the intent, the head copy stands untouched.
+    pending::discard_change(&mut lock(&store), change).unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/tail.ics")
+            .unwrap()
+            .is_none()
+    );
+    let head = lock(&store)
+        .server_copy(cal, "/cal/series.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!head.deleted);
+    assert_eq!(head.raw, SERIES.as_bytes());
 }
 
 #[test]
@@ -868,11 +886,120 @@ fn a_truncate_whose_answer_was_lost_is_still_recorded_before_the_put() {
     );
     let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
     assert_eq!(
-        intent["truncated"], true,
+        intent["phase"], "confirmed",
         "the uncertain phase was recorded first: {intent}"
     );
     assert!(matches!(
         pending::discard_change(&mut lock(&store), change),
         Err(pending::PendingError::WrongState(_))
     ));
+}
+
+#[test]
+fn a_split_retries_its_truncate_after_a_412_and_completes() {
+    // First truncate PUT loses its race (412); the replay re-fetches,
+    // recomposes, and the second attempt lands — then the tail creates.
+    // The attempt marker from the lost race must not confuse recovery:
+    // the cut still exists on the second fetch, so the Split simply
+    // truncates again, confirmed by the 2xx.
+    let truncated_body: &'static str = Box::leak(
+        SERIES
+            .replace(
+                "RRULE:FREQ=WEEKLY;COUNT=6",
+                "RRULE:FREQ=WEEKLY;UNTIL=20270112T090000Z",
+            )
+            .into_boxed_str(),
+    );
+    let tail_body: &'static str = Box::leak(
+        String::from_utf8(event("tail@tca"))
+            .unwrap()
+            .into_boxed_str(),
+    );
+    let (base, requests) = scripted(vec![
+        // Fetch, lose the race, re-fetch.
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: SERIES,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/series.ics",
+            status: "412 Precondition Failed",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: SERIES,
+            headers: vec![("ETag", "\"2\"")],
+        },
+        // Second attempt lands; read back the truncated head.
+        Exchange {
+            method: "PUT",
+            path: "/cal/series.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: truncated_body,
+            headers: vec![("ETag", "\"3\"")],
+        },
+        // Tail create + its read-back.
+        Exchange {
+            method: "PUT",
+            path: "/cal/tail.ics",
+            status: "201 Created",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/tail.ics",
+            status: "200 OK",
+            body: tail_body,
+            headers: vec![("ETag", "\"4\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let head = lock(&store)
+        .server_copy(cal, "/cal/series.ics")
+        .unwrap()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&head.raw).contains("UNTIL=20270112T090000Z"),
+        "the truncate landed on retry"
+    );
+    let tail = lock(&store)
+        .server_copy(cal, "/cal/tail.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!tail.local && tail.etag.as_deref() == Some("\"4\""));
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the fake served every exchange");
+    assert_eq!(seen.len(), 7, "{seen:?}");
 }

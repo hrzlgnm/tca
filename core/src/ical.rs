@@ -299,13 +299,35 @@ impl EventResource {
             return Err(SplitError::UnresolvedZone);
         }
         let cut = cut_identity(at, &clock).ok_or(SplitError::BadCut)?;
+        let Some(until) = self.truncate_bound(at)? else {
+            return Ok(());
+        };
+        let master = self.master_mut();
+        bound_rule(master, &until);
+        filter_datelist(master, "EXDATE", &clock, |id| id < cut);
+        filter_datelist(master, "RDATE", &clock, |id| id < cut);
+        drop_overrides(&mut self.cst, &clock, |id| id < cut);
+        Ok(())
+    }
+
+    /// The UNTIL value [`truncate_at`](Self::truncate_at) would write for
+    /// a cut at `at`, without writing it: `None` when nothing happens at
+    /// or after the cut (the truncate is already the standing shape).
+    /// The push persists this before its PUT, so a retry can recognise
+    /// its own truncate by the bound it wrote.
+    pub fn truncate_bound(&self, at: &str) -> Result<Option<String>, SplitError> {
+        let clock = self.clock()?;
+        if clock.unresolved {
+            return Err(SplitError::UnresolvedZone);
+        }
+        let cut = cut_identity(at, &clock).ok_or(SplitError::BadCut)?;
         let master = self.master().ok_or(SplitError::NotSeries)?;
         if prop_line(master, "RRULE").is_none() {
             return Err(SplitError::NotSeries);
         }
         let walk = self.walk_to(cut)?;
         if !walk.at_or_after {
-            return Ok(());
+            return Ok(None);
         }
         // The cut is the first Occurrence: the old Series is left with
         // nothing at all, which the wire says by ending its rule before it
@@ -313,13 +335,19 @@ impl EventResource {
         // is gone.
         let start = IcalRecurDateTime::from_seconds(self.series_start() - DAY_SECONDS);
         let bound = walk.last.unwrap_or(start);
-        let until = until_text(bound, &clock).ok_or(SplitError::BadCut)?;
-        let master = self.master_mut();
-        bound_rule(master, &until);
-        filter_datelist(master, "EXDATE", &clock, |id| id < cut);
-        filter_datelist(master, "RDATE", &clock, |id| id < cut);
-        drop_overrides(&mut self.cst, &clock, |id| id < cut);
-        Ok(())
+        Ok(Some(until_text(bound, &clock).ok_or(SplitError::BadCut)?))
+    }
+
+    /// The UNTIL value in the master's rule as written, if it has one.
+    pub fn rule_until(&self) -> Option<String> {
+        let master = self.master()?;
+        let line = prop_line(master, "RRULE")?;
+        line.raw_value_str().split(';').find_map(|part| {
+            let (name, value) = part.split_once('=')?;
+            name.trim()
+                .eq_ignore_ascii_case("UNTIL")
+                .then(|| value.trim().to_owned())
+        })
     }
 
     /// Composes the new Series a Split at `at` creates under `uid`: the cut

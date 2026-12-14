@@ -551,6 +551,21 @@ const CALENDAR_DATA: &str = "text/calendar; charset=utf-8";
 /// Nextcloud drops the ETag whenever it does, so the PUT's answer is never
 /// the stored copy. `etag` is the `If-Match` precondition; `None` overwrites
 /// unconditionally.
+/// PUTs a resource without reading it back: the caller wants the PUT's
+/// own answer separated from the follow-up GET's, because a 2xx PUT
+/// followed by a failed GET is a landed write with an unreadable
+/// confirmation — a state the Split truncate must tell apart from a
+/// rejection that never landed.
+pub(crate) fn put_only(
+    client: &Client,
+    url: &Url,
+    login: &Login<'_>,
+    body: &[u8],
+    etag: Option<&str>,
+) -> Result<(), DavError> {
+    put(client, url, login, body, etag, false).map(|_| ())
+}
+
 pub(crate) fn put_then_get(
     client: &Client,
     url: &Url,

@@ -29,7 +29,7 @@ use crate::{
     account::checked_url,
     dav::{self, DavError, Login},
     ical::{EditError, EventResource, SplitError, is_task_only},
-    intent::Intent,
+    intent::{Intent, SplitPhase},
     pending,
     store::{
         AccountId, CalendarId, ChangeState, PendingChange, Store, StoreError, StoredCalendar,
@@ -565,7 +565,8 @@ impl Sync {
             at,
             uid,
             href: tail_href,
-            truncated: already_truncated,
+            phase: start_phase,
+            until: start_until,
         } = intent
         else {
             unreachable!("push_split is only called for a Split intent")
@@ -574,6 +575,27 @@ impl Sync {
         let tail_url = resource_url_for(creds, calendar, tail_href)?;
         let mut tail_bytes: Option<Vec<u8>> = None;
         let mut truncate_done = false;
+        let mut phase = *start_phase;
+        let mut until = start_until.clone();
+        // Persists this Split's phase evidence. Attempted is written
+        // before any PUT goes out, so an uncertain outcome (PUT landed,
+        // answer lost) still protects the tail; Confirmed only ever
+        // follows a 2xx PUT; a definitively rejected attempt clears
+        // back to None so the user can discard again.
+        let persist_phase = |store: &Mutex<Store>,
+                             phase: SplitPhase,
+                             until: &Option<String>|
+         -> Result<(), SyncError> {
+            let split = Intent::Split {
+                at: (*at).clone(),
+                uid: (*uid).clone(),
+                href: (*tail_href).clone(),
+                phase,
+                until: until.clone(),
+            };
+            lock(store).set_intent(change.id, &split.to_stored().1)?;
+            Ok(())
+        };
         for _ in 0..REPLAYS {
             let (fresh, mut event) = match self.fetch_fresh(creds, &url)? {
                 Fresh::Present(fetched) => {
@@ -581,6 +603,10 @@ impl Sync {
                     (fresh, event)
                 }
                 Fresh::Gone => {
+                    // Nothing stands to truncate any more: whatever an
+                    // attempt did is moot, so the phase clears and the
+                    // Conflict can be discarded like any other.
+                    persist_phase(store, SplitPhase::None, &None)?;
                     lock(store).record_server_deletion(calendar.id, &change.target.href)?;
                     return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
                 }
@@ -597,12 +623,20 @@ impl Sync {
             match event.split_tail(at, uid) {
                 Ok(tail) => tail_bytes = Some(tail),
                 Err(SplitError::CutGone) => {
-                    // The cut is gone from this copy. Only this Split's
-                    // own recorded truncate explains that away: without
-                    // the persisted phase, another client ending the
-                    // Series looks exactly the same, and must stay a
-                    // Conflict — never inferred as our completed write.
-                    if !*already_truncated {
+                    // The cut is gone from this copy. Only a confirmed
+                    // truncate of *this* Split proves we removed it,
+                    // and an attempted one reconciles only when the
+                    // standing copy ends at exactly the bound that
+                    // attempt wrote. Anything else is another client's
+                    // edit: never inferred as our completed write.
+                    let reconciled = phase == SplitPhase::Attempted
+                        && until.is_some()
+                        && event.rule_until().as_deref() == until.as_deref();
+                    if reconciled {
+                        persist_phase(store, SplitPhase::Confirmed, &until)?;
+                        phase = SplitPhase::Confirmed;
+                    }
+                    if phase != SplitPhase::Confirmed {
                         return Ok(Outcome::Conflict(pending::OCCURRENCE_GONE.into()));
                     }
                     truncate_done = true;
@@ -629,6 +663,18 @@ impl Sync {
             if truncate_done {
                 break;
             }
+            let bound = match event.truncate_bound(at) {
+                Ok(bound) => bound,
+                Err(err) => {
+                    return Ok(Outcome::Conflict(match err {
+                        SplitError::CutGone | SplitError::NotSeries => {
+                            pending::OCCURRENCE_GONE.into()
+                        }
+                        SplitError::BadCut => pending::UNREADABLE_INTENT.into(),
+                        SplitError::UnresolvedZone => pending::UNREADABLE_COPY.into(),
+                    }));
+                }
+            };
             if let Err(err) = event.truncate_at(at) {
                 return Ok(Outcome::Conflict(match err {
                     SplitError::CutGone | SplitError::NotSeries => pending::OCCURRENCE_GONE.into(),
@@ -641,41 +687,63 @@ impl Sync {
                 // keep the intent for a sync that can prove its write.
                 return Ok(Outcome::NoValidator);
             }
-            // Persist the phase BEFORE the PUT goes out: the PUT can
-            // land while its follow-up GET fails, and from that moment
-            // the truncate may stand on the server with no record here.
-            // Marking first makes every uncertain outcome safe-sided —
-            // a 412 simply means this attempt did not land (the loop
-            // replays, and a cut that still exists is composed fresh);
-            // discard/revert protection holds from the first attempt.
-            let landed = Intent::Split {
-                at: (*at).clone(),
-                uid: (*uid).clone(),
-                href: (*tail_href).clone(),
-                truncated: true,
+            let Some(bound) = bound else {
+                // The standing copy already ends at the cut (the tail
+                // above was composed from it): nothing left to write.
+                truncate_done = true;
+                break;
             };
-            lock(store).set_intent(change.id, &landed.to_stored().1)?;
-            match self.write_resource(creds, &url, &event.to_bytes(), fresh.etag.as_deref()) {
-                Ok(stored) => {
-                    lock(store).record_server_copy(
-                        calendar.id,
-                        &change.target.href,
-                        stored.etag.as_deref(),
-                        &stored.raw,
-                    )?;
+            // Attempted is persisted BEFORE the PUT goes out: a PUT can
+            // land while its answer is lost, and from that moment the
+            // truncate may stand with no other record here. Marking
+            // first makes every uncertain outcome safe-sided (tail
+            // protected, recovery reconciles on the bound); a definite
+            // rejection below clears it again.
+            phase = SplitPhase::Attempted;
+            until = Some(bound);
+            persist_phase(store, phase, &until)?;
+            match self.put_resource(creds, &url, &event.to_bytes(), fresh.etag.as_deref()) {
+                Ok(()) => {
+                    // The PUT answered 2xx: confirmed, whatever the
+                    // read-back says. Only now does a missing cut prove
+                    // this Split truncated the head.
+                    persist_phase(store, SplitPhase::Confirmed, &until)?;
+                    match self.read_resource(creds, &url) {
+                        Ok(Some(stored)) => {
+                            lock(store).record_server_copy(
+                                calendar.id,
+                                &change.target.href,
+                                stored.etag.as_deref(),
+                                &stored.raw,
+                            )?;
+                        }
+                        Ok(None) => return Ok(Outcome::RetryLater),
+                        Err(err) => return classify(err),
+                    }
                     truncate_done = true;
                     break;
                 }
                 Err(SyncError::PreconditionFailed) | Err(SyncError::NotFound) => continue,
-                Err(err) => return classify(err),
+                Err(err) => {
+                    // A definitive rejection (4xx/403) proves nothing
+                    // landed: clear the attempt so discard works again.
+                    // Anything else (network, 5xx) stays uncertain and
+                    // keeps the Attempted protection.
+                    if matches!(err, SyncError::Rejected(_) | SyncError::Forbidden) {
+                        persist_phase(store, SplitPhase::None, &None)?;
+                    }
+                    return classify(err);
+                }
             }
         }
         if !truncate_done {
-            // Every replay lost its race on the truncate: neither write
-            // went out, and the create must not precede a truncate that
-            // never landed. A 412 here goes through the Conflict path
-            // (issue #7): the Series moved under the cut three times,
-            // and the user decides whether the Split still applies.
+            // Every replay lost its race on the truncate: each PUT was
+            // definitively rejected, so nothing landed and the phase
+            // clears — discard is available again. A 412 here goes
+            // through the Conflict path (issue #7): the Series moved
+            // under the cut three times, and the user decides whether
+            // the Split still applies.
+            persist_phase(store, SplitPhase::None, &None)?;
             return Ok(Outcome::Conflict(pending::SPLIT_RACED.into()));
         }
         // The truncate stands (or stood already); the create is what may
@@ -1000,6 +1068,21 @@ impl Sync {
         Ok(dav::put_then_get(&self.client, url, &login(creds), body, etag)?.into())
     }
 
+    /// PUTs a resource without reading it back: `Ok` means the server
+    /// accepted the write (2xx), whatever a later GET might say. The
+    /// Split truncate confirms its phase on exactly this answer.
+    pub fn put_resource(
+        &self,
+        creds: &Credentials,
+        url: &Url,
+        body: &[u8],
+        etag: Option<&str>,
+    ) -> Result<(), SyncError> {
+        check_origin(creds, url)?;
+        dav::put_only(&self.client, url, &login(creds), body, etag)?;
+        Ok(())
+    }
+
     /// PUTs a resource that must not exist yet (`If-None-Match: *`) and
     /// returns what the server stored. A collision is [`SyncError::AlreadyExists`].
     /// Hrefs are never reused: Nextcloud's trashbin makes a second delete of
@@ -1126,12 +1209,15 @@ fn revert_calendar(store: &Mutex<Store>, calendar: CalendarId) -> Result<u32, Sy
                 let _ = lock(store).tombstone(calendar, &change.target.href);
             }
             Some(Intent::Split {
-                truncated: true, ..
+                phase: SplitPhase::Attempted | SplitPhase::Confirmed,
+                ..
             }) => {
-                // This Split already truncated the head on the server:
-                // reverting it cannot untruncate, and tombstoning the
-                // tail would strand its Occurrences. It stays pending
-                // for a later push instead of counting in the notice.
+                // This Split's truncate is attempted-or-confirmed on the
+                // server: reverting cannot untruncate it, and tombstoning
+                // the tail would strand its Occurrences. It stays pending
+                // for a later push instead of counting in the notice. A
+                // definitively rejected attempt clears its phase first,
+                // so only genuinely uncertain Splits are skipped here.
                 continue;
             }
             Some(Intent::Split { href, .. }) => {
