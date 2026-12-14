@@ -19,21 +19,30 @@ use crate::{
 
 /// Schema migrations, in order: the database's `user_version` counts how
 /// many have run. Never edit one that has shipped; append a new one.
-const MIGRATIONS: &[&str] = &[
-    r#"
+const MIGRATIONS: &[&str] = &[r#"
+-- Account and Calendar ids cross to the UI, which can hold one past its
+-- removal: AUTOINCREMENT keeps a removed id from naming a newer row.
 CREATE TABLE accounts (
-    id       INTEGER PRIMARY KEY,
-    base_url TEXT NOT NULL,
-    username TEXT NOT NULL,
-    label    TEXT NOT NULL
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    base_url    TEXT NOT NULL,
+    username    TEXT NOT NULL,
+    label       TEXT NOT NULL,
+    needs_login INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 CREATE TABLE calendars (
-    id           INTEGER PRIMARY KEY,
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id   INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     href         TEXT NOT NULL,
     display_name TEXT NOT NULL,
     UNIQUE (account_id, href)
+) STRICT;
+
+CREATE TABLE calendar_sync (
+    calendar_id    INTEGER PRIMARY KEY REFERENCES calendars (id) ON DELETE CASCADE,
+    sync_token     TEXT,
+    ctag           TEXT,
+    last_reconcile INTEGER
 ) STRICT;
 
 CREATE TABLE resources (
@@ -43,6 +52,8 @@ CREATE TABLE resources (
     etag        TEXT,
     raw         BLOB NOT NULL,
     deleted_at  INTEGER,
+    origin      TEXT NOT NULL DEFAULT 'server' CHECK (origin IN ('server', 'local')),
+    version     INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (calendar_id, href)
 ) STRICT, WITHOUT ROWID;
 
@@ -61,31 +72,12 @@ CREATE TABLE pending_changes (
     attempts         INTEGER NOT NULL DEFAULT 0,
     next_attempt_at  INTEGER,
     notice_dismissed INTEGER NOT NULL DEFAULT 0,
+    revision         INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (calendar_id, href) REFERENCES resources (calendar_id, href) ON DELETE CASCADE
 ) STRICT;
 
 CREATE INDEX pending_changes_target ON pending_changes (calendar_id, href);
-"#,
-    r#"
-ALTER TABLE accounts ADD COLUMN needs_login INTEGER NOT NULL DEFAULT 0;
-"#,
-    r#"
-CREATE TABLE calendar_sync (
-    calendar_id    INTEGER PRIMARY KEY REFERENCES calendars (id) ON DELETE CASCADE,
-    sync_token     TEXT,
-    ctag           TEXT,
-    last_reconcile INTEGER
-) STRICT;
-"#,
-    r#"
-ALTER TABLE resources ADD COLUMN origin TEXT NOT NULL DEFAULT 'server'
-    CHECK (origin IN ('server', 'local'));
-ALTER TABLE pending_changes ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
-"#,
-    r#"
-ALTER TABLE resources ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
-"#,
-];
+"#];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1855,32 +1847,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_store_from_before_sync_state_migrates_to_empty_sync_state() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tca.db");
-        let cal = {
-            let old = Store::open_with(&path, &MIGRATIONS[..2]).unwrap();
-            let account = old
-                .add_account(&NewAccount {
-                    base_url: "https://dav.example.org/".into(),
-                    username: "me".into(),
-                    label: "Work".into(),
-                })
-                .unwrap();
-            old.add_calendar(account, "/cal/", "Work").unwrap()
-        };
-        let store = Store::open(&path).unwrap();
-        assert_eq!(
-            store
-                .calendars(store.accounts().unwrap()[0].id)
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(store.sync_state(cal).unwrap(), SyncState::default());
-    }
-
-    #[test]
     fn a_connection_that_read_an_old_version_does_not_migrate_twice() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tca.db");
@@ -1930,16 +1896,8 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
             })
             .unwrap();
         let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
-        // Raw insert, not record_server_copy: this helper also builds
-        // pre-origin databases, where that column does not exist yet
-        // (the DEFAULT covers it where it does).
         store
-            .conn
-            .execute(
-                "INSERT INTO resources (calendar_id, href, uid, etag, raw)
-                 VALUES (?1, '/cal/a.ics', 'a@tca', NULL, ?2)",
-                params![cal.0, EVENT],
-            )
+            .record_server_copy(cal, "/cal/a.ics", None, EVENT)
             .unwrap();
         let target = Target {
             calendar: cal,
@@ -1956,22 +1914,19 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     fn rebuilding_a_table_in_a_migration_keeps_the_rows_that_refer_to_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tca.db");
-        drop(store_with_a_pending_change(&path, &MIGRATIONS[..1]));
+        drop(store_with_a_pending_change(&path, MIGRATIONS));
         // SQLite's documented way to change a table: build a new one, copy,
         // drop the old one, rename.
         let rebuild = "CREATE TABLE resources_new (
                 calendar_id INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
                 href TEXT NOT NULL, uid TEXT NOT NULL, etag TEXT, raw BLOB NOT NULL,
-                deleted_at INTEGER, PRIMARY KEY (calendar_id, href)
+                deleted_at INTEGER, origin TEXT NOT NULL, version INTEGER NOT NULL,
+                PRIMARY KEY (calendar_id, href)
             ) STRICT, WITHOUT ROWID;
             INSERT INTO resources_new SELECT * FROM resources;
             DROP TABLE resources;
             ALTER TABLE resources_new RENAME TO resources;";
-        let store = Store::open_with(
-            &path,
-            &[MIGRATIONS[0], rebuild, MIGRATIONS[2], MIGRATIONS[3]],
-        )
-        .unwrap();
+        let store = Store::open_with(&path, &[MIGRATIONS[0], rebuild]).unwrap();
         assert_eq!(store.pending_changes().unwrap().len(), 1);
     }
 

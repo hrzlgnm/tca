@@ -905,3 +905,34 @@ fn dismissing_a_reverted_delete_leaves_a_later_server_deletion_standing() {
         json!([])
     );
 }
+
+#[test]
+fn an_id_held_past_its_accounts_removal_never_names_a_newer_calendar() {
+    let mut f = fixture();
+    let old_account = f.store.accounts().unwrap()[0].id;
+    let held = id(f.cal, "standup@tca", None);
+    f.store.remove_account(old_account).unwrap();
+
+    // The same Account added back, with the same Event: SQLite's plain
+    // rowids would hand out the removed ids again.
+    let account = f
+        .store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "me@example.org".into(),
+            label: "Work".into(),
+        })
+        .unwrap();
+    let cal = f
+        .store
+        .add_calendar(account, "/dav/calendars/me/work/", "Work")
+        .unwrap();
+    f.store
+        .record_server_copy(cal, STANDUP_HREF, Some("\"1\""), STANDUP.as_bytes())
+        .unwrap();
+
+    assert_ne!(account, old_account);
+    assert_ne!(cal, f.cal);
+    let err = contract::get_occurrence(&f.store, &held, "UTC").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+}
