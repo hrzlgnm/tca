@@ -455,3 +455,16 @@ test('renaming an Event that ends in the repeated fall-back hour leaves its time
   await waitFor(() => expect(sent).toHaveLength(1))
   expect(sent[0][1].fields).toEqual({ title: 'Night shift' })
 })
+
+test('saving with an emptied day says what is missing', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  expect(within(popover).getByRole('alert').textContent).toContain('Give it a day and times')
+  expect(sent).toEqual([])
+})

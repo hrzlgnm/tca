@@ -24,7 +24,12 @@
   } = $props()
 
   const GAP = 10
+  // Bumped on any scroll (the grid's own too) or resize, so the popover
+  // follows its anchor.
+  let moved = $state(0)
+  const follow = () => moved++
   const place = $derived.by(() => {
+    void moved
     const box = anchor?.getBoundingClientRect()
     if (!box) return { left: 12, top: 12, origin: 'left top' }
     const right = box.right + GAP + width < innerWidth
@@ -43,7 +48,8 @@
   }
 </script>
 
-<svelte:window {onpointerdown} />
+<svelte:window {onpointerdown} onresize={follow} />
+<svelte:document onscrollcapture={follow} />
 
 <div
   class="pop"

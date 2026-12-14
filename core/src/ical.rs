@@ -151,6 +151,8 @@ pub enum EditError {
     /// New times for an Event whose start is a date (All-day) or on a
     /// clock the resource does not define.
     NotTimed,
+    /// New times for a Series: moving one comes with Series editing.
+    SeriesTimes,
 }
 
 impl fmt::Display for EditError {
@@ -158,6 +160,7 @@ impl fmt::Display for EditError {
         match self {
             Self::AttendeeGone => f.write_str("the attendee this Reply answers is gone"),
             Self::NotTimed => f.write_str("the Event's times can't be rewritten"),
+            Self::SeriesTimes => f.write_str("moving a Series comes with Series editing"),
         }
     }
 }
@@ -747,6 +750,10 @@ impl EventResource {
     /// or not at all, becomes a DURATION.
     fn update(&mut self, changes: &Changes) -> Result<(), EditError> {
         let times = match changes.times {
+            // Checked here, not only when the move was asked: the server
+            // may have made a one-off a Series since, and shifting its
+            // master would move every Occurrence.
+            Some(_) if self.is_series() => return Err(EditError::SeriesTimes),
             Some((start, end)) => Some(self.times_text(start, end)?),
             None => None,
         };

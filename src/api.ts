@@ -162,7 +162,7 @@ export interface CalendarView {
 export interface PendingChangeView {
   changeId: number
   occurrenceId: OccurrenceId | null
-  kind: 'create' | 'retitle' | 'reply' | 'delete' | 'split' | 'unknown'
+  kind: 'create' | 'retitle' | 'edit' | 'reply' | 'delete' | 'split' | 'unknown'
   state: 'pending' | 'conflict' | 'reverted'
   conflictReason: string | null
   title: string | null

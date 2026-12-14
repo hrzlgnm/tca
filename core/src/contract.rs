@@ -506,11 +506,6 @@ pub fn update_event(
         display.clone()
     };
     let changes = changes_of(fields, &clock)?;
-    if changes.times.is_some() && local.event.is_series() {
-        return Err(ApiError::validation(
-            "moving a Series comes with Series editing",
-        ));
-    }
     // Tried on a copy first: an edit that can't apply is refused before
     // anything is queued.
     local

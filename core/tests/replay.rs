@@ -312,6 +312,50 @@ fn an_edit_replays_its_new_times_onto_a_concurrent_server_edit() {
     assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
 
+/// Queues a move of `a.ics`, lets the server rewrite it with `server`,
+/// and pushes: the move no longer applies, so it must end a Conflict and
+/// leave the server's copy as the server wrote it.
+fn a_move_that_no_longer_applies(name: &str, server: impl Fn(&str) -> String) {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, name);
+    let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
+    let target = target(scratch.cal, &href);
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    let changes = Changes {
+        times: Some((at("2026-12-15T10:00:00Z"), at("2026-12-15T10:45:00Z"))),
+        ..Changes::default()
+    };
+    pending::queue_edit(&lock(&store), &target, changes).unwrap();
+    let url = format!("{}{href}", rig_url());
+    rig_edit(&url, &server);
+    let theirs = rig_get(&url).unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    assert_eq!(rig_get(&url).unwrap(), theirs);
+    let changes = lock(&store).pending_changes().unwrap();
+    assert!(
+        matches!(&changes[0].state, ChangeState::Conflict(reason) if reason == pending::EDIT_NO_LONGER_APPLIES),
+        "{changes:?}"
+    );
+}
+
+#[test]
+fn a_move_of_an_event_the_server_made_all_day_is_a_conflict() {
+    a_move_that_no_longer_applies("allday", |body| {
+        body.replace("DTSTART:20261214T090000Z", "DTSTART;VALUE=DATE:20261214")
+            .replace("DTEND:20261214T091500Z", "DTEND;VALUE=DATE:20261215")
+    });
+}
+
+#[test]
+fn a_move_of_an_event_the_server_made_a_series_is_a_conflict() {
+    a_move_that_no_longer_applies("series", |body| {
+        body.replace("END:VEVENT", "RRULE:FREQ=WEEKLY\r\nEND:VEVENT")
+    });
+}
+
 #[test]
 fn a_retitle_replays_onto_a_concurrent_server_edit() {
     let (_dir, store) = rig();

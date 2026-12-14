@@ -94,6 +94,12 @@
       error = 'Give it a title'
       return null
     }
+    // Enter saves without the form's own checks: an emptied field is
+    // caught here, before it is read as a date.
+    if (!allDay && (!day || !from || !to)) {
+      error = 'Give it a day and times'
+      return null
+    }
     const start = `${day}T${from}`
     let end = `${addDays(day, extraDays)}T${to}`
     if (end <= start) end = shiftWall(end, 24 * 60)
