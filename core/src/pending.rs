@@ -190,17 +190,6 @@ pub fn queue_retitle(
     Ok(store.queue_change(target, kind, &payload)?)
 }
 
-/// Queues the user's edit of an Event's own fields.
-pub fn queue_edit(
-    store: &Store,
-    target: &Target,
-    changes: crate::ical::Changes,
-) -> Result<ChangeId, PendingError> {
-    let intent = Intent::Edit(crate::ical::Edit::Update(changes));
-    let (kind, payload) = intent.to_stored();
-    Ok(store.queue_change(target, kind, &payload)?)
-}
-
 /// Queues a Reply, amending the pending or conflicted one on the same
 /// Invitation: an offline Reply is one intent the user may keep changing
 /// until it reaches the organizer.

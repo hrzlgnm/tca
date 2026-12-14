@@ -12,7 +12,7 @@
 use std::{fs, path::PathBuf};
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use tca_core::ical::{Changes, Edit, EditError, EventResource, Occurrence, Reminder, When};
+use tca_core::ical::{Edit, EventResource, Occurrence, Reminder, When};
 
 fn corpus_dirs() -> [PathBuf; 2] {
     let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests");
@@ -1445,97 +1445,4 @@ ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.org\r\nEND:VEVENT\r\nEND:VCALEN
         Some("mailto:chair@example.org")
     );
     assert_eq!(people.attendees.len(), 1);
-}
-
-const BERLIN_ONE_OFF: &str = "BEGIN:VCALENDAR\r\n\
-VERSION:2.0\r\n\
-PRODID:-//tca//tests//EN\r\n\
-BEGIN:VEVENT\r\n\
-UID:standup@tca\r\n\
-DTSTAMP:20261201T000000Z\r\n\
-DTSTART;TZID=Europe/Berlin:20261214T090000\r\n\
-DTEND;TZID=Europe/Berlin:20261214T091500\r\n\
-SUMMARY:Standup\r\n\
-END:VEVENT\r\n\
-END:VCALENDAR\r\n";
-
-#[test]
-fn moving_an_event_rewrites_only_its_times_on_its_own_clock() {
-    let mut event = EventResource::parse(BERLIN_ONE_OFF).unwrap();
-    let times = (
-        ts("2026-12-15T10:30Z").as_second(),
-        ts("2026-12-15T11:00Z").as_second(),
-    );
-    event
-        .try_apply(&Edit::Update(Changes {
-            times: Some(times),
-            location: Some("Room; 1".into()),
-            ..Changes::default()
-        }))
-        .unwrap();
-    // The new LOCATION goes after SUMMARY, so that line shows in the
-    // changed window unchanged.
-    assert_eq!(
-        changed_lines(BERLIN_ONE_OFF.as_bytes(), &event.to_bytes()),
-        (
-            vec![
-                "DTSTART;TZID=Europe/Berlin:20261214T090000\r\n".into(),
-                "DTEND;TZID=Europe/Berlin:20261214T091500\r\n".into(),
-                "SUMMARY:Standup\r\n".into(),
-            ],
-            vec![
-                "DTSTART;TZID=Europe/Berlin:20261215T113000\r\n".into(),
-                "DTEND;TZID=Europe/Berlin:20261215T120000\r\n".into(),
-                "SUMMARY:Standup\r\n".into(),
-                "LOCATION:Room\\; 1\r\n".into(),
-            ],
-        )
-    );
-    assert_eq!(event.times(), Some(times));
-    assert_eq!(event.location("").as_deref(), Some("Room; 1"));
-}
-
-#[test]
-fn an_all_day_event_refuses_new_times_and_stays_as_it_was() {
-    let raw = fs::read(corpus_dirs()[0].join("nextcloud-two-day-allday.ics")).unwrap();
-    let mut event = EventResource::parse(&raw).unwrap();
-    let err = event
-        .try_apply(&Edit::Update(Changes {
-            summary: Some("Moved".into()),
-            times: Some((0, 3600)),
-            ..Changes::default()
-        }))
-        .unwrap_err();
-    assert_eq!(err, EditError::NotTimed);
-    assert_eq!(event.to_bytes(), raw);
-}
-
-#[test]
-fn a_composed_event_is_written_in_utc_with_its_text_escaped() {
-    let raw = EventResource::compose(
-        "new@tca",
-        ts("2026-12-14T08:00Z").as_second(),
-        &Changes {
-            summary: Some("Lunch, with Ana".into()),
-            location: Some("Café Lotte".into()),
-            times: Some((
-                ts("2026-12-18T12:00Z").as_second(),
-                ts("2026-12-18T13:00Z").as_second(),
-            )),
-        },
-    )
-    .unwrap();
-    let text = String::from_utf8(raw.clone()).unwrap();
-    for line in [
-        "UID:new@tca\r\n",
-        "DTSTAMP:20261214T080000Z\r\n",
-        "DTSTART:20261218T120000Z\r\n",
-        "DTEND:20261218T130000Z\r\n",
-        "SUMMARY:Lunch\\, with Ana\r\n",
-        "LOCATION:Café Lotte\r\n",
-    ] {
-        assert!(text.contains(line), "{line:?} in {text}");
-    }
-    let event = EventResource::parse(&raw).unwrap();
-    assert_eq!(event.summary().as_deref(), Some("Lunch, with Ana"));
 }

@@ -4,14 +4,7 @@
 <!-- The week view (ADR 0008, variant C): the grid owns the window, with no
      sidebar. Today's column is wider and weekends narrower; overlapping
      Occurrences stack as floating cards. Navigation lives in a command
-     palette and a mini-month popover.
-
-     Editing (decision #12): a click or Tab selects an Event and the status
-     line names its keys; Enter or a click opens its popover, the only
-     form. Dragging on the grid creates, dragging a card moves or resizes
-     it, and Alt+arrows nudge the selection. A Series asks the scope after
-     a save or a delete; it can't be moved until Series editing (#37). Every change shows a toast
-     with Undo; Ctrl Z and Ctrl Shift Z step through them. -->
+     palette and a mini-month popover. -->
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
   import { backOut, cubicOut } from 'svelte/easing'
@@ -19,21 +12,11 @@
   import {
     apiError,
     CoreEvent,
-    createEvent,
-    deleteEvent,
-    getOccurrence,
     getRange,
     listCalendars,
     onCoreEvent,
-    undoChange,
-    updateEvent,
     type CalendarView,
-    type EventFields,
-    type MutationResult,
-    type OccurrenceDetail,
-    type OccurrenceId,
     type OccurrenceView,
-    type Scope,
   } from '../api'
   import {
     addDays,
@@ -46,21 +29,11 @@
     monthGrid,
     placeAllDay,
     placeTimed,
-    shiftWall,
-    splitWall,
-    wallAt,
     wallClock,
-    wallTime,
     weekDays,
-    zonedInstant,
     type IsoDate,
-    type WallTime,
   } from './layout'
-  import EventPopover, { type Draft, type Saved } from './EventPopover.svelte'
   import Palette, { type Command } from './Palette.svelte'
-  import Popover from './Popover.svelte'
-  import { parseQuick } from './quick'
-  import ScopePrompt from './ScopePrompt.svelte'
   import { currentTheme, toggleTheme } from '../theme'
 
   let {
@@ -102,6 +75,9 @@
   const colorOf = $derived(
     new Map(calendars.map((calendar, index) => [calendar.id, calendarColor(index)])),
   )
+  const cards = $derived(placeTimed(occurrences, days, zone))
+  const bars = $derived(placeAllDay(occurrences, days))
+  const allDayRows = $derived(Math.max(1, ...bars.map((bar) => bar.row + 1)))
   const nowAt = $derived(wallClock(now, zone))
 
   // Loads can finish out of order; only the newest may show.
@@ -135,8 +111,7 @@
 
   // English UI, day-month order and 24-hour times, as the prototype had.
   /** An Occurrence's identity as one string, for keyed lists. */
-  const key = ({ id }: { id: OccurrenceId }) =>
-    `${id.calendarId}/${id.uid}/${id.recurrenceId ?? ''}`
+  const key = ({ id }: OccurrenceView) => `${id.calendarId}/${id.uid}/${id.recurrenceId ?? ''}`
 
   const date = (day: IsoDate, options: Intl.DateTimeFormatOptions) =>
     new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', ...options })
@@ -181,571 +156,32 @@
     target instanceof HTMLElement &&
     (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
 
-  let palette = $state(false)
-
-  // ---- Editing (decision #12) ----
-
-  /** Snap for drags and nudges, in minutes. */
-  const SNAP = 15
-  const GHOST: OccurrenceId = { calendarId: -1, uid: 'new', recurrenceId: null }
-
-  /** Occurrences drawn somewhere other than the core has them: only
-   * while a drag is under way. */
-  let moved = $state(new Map<string, OccurrenceView>())
-  /** The dashed preview of an Event not created yet. */
-  let ghost = $state<{ title: string; start: WallTime; end: WallTime } | null>(null)
-  const ghosts = $derived<OccurrenceView[]>(
-    ghost
-      ? [
-          {
-            ...placeholder(ghost.start, ghost.end),
-            title: ghost.title || 'New Event',
-          },
-        ]
-      : [],
-  )
-  const isGhost = (occurrence: OccurrenceView) => occurrence.id.calendarId === GHOST.calendarId
-
-  /** What the grid draws: the core's Occurrences as moved here, and the
-   * ghost. */
-  const shown = $derived(occurrences.map((occurrence) => moved.get(key(occurrence)) ?? occurrence))
-  const cards = $derived(placeTimed([...shown, ...ghosts], days, zone))
-  const bars = $derived(placeAllDay(shown, days))
-  const allDayRows = $derived(Math.max(1, ...bars.map((bar) => bar.row + 1)))
-
-  /** A timed view of `start`..`end` with nothing else known. */
-  function placeholder(start: WallTime, end: WallTime): OccurrenceView {
-    const at = (wall: WallTime) => ({
-      local: `${wall}:00`,
-      zoneId: zone,
-      instantUtc: zonedInstant(wall, zone),
-    })
-    return {
-      id: GHOST,
-      title: '',
-      allDay: false,
-      start: at(start),
-      end: at(end),
-      isSeries: false,
-      isOverride: false,
-      isInvitation: false,
-      foreignZone: false,
-      readOnly: false,
-      pending: true,
-      conflict: false,
-      trackedEntryId: null,
-    }
-  }
-
-  /** `occurrence` drawn at `start`..`end`. */
-  const at = (occurrence: OccurrenceView, start: WallTime, end: WallTime): OccurrenceView => ({
-    ...occurrence,
-    start: placeholder(start, end).start,
-    end: placeholder(start, end).end,
-  })
-
-  /** Wall start and end of a timed Occurrence, as shown. */
-  function span(occurrence: OccurrenceView): { start: WallTime; end: WallTime } | null {
-    if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string') return null
-    return {
-      start: wallAt(occurrence.start.instantUtc, zone),
-      end: wallAt(occurrence.end.instantUtc, zone),
-    }
-  }
-
-  // A Series moves with Series editing (#37), All-day Events with #38.
-  const movable = (occurrence: OccurrenceView) =>
-    !occurrence.allDay && !occurrence.readOnly && !occurrence.isSeries && !isGhost(occurrence)
-  const unmovable = (occurrence: OccurrenceView) =>
-    occurrence.readOnly
-      ? 'Only a Reply can change it'
-      : occurrence.isSeries
-        ? 'Moving a Series comes with Series editing'
-        : 'All-day Events can’t be moved yet'
-
-  // Selection: an Occurrence by its key, kept across re-pulls.
-  let selectedKey = $state<string | null>(null)
-  const selected = $derived(shown.find((occurrence) => key(occurrence) === selectedKey) ?? null)
-  const select = (occurrence: OccurrenceView | null) =>
-    (selectedKey = occurrence ? key(occurrence) : null)
-
-  let toast = $state<{ message: string; undo: Entry | null } | null>(null)
-  let toastTimer: ReturnType<typeof setTimeout> | undefined
-  function say(message: string, undo: Entry | null = null) {
-    clearTimeout(toastTimer)
-    toast = { message, undo }
-    toastTimer = setTimeout(() => (toast = null), 6000)
-  }
-  const fail = (err: unknown) => say(apiError(err).message)
-
-  /** One change in the history: how to make it again, and what Undo
-   * takes back while it is pending. */
-  interface Entry {
-    label: string
-    apply: () => Promise<MutationResult>
-    changeId: number | null
-  }
-  let done = $state<Entry[]>([])
-  let undone = $state<Entry[]>([])
-
-  /** The core's answer, shown until the next pull brings the same. */
-  function absorb(result: MutationResult) {
-    const gone = (id: OccurrenceId) => (occurrence: OccurrenceView) =>
-      occurrence.id.calendarId === id.calendarId &&
-      occurrence.id.uid === id.uid &&
-      (id.recurrenceId === null || occurrence.id.recurrenceId === id.recurrenceId)
-    let next = occurrences.filter(
-      (occurrence) => !result.removed.some((id) => gone(id)(occurrence)),
-    )
-    for (const view of result.upserted) {
-      const index = next.findIndex((occurrence) => key(occurrence) === key(view))
-      next = index < 0 ? [...next, view] : next.map((one, i) => (i === index ? view : one))
-    }
-    occurrences = next
-    load()
-  }
-
-  /** Runs a change, records it for Undo and says what it did. */
-  async function change(label: string, apply: () => Promise<MutationResult>) {
-    try {
-      const result = await apply()
-      const entry: Entry = { label, apply, changeId: result.changeId }
-      done = [...done, entry]
-      undone = []
-      absorb(result)
-      say(label, result.changeId === null ? null : entry)
-      return result
-    } catch (err) {
-      fail(err)
-      load()
-      return null
-    }
-  }
-
-  async function undo(entry = done.at(-1)) {
-    if (!entry || entry.changeId === null) return
-    try {
-      await undoChange(entry.changeId)
-      done = done.filter((other) => other !== entry)
-      undone = [...undone, entry]
-      say(`Undone: ${entry.label}`)
-      load()
-    } catch (err) {
-      fail(err)
-    }
-  }
-
-  async function redo() {
-    const entry = undone.at(-1)
-    if (!entry) return
-    undone = undone.slice(0, -1)
-    try {
-      const result = await entry.apply()
-      const again = { ...entry, changeId: result.changeId }
-      done = [...done, again]
-      absorb(result)
-      say(entry.label, again)
-    } catch (err) {
-      fail(err)
-    }
-  }
-
-  // The popover: an existing Occurrence's, or a new Event's.
-  let editing = $state<{
-    occurrence: OccurrenceView | null
-    detail: OccurrenceDetail | null
-    draft: Draft
-  } | null>(null)
-  let anchorOf = $state<Element | null>(null)
-  const cardElement = (occurrence: OccurrenceView | null) =>
-    document.querySelector(`[data-key="${CSS.escape(occurrence ? key(occurrence) : 'ghost')}"]`)
-
-  async function openPopover(occurrence: OccurrenceView) {
-    select(occurrence)
-    const times = span(occurrence) ?? {
-      start: `${occurrence.start}T00:00`,
-      end: `${occurrence.end}T00:00`,
-    }
-    const draft: Draft = {
-      title: occurrence.title,
-      location: '',
-      calendarId: occurrence.id.calendarId,
-      ...times,
-    }
-    anchorOf = cardElement(occurrence)
-    editing = { occurrence, detail: null, draft }
-    try {
-      const detail = await getOccurrence(occurrence.id)
-      if (!editing?.occurrence || key(editing.occurrence) !== key(occurrence)) return
-      editing = { occurrence, detail, draft: { ...draft, location: detail.location ?? '' } }
-    } catch (err) {
-      editing = null
-      fail(err)
-    }
-  }
-
-  /** Opens a new Event's popover on the ghost. */
-  function openNew(start: WallTime, end: WallTime, title = '', calendarId?: number) {
-    ghost = { title, start, end }
-    select(null)
-    editing = {
-      occurrence: null,
-      detail: null,
-      draft: {
-        title,
-        location: '',
-        start,
-        end,
-        calendarId: calendarId ?? calendars[0]?.id ?? -1,
-      },
-    }
-    // The ghost card is drawn after this tick.
-    anchorOf = null
-    queueMicrotask(() => (anchorOf = cardElement(null)))
-  }
-
-  function closePopover() {
-    editing = null
-    ghost = null
-  }
-
-  async function saveEdit(saved: Saved) {
-    const current = editing
-    closePopover()
-    if (!current) return
-    if (!current.occurrence) {
-      const { title = '', location, start = '', end = '' } = saved.fields
-      const event = {
-        calendarId: saved.calendarId,
-        title,
-        start,
-        end,
-        ...(location ? { location } : {}),
-      }
-      const result = await change(`Created “${title}”`, () => createEvent(event, zone))
-      if (result?.upserted[0]) select(result.upserted[0])
-      return
-    }
-    const id = current.occurrence.id
-    const title = saved.fields.title ?? current.occurrence.title
-    await change(`Saved “${title}”`, () => updateEvent(id, saved.fields, saved.scope, zone))
-  }
-
-  // Scope asked at a card before a Series is deleted.
-  let asking = $state<{
-    occurrence: OccurrenceView
-    title: string
-    apply: (scope: Scope) => void
-    revert: () => void
-  } | null>(null)
-
-  /** Saves new times. The copy drawn while dragging goes as the change
-   * is sent: from then on the grid shows what the core answers (ADR 0007). */
-  function commitMove(occurrence: OccurrenceView, start: WallTime, end: WallTime) {
-    const fields: EventFields = { start, end }
-    const done = change(`Moved “${occurrence.title}”`, () =>
-      updateEvent(occurrence.id, fields, 'all', zone),
-    )
-    unmove(occurrence)
-    return done
-  }
-
-  function remove(occurrence: OccurrenceView) {
-    if (occurrence.readOnly) return say('Only a Reply can change an Invitation')
-    const run = (scope: Scope) =>
-      change(`Deleted “${occurrence.title}”`, () => deleteEvent(occurrence.id, scope, zone))
-    closePopover()
-    if (!occurrence.isSeries) return run('all')
-    anchorOf = cardElement(occurrence)
-    asking = {
-      occurrence,
-      title: 'Delete',
-      apply: (scope) => {
-        asking = null
-        select(null)
-        run(scope)
-      },
-      revert: () => (asking = null),
-    }
-  }
-
-  function duplicateTomorrow(occurrence: OccurrenceView) {
-    const times = span(occurrence)
-    if (!times) return
-    const event = {
-      calendarId: occurrence.id.calendarId,
-      title: occurrence.title,
-      start: shiftWall(times.start, 24 * 60),
-      end: shiftWall(times.end, 24 * 60),
-    }
-    getOccurrence(occurrence.id)
-      .then((detail) =>
-        change(`Duplicated “${occurrence.title}” to tomorrow`, () =>
-          createEvent({ ...event, location: detail.location ?? undefined }, zone),
-        ),
-      )
-      .catch(fail)
-  }
-
-  function unmove(occurrence: OccurrenceView) {
-    const next = new Map(moved)
-    next.delete(key(occurrence))
-    moved = next
-  }
-  function show(occurrence: OccurrenceView, start: WallTime, end: WallTime) {
-    moved = new Map(moved).set(key(occurrence), at(occurrence, start, end))
-  }
-
-  // Keyboard nudges save one by one, each from where the core put the
-  // Event after the last.
-  let nudging: Promise<unknown> = Promise.resolve()
-
-  function nudge(occurrence: OccurrenceView, startBy: number, endBy: number) {
-    if (!movable(occurrence)) return say(unmovable(occurrence))
-    nudging = nudging.then(() => {
-      const now = shown.find((one) => key(one) === key(occurrence))
-      const times = now && span(now)
-      if (!times) return
-      const start = shiftWall(times.start, startBy)
-      const end = shiftWall(times.end, endBy)
-      if (end > start) return commitMove(occurrence, start, end)
-    })
-  }
-
-  // Pointer drags on the grid: create on empty space, move or resize a
-  // card. A press that does not travel is a click.
-  let grid = $state<HTMLDivElement>()
-  let drag: {
-    kind: 'create' | 'move' | 'resize'
-    occurrence: OccurrenceView | null
-    x: number
-    y: number
-    /** Minutes from the pointer to the card's start, for a move. */
-    grip: number
-    origin: { start: WallTime; end: WallTime }
-    travelled: boolean
-  } | null = null
-
-  /** The wall time under a point of the grid, snapped. */
-  function pointAt(x: number, y: number): WallTime | null {
-    if (!grid) return null
-    const box = grid.getBoundingClientRect()
-    if (box.width <= 0) return null
-    const across = ((x - box.left) / box.width) * 100
-    const column = cols.findIndex(
-      (column) => across >= column.left && across < column.left + column.width,
-    )
-    if (column < 0) return null
-    const minutes = Math.round((((y - box.top) / HOUR) * 60) / SNAP) * SNAP
-    return wallTime(days[column], Math.max(0, Math.min(24 * 60, minutes)))
-  }
-
-  function onGridDown(event: PointerEvent) {
-    if (event.button !== 0 || asking) return
-    const card = (event.target as Element).closest<HTMLElement>('[data-key]')
-    const occurrence = card ? (shown.find((one) => key(one) === card.dataset.key) ?? null) : null
-    if (card && !occurrence) return
-    const point = pointAt(event.clientX, event.clientY)
-    if (!point) return
-    let kind: 'create' | 'move' | 'resize' = 'create'
-    let origin = { start: point, end: shiftWall(point, SNAP) }
-    if (occurrence) {
-      const times = span(occurrence)
-      if (!times) return
-      origin = times
-      const box = card!.getBoundingClientRect()
-      kind = movable(occurrence) && event.clientY > box.bottom - 6 ? 'resize' : 'move'
-    }
-    const grip = splitWall(point).minutes - splitWall(origin.start).minutes
-    drag = { kind, occurrence, x: event.clientX, y: event.clientY, grip, origin, travelled: false }
-    grid?.setPointerCapture?.(event.pointerId)
-  }
-
-  function onGridMove(event: PointerEvent) {
-    if (!drag) return
-    if (!drag.travelled && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return
-    drag.travelled = true
-    const point = pointAt(event.clientX, event.clientY)
-    if (!point) return
-    const { origin, occurrence } = drag
-    if (drag.kind === 'create') {
-      const [start, end] = point < origin.start ? [point, origin.end] : [origin.start, point]
-      ghost = { title: '', start, end: end > start ? end : shiftWall(start, SNAP) }
-    } else if (occurrence && movable(occurrence)) {
-      if (drag.kind === 'resize') {
-        const end = point > origin.start ? point : shiftWall(origin.start, SNAP)
-        show(occurrence, origin.start, end)
-      } else {
-        const length = splitWall(origin.end).minutes - splitWall(origin.start).minutes
-        const lengthDays =
-          (Date.parse(origin.end.slice(0, 10)) - Date.parse(origin.start.slice(0, 10))) / 86_400_000
-        const start = shiftWall(point, -drag.grip)
-        show(occurrence, start, shiftWall(start, length + lengthDays * 24 * 60))
-      }
-    }
-  }
-
-  function onGridUp(event: PointerEvent) {
-    const was = drag
-    drag = null
-    if (!was) return
-    const point = pointAt(event.clientX, event.clientY)
-    if (!was.travelled) {
-      // A click: a card opens its popover; empty grid clears the selection.
-      if (was.occurrence) openPopover(was.occurrence)
-      else if (!editing) select(null)
-      return
-    }
-    if (was.kind === 'create') {
-      if (ghost) openNew(ghost.start, ghost.end)
-      return
-    }
-    const occurrence = was.occurrence
-    if (!occurrence || !point) return
-    const times = span(moved.get(key(occurrence)) ?? occurrence)
-    select(occurrence)
-    if (!times || (times.start === was.origin.start && times.end === was.origin.end)) {
-      return unmove(occurrence)
-    }
-    commitMove(occurrence, times.start, times.end)
-  }
-
-  function onGridDouble(event: MouseEvent) {
-    if ((event.target as Element).closest('[data-key]')) return
-    const point = pointAt(event.clientX, event.clientY)
-    if (!point) return
-    const { day, minutes } = splitWall(point)
-    const start = wallTime(day, Math.floor(minutes / 60) * 60)
-    openNew(start, shiftWall(start, 60))
-  }
-
-  // Quick create from the palette's text.
-  let paletteQuery = $state('')
-  const quick = $derived(palette ? parseQuick(paletteQuery, today, calendars) : null)
-  $effect(() => {
-    const draft = quick
-    untrack(() => {
-      if (editing) return
-      ghost = draft ? { title: draft.title, start: draft.start, end: draft.end } : null
-      if (draft && !days.includes(draft.start.slice(0, 10))) anchor = draft.start.slice(0, 10)
-    })
-  })
-  const createFromPalette = (query: string): Command | null => {
-    const draft = parseQuick(query, today, calendars)
-    if (!draft) return null
-    const calendarId = draft.calendarId ?? calendars[0]?.id
-    const name = calendars.find((calendar) => calendar.id === calendarId)?.name
-    return {
-      label: `Create “${draft.title}”, ${date(draft.start.slice(0, 10), { weekday: 'short' })} ${draft.start.slice(11)}–${draft.end.slice(11)}${name ? ` in ${name}` : ''}`,
-      run: () => {
-        ghost = null
-        if (calendarId === undefined) return say('Add an Account first')
-        const event = { ...draft, calendarId }
-        change(`Created “${draft.title}”`, () => createEvent(event, zone)).then(
-          (result) => result?.upserted[0] && select(result.upserted[0]),
-        )
-      },
-    }
-  }
-
-  /** Every Occurrence in time order, for Tab. */
-  function step(by: 1 | -1) {
-    if (shown.length === 0) return
-    const index = shown.findIndex((occurrence) => key(occurrence) === selectedKey)
-    const next =
-      index < 0 ? (by > 0 ? 0 : shown.length - 1) : (index + by + shown.length) % shown.length
-    select(shown[next])
-    cardElement(shown[next])?.scrollIntoView?.({ block: 'nearest' })
-  }
-
-  /** The selection's keys, for the status line and onkeydown. */
-  function selectionKey(event: KeyboardEvent): boolean {
-    const occurrence = selected
-    if (!occurrence) return false
-    const arrows: Record<string, [number, number]> = {
-      ArrowUp: [-SNAP, -SNAP],
-      ArrowDown: [SNAP, SNAP],
-      ArrowLeft: [-24 * 60, -24 * 60],
-      ArrowRight: [24 * 60, 24 * 60],
-    }
-    if (event.altKey && event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-      nudge(occurrence, 0, event.key === 'ArrowUp' ? -SNAP : SNAP)
-    } else if (event.altKey && arrows[event.key]) {
-      nudge(occurrence, ...arrows[event.key])
-    } else if (event.altKey || event.ctrlKey || event.metaKey) {
-      return false
-    } else if (event.key === 'Enter') {
-      openPopover(occurrence)
-    } else if (event.key === 'r') {
-      openPopover(occurrence)
-    } else if (event.key === 'Delete') {
-      remove(occurrence)
-    } else {
-      return false
-    }
-    return true
-  }
-
   let theme = $state(currentTheme())
   const switchTheme = () => (theme = toggleTheme())
 
+  let palette = $state(false)
   function openPalette() {
     picking = false
     palette = true
   }
   const commands = $derived<Command[]>([
-    ...(selected && !selected.readOnly
-      ? [
-          { label: `Edit “${selected.title}”`, run: () => selected && openPopover(selected) },
-          ...(selected.allDay
-            ? []
-            : [
-                {
-                  label: `Duplicate “${selected.title}” to tomorrow`,
-                  run: () => selected && duplicateTomorrow(selected),
-                },
-              ]),
-          { label: `Delete “${selected.title}”`, run: () => selected && remove(selected) },
-        ]
-      : []),
-    { label: 'New Event', key: 'n', run: openPalette },
     { label: 'Go to today', key: 't', run: goToday },
     { label: 'Next week', key: 'l', run: () => go(1) },
     { label: 'Previous week', key: 'h', run: () => go(-1) },
     { label: 'Pick a week…', key: 'm', run: togglePicker },
     { label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, key: 'd', run: switchTheme },
     ...(onaccounts ? [{ label: 'Accounts…', run: onaccounts }] : []),
-    ...(done.at(-1)?.changeId != null
-      ? [{ label: `Undo: ${done.at(-1)?.label}`, run: () => undo() }]
-      : []),
   ])
 
   function onkeydown(event: KeyboardEvent) {
-    // The popover and the scope prompt take their own keys.
-    if (paused || palette || editing || asking || typing(event.target)) return
+    if (paused || palette || typing(event.target)) return
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault()
       openPalette()
       return
     }
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
-      event.preventDefault()
-      if (event.shiftKey) redo()
-      else undo()
-      return
-    }
-    if (event.key === 'Escape') {
-      if (picking) picking = false
-      else select(null)
-      return
-    }
-    if (event.key === 'Tab' && !picking) {
-      event.preventDefault()
-      step(event.shiftKey ? -1 : 1)
-      return
-    }
-    if (!picking && selectionKey(event)) {
-      event.preventDefault()
+    if (event.key === 'Escape' && picking) {
+      picking = false
       return
     }
     if (event.ctrlKey || event.metaKey || event.altKey) return
@@ -766,7 +202,6 @@
     const stop = onCoreEvent(CoreEvent.calendarChanged, () => load())
     return () => {
       clearInterval(tick)
-      clearTimeout(toastTimer)
       system?.removeEventListener?.('change', followSystem)
       stop.then((unlisten) => unlisten())
     }
@@ -854,14 +289,9 @@
       {#each bars as bar (key(bar.occurrence) + '/all-day')}
         {@const first = cols[bar.first]}
         {@const last = cols[bar.first + bar.span - 1]}
-        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
         <article
           class="ad"
-          class:selected={key(bar.occurrence) === selectedKey}
-          data-key={key(bar.occurrence)}
           aria-label="{bar.occurrence.title}, all day"
-          aria-current={key(bar.occurrence) === selectedKey || undefined}
-          onclick={() => openPopover(bar.occurrence)}
           style="left:calc({first.left}% + 3px); width:calc({last.left +
             last.width -
             first.left}% - 6px); top:{bar.row * 24 + 4}px; --c:{colorOf.get(
@@ -881,20 +311,7 @@
           <span style="top:{hour * HOUR}px">{hour ? clockText(hour) : ''}</span>
         {/each}
       </div>
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div
-        class="grid"
-        style="height:{24 * HOUR}px; --hour:{HOUR}px"
-        bind:this={grid}
-        onpointerdown={onGridDown}
-        onpointermove={onGridMove}
-        onpointerup={onGridUp}
-        onpointercancel={() => {
-          if (drag?.occurrence) unmove(drag.occurrence)
-          drag = null
-        }}
-        ondblclick={onGridDouble}
-      >
+      <div class="grid" style="height:{24 * HOUR}px; --hour:{HOUR}px">
         <!-- Columns are kept across weeks, so their widths slide. -->
         {#each cols as column, i (i)}
           <div
@@ -909,14 +326,8 @@
               {@const box = cardBox(card, cols[card.day])}
               {@const from = clockText(card.start)}
               {@const to = clockText(card.endLabel)}
-              {@const ghostly = isGhost(card.occurrence)}
               <article
                 class="ev"
-                class:ghost={ghostly}
-                class:selected={key(card.occurrence) === selectedKey}
-                class:movable={movable(card.occurrence)}
-                data-key={ghostly ? 'ghost' : key(card.occurrence)}
-                aria-current={key(card.occurrence) === selectedKey || undefined}
                 class:stacked={card.lane > 0 && card.lanes === 2}
                 class:short={card.end - card.start < 0.5}
                 class:pending={card.occurrence.pending}
@@ -933,7 +344,7 @@
                 ) *
                   HOUR -
                   3}px; left:calc({box.left}% + 3px); width:calc({box.width}% - 6px); z-index:{card.lane +
-                  1}; --c:{ghostly ? 'var(--accent)' : colorOf.get(card.occurrence.id.calendarId)}"
+                  1}; --c:{colorOf.get(card.occurrence.id.calendarId)}"
                 in:fly={{ y: 10, duration: 260, delay: Math.min(i, 30) * 10, easing: backOut }}
               >
                 <div class="t">{card.occurrence.title}</div>
@@ -958,70 +369,8 @@
     </div>
   </div>
 
-  {#if selected}
-    <p class="status" aria-live="polite">
-      <b>{selected.title}</b>
-      {#if selected.readOnly}
-        <span>read-only: only a Reply can change it</span><kbd>Enter</kbd> details
-      {:else}
-        {#if movable(selected)}<kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length{/if}
-        <kbd>Enter</kbd> edit <kbd>r</kbd> rename <kbd>Del</kbd> delete
-      {/if}
-      <kbd>Esc</kbd> deselect
-    </p>
-  {/if}
-
-  {#if toast}
-    <div class="toast" role="status" transition:fly={{ y: 12, duration: 180 }}>
-      {toast.message}
-      {#if toast.undo}
-        {@const entry = toast.undo}
-        <button onclick={() => undo(entry)}>Undo <kbd>Ctrl Z</kbd></button>
-      {/if}
-    </div>
-  {/if}
-
-  {#if editing}
-    {#key editing.occurrence ? key(editing.occurrence) : 'new'}
-      <EventPopover
-        anchor={anchorOf}
-        occurrence={editing.occurrence}
-        detail={editing.detail}
-        draft={editing.draft}
-        {calendars}
-        onsave={saveEdit}
-        ondelete={() => editing?.occurrence && remove(editing.occurrence)}
-        onclose={closePopover}
-      />
-    {/key}
-  {/if}
-
-  {#if asking}
-    {@const prompt = asking}
-    <Popover
-      anchor={anchorOf}
-      label="{prompt.title} “{prompt.occurrence.title}”"
-      width={240}
-      onclose={prompt.revert}
-    >
-      <ScopePrompt
-        title="{prompt.title}: which Occurrences?"
-        onpick={prompt.apply}
-        oncancel={prompt.revert}
-      />
-    </Popover>
-  {/if}
-
   {#if palette}
-    <Palette
-      {commands}
-      create={createFromPalette}
-      bind:query={paletteQuery}
-      onclose={() => {
-        palette = false
-        paletteQuery = ''
-      }}
-    />
+    <Palette {commands} onclose={() => (palette = false)} />
   {/if}
 </div>
 
@@ -1340,79 +689,6 @@
   .ev:hover {
     transform: translateY(-1px);
     box-shadow: 0 6px 16px rgb(0 0 0 / 0.12);
-  }
-  .ev.movable {
-    cursor: grab;
-  }
-  .ev.movable::before {
-    content: '';
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 6px;
-    cursor: ns-resize;
-  }
-  .ev.selected,
-  .ad.selected {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-    z-index: 50 !important;
-  }
-  .ev.ghost {
-    background: color-mix(in srgb, var(--accent) 8%, transparent);
-    border: 1.5px dashed color-mix(in srgb, var(--accent) 60%, transparent);
-    pointer-events: none;
-  }
-  .status {
-    position: fixed;
-    left: 50%;
-    bottom: 14px;
-    transform: translateX(-50%);
-    z-index: 60;
-    margin: 0;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 12px;
-    border-radius: 10px;
-    background: var(--surface);
-    border: 1px solid var(--line2);
-    box-shadow: 0 10px 30px rgb(0 0 0 / 0.18);
-    font-size: 12px;
-    color: var(--muted);
-    white-space: nowrap;
-  }
-  .status b {
-    color: var(--fg);
-    font-weight: 600;
-    margin-right: 4px;
-  }
-  .toast {
-    position: fixed;
-    right: 16px;
-    bottom: 14px;
-    z-index: 95;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 12px;
-    border-radius: 10px;
-    background: var(--fg);
-    color: var(--bg);
-    font-size: 12.5px;
-  }
-  .toast button {
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .toast kbd {
-    color: inherit;
-    opacity: 0.7;
   }
   .ev.pending::after,
   .ev.conflict::after {

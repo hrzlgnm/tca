@@ -9,7 +9,7 @@
 
 use serde_json::{Value, json};
 
-use crate::ical::{Changes, Edit, EditError, EventResource, SplitError};
+use crate::ical::{Edit, EditError, EventResource, SplitError};
 
 /// Why an intent could not be replayed over a copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,14 +112,6 @@ impl Intent {
                     .unwrap_or(false),
             },
             "retitle" => Self::Edit(Edit::SetSummary(text("summary")?)),
-            "edit" => {
-                let instant = |name: &str| intent.get(name).and_then(Value::as_i64);
-                Self::Edit(Edit::Update(Changes {
-                    summary: text("summary"),
-                    location: text("location"),
-                    times: instant("start").zip(instant("end")),
-                }))
-            }
             "reply" => Self::Edit(Edit::SetPartstat {
                 attendee: text("attendee")?,
                 partstat: text("partstat")?,
@@ -170,12 +162,6 @@ impl Intent {
             Self::Edit(Edit::SetSummary(summary)) => {
                 ("retitle", json!({"v": 1, "summary": summary}))
             }
-            Self::Edit(Edit::Update(changes)) => (
-                "edit",
-                json!({"v": 1, "summary": changes.summary, "location": changes.location,
-                "start": changes.times.map(|(start, _)| start),
-                "end": changes.times.map(|(_, end)| end)}),
-            ),
             Self::Edit(Edit::SetPartstat {
                 attendee,
                 partstat,
@@ -235,19 +221,6 @@ impl Intent {
         match self {
             Self::Edit(Edit::SetSummary(summary)) => {
                 event.summary().is_some_and(|found| &found == summary)
-            }
-            Self::Edit(Edit::Update(changes)) => {
-                changes
-                    .summary
-                    .as_ref()
-                    .is_none_or(|summary| event.summary().as_ref() == Some(summary))
-                    && changes
-                        .location
-                        .as_ref()
-                        .is_none_or(|location| event.location("").unwrap_or_default() == *location)
-                    && changes
-                        .times
-                        .is_none_or(|times| event.times() == Some(times))
             }
             Self::Edit(Edit::SetPartstat {
                 attendee,
