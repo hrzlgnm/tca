@@ -1,0 +1,246 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+// The week view's geometry (ADR 0008, variant C): which days a week
+// holds, how wide each column is, and where each Occurrence lands. Pure,
+// so it is tested without a DOM. Days are plain ISO dates (`YYYY-MM-DD`)
+// in the Display zone; date arithmetic runs on UTC midnights, so no
+// daylight-saving shift can move a day.
+
+import type { OccurrenceView } from '../api'
+
+/** An ISO date, `YYYY-MM-DD`. */
+export type IsoDate = string
+
+const DAY_MS = 86_400_000
+
+const utc = (day: IsoDate) => Date.parse(`${day}T00:00:00Z`)
+const iso = (ms: number): IsoDate => new Date(ms).toISOString().slice(0, 10)
+
+export const addDays = (day: IsoDate, days: number): IsoDate => iso(utc(day) + days * DAY_MS)
+
+/** 0 for Monday through 6 for Sunday. */
+export const weekday = (day: IsoDate) => (new Date(utc(day)).getUTCDay() + 6) % 7
+
+/** The seven days, Monday first, of the week holding `day`. */
+export function weekDays(day: IsoDate): IsoDate[] {
+  const monday = addDays(day, -weekday(day))
+  return Array.from({ length: 7 }, (_, i) => addDays(monday, i))
+}
+
+/** A column's place across the grid, in percent of its width. */
+export interface Column {
+  day: IsoDate
+  left: number
+  width: number
+}
+
+const TODAY_WEIGHT = 1.5
+const WEEKEND_WEIGHT = 0.72
+
+/** Each day's column: today 1.5× wide, Saturday and Sunday 0.72×. */
+export function columns(days: IsoDate[], today: IsoDate): Column[] {
+  const weights = days.map((day) =>
+    day === today ? TODAY_WEIGHT : weekday(day) >= 5 ? WEEKEND_WEIGHT : 1,
+  )
+  const total = weights.reduce((sum, weight) => sum + weight, 0)
+  let left = 0
+  return days.map((day, i) => {
+    const width = (weights[i] / total) * 100
+    const column = { day, left, width }
+    left += width
+    return column
+  })
+}
+
+/** Where an instant falls on a zone's wall clock: its day, and the hours
+ * since that day's midnight. */
+export interface WallClock {
+  day: IsoDate
+  hours: number
+}
+
+const clocks = new Map<string, Intl.DateTimeFormat>()
+
+export function wallClock(instant: string | number | Date, zone: string): WallClock {
+  let format = clocks.get(zone)
+  if (!format) {
+    format = new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    })
+    clocks.set(zone, format)
+  }
+  const parts: Record<string, string> = {}
+  for (const part of format.formatToParts(new Date(instant))) parts[part.type] = part.value
+  return {
+    day: `${parts.year}-${parts.month}-${parts.day}`,
+    hours: +parts.hour + +parts.minute / 60 + +parts.second / 3600,
+  }
+}
+
+/** One day's piece of a timed Occurrence. `start` and `end` are hours
+ * from that day's midnight; `lane` and `lanes` place it among the
+ * Occurrences it overlaps. */
+export interface TimedCard {
+  occurrence: OccurrenceView
+  day: number
+  start: number
+  end: number
+  lane: number
+  lanes: number
+}
+
+/** The timed Occurrences' pieces on the week's days, on the Display
+ * zone's clock: one piece per day an Occurrence touches. */
+export function placeTimed(
+  occurrences: OccurrenceView[],
+  days: IsoDate[],
+  zone: string,
+): TimedCard[] {
+  const cards: TimedCard[] = []
+  for (const occurrence of occurrences) {
+    if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string') continue
+    const from = wallClock(occurrence.start.instantUtc, zone)
+    const to = wallClock(occurrence.end.instantUtc, zone)
+    // Across the hour a fall-back repeats, the wall clock can run back:
+    // keep the real length instead.
+    if (to.day === from.day && to.hours < from.hours) {
+      const hours =
+        (Date.parse(occurrence.end.instantUtc) - Date.parse(occurrence.start.instantUtc)) /
+        3_600_000
+      to.hours = Math.min(24, from.hours + hours)
+    }
+    days.forEach((day, index) => {
+      if (day < from.day || day > to.day) return
+      const start = day === from.day ? from.hours : 0
+      const end = day === to.day ? to.hours : 24
+      // An Occurrence ending at midnight has no piece on the next day; a
+      // zero-length one keeps its single point.
+      if (end > start || (from.day === to.day && end === start)) {
+        cards.push({ occurrence, day: index, start, end, lane: 0, lanes: 1 })
+      }
+    })
+  }
+  cards.sort((a, b) => a.day - b.day || a.start - b.start || b.end - a.end)
+  assignLanes(cards)
+  return cards
+}
+
+/** The least a card is drawn as, in hours: shorter ones keep this much
+ * room so their text shows, and are laid out as that long. */
+export const MIN_CARD_HOURS = 0.25
+
+/** Gives each card the first lane free when it starts, within its day's
+ * cluster of transitively overlapping cards; every card of a cluster
+ * learns how many lanes the cluster needed. `cards` is sorted by day,
+ * then start. A card counts as long as it is drawn. */
+function assignLanes(cards: TimedCard[]) {
+  let cluster: TimedCard[] = []
+  let laneEnds: number[] = []
+  let clusterEnd = -1
+  let clusterDay = -1
+  const flush = () => {
+    for (const card of cluster) card.lanes = laneEnds.length
+    cluster = []
+    laneEnds = []
+  }
+  for (const card of cards) {
+    if (card.day !== clusterDay || card.start >= clusterEnd) {
+      flush()
+      clusterDay = card.day
+      clusterEnd = -1
+    }
+    const drawnEnd = Math.max(card.end, card.start + MIN_CARD_HOURS)
+    let lane = laneEnds.findIndex((end) => end <= card.start)
+    if (lane === -1) lane = laneEnds.push(drawnEnd) - 1
+    else laneEnds[lane] = drawnEnd
+    card.lane = lane
+    cluster.push(card)
+    clusterEnd = Math.max(clusterEnd, drawnEnd)
+  }
+  flush()
+}
+
+/** Each stacked card starts this fraction of the day width further right. */
+const CASCADE = 0.38
+
+/** A card's horizontal place in percent of the grid: full width alone,
+ * stacked as a cascade in a pair (ADR 0008), side by side from three on. */
+export function cardBox(card: TimedCard, column: Column): { left: number; width: number } {
+  if (card.lanes >= 3) {
+    const width = column.width / card.lanes
+    return { left: column.left + card.lane * width, width }
+  }
+  const shift = column.width * CASCADE * card.lane
+  return { left: column.left + shift, width: column.width - shift }
+}
+
+/** An All-day Occurrence's bar: from day `first` across `span` days, on
+ * `row` of the All-day strip. */
+export interface AllDayBar {
+  occurrence: OccurrenceView
+  first: number
+  span: number
+  row: number
+}
+
+/** The All-day Occurrences' bars, clipped to the week, each on the first
+ * row free across its days. Ends are exclusive, as the core sends them. */
+export function placeAllDay(occurrences: OccurrenceView[], days: IsoDate[]): AllDayBar[] {
+  const weekEnd = addDays(days[days.length - 1], 1)
+  const bars: AllDayBar[] = []
+  for (const occurrence of occurrences) {
+    const { start } = occurrence
+    if (typeof start !== 'string' || typeof occurrence.end !== 'string') continue
+    // A one-day Occurrence may come with its end equal to its start.
+    const end = occurrence.end > start ? occurrence.end : addDays(start, 1)
+    if (end <= days[0] || start >= weekEnd) continue
+    const first = Math.max(0, days.indexOf(start))
+    const last = end >= weekEnd ? days.length : days.indexOf(end)
+    bars.push({ occurrence, first, span: last - first, row: 0 })
+  }
+  bars.sort((a, b) => a.first - b.first || b.span - a.span)
+  const rowEnds: number[] = []
+  for (const bar of bars) {
+    let row = rowEnds.findIndex((end) => end <= bar.first)
+    if (row === -1) row = rowEnds.push(0) - 1
+    rowEnds[row] = bar.first + bar.span
+    bar.row = row
+  }
+  return bars
+}
+
+/** The mini-month's 42 days: six weeks from the Monday on or before the
+ * 1st of `day`'s month. */
+export function monthGrid(day: IsoDate): IsoDate[] {
+  const first = `${day.slice(0, 7)}-01`
+  const monday = addDays(first, -weekday(first))
+  return Array.from({ length: 42 }, (_, i) => addDays(monday, i))
+}
+
+/** The ISO 8601 week number: weeks start on Monday, and week 1 holds the
+ * year's first Thursday. */
+export function isoWeek(day: IsoDate): number {
+  const thursday = addDays(day, 3 - weekday(day))
+  const january1 = `${thursday.slice(0, 4)}-01-01`
+  return Math.floor((utc(thursday) - utc(january1)) / DAY_MS / 7) + 1
+}
+
+/** Hours since midnight as a 24-hour clock, `09:05`. */
+export function clockText(hours: number): string {
+  const minutes = Math.round(hours * 60)
+  const h = Math.floor(minutes / 60)
+  return `${String(h).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+}
+
+/** Calendar colours until Calendars get their own (#39). */
+const PALETTE = ['#6e56cf', '#0b8fd6', '#12a37f', '#d98a0b', '#d9473f', '#d63f8c', '#5a7d8f']
+
+export const calendarColor = (index: number) => PALETTE[index % PALETTE.length]

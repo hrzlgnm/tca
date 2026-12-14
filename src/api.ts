@@ -231,6 +231,16 @@ export const retryPendingChange = (changeId: number) =>
   invoke<null>('retry_pending_change', { changeId })
 export const getSyncStatus = () => invoke<SyncStatus>('get_sync_status')
 
+/** One Account's part in a "Sync now". */
+export interface AccountSynced {
+  accountId: number
+  outcome: 'synced' | 'needsLogin' | 'failed'
+  message: string | null
+}
+
+/** Syncs every Account once; `null` when a sync was already running. */
+export const syncNow = () => invoke<AccountSynced[] | null>('sync_now')
+
 /** The core's events. Each says only what changed; re-pull after it. */
 export const CoreEvent = {
   calendarChanged: 'calendarChanged',

@@ -1,4 +1,5 @@
-/* Design tokens: Geist with a violet accent; light and dark follow the system (ADR 0008). */
+/* Design tokens: Geist with a violet accent (ADR 0008). Light and dark follow
+   the system, unless the user picked one: then <html data-theme> says which. */
 @import '@fontsource-variable/geist';
 
 :root {
@@ -12,10 +13,11 @@
   --surface: #ffffff;
   --accent: #6e56cf;
   --todaybg: rgb(110 86 207 / 0.04);
+  --glow: none;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']) {
     --bg: #0f1014;
     --fg: #eeeef2;
     --muted: #797b8a;
@@ -24,7 +26,25 @@
     --surface: #17181e;
     --accent: #9d8cff;
     --todaybg: rgb(157 140 255 / 0.05);
+    --glow: radial-gradient(1200px 500px at 70% -10%, rgb(157 140 255 / 0.08), transparent);
   }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0f1014;
+  --fg: #eeeef2;
+  --muted: #797b8a;
+  --line: rgb(255 255 255 / 0.045);
+  --line2: rgb(255 255 255 / 0.09);
+  --surface: #17181e;
+  --accent: #9d8cff;
+  --todaybg: rgb(157 140 255 / 0.05);
+  --glow: radial-gradient(1200px 500px at 70% -10%, rgb(157 140 255 / 0.08), transparent);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
 }
 
 html,
@@ -33,6 +53,6 @@ body {
   height: 100%;
   font-family: var(--font);
   font-size: 13px;
-  background: var(--bg);
+  background: var(--glow), var(--bg);
   color: var(--fg);
 }

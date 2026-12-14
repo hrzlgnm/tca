@@ -5,15 +5,22 @@
 //! Reads answer with joined data; mutations are applied by the core and
 //! then announced as events, so every open view re-pulls.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+};
 
+use jiff::Timestamp;
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
 use tca_core::{
+    account::AccountSync,
     contract::{
         self, ApiError, CalendarChanged, CalendarView, ErrorKind, MutationResult, OccurrenceDetail,
         OccurrenceId, PendingChangeView, RangeQuery, RangeView, Scope, SyncStatus, events,
     },
     store::Store,
+    sync::Sync,
 };
 
 use crate::accounts::Accounts;
@@ -159,4 +166,73 @@ pub async fn retry_pending_change(
 #[tauri::command]
 pub async fn get_sync_status(accounts: Shared<'_>) -> Result<SyncStatus, ApiError> {
     with_store(&accounts, |store| contract::get_sync_status(store)).await
+}
+
+/// Whether a "Sync now" is running: a second waits for nothing and
+/// returns at once, so two runs never interleave on one Calendar (#78).
+#[derive(Default)]
+pub struct SyncNow {
+    running: AtomicBool,
+}
+
+/// One Account's part in a sync.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSynced {
+    account_id: i64,
+    /// `synced`, `needsLogin` or `failed`.
+    outcome: &'static str,
+    message: Option<String>,
+}
+
+/// Syncs every Account once (push, then pull) and announces the Calendars
+/// that may have changed. Background sync on a schedule is the tray's
+/// (#42); this is the command the palette runs. Answers `None` when a
+/// sync was already running.
+#[tauri::command]
+pub async fn sync_now(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    sync_now: State<'_, SyncNow>,
+) -> Result<Option<Vec<AccountSynced>>, ApiError> {
+    if sync_now.running.swap(true, Ordering::AcqRel) {
+        return Ok(None);
+    }
+    let accounts = Arc::clone(&accounts);
+    let outcome = spawn_blocking(move || {
+        let store = accounts
+            .store
+            .as_ref()
+            .map_err(|message| ApiError::new(ErrorKind::Internal, message.clone()))?;
+        accounts
+            .setup
+            .sync_all(&Sync::new(), store, Timestamp::now())
+            .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))
+    })
+    .await
+    .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()));
+    sync_now.running.store(false, Ordering::Release);
+    let outcomes = outcome??;
+    let mut calendar_ids = Vec::new();
+    let answer = outcomes
+        .into_iter()
+        .map(|(account, outcome)| {
+            let (outcome, message) = match outcome {
+                AccountSync::Synced { calendars } => {
+                    calendar_ids.extend(calendars.iter().map(|calendar| calendar.raw()));
+                    ("synced", None)
+                }
+                AccountSync::NeedsLogin => ("needsLogin", None),
+                AccountSync::Failed(message) => ("failed", Some(message)),
+            };
+            AccountSynced {
+                account_id: account.raw(),
+                outcome,
+                message,
+            }
+        })
+        .collect();
+    announce(&app, calendar_ids);
+    let _ = app.emit(events::SYNC_STATUS_CHANGED, ());
+    Ok(Some(answer))
 }

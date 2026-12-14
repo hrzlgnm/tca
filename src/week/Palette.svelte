@@ -1,0 +1,147 @@
+<!-- Copyright 2026 hrzlgnm -->
+<!-- SPDX-License-Identifier: MIT -->
+
+<!-- The command palette (Ctrl K or /): every action has a keyboard path
+     through it (ADR 0008). Type to filter, arrows to choose, Enter to run. -->
+<script lang="ts" module>
+  export interface Command {
+    label: string
+    /** The single-key shortcut that runs it outside the palette, if any. */
+    key?: string
+    run: () => void
+  }
+</script>
+
+<script lang="ts">
+  import { cubicOut } from 'svelte/easing'
+  import { fade, fly } from 'svelte/transition'
+
+  let { commands, onclose }: { commands: Command[]; onclose: () => void } = $props()
+
+  let query = $state('')
+  let chosen = $state(0)
+  const matches = $derived(
+    commands.filter((command) => command.label.toLowerCase().includes(query.trim().toLowerCase())),
+  )
+
+  function run(command: Command) {
+    onclose()
+    command.run()
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    // Keys typed here are the palette's, never the week view's shortcuts.
+    event.stopPropagation()
+    if (event.key === 'Escape') onclose()
+    else if (event.key === 'ArrowDown') chosen = Math.min(chosen + 1, matches.length - 1)
+    else if (event.key === 'ArrowUp') chosen = Math.max(chosen - 1, 0)
+    else if (event.key === 'Enter' && matches[chosen]) run(matches[chosen])
+    else return
+    event.preventDefault()
+  }
+
+  const focus = (input: HTMLInputElement) => input.focus()
+</script>
+
+<div class="scrim" transition:fade={{ duration: 120 }} onclick={onclose} role="presentation"></div>
+<div
+  class="palette"
+  role="dialog"
+  aria-label="Commands"
+  transition:fly={{ y: -8, duration: 160, easing: cubicOut }}
+>
+  <input
+    {@attach focus}
+    bind:value={query}
+    oninput={() => (chosen = 0)}
+    {onkeydown}
+    role="combobox"
+    aria-label="Command"
+    aria-expanded="true"
+    aria-controls="palette-matches"
+    aria-activedescendant={matches[chosen] ? `palette-${chosen}` : undefined}
+    placeholder="Type a command…"
+    autocomplete="off"
+  />
+  <ul id="palette-matches" role="listbox" aria-label="Matching commands">
+    {#each matches as command, i (command.label)}
+      <li
+        id="palette-{i}"
+        role="option"
+        aria-selected={i === chosen}
+        class:chosen={i === chosen}
+        onmouseenter={() => (chosen = i)}
+        onclick={() => run(command)}
+        onkeydown={() => {}}
+      >
+        {command.label}{#if command.key}<kbd>{command.key}</kbd>{/if}
+      </li>
+    {:else}
+      <li class="empty">No matching command</li>
+    {/each}
+  </ul>
+</div>
+
+<style>
+  .scrim {
+    position: fixed;
+    inset: 0;
+    background: rgb(0 0 0 / 0.25);
+    backdrop-filter: blur(2px);
+    z-index: 100;
+  }
+  .palette {
+    position: fixed;
+    top: 16vh;
+    left: 50%;
+    width: min(520px, calc(100vw - 32px));
+    transform: translateX(-50%);
+    z-index: 101;
+    padding: 8px;
+    box-sizing: border-box;
+    background: var(--surface);
+    border: 1px solid var(--line2);
+    border-radius: 16px;
+    box-shadow: 0 30px 80px rgb(0 0 0 / 0.35);
+  }
+  input {
+    all: unset;
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px 12px 12px;
+    font-size: 15px;
+    border-bottom: 1px solid var(--line2);
+    margin-bottom: 6px;
+  }
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  li {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 9px 12px;
+    border-radius: 9px;
+    cursor: pointer;
+  }
+  li.chosen {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  .empty {
+    color: var(--muted);
+    cursor: default;
+  }
+  kbd {
+    font:
+      500 10.5px var(--font),
+      ui-monospace,
+      monospace;
+    padding: 2px 5px;
+    border-radius: 5px;
+    border: 1px solid var(--line2);
+    color: var(--muted);
+  }
+</style>

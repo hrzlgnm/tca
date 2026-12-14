@@ -13,10 +13,24 @@ use keyring_core::{CredentialStore, Entry};
 use reqwest::blocking::Client;
 use url::Url;
 
+use jiff::Timestamp;
+
 use crate::{
     dav::{self, DavError, Login},
-    store::{AccountId, NewAccount, Store, StoreError, StoredAccount},
+    store::{AccountId, CalendarId, NewAccount, Store, StoreError, StoredAccount},
+    sync::{Credentials, Sync, SyncError},
 };
+
+/// How syncing one Account went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountSync {
+    /// Pushed and pulled; these Calendars may have changed.
+    Synced { calendars: Vec<CalendarId> },
+    /// Not synced: its password is refused or gone, until it logs in again.
+    NeedsLogin,
+    /// Not synced this time (the network, the server); tried again later.
+    Failed(String),
+}
 
 /// The keyring service every tca password is filed under.
 const KEYRING_SERVICE: &str = "tca";
@@ -280,6 +294,50 @@ impl AccountSetup {
         entry(keyring, &account)?.set_password(password)?;
         store.set_needs_login(id, false)?;
         Ok(())
+    }
+
+    /// Syncs every Account once, push then pull, with its password from the
+    /// keyring. An Account that needs login is skipped; a refused password
+    /// marks it so. One Account failing never stops the others.
+    pub fn sync_all(
+        &self,
+        sync: &Sync,
+        store: &Mutex<Store>,
+        now: Timestamp,
+    ) -> Result<Vec<(AccountId, AccountSync)>, SetupError> {
+        let mut outcomes = Vec::new();
+        for stored in self.accounts(store)? {
+            // Listing already marks an Account whose password is gone as
+            // needing login; only a refusal by the server is stored.
+            if stored.needs_login {
+                outcomes.push((stored.id, AccountSync::NeedsLogin));
+                continue;
+            }
+            let outcome = match self.password(&stored.account) {
+                Ok(Some(password)) => {
+                    let creds = Credentials {
+                        account: stored.id,
+                        base_url: stored.account.base_url.clone(),
+                        username: stored.account.username.clone(),
+                        password,
+                    };
+                    match sync.sync_account(store, &creds, now, false) {
+                        Ok(reports) => AccountSync::Synced {
+                            calendars: reports.iter().map(|report| report.calendar).collect(),
+                        },
+                        Err(SyncError::Unauthorized) => {
+                            lock(store).set_needs_login(stored.id, true)?;
+                            AccountSync::NeedsLogin
+                        }
+                        Err(err) => AccountSync::Failed(err.to_string()),
+                    }
+                }
+                Ok(None) => AccountSync::NeedsLogin,
+                Err(err) => AccountSync::Failed(err.to_string()),
+            };
+            outcomes.push((stored.id, outcome));
+        }
+        Ok(outcomes)
     }
 
     /// Removes an Account, its Calendars, unsynced changes and password. The
