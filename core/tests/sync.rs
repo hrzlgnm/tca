@@ -1,0 +1,673 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! The CalDAV sync engine (issue #32), through the public API only: the
+//! hermetic Radicale rig for the real sync paths, scripted fakes for the
+//! server quirks no rig reproduces.
+
+use std::sync::Mutex;
+
+use jiff::Timestamp;
+use tca_core::store::{AccountId, CalendarId, NewAccount, Store, SyncState};
+use tca_core::sync::{Credentials, Sync, SyncError};
+
+fn rig_url() -> String {
+    std::env::var("TCA_TEST_RADICALE_URL").unwrap_or_else(|_| "http://127.0.0.1:5233".into())
+}
+
+/// The rig user the sync tests run as: `sync`, never `tca`, so their scratch
+/// Calendars never show up in another test target's principal.
+const RIG_USER: &str = "sync";
+const RIG_PASSWORD: &str = "sync";
+
+fn rig() -> (tempfile::TempDir, Mutex<Store>) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    (dir, Mutex::new(store))
+}
+
+fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
+    store
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn account(store: &Mutex<Store>) -> AccountId {
+    lock(store)
+        .add_account(&NewAccount {
+            base_url: format!("{}/", rig_url()),
+            username: RIG_USER.into(),
+            label: "Rig".into(),
+        })
+        .unwrap()
+}
+
+fn creds(account: AccountId) -> Credentials {
+    Credentials {
+        account,
+        base_url: format!("{}/", rig_url()),
+        username: RIG_USER.into(),
+        password: RIG_PASSWORD.into(),
+    }
+}
+
+fn now() -> Timestamp {
+    Timestamp::now()
+}
+
+fn event(uid: &str) -> Vec<u8> {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+         BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\n\
+         SUMMARY:Synced\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    .into_bytes()
+}
+
+fn rig_put(url: &str, body: &[u8]) {
+    let response = reqwest::blocking::Client::new()
+        .put(url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .header("Content-Type", "text/calendar; charset=utf-8")
+        .body(body.to_vec())
+        .send()
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "PUT {url}: {}",
+        response.status()
+    );
+}
+
+fn rig_delete(url: &str) {
+    let response = reqwest::blocking::Client::new()
+        .delete(url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .send()
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "DELETE {url}: {}",
+        response.status()
+    );
+}
+
+fn mkcalendar(url: &str) {
+    let body = r#"<?xml version="1.0" encoding="utf-8"?>
+<mkcalendar xmlns="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop><d:displayname>Sync test</d:displayname></d:prop></d:set></mkcalendar>"#;
+    let response = reqwest::blocking::Client::new()
+        .request(reqwest::Method::from_bytes(b"MKCALENDAR").unwrap(), url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .header("Content-Type", "application/xml; charset=utf-8")
+        .body(body)
+        .send()
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "MKCALENDAR {url}: {}",
+        response.status()
+    );
+}
+
+/// A scratch Calendar that only this test uses, so parallel tests never see
+/// each other's Events. Deleted on drop, so even a failing test leaves the
+/// rig behind as it found it.
+struct Scratch {
+    cal: CalendarId,
+    href: String,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let url = format!("{}{}", rig_url(), self.href);
+        let _ = reqwest::blocking::Client::new()
+            .delete(&url)
+            .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+            .send();
+    }
+}
+
+/// A scratch Calendar that only this test uses. The href is unique per run;
+/// leftovers from a failed run never collide.
+fn scratch(store: &Mutex<Store>, account: AccountId, tag: &str) -> Scratch {
+    let href = format!("/sync/sync-{tag}-{}/", now().as_nanosecond());
+    mkcalendar(&format!("{}{}", rig_url(), href));
+    let cal = lock(store)
+        .add_calendar(account, &href, "Sync test")
+        .unwrap();
+    Scratch { cal, href }
+}
+
+#[test]
+fn a_first_sync_pulls_every_event_with_its_etag_and_remembers_where_it_got_to() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    lock(&store)
+        .add_calendar(id, "/sync/seed/", "Seed")
+        .unwrap();
+
+    let reports = Sync::new().sync_account(&store, &creds(id), now()).unwrap();
+    assert_eq!(reports.len(), 1);
+    let report = &reports[0];
+    assert_eq!(report.fetched, 4, "the seeded Events");
+    assert_eq!(report.removed, 0);
+    assert!(report.reconciled, "the first sync is a full listing");
+
+    let stored = lock(&store).resource_etags(report.calendar).unwrap();
+    assert_eq!(stored.len(), 4);
+    assert!(stored.iter().all(|(_, etag)| etag.is_some()));
+
+    let state = lock(&store).sync_state(report.calendar).unwrap();
+    assert!(state.sync_token.is_some());
+    assert!(state.ctag.is_some());
+    assert!(state.last_reconcile.is_some());
+}
+
+#[test]
+fn a_second_sync_with_nothing_new_fetches_nothing_and_skips_the_reconcile() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "quiet");
+    let cal = scratch.cal;
+
+    let sync = Sync::new();
+    let first = &sync.sync_account(&store, &creds(id), now()).unwrap()[0];
+    assert_eq!(first.calendar, cal);
+    assert_eq!(first.fetched, 0);
+    let second = &sync.sync_account(&store, &creds(id), now()).unwrap()[0];
+    assert_eq!(second.fetched, 0);
+    assert_eq!(second.removed, 0);
+    assert!(
+        !second.reconciled,
+        "nothing changed and the reconcile is fresh"
+    );
+}
+
+#[test]
+fn an_event_created_on_the_server_is_fetched_with_its_etag() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "created");
+    let (cal, href) = (scratch.cal, scratch.href.clone());
+    let sync = Sync::new();
+    sync.sync_account(&store, &creds(id), now()).unwrap();
+
+    let resource = format!("{href}created.ics");
+    rig_put(&format!("{}{resource}", rig_url()), &event("created@tca"));
+    let report = &sync.sync_account(&store, &creds(id), now()).unwrap()[0];
+    assert_eq!(report.calendar, cal);
+    assert_eq!(report.fetched, 1);
+
+    let stored = lock(&store).server_copy(cal, &resource).unwrap().unwrap();
+    // Radicale reorders properties on store, so the copy is the server's
+    // version, never the bytes sent: same Event, different order.
+    assert_eq!(
+        tca_core::ical::EventResource::parse(&stored.raw)
+            .unwrap()
+            .uid(),
+        "created@tca"
+    );
+    assert!(stored.etag.is_some());
+    rig_delete(&format!("{}{resource}", rig_url()));
+}
+
+#[test]
+fn an_event_deleted_on_the_server_is_forgotten() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "deleted");
+    let (cal, href) = (scratch.cal, scratch.href.clone());
+    let sync = Sync::new();
+    sync.sync_account(&store, &creds(id), now()).unwrap();
+
+    let resource = format!("{href}deleted.ics");
+    let url = format!("{}{resource}", rig_url());
+    rig_put(&url, &event("deleted@tca"));
+    sync.sync_account(&store, &creds(id), now()).unwrap();
+    assert!(lock(&store).server_copy(cal, &resource).unwrap().is_some());
+
+    rig_delete(&url);
+    let report = &sync.sync_account(&store, &creds(id), now()).unwrap()[0];
+    assert_eq!(report.removed, 1);
+    assert!(lock(&store).server_copy(cal, &resource).unwrap().is_none());
+}
+
+#[test]
+fn a_rejected_sync_token_resyncs_from_scratch() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "stale");
+    let cal = scratch.cal;
+    let sync = Sync::new();
+    sync.sync_account(&store, &creds(id), now()).unwrap();
+
+    lock(&store)
+        .set_sync_state(
+            cal,
+            &SyncState {
+                sync_token: Some("bogus".into()),
+                ctag: Some("\"bogus\"".into()),
+                last_reconcile: Some(now()),
+            },
+        )
+        .unwrap();
+    // Radicale rejects the bogus token; Nextcloud and SOGo would silently
+    // return a partial list, which the daily reconcile below still catches.
+    let report = &sync.sync_account(&store, &creds(id), now()).unwrap()[0];
+    assert!(report.reconciled);
+    let state = lock(&store).sync_state(cal).unwrap();
+    assert_ne!(state.sync_token.as_deref(), Some("bogus"));
+}
+
+// The quirks no rig reproduces, through scripted fakes: silent partial
+// change lists, the SOGo DAV time window, servers without sync-collection.
+
+struct Exchange {
+    method: &'static str,
+    path: &'static str,
+    status: &'static str,
+    body: &'static str,
+    headers: Vec<(&'static str, &'static str)>,
+}
+
+/// Serves each canned response in order, checking the request line, and sends
+/// every raw request it saw.
+fn scripted(exchanges: Vec<Exchange>) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+        thread,
+        time::Duration,
+    };
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    let (sent_requests, received_requests) = mpsc::channel();
+    thread::spawn(move || {
+        let mut seen = Vec::new();
+        for exchange in exchanges {
+            let (mut conn, _) = server.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let n = conn.read(&mut buf).unwrap_or(0);
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                    let headers = &text[..end];
+                    let length = headers
+                        .lines()
+                        .filter_map(|line| {
+                            line.split_once(':').and_then(|(name, value)| {
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                            })
+                        })
+                        .flatten()
+                        .next()
+                        .unwrap_or(0);
+                    raw.len() >= end + 4 + length || n == 0
+                });
+                if complete {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            assert!(
+                text.starts_with(&format!("{} {} ", exchange.method, exchange.path)),
+                "expected {} {}, got {}",
+                exchange.method,
+                exchange.path,
+                text.lines().next().unwrap_or("")
+            );
+            seen.push(text);
+            let mut head = format!(
+                "HTTP/1.1 {}\r\nContent-Length: {}\r\n",
+                exchange.status,
+                exchange.body.len()
+            );
+            for (name, value) in &exchange.headers {
+                head.push_str(&format!("{name}: {value}\r\n"));
+            }
+            head.push_str("Connection: close\r\n\r\n");
+            let _ = conn.write_all(head.as_bytes());
+            let _ = conn.write_all(exchange.body.as_bytes());
+        }
+        let _ = sent_requests.send(seen);
+    });
+    (base, received_requests)
+}
+
+const CTAG_C2: &str = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/">
+  <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
+   <cs:getctag>"c2"</cs:getctag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#;
+
+fn partial_report() -> &'static str {
+    // Nextcloud and SOGo accept a stale token and answer a partial list: the
+    // deletion of a.ics is missing here, only the reconcile catches it.
+    r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:sync-token>tok2</d:sync-token>
+</d:multistatus>"#
+}
+
+fn listing_without_a() -> &'static str {
+    r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
+   <d:resourcetype><d:collection/></d:resourcetype></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#
+}
+
+fn fake_store(
+    base: &str,
+    cal_href: &str,
+) -> (tempfile::TempDir, Mutex<Store>, Credentials, CalendarId) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let account = store
+        .add_account(&NewAccount {
+            base_url: base.into(),
+            username: "me".into(),
+            label: "Fake".into(),
+        })
+        .unwrap();
+    let cal = store.add_calendar(account, cal_href, "Fake").unwrap();
+    let creds = Credentials {
+        account,
+        base_url: base.into(),
+        username: "me".into(),
+        password: "secret".into(),
+    };
+    (dir, Mutex::new(store), creds, cal)
+}
+
+fn state_with_a(store: &Mutex<Store>, cal: CalendarId) {
+    lock(store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), &event("a@tca"))
+        .unwrap();
+    lock(store)
+        .set_sync_state(
+            cal,
+            &SyncState {
+                sync_token: Some("tok1".into()),
+                ctag: Some("\"c1\"".into()),
+                last_reconcile: Some(now()),
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_deletion_the_report_misses_but_the_listing_confirms_is_forgotten() {
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: partial_report(),
+            headers: vec![],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: listing_without_a(),
+            headers: vec![],
+        },
+        // Missing from the listing and not reported deleted: confirmed gone.
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "404 Not Found",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    state_with_a(&store, cal);
+
+    let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
+    assert_eq!(report.removed, 1);
+    assert!(report.reconciled);
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/a.ics")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_resource_hidden_but_not_deleted_is_kept_with_its_fresh_copy() {
+    // SOGo's DAV time window hides Events from listings without deleting
+    // them: the GET still answers, so the resource is kept, not forgotten.
+    let get_body: &'static str =
+        Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: partial_report(),
+            headers: vec![],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: listing_without_a(),
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: get_body,
+            headers: vec![("ETag", "\"9\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    state_with_a(&store, cal);
+
+    let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
+    assert_eq!(report.removed, 0);
+    let stored = lock(&store)
+        .server_copy(cal, "/cal/a.ics")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.etag.as_deref(), Some("\"9\""));
+}
+
+#[test]
+fn a_server_without_sync_collection_reconciles_when_the_ctag_moves() {
+    let get_body: &'static str =
+        Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "405 Method Not Allowed",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
+   <d:resourcetype><d:collection/></d:resourcetype></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"9"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#,
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: get_body,
+            headers: vec![("ETag", "\"9\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    state_with_a(&store, cal);
+
+    let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
+    assert_eq!(report.fetched, 1);
+    assert!(report.reconciled);
+    let state = lock(&store).sync_state(cal).unwrap();
+    assert_eq!(state.sync_token, None, "still no token to resume from");
+    assert_eq!(state.ctag.as_deref(), Some("\"c2\""));
+}
+
+#[test]
+fn a_refused_login_surfaces_as_unauthorized() {
+    let (base, _requests) = scripted(vec![Exchange {
+        method: "PROPFIND",
+        path: "/cal/",
+        status: "401 Unauthorized",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, _cal) = fake_store(&base, "/cal/");
+    let cal = lock(&store).calendars(creds.account).unwrap()[0].id;
+    lock(&store)
+        .set_sync_state(cal, &SyncState::default())
+        .unwrap();
+
+    assert!(matches!(
+        Sync::new().sync_account(&store, &creds, now()),
+        Err(tca_core::sync::SyncError::Unauthorized)
+    ));
+}
+
+#[test]
+fn a_write_sends_if_match_and_returns_what_the_get_brings_back() {
+    let body: &'static str = Box::leak(String::from_utf8(event("w@tca")).unwrap().into_boxed_str());
+    let (base, requests) = scripted(vec![
+        Exchange {
+            method: "PUT",
+            path: "/res.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/res.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"2\"")],
+        },
+    ]);
+    let (_dir, _store, creds, _cal) = fake_store(&base, "/cal/");
+    let url = url::Url::parse(&format!("{base}res.ics")).unwrap();
+
+    let got = Sync::new()
+        .write_resource(&creds, &url, &event("w@tca"), Some("\"1\""))
+        .unwrap();
+    assert_eq!(got.etag.as_deref(), Some("\"2\""));
+    assert_eq!(
+        tca_core::ical::EventResource::parse(&got.raw)
+            .unwrap()
+            .uid(),
+        "w@tca"
+    );
+
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(seen[0].contains("if-match: \"1\""), "{}", seen[0]);
+    assert!(!seen[1].contains("if-match"), "{}", seen[1]);
+}
+
+#[test]
+fn a_create_collision_and_a_missing_delete_keep_their_meaning() {
+    let (base, _requests) = scripted(vec![Exchange {
+        method: "PUT",
+        path: "/res.ics",
+        status: "405 Method Not Allowed",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, _store, creds, _cal) = fake_store(&base, "/cal/");
+    let url = url::Url::parse(&format!("{base}res.ics")).unwrap();
+    assert!(matches!(
+        Sync::new().create_resource(&creds, &url, &event("w@tca")),
+        Err(SyncError::AlreadyExists)
+    ));
+
+    let (base, _requests) = scripted(vec![Exchange {
+        method: "DELETE",
+        path: "/res.ics",
+        status: "404 Not Found",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, _store, creds, _cal) = fake_store(&base, "/cal/");
+    let url = url::Url::parse(&format!("{base}res.ics")).unwrap();
+    assert!(matches!(
+        Sync::new().delete_resource(&creds, &url, Some("\"1\"")),
+        Err(SyncError::NotFound)
+    ));
+}
+
+#[test]
+fn a_read_returns_the_resource_or_none_when_gone() {
+    let body: &'static str = Box::leak(String::from_utf8(event("r@tca")).unwrap().into_boxed_str());
+    let (base, _requests) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/res.ics",
+        status: "200 OK",
+        body,
+        headers: vec![("ETag", "\"1\"")],
+    }]);
+    let (_dir, _store, creds, _cal) = fake_store(&base, "/cal/");
+    let url = url::Url::parse(&format!("{base}res.ics")).unwrap();
+    let got = Sync::new().read_resource(&creds, &url).unwrap().unwrap();
+    assert_eq!(got.etag.as_deref(), Some("\"1\""));
+
+    let (base, _requests) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/res.ics",
+        status: "404 Not Found",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, _store, creds, _cal) = fake_store(&base, "/cal/");
+    let url = url::Url::parse(&format!("{base}res.ics")).unwrap();
+    assert!(Sync::new().read_resource(&creds, &url).unwrap().is_none());
+}

@@ -7,7 +7,9 @@ use std::{fs, path::Path};
 
 use jiff::{Timestamp, tz::TimeZone};
 use serde_json::json;
-use tca_core::store::{CalendarId, ChangeState, NewAccount, OpenError, Store, Target};
+use tca_core::store::{
+    CalendarId, ChangeState, NewAccount, OpenError, Store, StoredCalendar, SyncState, Target,
+};
 
 const STANDUP: &str = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
@@ -312,4 +314,104 @@ fn removing_an_account_drops_its_calendars_and_unsynced_changes() {
     assert!(store.accounts().unwrap().is_empty());
     assert!(store.pending_changes().unwrap().is_empty());
     assert!(summaries(&store).is_empty());
+}
+
+#[test]
+fn calendars_lists_the_calendars_of_one_account_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let account = store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "me".into(),
+            label: "Work".into(),
+        })
+        .unwrap();
+    assert!(store.calendars(account).unwrap().is_empty());
+
+    let id = store
+        .add_calendar(account, "/dav/calendars/me/work/", "Work")
+        .unwrap();
+    let other = store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "you".into(),
+            label: "Home".into(),
+        })
+        .unwrap();
+    store
+        .add_calendar(other, "/dav/calendars/you/home/", "Home")
+        .unwrap();
+
+    assert_eq!(
+        store.calendars(account).unwrap(),
+        [StoredCalendar {
+            id,
+            account,
+            href: "/dav/calendars/me/work/".into(),
+            display_name: "Work".into(),
+        }]
+    );
+}
+
+#[test]
+fn sync_state_starts_empty_round_trips_and_survives_a_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tca.db");
+    let cal = {
+        let store = Store::open(&path).unwrap();
+        let cal = calendar(&store);
+        assert_eq!(store.sync_state(cal).unwrap(), SyncState::default());
+
+        let state = SyncState {
+            sync_token: Some("https://dav.example.org/sync/42".into()),
+            ctag: Some("\"42\"".into()),
+            last_reconcile: Some("2026-12-14T00:00:00Z".parse().unwrap()),
+        };
+        store.set_sync_state(cal, &state).unwrap();
+        assert_eq!(store.sync_state(cal).unwrap(), state);
+        cal
+    };
+    let store = Store::open(&path).unwrap();
+    let state = store.sync_state(cal).unwrap();
+    assert_eq!(
+        state.sync_token.as_deref(),
+        Some("https://dav.example.org/sync/42")
+    );
+    assert_eq!(state.ctag.as_deref(), Some("\"42\""));
+    assert_eq!(
+        state.last_reconcile.map(|ts| ts.to_string()).as_deref(),
+        Some("2026-12-14T00:00:00Z")
+    );
+}
+
+#[test]
+fn removing_an_account_drops_its_calendars_and_their_sync_state() {
+    let (_dir, mut store, cal) = store_with_standup();
+    store
+        .set_sync_state(
+            cal,
+            &SyncState {
+                sync_token: Some("tok".into()),
+                ctag: Some("ctag".into()),
+                last_reconcile: None,
+            },
+        )
+        .unwrap();
+    let account = &store.accounts().unwrap()[0];
+    store.remove_account(account.id).unwrap();
+    assert!(store.accounts().unwrap().is_empty());
+    // The calendar is gone with the account, and its sync state with it.
+    assert_eq!(store.sync_state(cal).unwrap(), SyncState::default());
+}
+
+#[test]
+fn resource_etags_lists_every_live_resource_of_one_calendar() {
+    let (_dir, mut store, cal) = store_with_standup();
+    assert_eq!(
+        store.resource_etags(cal).unwrap(),
+        [(STANDUP_HREF.to_owned(), Some("\"1\"".to_owned()))]
+    );
+    store.record_server_deletion(cal, STANDUP_HREF).unwrap();
+    assert!(store.resource_etags(cal).unwrap().is_empty());
 }

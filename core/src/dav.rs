@@ -10,7 +10,7 @@ use std::{fmt, time::Duration};
 use reqwest::{
     Method, StatusCode,
     blocking::{Client, Response},
-    header::{CONTENT_TYPE, LOCATION},
+    header::{CONTENT_TYPE, ETAG, LOCATION},
 };
 use url::Url;
 
@@ -39,6 +39,19 @@ pub(crate) struct Login<'a> {
 pub(crate) enum DavError {
     /// The server refused the login (401).
     Unauthorized,
+    /// The sync token is unknown or expired (403 on `sync-collection`):
+    /// answer with a full reconcile, not a failure.
+    StaleSyncToken,
+    /// An `If-Match` failed (412): the server copy moved. The caller replays
+    /// onto the fresh copy.
+    PreconditionFailed,
+    /// The server has no `sync-collection` (405/501/400 on REPORT): change
+    /// detection falls back to `getctag` plus the full reconcile.
+    SyncUnsupported,
+    /// A create found the href taken (412, or SOGo's 405).
+    AlreadyExists,
+    /// The resource is gone (404).
+    NotFound,
     /// A redirect led somewhere the TLS rule forbids, or nowhere usable.
     BadRedirect(String),
     Http(reqwest::Error),
@@ -50,6 +63,17 @@ impl fmt::Display for DavError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unauthorized => f.write_str("the server refused the login"),
+            Self::StaleSyncToken => {
+                f.write_str("the server rejected the sync token; a full reconcile follows")
+            }
+            Self::PreconditionFailed => {
+                f.write_str("the server copy changed meanwhile; replay onto the fresh copy")
+            }
+            Self::SyncUnsupported => {
+                f.write_str("the server has no sync-collection; reconciling instead")
+            }
+            Self::AlreadyExists => f.write_str("the server already has a resource there"),
+            Self::NotFound => f.write_str("the server no longer has the resource"),
             Self::BadRedirect(to) => write!(f, "redirected to {to}, which is not allowed"),
             Self::Http(err) => write!(f, "{err}"),
             Self::Unexpected(what) => f.write_str(what),
@@ -71,16 +95,64 @@ fn propfind(
     body: &'static str,
     login: Option<&Login<'_>>,
 ) -> Result<(Url, Response), DavError> {
+    exchange(
+        client,
+        Method::from_bytes(b"PROPFIND").expect("a valid method"),
+        url,
+        Some(depth),
+        Some(body.to_owned()),
+        login,
+    )
+}
+
+const PRINCIPAL: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:current-user-principal/></d:prop></d:propfind>"#;
+
+const HOME_SET: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-home-set/></d:prop></d:propfind>"#;
+
+const CALENDARS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:resourcetype/><d:displayname/><c:supported-calendar-component-set/></d:prop></d:propfind>"#;
+
+/// Follows one redirect with discovery's rules: never downgrade, never carry
+/// the password to another server, never leave the TLS rule.
+fn redirect_to(current: &Url, location: &str, login: Option<&Login<'_>>) -> Result<Url, DavError> {
+    let next = current
+        .join(location)
+        .map_err(|_| DavError::BadRedirect(location.to_owned()))?;
+    // Never downgrade, and never leave this machine over plain http.
+    if current.scheme() == "https" && next.scheme() != "https" {
+        return Err(DavError::BadRedirect(next.to_string()));
+    }
+    // The password goes only to the origin it was typed in for.
+    if login.is_some() && next.origin() != current.origin() {
+        return Err(DavError::BadRedirect(next.to_string()));
+    }
+    checked_url(next.as_str()).map_err(|_| DavError::BadRedirect(next.to_string()))
+}
+
+/// Sends a request with an optional login, following redirects; returns the
+/// URL that answered. PROPFIND and REPORT always say what they are, because
+/// SOGo answers some headerless requests with allprop.
+fn exchange(
+    client: &Client,
+    method: Method,
+    url: &Url,
+    depth: Option<u8>,
+    body: Option<String>,
+    login: Option<&Login<'_>>,
+) -> Result<(Url, Response), DavError> {
     let mut url = url.clone();
     for _ in 0..=MAX_REDIRECTS {
-        let mut request = client
-            .request(
-                Method::from_bytes(b"PROPFIND").expect("a valid method"),
-                url.clone(),
-            )
-            .header("Depth", depth.to_string())
-            .header(CONTENT_TYPE, "application/xml; charset=utf-8")
-            .body(body);
+        let mut request = client.request(method.clone(), url.clone());
+        if let Some(depth) = depth {
+            request = request.header("Depth", depth.to_string());
+        }
+        if let Some(body) = &body {
+            request = request
+                .header(CONTENT_TYPE, "application/xml; charset=utf-8")
+                .body(body.clone());
+        }
         if let Some(login) = login {
             request = request.basic_auth(login.username, Some(login.password));
         }
@@ -93,30 +165,10 @@ fn propfind(
             .get(LOCATION)
             .and_then(|value| value.to_str().ok())
             .ok_or_else(|| DavError::BadRedirect("nowhere".into()))?;
-        let next = url
-            .join(location)
-            .map_err(|_| DavError::BadRedirect(location.to_owned()))?;
-        // Never downgrade, and never leave this machine over plain http.
-        if url.scheme() == "https" && next.scheme() != "https" {
-            return Err(DavError::BadRedirect(next.to_string()));
-        }
-        // The password goes only to the origin it was typed in for.
-        if login.is_some() && next.origin() != url.origin() {
-            return Err(DavError::BadRedirect(next.to_string()));
-        }
-        url = checked_url(next.as_str()).map_err(|_| DavError::BadRedirect(next.to_string()))?;
+        url = redirect_to(&url, location, login)?;
     }
     Err(DavError::Unexpected("too many redirects".into()))
 }
-
-const PRINCIPAL: &str = r#"<?xml version="1.0" encoding="utf-8"?>
-<d:propfind xmlns:d="DAV:"><d:prop><d:current-user-principal/></d:prop></d:propfind>"#;
-
-const HOME_SET: &str = r#"<?xml version="1.0" encoding="utf-8"?>
-<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-home-set/></d:prop></d:propfind>"#;
-
-const CALENDARS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
-<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:resourcetype/><d:displayname/><c:supported-calendar-component-set/></d:prop></d:propfind>"#;
 
 /// Checks, without a login, that a WebDAV server answers at `url`; returns
 /// the URL it answered at once redirects were followed.
@@ -191,6 +243,379 @@ fn multistatus(
             "the server answered {status}"
         ))),
     }
+}
+
+const CS: &str = "http://calendarserver.org/ns/";
+
+const CTAG: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><cs:getctag/></d:prop></d:propfind>"#;
+
+const ETAGS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>"#;
+
+/// The Calendar's `getctag`, when the server keeps one (RFC 6578 servers may
+/// not); `None` also when the property comes back without a value.
+pub(crate) fn ctag(
+    client: &Client,
+    url: &Url,
+    login: &Login<'_>,
+) -> Result<Option<String>, DavError> {
+    let (_, response) = propfind(client, url, 0, CTAG, Some(login))?;
+    match response.status() {
+        StatusCode::MULTI_STATUS => Ok(ctag_in(&response.text()?)),
+        StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        status => Err(DavError::Unexpected(format!(
+            "the server answered {status}"
+        ))),
+    }
+}
+
+fn ctag_in(body: &str) -> Option<String> {
+    let doc = parse(body).ok()?;
+    doc.descendants()
+        .filter(|node| node.has_tag_name((DAV, "response")))
+        .flat_map(|response| {
+            response
+                .descendants()
+                .filter(|node| node.has_tag_name((DAV, "propstat")))
+                .filter(|propstat| {
+                    child(*propstat, (DAV, "status"))
+                        .and_then(|status| status.text())
+                        .is_some_and(|status| status.contains(" 200"))
+                })
+                .filter_map(|propstat| child(propstat, (DAV, "prop")))
+        })
+        .flat_map(|prop| prop.children())
+        .find(|node| node.has_tag_name((CS, "getctag")))
+        .and_then(|node| node.text())
+        .map(|text| text.trim().to_owned())
+        .filter(|ctag| !ctag.is_empty())
+}
+
+/// What changed on the server since `token`, or everything when `token` is
+/// `None` (the first sync). A 403 means the token went stale: answer with a
+/// full reconcile instead of failing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SyncChange {
+    Changed { href: String, etag: Option<String> },
+    Deleted { href: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SyncReport {
+    pub token: String,
+    pub changes: Vec<SyncChange>,
+}
+
+pub(crate) fn sync_collection(
+    client: &Client,
+    url: &Url,
+    login: &Login<'_>,
+    token: Option<&str>,
+) -> Result<SyncReport, DavError> {
+    let report = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+         <d:sync-collection xmlns:d=\"DAV:\">{}<d:sync-level>1</d:sync-level>\
+         <d:prop><d:getetag/></d:prop></d:sync-collection>",
+        token.map_or(String::new(), |token| format!(
+            "<d:sync-token>{}</d:sync-token>",
+            token.replace('&', "&amp;").replace('<', "&lt;")
+        )),
+    );
+    let (_, response) = exchange(
+        client,
+        Method::from_bytes(b"REPORT").expect("a valid method"),
+        url,
+        None,
+        Some(report),
+        Some(login),
+    )?;
+    match response.status() {
+        StatusCode::MULTI_STATUS => sync_report(&response.text()?),
+        StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        StatusCode::FORBIDDEN => Err(DavError::StaleSyncToken),
+        StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED | StatusCode::BAD_REQUEST => {
+            Err(DavError::SyncUnsupported)
+        }
+        status => Err(DavError::Unexpected(format!(
+            "the server answered {status}"
+        ))),
+    }
+}
+
+fn sync_report(body: &str) -> Result<SyncReport, DavError> {
+    let doc = parse(body)?;
+    let token = doc
+        .descendants()
+        .find(|node| node.has_tag_name((DAV, "sync-token")))
+        .and_then(|node| node.text())
+        .map(|text| text.trim().to_owned())
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| DavError::Unexpected("the sync report has no sync token".into()))?;
+    let mut changes = Vec::new();
+    for response in doc
+        .descendants()
+        .filter(|node| node.has_tag_name((DAV, "response")))
+    {
+        let Some(href) = child(response, (DAV, "href"))
+            .and_then(|href| href.text())
+            .map(|text| text.trim().to_owned())
+            .filter(|href| !href.is_empty())
+        else {
+            continue;
+        };
+        let gone = response
+            .children()
+            .filter(|node| node.has_tag_name((DAV, "status")))
+            .filter_map(|node| node.text())
+            .any(|status| status.contains(" 404"));
+        if gone {
+            changes.push(SyncChange::Deleted { href });
+            continue;
+        }
+        let etag = response
+            .descendants()
+            .filter(|node| node.has_tag_name((DAV, "propstat")))
+            .filter(|propstat| {
+                child(*propstat, (DAV, "status"))
+                    .and_then(|status| status.text())
+                    .is_some_and(|status| status.contains(" 200"))
+            })
+            .filter_map(|propstat| child(propstat, (DAV, "prop")))
+            .flat_map(|prop| prop.children())
+            .find(|node| node.has_tag_name((DAV, "getetag")))
+            .and_then(|node| node.text())
+            .map(|text| text.trim().to_owned())
+            .filter(|etag| !etag.is_empty());
+        changes.push(SyncChange::Changed { href, etag });
+    }
+    Ok(SyncReport { token, changes })
+}
+
+/// Every resource's href and ETag in the Calendar, Depth 1. The Calendar
+/// itself answers too; it is skipped by path, so only its children return.
+pub(crate) fn etags(
+    client: &Client,
+    url: &Url,
+    login: &Login<'_>,
+) -> Result<Vec<(String, Option<String>)>, DavError> {
+    let (_, response) = propfind(client, url, 1, ETAGS, Some(login))?;
+    match response.status() {
+        StatusCode::MULTI_STATUS => etag_listing(url, &response.text()?),
+        StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        status => Err(DavError::Unexpected(format!(
+            "the server answered {status}"
+        ))),
+    }
+}
+
+fn etag_listing(calendar: &Url, body: &str) -> Result<Vec<(String, Option<String>)>, DavError> {
+    let doc = parse(body)?;
+    let here = calendar.path().trim_end_matches('/');
+    let mut found = Vec::new();
+    for response in doc
+        .descendants()
+        .filter(|node| node.has_tag_name((DAV, "response")))
+    {
+        let Some(href) = child(response, (DAV, "href"))
+            .and_then(|href| href.text())
+            .map(|text| path_of(calendar, text.trim()))
+        else {
+            continue;
+        };
+        if href.trim_end_matches('/') == here {
+            continue;
+        }
+        let etag = response
+            .descendants()
+            .filter(|node| node.has_tag_name((DAV, "propstat")))
+            .filter(|propstat| {
+                child(*propstat, (DAV, "status"))
+                    .and_then(|status| status.text())
+                    .is_some_and(|status| status.contains(" 200"))
+            })
+            .filter_map(|propstat| child(propstat, (DAV, "prop")))
+            .flat_map(|prop| prop.children())
+            .find(|node| node.has_tag_name((DAV, "getetag")))
+            .and_then(|node| node.text())
+            .map(|text| text.trim().to_owned())
+            .filter(|etag| !etag.is_empty());
+        found.push((href, etag));
+    }
+    Ok(found)
+}
+
+/// The path the href names on this server: absolute hrefs resolve against
+/// the Calendar; anything unresolvable stays as sent.
+fn path_of(calendar: &Url, href: &str) -> String {
+    calendar
+        .join(href)
+        .ok()
+        .filter(|url| url.origin() == calendar.origin())
+        .map(|url| url.path().to_owned())
+        .unwrap_or_else(|| href.to_owned())
+}
+
+/// A resource as fetched: its exact bytes and the ETag the server sent, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Fetched {
+    pub raw: Vec<u8>,
+    pub etag: Option<String>,
+}
+
+/// GETs a resource; `None` means the server no longer has it.
+pub(crate) fn get(
+    client: &Client,
+    url: &Url,
+    login: &Login<'_>,
+) -> Result<Option<Fetched>, DavError> {
+    let (_, response) = exchange(client, Method::GET, url, None, None, Some(login))?;
+    match response.status() {
+        StatusCode::OK => {
+            let etag = response
+                .headers()
+                .get(ETAG)
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|etag| !etag.is_empty())
+                .map(str::to_owned);
+            Ok(Some(Fetched {
+                raw: response.bytes()?.to_vec(),
+                etag,
+            }))
+        }
+        StatusCode::NOT_FOUND => Ok(None),
+        StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        status => Err(DavError::Unexpected(format!(
+            "the server answered {status}"
+        ))),
+    }
+}
+
+const CALENDAR_DATA: &str = "text/calendar; charset=utf-8";
+
+/// PUTs a resource and GETs back what the server stored: servers rewrite
+/// bodies (SOGo injects a VTIMEZONE, Radicale reorders properties) and
+/// Nextcloud drops the ETag whenever it does, so the PUT's answer is never
+/// the stored copy. `etag` is the `If-Match` precondition; `None` overwrites
+/// unconditionally.
+pub(crate) fn put_then_get(
+    client: &Client,
+    url: &Url,
+    login: &Login<'_>,
+    body: &[u8],
+    etag: Option<&str>,
+) -> Result<Fetched, DavError> {
+    put(client, url, login, body, etag, false)?;
+    get(client, url, login)?
+        .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))
+}
+
+/// PUTs a resource that must not exist yet (`If-None-Match: *`) and GETs back
+/// what the server stored. A collision answers 412, or 405 on SOGo.
+pub(crate) fn create_then_get(
+    client: &Client,
+    url: &Url,
+    login: &Login<'_>,
+    body: &[u8],
+) -> Result<Fetched, DavError> {
+    put(client, url, login, body, None, true)?;
+    get(client, url, login)?
+        .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))
+}
+
+fn put(
+    client: &Client,
+    url: &Url,
+    login: &Login<'_>,
+    body: &[u8],
+    etag: Option<&str>,
+    create: bool,
+) -> Result<(), DavError> {
+    let mut url = url.clone();
+    for _ in 0..=MAX_REDIRECTS {
+        let mut request = client
+            .request(Method::PUT, url.clone())
+            .header(CONTENT_TYPE, CALENDAR_DATA)
+            .body(body.to_vec())
+            .basic_auth(login.username, Some(login.password));
+        if create {
+            request = request.header("If-None-Match", "*");
+        } else if let Some(etag) = etag {
+            request = request.header("If-Match", etag);
+        }
+        let response = request.send()?;
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| DavError::BadRedirect("nowhere".into()))?;
+            url = redirect_to(&url, location, Some(login))?;
+            continue;
+        }
+        match response.status() {
+            StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => return Ok(()),
+            StatusCode::UNAUTHORIZED => return Err(DavError::Unauthorized),
+            StatusCode::NOT_FOUND => return Err(DavError::NotFound),
+            StatusCode::PRECONDITION_FAILED => {
+                return Err(if create {
+                    DavError::AlreadyExists
+                } else {
+                    DavError::PreconditionFailed
+                });
+            }
+            StatusCode::METHOD_NOT_ALLOWED if create => return Err(DavError::AlreadyExists),
+            status => {
+                return Err(DavError::Unexpected(format!(
+                    "the server answered {status}"
+                )));
+            }
+        }
+    }
+    Err(DavError::Unexpected("too many redirects".into()))
+}
+
+/// Deletes a resource. `etag` is the `If-Match` precondition; SOGo ignores it
+/// and deletes anyway, so the caller re-checks the ETag before deleting
+/// (Nextcloud and Radicale honour it).
+pub(crate) fn delete(
+    client: &Client,
+    url: &Url,
+    login: &Login<'_>,
+    etag: Option<&str>,
+) -> Result<(), DavError> {
+    let mut url = url.clone();
+    for _ in 0..=MAX_REDIRECTS {
+        let mut request = client
+            .request(Method::DELETE, url.clone())
+            .basic_auth(login.username, Some(login.password));
+        if let Some(etag) = etag {
+            request = request.header("If-Match", etag);
+        }
+        let response = request.send()?;
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| DavError::BadRedirect("nowhere".into()))?;
+            url = redirect_to(&url, location, Some(login))?;
+            continue;
+        }
+        match response.status() {
+            StatusCode::OK | StatusCode::NO_CONTENT => return Ok(()),
+            StatusCode::UNAUTHORIZED => return Err(DavError::Unauthorized),
+            StatusCode::NOT_FOUND => return Err(DavError::NotFound),
+            StatusCode::PRECONDITION_FAILED => return Err(DavError::PreconditionFailed),
+            status => {
+                return Err(DavError::Unexpected(format!(
+                    "the server answered {status}"
+                )));
+            }
+        }
+    }
+    Err(DavError::Unexpected("too many redirects".into()))
 }
 
 fn join(base: &Url, href: &str) -> Result<Url, DavError> {
@@ -286,6 +711,377 @@ fn last_segment(href: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serves one canned response, records the raw request, and returns the
+    /// URL to talk to plus the recorded request.
+    fn serve_once(
+        response_body: &'static str,
+        status: &'static str,
+    ) -> (Url, std::sync::mpsc::Receiver<String>) {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            sync::mpsc,
+            thread,
+            time::Duration,
+        };
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/cal/", server.local_addr().unwrap())).unwrap();
+        let (sent_request, received_request) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut conn, _) = server.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0; 4096];
+            // Read the headers, then exactly the body the headers promise.
+            loop {
+                let n = conn.read(&mut buf).unwrap_or(0);
+                raw.extend_from_slice(&buf[..n]);
+                if n == 0 || content_received(&raw) {
+                    break;
+                }
+            }
+            let _ = sent_request.send(String::from_utf8_lossy(&raw).into_owned());
+            let body = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/xml\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{response_body}",
+                response_body.len()
+            );
+            let _ = conn.write_all(body.as_bytes());
+        });
+        return (url, received_request);
+
+        fn content_received(raw: &[u8]) -> bool {
+            let text = String::from_utf8_lossy(raw);
+            let Some(end) = text.find("\r\n\r\n") else {
+                return false;
+            };
+            let headers = &text[..end];
+            let Some(length) = headers.lines().find_map(|line| {
+                line.strip_prefix("Content-Length:")
+                    .or_else(|| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+            }) else {
+                return true;
+            };
+            raw.len() >= end + 4 + length
+        }
+    }
+
+    const CHANGES: &str = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"1"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:response><d:href>/cal/gone.ics</d:href>
+   <d:status>HTTP/1.1 404 Not Found</d:status></d:response>
+  <d:sync-token>tok2</d:sync-token>
+</d:multistatus>"#;
+
+    #[test]
+    fn sync_collection_sends_the_stored_token_and_reports_changed_deleted_and_the_new_token() {
+        let (url, request) = serve_once(CHANGES, "207 Multi-Status");
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        let report = sync_collection(&client(), &url, &login, Some("tok1")).unwrap();
+        let sent = request
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(sent.contains("sync-collection"), "{sent}");
+        assert!(sent.contains("tok1"), "{sent}");
+        // The REPORT asks for ETags only, which every server answers. A
+        // calendar-query would need a nested VEVENT comp-filter on SOGo.
+        assert!(sent.contains("getetag"), "{sent}");
+        assert_eq!(report.token, "tok2");
+        assert_eq!(
+            report.changes,
+            [
+                SyncChange::Changed {
+                    href: "/cal/a.ics".into(),
+                    etag: Some("\"1\"".into()),
+                },
+                SyncChange::Deleted {
+                    href: "/cal/gone.ics".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn sync_collection_without_a_token_lists_everything_for_the_first_sync() {
+        let (url, request) = serve_once(CHANGES, "207 Multi-Status");
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        let report = sync_collection(&client(), &url, &login, None).unwrap();
+        let sent = request
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(sent.contains("sync-collection"), "{sent}");
+        assert!(!sent.contains("tok1"), "{sent}");
+        assert_eq!(report.token, "tok2");
+        assert_eq!(report.changes.len(), 2);
+    }
+
+    #[test]
+    fn a_rejected_sync_token_is_a_resync_not_a_failure() {
+        let (url, _) = serve_once("", "403 Forbidden");
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        assert!(matches!(
+            sync_collection(&client(), &url, &login, Some("stale")),
+            Err(DavError::StaleSyncToken)
+        ));
+    }
+
+    #[test]
+    fn ctag_reads_the_calendarserver_ctag_and_absent_means_unsupported() {
+        let body = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/">
+  <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
+   <cs:getctag>"v1"</cs:getctag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#;
+        let (url, request) = serve_once(body, "207 Multi-Status");
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        assert_eq!(
+            ctag(&client(), &url, &login).unwrap(),
+            Some("\"v1\"".to_owned())
+        );
+        let sent = request
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(sent.contains("getctag"), "{sent}");
+
+        let missing = body.replace("<cs:getctag>\"v1\"</cs:getctag>", "");
+        let (url, _) = serve_once(Box::leak(missing.into_boxed_str()), "207 Multi-Status");
+        assert_eq!(ctag(&client(), &url, &login).unwrap(), None);
+    }
+
+    #[test]
+    fn an_etag_listing_skips_the_calendar_itself() {
+        let body = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
+   <d:resourcetype><d:collection/></d:resourcetype></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"1"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#;
+        let (url, _) = serve_once(Box::leak(body.into()), "207 Multi-Status");
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        assert_eq!(
+            etags(&client(), &url, &login).unwrap(),
+            [("/cal/a.ics".to_owned(), Some("\"1\"".to_owned()))]
+        );
+    }
+
+    /// Serves each canned response in order, then sends every raw request it
+    /// saw. For calls that make more than one request, like PUT-then-GET.
+    type Canned = (
+        &'static str,
+        &'static str,
+        Vec<(&'static str, &'static str)>,
+    );
+
+    fn serve_queue(
+        responses: Vec<Canned>,
+        requests: usize,
+    ) -> (Url, std::sync::mpsc::Receiver<Vec<String>>) {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            sync::mpsc,
+            thread,
+            time::Duration,
+        };
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!(
+            "http://{}/cal/a.ics",
+            server.local_addr().unwrap()
+        ))
+        .unwrap();
+        let (sent_requests, received_requests) = mpsc::channel();
+        thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status, response_body, headers) in responses {
+                let (mut conn, _) = server.accept().unwrap();
+                conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut raw = vec![0; 16384];
+                let n = conn.read(&mut raw).unwrap_or(0);
+                seen.push(String::from_utf8_lossy(&raw[..n]).into_owned());
+                let mut head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n",
+                    response_body.len()
+                );
+                for (name, value) in headers {
+                    head.push_str(&format!("{name}: {value}\r\n"));
+                }
+                head.push_str("Connection: close\r\n\r\n");
+                let _ = conn.write_all(head.as_bytes());
+                let _ = conn.write_all(response_body.as_bytes());
+            }
+            let _ = sent_requests.send(seen);
+        });
+        assert!(requests > 0);
+        (url, received_requests)
+    }
+
+    const EVENT: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn a_put_sends_if_match_and_the_stored_copy_is_what_the_get_brings_back() {
+        // SOGo answers 204 with an ETag yet rewrites the body, so the stored
+        // copy always comes from the GET that follows, never from the PUT.
+        let (url, requests) = serve_queue(
+            vec![
+                ("204 No Content", "", vec![("ETag", "\"1\"")]),
+                ("200 OK", "rewritten by the server", vec![("ETag", "\"2\"")]),
+            ],
+            2,
+        );
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        let fetched = put_then_get(&client(), &url, &login, EVENT, Some("\"1\"")).unwrap();
+        assert_eq!(fetched.raw, b"rewritten by the server");
+        assert_eq!(fetched.etag.as_deref(), Some("\"2\""));
+        let seen = requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].starts_with("PUT "), "{}", seen[0]);
+        assert!(seen[0].contains("if-match: \"1\""), "{}", seen[0]);
+        assert!(seen[0].contains("text/calendar"), "{}", seen[0]);
+        assert!(seen[1].starts_with("GET "), "{}", seen[1]);
+        assert!(!seen[1].contains("if-match"), "{}", seen[1]);
+    }
+
+    #[test]
+    fn a_put_without_an_etag_is_an_unconditional_overwrite() {
+        let (url, requests) = serve_queue(
+            vec![
+                ("204 No Content", "", vec![]),
+                ("200 OK", "server copy", vec![]),
+            ],
+            2,
+        );
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        let fetched = put_then_get(&client(), &url, &login, EVENT, None).unwrap();
+        assert_eq!(fetched.raw, b"server copy");
+        // Nextcloud drops the ETag whenever it rewrites the body: no ETag
+        // anywhere is fine, the GET's copy is still what gets stored.
+        assert_eq!(fetched.etag, None);
+        let seen = requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(!seen[0].contains("if-match"), "{}", seen[0]);
+    }
+
+    #[test]
+    fn a_stale_if_match_is_a_precondition_failure() {
+        let (url, _) = serve_queue(vec![("412 Precondition Failed", "", vec![])], 1);
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        assert!(matches!(
+            put_then_get(&client(), &url, &login, EVENT, Some("\"stale\"")),
+            Err(DavError::PreconditionFailed)
+        ));
+    }
+
+    #[test]
+    fn a_create_sends_if_none_match_and_a_collision_is_already_exists() {
+        for status in ["412 Precondition Failed", "405 Method Not Allowed"] {
+            // SOGo answers 405 where Nextcloud and Radicale answer 412.
+            let (url, requests) = serve_queue(
+                vec![
+                    ("201 Created", "", vec![("ETag", "\"1\"")]),
+                    ("200 OK", "server copy", vec![("ETag", "\"1\"")]),
+                ],
+                2,
+            );
+            let login = Login {
+                username: "me",
+                password: "secret",
+            };
+            let fetched = create_then_get(&client(), &url, &login, EVENT).unwrap();
+            assert_eq!(fetched.etag.as_deref(), Some("\"1\""));
+            let seen = requests
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            assert!(seen[0].contains("if-none-match: *"), "{}", seen[0]);
+
+            let (url, _) = serve_queue(vec![(status, "", vec![])], 1);
+            assert!(
+                matches!(
+                    create_then_get(&client(), &url, &login, EVENT),
+                    Err(DavError::AlreadyExists)
+                ),
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_delete_sends_if_match_and_missing_is_not_found() {
+        let (url, requests) = serve_queue(vec![("204 No Content", "", vec![])], 1);
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        // SOGo ignores If-Match on DELETE; sending it is still correct, and
+        // a 204 is a deletion either way.
+        delete(&client(), &url, &login, Some("\"1\"")).unwrap();
+        let seen = requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(seen[0].starts_with("DELETE "), "{}", seen[0]);
+        assert!(seen[0].contains("if-match: \"1\""), "{}", seen[0]);
+
+        let (url, _) = serve_queue(vec![("404 Not Found", "", vec![])], 1);
+        assert!(matches!(
+            delete(&client(), &url, &login, Some("\"1\"")),
+            Err(DavError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn a_wrong_login_fails_writes_as_unauthorized() {
+        let (url, _) = serve_queue(vec![("401 Unauthorized", "", vec![])], 1);
+        let login = Login {
+            username: "me",
+            password: "wrong",
+        };
+        assert!(matches!(
+            put_then_get(&client(), &url, &login, EVENT, Some("\"1\"")),
+            Err(DavError::Unauthorized)
+        ));
+        let (url, _) = serve_queue(vec![("401 Unauthorized", "", vec![])], 1);
+        assert!(matches!(
+            delete(&client(), &url, &login, Some("\"1\"")),
+            Err(DavError::Unauthorized)
+        ));
+    }
 
     #[test]
     fn only_event_calendars_are_listed_and_unnamed_ones_take_their_path() {
