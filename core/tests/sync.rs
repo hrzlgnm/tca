@@ -1151,7 +1151,7 @@ fn a_truncated_answer_lists_no_collection_as_a_member() {
 }
 
 const VTODO: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
-BEGIN:VTODO\r\nUID:task@tca\r\nDTSTAMP:20261201T000000Z\r\nSUMMARY:Task\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+BEGIN:VTODO\r\nUID:task@tca\r\nDTSTAMP:20261201T000000Z\r\nSUMMARY:A task mentioning BEGIN:VEVENT\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
 
 #[test]
 fn a_todo_in_a_mixed_calendar_is_skipped_not_fatal() {
@@ -1217,8 +1217,8 @@ fn a_todo_in_a_mixed_calendar_is_skipped_not_fatal() {
 
 #[test]
 fn an_unreadable_event_still_fails_the_run() {
-    // Only recognized VTODO content is skipped; anything else unparsable
-    // fails loudly instead of passing silently.
+    // Only recognized VTODO content is skipped; free text mentioning a
+    // VTODO is not a task, so it fails loudly instead of passing silently.
     let (base, _requests) = scripted(vec![
         Exchange {
             method: "PROPFIND",
@@ -1244,7 +1244,7 @@ fn an_unreadable_event_still_fails_the_run() {
             method: "GET",
             path: "/cal/broken.ics",
             status: "200 OK",
-            body: "not an event at all",
+            body: "this mentions BEGIN:VTODO but is otherwise not iCalendar at all",
             headers: vec![("ETag", "\"1\"")],
         },
     ]);

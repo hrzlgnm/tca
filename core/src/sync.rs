@@ -28,6 +28,7 @@ use url::Url;
 use crate::{
     account::checked_url,
     dav::{self, DavError, Login},
+    ical::is_task_only,
     store::{AccountId, CalendarId, Store, StoreError, StoredCalendar, SyncState},
 };
 
@@ -472,7 +473,8 @@ fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
 /// Stores a fetched copy; whether it was stored. A recognized non-Event
 /// resource — a VTODO in a mixed Calendar — is skipped: not stored, not
 /// counted, never fatal, so one task can never wedge the Calendar's sync.
-/// Anything else that does not parse stays a failure.
+/// Anything else that does not parse stays a failure. Classification uses
+/// the parser, never substring search.
 fn store_fetched(
     store: &Mutex<Store>,
     calendar: CalendarId,
@@ -481,16 +483,9 @@ fn store_fetched(
 ) -> Result<bool, SyncError> {
     match lock(store).record_server_copy(calendar, path, found.etag.as_deref(), &found.raw) {
         Ok(()) => Ok(true),
-        Err(StoreError::Parse(_)) if is_todo(&found.raw) => Ok(false),
+        Err(StoreError::Parse(_)) if is_task_only(&found.raw) => Ok(false),
         Err(other) => Err(other.into()),
     }
-}
-
-/// Whether the bytes are a VTODO without a VEVENT: task-only content in a
-/// Calendar that also takes Events. Component names travel uppercase.
-fn is_todo(raw: &[u8]) -> bool {
-    let has = |name: &[u8]| raw.windows(name.len()).any(|window| window == name);
-    has(b"BEGIN:VTODO") && !has(b"BEGIN:VEVENT")
 }
 
 /// The store spelling of every href a report lists as deleted. Hrefs that do

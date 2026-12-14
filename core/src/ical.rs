@@ -236,6 +236,27 @@ impl EventResource {
     }
 }
 
+/// Whether the bytes are a readable task-only resource: they parse as
+/// iCalendar, hold a VTODO and hold no VEVENT. Component structure
+/// decides, never substring search: a `SUMMARY:BEGIN:VEVENT` is still a
+/// task, and free text mentioning a VTODO is not one. Unparsable bytes
+/// are not tasks — they fail loudly where they are stored.
+pub fn is_task_only(raw: &[u8]) -> bool {
+    let Ok(cst) = IcalCst::parse(raw) else {
+        return false;
+    };
+    let cal = cst.decode();
+    let mut kinds = cal
+        .components
+        .iter()
+        .filter_map(|component| match &component.name {
+            IcalComponentName::Kind(kind) => Some(kind),
+            IcalComponentName::Unknown(_) => None,
+        });
+    kinds.any(|kind| matches!(kind, IcalComponentKind::VTodo))
+        && !kinds.any(|kind| matches!(kind, IcalComponentKind::VEvent))
+}
+
 /// The summaries of a Series and its Overrides, by Override identity.
 struct Summaries<'c> {
     series: &'c str,
