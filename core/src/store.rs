@@ -7,12 +7,15 @@
 //! them. Occurrences are never materialized: every range query expands them
 //! from `raw`.
 
-use std::{fmt, fs, io, ops::Range, path::Path};
+use std::{collections::HashMap, fmt, fs, io, ops::Range, path::Path};
 
 use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::ical::{EventResource, Occurrence, ParseError};
+use crate::{
+    ical::{EventResource, Occurrence, ParseError},
+    intent::Intent,
+};
 
 /// Schema migrations, in order: the database's `user_version` counts how
 /// many have run. Never edit one that has shipped; append a new one.
@@ -113,6 +116,16 @@ pub struct StoredAccount {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CalendarId(i64);
 
+impl CalendarId {
+    pub fn raw(self) -> i64 {
+        self.0
+    }
+
+    pub fn from_raw(raw: i64) -> Self {
+        Self(raw)
+    }
+}
+
 /// A Calendar of an Account, as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredCalendar {
@@ -172,6 +185,19 @@ pub struct PendingChange {
     /// The versioned intent (`v` field); its Rust type owns the schema.
     pub intent: serde_json::Value,
     pub state: ChangeState,
+    /// How many pushes tried this change and failed without a verdict.
+    pub attempts: u32,
+    /// When the next push may try again; `None` for "as soon as possible".
+    pub next_attempt_at: Option<Timestamp>,
+}
+
+/// How many of an Account's changes are in each state. Reverted ones count
+/// until dismissed: their count is the notice a read-only Calendar leaves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChangeCounts {
+    pub pending: u32,
+    pub conflict: u32,
+    pub reverted: u32,
 }
 
 /// An Occurrence with the resource it was expanded from.
@@ -180,6 +206,10 @@ pub struct StoredOccurrence {
     pub calendar: CalendarId,
     pub href: String,
     pub occurrence: Occurrence,
+    /// A Pending change of this Event has not reached the server yet.
+    pub pending: bool,
+    /// A Conflict waits on this Event for the user to decide.
+    pub conflict: bool,
 }
 
 pub struct Store {
@@ -483,13 +513,28 @@ impl Store {
             .optional()?)
     }
 
-    /// Forgets a resource the server no longer has, keeping a tombstone
-    /// while anything local still refers to it.
-    pub fn record_server_deletion(
-        &mut self,
+    /// Stores a locally composed resource: an Event the user created, or a
+    /// Split's new Series. Its bytes are the local view until its PUT
+    /// lands and brings back a server copy with an ETag.
+    pub fn record_local_copy(
+        &self,
         calendar: CalendarId,
         href: &str,
+        raw: &[u8],
     ) -> Result<(), StoreError> {
+        let uid = EventResource::parse(raw)?.uid().to_owned();
+        self.conn.execute(
+            "INSERT INTO resources (calendar_id, href, uid, etag, raw) VALUES (?1, ?2, ?3, NULL, ?4)
+             ON CONFLICT (calendar_id, href) DO UPDATE
+             SET uid = excluded.uid, raw = excluded.raw",
+            params![calendar.0, href, uid, raw],
+        )?;
+        Ok(())
+    }
+
+    /// Marks a resource deleted locally — the user's own delete — keeping
+    /// a tombstone while anything local still refers to it.
+    pub fn tombstone(&mut self, calendar: CalendarId, href: &str) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         tx.execute(
             "UPDATE resources SET deleted_at = ?3 WHERE calendar_id = ?1 AND href = ?2",
@@ -498,6 +543,109 @@ impl Store {
         purge_unreferenced_tombstones(&tx)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Brings a tombstoned row back to life: the user undid their delete,
+    /// or kept the server's copy in a delete race. The stored copy stands
+    /// again exactly as the server last gave it.
+    pub fn untombstone(&self, calendar: CalendarId, href: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE resources SET deleted_at = NULL WHERE calendar_id = ?1 AND href = ?2",
+            params![calendar.0, href],
+        )?;
+        Ok(())
+    }
+
+    /// Removes a locally composed row whole: the Event never reached the
+    /// server, so nothing has to be undone there. Its Pending changes go
+    /// with it. A row the server has confirmed is refused: its copy is
+    /// the server's to delete, through a queued delete.
+    pub fn remove_resource(&mut self, calendar: CalendarId, href: &str) -> Result<(), StoreError> {
+        let confirmed = self
+            .conn
+            .query_row(
+                "SELECT etag IS NOT NULL FROM resources WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, href],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?;
+        match confirmed {
+            Some(false) => {}
+            _ => {
+                return Err(StoreError::NotALocalRow(format!(
+                    "{href} has a server copy; only a locally composed row can be removed"
+                )));
+            }
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM resources WHERE calendar_id = ?1 AND href = ?2",
+            params![calendar.0, href],
+        )?;
+        purge_unreferenced_tombstones(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Forgets a resource the server no longer has, keeping a tombstone
+    /// while anything local still refers to it.
+    pub fn record_server_deletion(
+        &mut self,
+        calendar: CalendarId,
+        href: &str,
+    ) -> Result<(), StoreError> {
+        self.tombstone(calendar, href)
+    }
+
+    /// Every Occurrence overlapping `window`, expanded on demand, in time
+    /// order. Floating times happen at their clock time in `display`.
+    ///
+    /// The view is computed (ADR 0006): each Event's Pending changes are
+    /// replayed over its stored copy in memory, in the order they were
+    /// made, so the user's own Event shows their change while it travels.
+    /// A reverted change stands as the server copy again; an intent that
+    /// cannot apply is skipped, and what is underneath shows.
+    pub fn occurrences(
+        &self,
+        window: Range<Timestamp>,
+        display: &TimeZone,
+    ) -> Result<Vec<StoredOccurrence>, StoreError> {
+        let changes = self.pending_changes()?;
+        let replayed = replayed_by_resource(&changes);
+        let mut stmt = self
+            .conn
+            .prepare("SELECT calendar_id, href, raw FROM resources WHERE deleted_at IS NULL")?;
+        let mut rows = stmt.query([])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let calendar = CalendarId(row.get(0)?);
+            let href: String = row.get(1)?;
+            let (pending, conflict, changes) = replayed
+                .get(&(calendar.raw(), href.as_str()))
+                .cloned()
+                .unwrap_or_default();
+            // Bytes were parsed when stored; if a newer parser rejects
+            // them, the other Events must still show. The raw bytes stay.
+            let Ok(mut event) = EventResource::parse(row.get_ref(2)?.as_blob()?) else {
+                continue;
+            };
+            for change in changes {
+                if let Some(intent) = Intent::from_stored(&change.kind, &change.intent) {
+                    let _ = intent.replay_over(&mut event);
+                }
+            }
+            found.extend(event.occurrences(window.clone(), display).into_iter().map(
+                |occurrence| StoredOccurrence {
+                    calendar,
+                    href: href.clone(),
+                    occurrence,
+                    pending,
+                    conflict,
+                },
+            ));
+        }
+        found.sort_by_key(|stored| start(&stored.occurrence, display));
+        Ok(found)
     }
 
     /// Queues a change behind every earlier one. Its target resource must
@@ -522,11 +670,52 @@ impl Store {
         Ok(ChangeId(self.conn.last_insert_rowid()))
     }
 
+    /// Queues a change that replaces the earlier *pending or conflicted*
+    /// change of the same kind on the same target, keeping its place in
+    /// the order. This is the offline Reply's amend; any other kind queues
+    /// behind everything instead.
+    pub fn queue_change_amending(
+        &self,
+        target: &Target,
+        kind: &str,
+        intent: &serde_json::Value,
+    ) -> Result<ChangeId, StoreError> {
+        let existing = self.conn.query_row(
+            "SELECT seq FROM pending_changes
+              WHERE calendar_id = ?1 AND href = ?2 AND recurrence_id = ?3
+                AND kind = ?4 AND state IN ('pending', 'conflict')
+              ORDER BY seq DESC LIMIT 1",
+            params![target.calendar.0, target.href, target.recurrence_id, kind],
+            |row| row.get::<_, i64>(0),
+        );
+        match existing {
+            Ok(seq) => {
+                self.conn.execute(
+                    "UPDATE pending_changes
+                      SET intent = ?5, state = 'pending', conflict_reason = NULL,
+                          attempts = 0, next_attempt_at = NULL
+                      WHERE seq = ?4",
+                    params![
+                        target.calendar.0,
+                        target.href,
+                        target.recurrence_id,
+                        seq,
+                        intent.to_string()
+                    ],
+                )?;
+                Ok(ChangeId(seq))
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => self.queue_change(target, kind, intent),
+            Err(other) => Err(other.into()),
+        }
+    }
+
     /// Every Pending change, Conflicts and reverted ones included, oldest
     /// first.
     pub fn pending_changes(&self) -> Result<Vec<PendingChange>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT seq, calendar_id, href, recurrence_id, kind, intent, state, conflict_reason
+            "SELECT seq, calendar_id, href, recurrence_id, kind, intent, state,
+                    conflict_reason, attempts, next_attempt_at
              FROM pending_changes ORDER BY seq",
         )?;
         let mut rows = stmt.query([])?;
@@ -537,6 +726,7 @@ impl Store {
                 "reverted" => ChangeState::Reverted,
                 _ => ChangeState::Pending,
             };
+            let next_attempt_at: Option<i64> = row.get(9)?;
             changes.push(PendingChange {
                 id: ChangeId(row.get(0)?),
                 target: Target {
@@ -547,9 +737,97 @@ impl Store {
                 kind: row.get(4)?,
                 intent: serde_json::from_str(row.get_ref(5)?.as_str()?)?,
                 state,
+                attempts: u32::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
+                next_attempt_at: next_attempt_at
+                    .map(Timestamp::from_second)
+                    .transpose()
+                    .map_err(|err| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            9,
+                            rusqlite::types::Type::Integer,
+                            Box::new(err),
+                        )
+                    })?,
             });
         }
         Ok(changes)
+    }
+
+    /// How many of the Account's changes are in each state.
+    pub fn change_counts(&self, account: AccountId) -> Result<ChangeCounts, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT p.state, count(*) FROM pending_changes p
+               JOIN calendars c ON c.id = p.calendar_id
+              WHERE c.account_id = ?1 GROUP BY p.state",
+        )?;
+        let rows = stmt.query_map([account.0], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut counts = ChangeCounts::default();
+        for row in rows {
+            let (state, how_many) = row?;
+            let how_many = u32::try_from(how_many).unwrap_or(u32::MAX);
+            match state.as_str() {
+                "pending" => counts.pending = how_many,
+                "conflict" => counts.conflict = how_many,
+                "reverted" => counts.reverted = how_many,
+                _ => {}
+            }
+        }
+        Ok(counts)
+    }
+
+    /// Drops every reverted change of a Calendar: the user dismissed the
+    /// notice that its read-only state reverted them. How many went.
+    pub fn dismiss_reverted(&mut self, calendar: CalendarId) -> Result<u32, StoreError> {
+        let gone = self.conn.execute(
+            "DELETE FROM pending_changes WHERE calendar_id = ?1 AND state = 'reverted'",
+            [calendar.0],
+        )?;
+        Ok(u32::try_from(gone).unwrap_or(u32::MAX))
+    }
+
+    /// Counts one more failed push of a change, and when the next one may
+    /// try again. `None` means "as soon as possible" again.
+    pub fn note_attempt(
+        &self,
+        change: ChangeId,
+        next_attempt_at: Option<Timestamp>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE pending_changes
+              SET attempts = attempts + 1, next_attempt_at = ?2
+              WHERE seq = ?1",
+            params![change.0, next_attempt_at.map(|at| at.as_second())],
+        )?;
+        Ok(())
+    }
+
+    /// Puts a change back to pending, fresh: the user retried it, or a
+    /// resolution amended it. Backoff and Conflict reason are forgotten.
+    pub fn mark_pending(&self, change: ChangeId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE pending_changes
+              SET state = 'pending', conflict_reason = NULL,
+                  attempts = 0, next_attempt_at = NULL
+              WHERE seq = ?1",
+            [change.0],
+        )?;
+        Ok(())
+    }
+
+    /// Rewrites a change's intent in place — a resolution amending it,
+    /// like "delete anyway" marking the delete forced.
+    pub fn set_intent(
+        &self,
+        change: ChangeId,
+        intent: &serde_json::Value,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE pending_changes SET intent = ?2 WHERE seq = ?1",
+            params![change.0, intent.to_string()],
+        )?;
+        Ok(())
     }
 
     pub fn mark_conflict(&self, change: ChangeId, reason: &str) -> Result<(), StoreError> {
@@ -558,6 +836,15 @@ impl Store {
 
     pub fn mark_reverted(&self, change: ChangeId) -> Result<(), StoreError> {
         self.set_state(change, "reverted", None)
+    }
+
+    /// Puts a change back to the reverted state, remembering why.
+    pub fn mark_reverted_with_reason(
+        &self,
+        change: ChangeId,
+        reason: &str,
+    ) -> Result<(), StoreError> {
+        self.set_state(change, "reverted", Some(reason))
     }
 
     /// Drops a change: it reached the server, or the user discarded it.
@@ -581,38 +868,52 @@ impl Store {
         )?;
         Ok(())
     }
+}
 
-    /// Every Occurrence overlapping `window`, expanded on demand, in time
-    /// order. Floating times happen at their clock time in `display`.
-    pub fn occurrences(
-        &self,
-        window: Range<Timestamp>,
-        display: &TimeZone,
-    ) -> Result<Vec<StoredOccurrence>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT calendar_id, href, raw FROM resources WHERE deleted_at IS NULL")?;
-        let mut rows = stmt.query([])?;
-        let mut found = Vec::new();
-        while let Some(row) = rows.next()? {
-            let calendar = CalendarId(row.get(0)?);
-            let href: String = row.get(1)?;
-            // Bytes were parsed when stored; if a newer parser rejects
-            // them, the other Events must still show. The raw bytes stay.
-            let Ok(event) = EventResource::parse(row.get_ref(2)?.as_blob()?) else {
-                continue;
-            };
-            found.extend(event.occurrences(window.clone(), display).into_iter().map(
-                |occurrence| StoredOccurrence {
-                    calendar,
-                    href: href.clone(),
-                    occurrence,
-                },
-            ));
+/// The Pending changes that shape each resource's local view, by row: its
+/// pending and Conflict flags, and the intents to replay in the order they
+/// were made. A Split flags the new Series' row too; a reverted change is
+/// neither, for the server copy stands again.
+fn replayed_by_resource<'a>(
+    changes: &'a [PendingChange],
+) -> HashMap<(i64, &'a str), (bool, bool, Vec<&'a PendingChange>)> {
+    let mut by: HashMap<(i64, &'a str), (bool, bool, Vec<&'a PendingChange>)> = HashMap::new();
+    for change in changes {
+        let (pending, conflict) = match &change.state {
+            ChangeState::Pending => (true, false),
+            ChangeState::Conflict(_) => (false, true),
+            ChangeState::Reverted => continue,
+        };
+        let tail = if matches!(
+            Intent::from_stored(&change.kind, &change.intent),
+            Some(Intent::Split { .. })
+        ) {
+            change
+                .intent
+                .get("href")
+                .and_then(serde_json::Value::as_str)
+                .map(|href| (change.target.calendar.raw(), href))
+        } else {
+            None
+        };
+        for key in [
+            Some((change.target.calendar.raw(), change.target.href.as_str())),
+            tail,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let entry = by.entry(key).or_default();
+            entry.0 |= pending;
+            entry.1 |= conflict;
+            // The Split replays its truncation over its own row; its tail
+            // row's bytes are already its local view.
+            if key.1 == change.target.href {
+                entry.2.push(change);
+            }
         }
-        found.sort_by_key(|stored| start(&stored.occurrence, display));
-        Ok(found)
     }
+    by
 }
 
 /// Hard-deletes every tombstone nothing refers to any more. Every table
@@ -818,6 +1119,9 @@ pub enum StoreError {
     Intent(serde_json::Error),
     /// A resource's bytes are not an Event tca can read.
     Parse(ParseError),
+    /// An operation asked for a locally composed row and found one the
+    /// server has already confirmed.
+    NotALocalRow(String),
 }
 
 impl From<rusqlite::Error> for StoreError {
@@ -850,6 +1154,7 @@ impl fmt::Display for StoreError {
             Self::Sqlite(err) => write!(f, "local store: {err}"),
             Self::Parse(err) => write!(f, "local store: {err}"),
             Self::Intent(err) => write!(f, "local store: unreadable Pending change: {err}"),
+            Self::NotALocalRow(why) => write!(f, "local store: {why}"),
         }
     }
 }

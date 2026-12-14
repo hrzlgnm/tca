@@ -55,6 +55,10 @@ pub(crate) enum DavError {
     AlreadyExists,
     /// The resource is gone (404).
     NotFound,
+    /// The server refused the write with another client-error status
+    /// (400/409/422…): the status travels with it, for the replay's
+    /// `Rejected by server: ⟨status⟩` Conflict.
+    Rejected(u16),
     /// A redirect led somewhere the TLS rule forbids, or nowhere usable.
     BadRedirect(String),
     Http(reqwest::Error),
@@ -80,6 +84,7 @@ impl fmt::Display for DavError {
                 "the server forbade the write: read-only, or a trashed href refusing its second delete",
             ),
             Self::NotFound => f.write_str("the server no longer has the resource"),
+            Self::Rejected(status) => write!(f, "the server rejected the write ({status})"),
             Self::BadRedirect(to) => write!(f, "redirected to {to}, which is not allowed"),
             Self::Http(err) => write!(f, "{err}"),
             Self::Unexpected(what) => f.write_str(what),
@@ -610,6 +615,7 @@ fn put(
             DavError::PreconditionFailed
         }),
         StatusCode::METHOD_NOT_ALLOWED if create => Err(DavError::AlreadyExists),
+        status if status.is_client_error() => Err(DavError::Rejected(status.as_u16())),
         status => Err(DavError::Unexpected(format!(
             "the server answered {status}"
         ))),
@@ -646,6 +652,7 @@ pub(crate) fn delete(
         StatusCode::NOT_FOUND if sent.receipt => Ok(()),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
         StatusCode::PRECONDITION_FAILED => Err(DavError::PreconditionFailed),
+        status if status.is_client_error() => Err(DavError::Rejected(status.as_u16())),
         status => Err(DavError::Unexpected(format!(
             "the server answered {status}"
         ))),

@@ -28,8 +28,13 @@ use url::Url;
 use crate::{
     account::checked_url,
     dav::{self, DavError, Login},
-    ical::is_task_only,
-    store::{AccountId, CalendarId, Store, StoreError, StoredCalendar, SyncState},
+    ical::{EditError, EventResource, SplitError, is_task_only},
+    intent::Intent,
+    pending,
+    store::{
+        AccountId, CalendarId, ChangeState, PendingChange, Store, StoreError, StoredCalendar,
+        SyncState,
+    },
 };
 
 /// How often the full ETag reconcile runs even when `sync-collection`
@@ -43,6 +48,21 @@ pub struct Credentials {
     pub base_url: String,
     pub username: String,
     pub password: String,
+}
+
+/// What one push of the Account's Pending changes did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PushReport {
+    /// Changes that reached the server (a gone Invitation's Reply drops
+    /// silently and counts here: it is resolved, not waiting).
+    pub pushed: u32,
+    /// Changes that became Conflicts this push.
+    pub conflicts: u32,
+    /// Changes reverted because their Calendar is read-only.
+    pub reverted: u32,
+    /// Changes not tried yet: still backing off, or failed without a
+    /// verdict and waiting for their next attempt.
+    pub deferred: u32,
 }
 
 /// What one Calendar's sync did.
@@ -67,6 +87,8 @@ pub enum SyncError {
     Forbidden,
     /// The resource is gone (404).
     NotFound,
+    /// The server refused the write with another client-error status.
+    Rejected(u16),
     /// The Account or Calendar URLs don't join; setup data, not the server.
     Setup(String),
     /// The server failed, or answered something unusable.
@@ -86,6 +108,7 @@ impl fmt::Display for SyncError {
                 "the server forbade the write: read-only, or a trashed href refusing its second delete",
             ),
             Self::NotFound => f.write_str("the server no longer has the resource"),
+            Self::Rejected(status) => write!(f, "the server rejected the write ({status})"),
             Self::Setup(what) => write!(f, "cannot sync: {what}"),
             Self::Server(what) => write!(f, "the server failed: {what}"),
             Self::Store(err) => write!(f, "{err}"),
@@ -109,6 +132,7 @@ impl From<DavError> for SyncError {
             DavError::AlreadyExists => Self::AlreadyExists,
             DavError::Forbidden => Self::Forbidden,
             DavError::NotFound => Self::NotFound,
+            DavError::Rejected(status) => Self::Rejected(status),
             other => Self::Server(other.to_string()),
         }
     }
@@ -157,10 +181,444 @@ impl Sync {
     ) -> Result<Vec<SyncReport>, SyncError> {
         let base = checked_url(&creds.base_url).map_err(|err| SyncError::Setup(err.to_string()))?;
         let calendars = lock(store).calendars(creds.account)?;
-        calendars
-            .iter()
-            .map(|calendar| self.sync_calendar(store, creds, &base, calendar, now, force_reconcile))
-            .collect()
+        let mut reports = Vec::with_capacity(calendars.len());
+        for calendar in &calendars {
+            // Push first, then pull (issue #7): the pull's fresh copies are
+            // what a replay that lost its race lands on, and a landed push
+            // leaves nothing for the pull to fetch back.
+            self.push_calendar(store, creds, calendar, now)?;
+            reports.push(self.sync_calendar(
+                store,
+                creds,
+                &base,
+                calendar,
+                now,
+                force_reconcile,
+            )?);
+        }
+        Ok(reports)
+    }
+
+    /// Pushes every Pending change of the Account, in the order they were
+    /// made. Conflicts stay put for the user; network failures back off
+    /// (30 s, doubling, capped at 5 min) and never expire an intent.
+    pub fn push_pending(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        now: Timestamp,
+    ) -> Result<PushReport, SyncError> {
+        let calendars = lock(store).calendars(creds.account)?;
+        let mut total = PushReport::default();
+        for calendar in &calendars {
+            let report = self.push_calendar(store, creds, calendar, now)?;
+            total.pushed += report.pushed;
+            total.conflicts += report.conflicts;
+            total.reverted += report.reverted;
+            total.deferred += report.deferred;
+        }
+        Ok(total)
+    }
+
+    fn push_calendar(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        calendar: &StoredCalendar,
+        now: Timestamp,
+    ) -> Result<PushReport, SyncError> {
+        let mut report = PushReport::default();
+        let changes: Vec<PendingChange> = lock(store)
+            .pending_changes()?
+            .into_iter()
+            .filter(|change| change.target.calendar == calendar.id)
+            .collect();
+        for change in &changes {
+            if !matches!(change.state, ChangeState::Pending) {
+                continue;
+            }
+            if change.next_attempt_at.is_some_and(|next| next > now) {
+                report.deferred += 1;
+                continue;
+            }
+            match self.push_one(store, creds, calendar, change) {
+                Ok(Outcome::Pushed) => report.pushed += 1,
+                Ok(Outcome::Conflict(reason)) => {
+                    lock(store).mark_conflict(change.id, &reason)?;
+                    report.conflicts += 1;
+                }
+                Ok(Outcome::RetryLater) => {
+                    let next = now
+                        .checked_add(backoff(change.attempts))
+                        .unwrap_or(Timestamp::MAX);
+                    lock(store).note_attempt(change.id, Some(next))?;
+                    report.deferred += 1;
+                }
+                Ok(Outcome::ReadOnlyCalendar) => {
+                    report.reverted += revert_calendar(store, calendar.id)?;
+                    break;
+                }
+                Err(SyncError::Unauthorized) => {
+                    let _ = lock(store).set_needs_login(creds.account, true);
+                    return Err(SyncError::Unauthorized);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(report)
+    }
+
+    /// Replays one intent onto the server's freshest copy. A 412 means
+    /// fetch again and replay again (ADR 0005), a bounded number of times;
+    /// a Conflict comes back only when the intent no longer applies.
+    fn push_one(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        calendar: &StoredCalendar,
+        change: &PendingChange,
+    ) -> Result<Outcome, SyncError> {
+        let intent = match Intent::from_stored(&change.kind, &change.intent) {
+            Some(intent) => intent,
+            None => return Ok(Outcome::Conflict(pending::UNREADABLE_INTENT.into())),
+        };
+        match intent {
+            Intent::Create => self.push_create(store, creds, calendar, change),
+            Intent::Edit(_) => self.push_edit(store, creds, calendar, change, &intent),
+            Intent::Delete { force } => self.push_delete(store, creds, calendar, change, force),
+            Intent::Split { .. } => self.push_split(store, creds, calendar, change, &intent),
+        }
+    }
+
+    fn push_edit(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        calendar: &StoredCalendar,
+        change: &PendingChange,
+        intent: &Intent,
+    ) -> Result<Outcome, SyncError> {
+        let url = resource_url_for(creds, calendar, &change.target.href)?;
+        for _ in 0..REPLAYS {
+            let fresh = match self.read_resource(creds, &url) {
+                Ok(Some(fresh)) => fresh,
+                Ok(None) => {
+                    if intent.is_reply() {
+                        // A cancelled or deleted Invitation needs no
+                        // answer: the Reply drops silently.
+                        lock(store).remove_change(change.id)?;
+                        return Ok(Outcome::Pushed);
+                    }
+                    lock(store).record_server_deletion(calendar.id, &change.target.href)?;
+                    return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                }
+                Err(err) => return classify(err),
+            };
+            let mut event = match parse_fresh(&fresh.raw) {
+                Ok(event) => event,
+                Err(()) if is_task_only(&fresh.raw) => {
+                    if intent.is_reply() {
+                        lock(store).remove_change(change.id)?;
+                        return Ok(Outcome::Pushed);
+                    }
+                    lock(store).record_server_deletion(calendar.id, &change.target.href)?;
+                    return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                }
+                Err(()) => return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into())),
+            };
+            // The fresh copy stands in the store whatever happens next:
+            // the local view replays this intent over it until it lands.
+            lock(store).record_server_copy(
+                calendar.id,
+                &change.target.href,
+                fresh.etag.as_deref(),
+                &fresh.raw,
+            )?;
+            if !intent.is_reply() && event.organizer_with_attendees() {
+                return Ok(Outcome::Conflict(pending::READ_ONLY.into()));
+            }
+            if let Err(crate::intent::ReplayError::Edit(EditError::AttendeeGone)) =
+                intent.replay_over(&mut event)
+            {
+                return Ok(Outcome::Conflict(pending::ATTENDEE_GONE.into()));
+            }
+            match self.write_resource(creds, &url, &event.to_bytes(), fresh.etag.as_deref()) {
+                Ok(stored) => {
+                    lock(store).record_server_copy(
+                        calendar.id,
+                        &change.target.href,
+                        stored.etag.as_deref(),
+                        &stored.raw,
+                    )?;
+                    lock(store).remove_change(change.id)?;
+                    return Ok(Outcome::Pushed);
+                }
+                Err(SyncError::PreconditionFailed) | Err(SyncError::NotFound) => continue,
+                Err(err) => return classify(err),
+            }
+        }
+        Ok(Outcome::RetryLater)
+    }
+
+    fn push_create(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        calendar: &StoredCalendar,
+        change: &PendingChange,
+    ) -> Result<Outcome, SyncError> {
+        let row = lock(store).server_copy(calendar.id, &change.target.href)?;
+        let Some(row) = row else {
+            return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+        };
+        if row.etag.is_some() {
+            // The create already landed; only its bookkeeping is left.
+            lock(store).remove_change(change.id)?;
+            return Ok(Outcome::Pushed);
+        }
+        let url = resource_url_for(creds, calendar, &change.target.href)?;
+        match self.create_resource(creds, &url, &row.raw) {
+            Ok(stored) => {
+                lock(store).record_server_copy(
+                    calendar.id,
+                    &change.target.href,
+                    stored.etag.as_deref(),
+                    &stored.raw,
+                )?;
+                lock(store).remove_change(change.id)?;
+                Ok(Outcome::Pushed)
+            }
+            Err(SyncError::AlreadyExists) => {
+                // An earlier attempt may have landed and lost its answer:
+                // what stands there with this UID is this Event.
+                match self.read_resource(creds, &url) {
+                    Ok(Some(found))
+                        if parse_fresh(&found.raw).is_ok_and(|event| {
+                            event.uid()
+                                == EventResource::parse(&row.raw)
+                                    .map(|local| local.uid().to_owned())
+                                    .unwrap_or_default()
+                        }) =>
+                    {
+                        lock(store).record_server_copy(
+                            calendar.id,
+                            &change.target.href,
+                            found.etag.as_deref(),
+                            &found.raw,
+                        )?;
+                        lock(store).remove_change(change.id)?;
+                        Ok(Outcome::Pushed)
+                    }
+                    Ok(_) => Ok(Outcome::Conflict(pending::rejected(412))),
+                    Err(err) => classify(err),
+                }
+            }
+            Err(err) => classify(err),
+        }
+    }
+
+    fn push_delete(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        calendar: &StoredCalendar,
+        change: &PendingChange,
+        force: bool,
+    ) -> Result<Outcome, SyncError> {
+        let known_etag = lock(store)
+            .server_copy(calendar.id, &change.target.href)?
+            .and_then(|row| row.etag);
+        let url = resource_url_for(creds, calendar, &change.target.href)?;
+        for _ in 0..REPLAYS {
+            let fresh = match self.read_resource(creds, &url) {
+                Ok(Some(fresh)) => fresh,
+                Ok(None) => {
+                    // Already gone on the server: the delete has landed,
+                    // whoever did it.
+                    lock(store).remove_change(change.id)?;
+                    return Ok(Outcome::Pushed);
+                }
+                Err(err) => return classify(err),
+            };
+            // Deletes never win silently: the ETag is re-checked here
+            // because SOGo ignores If-Match on DELETE. A server copy that
+            // moved since this delete was queued is a race for the user,
+            // unless they already chose "delete anyway".
+            let raced = known_etag.is_some() && fresh.etag.is_some() && known_etag != fresh.etag;
+            if raced && !force {
+                return Ok(Outcome::Conflict(pending::DELETE_RACES_EDIT.into()));
+            }
+            match self.delete_resource(creds, &url, fresh.etag.as_deref()) {
+                Ok(()) => {
+                    lock(store).remove_change(change.id)?;
+                    return Ok(Outcome::Pushed);
+                }
+                Err(SyncError::NotFound) => {
+                    lock(store).remove_change(change.id)?;
+                    return Ok(Outcome::Pushed);
+                }
+                Err(SyncError::PreconditionFailed) => {
+                    if force {
+                        continue;
+                    }
+                    return Ok(Outcome::Conflict(pending::DELETE_RACES_EDIT.into()));
+                }
+                Err(err) => return classify(err),
+            }
+        }
+        Ok(Outcome::RetryLater)
+    }
+
+    /// A Split, in ADR 0005's order: truncate the old Series first
+    /// (`If-Match`), then create the new one — that order never duplicates
+    /// an Occurrence. A 412 on the truncate sends neither; the create is
+    /// retried until confirmed, and a collision there is checked for
+    /// whether an earlier attempt already landed it.
+    fn push_split(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        calendar: &StoredCalendar,
+        change: &PendingChange,
+        intent: &Intent,
+    ) -> Result<Outcome, SyncError> {
+        let Intent::Split {
+            at,
+            uid,
+            href: tail_href,
+        } = intent
+        else {
+            unreachable!("push_split is only called for a Split intent")
+        };
+        let url = resource_url_for(creds, calendar, &change.target.href)?;
+        let tail_url = resource_url_for(creds, calendar, tail_href)?;
+        let mut tail_bytes: Option<Vec<u8>> = None;
+        let mut truncated = false;
+        let mut truncate_done = false;
+        for _ in 0..REPLAYS {
+            let fresh = match self.read_resource(creds, &url) {
+                Ok(Some(fresh)) => fresh,
+                Ok(None) => {
+                    lock(store).record_server_deletion(calendar.id, &change.target.href)?;
+                    return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                }
+                Err(err) => return classify(err),
+            };
+            let mut event = match parse_fresh(&fresh.raw) {
+                Ok(event) => event,
+                Err(()) if is_task_only(&fresh.raw) => {
+                    lock(store).record_server_deletion(calendar.id, &change.target.href)?;
+                    return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                }
+                Err(()) => return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into())),
+            };
+            if event.organizer_with_attendees() {
+                return Ok(Outcome::Conflict(pending::READ_ONLY.into()));
+            }
+            // Compose the tail from this fresh copy before truncating: once
+            // the truncate lands, the cut Occurrence is gone to compose from.
+            match event.split_tail(at, uid) {
+                Ok(tail) => tail_bytes = Some(tail),
+                Err(SplitError::CutGone) => {
+                    // Already truncated by an earlier attempt? Then the
+                    // tail row composed back then still stands.
+                    let mut probe = event.clone();
+                    let already = probe.truncate_at(at).is_ok() && probe.to_bytes() == fresh.raw;
+                    if !already {
+                        return Ok(Outcome::Conflict(pending::OCCURRENCE_GONE.into()));
+                    }
+                    truncated = true;
+                    truncate_done = true;
+                }
+                Err(SplitError::NotSeries) => {
+                    return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                }
+                Err(SplitError::BadCut) => {
+                    return Ok(Outcome::Conflict(pending::UNREADABLE_INTENT.into()));
+                }
+            }
+            if let Some(tail) = &tail_bytes {
+                lock(store).record_local_copy(calendar.id, tail_href, tail)?;
+            }
+            lock(store).record_server_copy(
+                calendar.id,
+                &change.target.href,
+                fresh.etag.as_deref(),
+                &fresh.raw,
+            )?;
+            if truncated {
+                break;
+            }
+            if let Err(err) = event.truncate_at(at) {
+                return Ok(Outcome::Conflict(match err {
+                    SplitError::CutGone | SplitError::NotSeries => pending::OCCURRENCE_GONE.into(),
+                    SplitError::BadCut => pending::UNREADABLE_INTENT.into(),
+                }));
+            }
+            if event.to_bytes() == fresh.raw {
+                truncate_done = true;
+                break;
+            }
+            match self.write_resource(creds, &url, &event.to_bytes(), fresh.etag.as_deref()) {
+                Ok(stored) => {
+                    lock(store).record_server_copy(
+                        calendar.id,
+                        &change.target.href,
+                        stored.etag.as_deref(),
+                        &stored.raw,
+                    )?;
+                    truncate_done = true;
+                    break;
+                }
+                Err(SyncError::PreconditionFailed) | Err(SyncError::NotFound) => continue,
+                Err(err) => return classify(err),
+            }
+        }
+        if !truncate_done {
+            // Every replay lost its race: neither write went out, and the
+            // create must not precede a truncate that never landed.
+            return Ok(Outcome::RetryLater);
+        }
+        // The truncate stands (or stood already); the create is what may
+        // still owe. Without composed tail bytes there is nothing to land.
+        let Some(tail) = tail_bytes.or_else(|| {
+            lock(store)
+                .server_copy(calendar.id, tail_href)
+                .ok()
+                .flatten()
+                .map(|row| row.raw)
+        }) else {
+            return Ok(Outcome::RetryLater);
+        };
+        match self.create_resource(creds, &tail_url, &tail) {
+            Ok(stored) => {
+                lock(store).record_server_copy(
+                    calendar.id,
+                    tail_href,
+                    stored.etag.as_deref(),
+                    &stored.raw,
+                )?;
+                lock(store).remove_change(change.id)?;
+                Ok(Outcome::Pushed)
+            }
+            Err(SyncError::AlreadyExists) => match self.read_resource(creds, &tail_url) {
+                Ok(Some(found))
+                    if parse_fresh(&found.raw).is_ok_and(|event| event.uid() == uid) =>
+                {
+                    lock(store).record_server_copy(
+                        calendar.id,
+                        tail_href,
+                        found.etag.as_deref(),
+                        &found.raw,
+                    )?;
+                    lock(store).remove_change(change.id)?;
+                    Ok(Outcome::Pushed)
+                }
+                Ok(_) => Ok(Outcome::Conflict(pending::rejected(412))),
+                Err(err) => classify(err),
+            },
+            Err(err) => classify(err),
+        }
     }
 
     fn sync_calendar(
@@ -475,6 +933,94 @@ impl Sync {
         check_origin(creds, url)?;
         Ok(dav::delete(&self.client, url, &login(creds), etag)?)
     }
+}
+
+/// How many times one push re-fetches and replays after a 412 before it
+/// backs off and tries again on a later sync.
+const REPLAYS: usize = 3;
+
+/// What replaying one intent came to.
+enum Outcome {
+    /// Landed on the server (or, for a Reply to a gone Invitation,
+    /// silently done).
+    Pushed,
+    /// Cannot apply; the string is the Conflict's reason code.
+    Conflict(String),
+    /// No verdict: back off and try on a later sync. Intents never expire.
+    RetryLater,
+    /// The server forbade the write: the Calendar is read-only, so every
+    /// Pending change of it reverts to the server copy.
+    ReadOnlyCalendar,
+}
+
+/// Maps a write's failure to what the push does with it. Fatal kinds
+/// (login refused, unusable setup, a broken store) propagate; a forbidden
+/// write reverts the Calendar; another client error is the user's
+/// `Rejected by server` Conflict to decide.
+fn classify(err: SyncError) -> Result<Outcome, SyncError> {
+    Ok(match err {
+        SyncError::Unauthorized | SyncError::Setup(_) | SyncError::Store(_) => {
+            return Err(err);
+        }
+        SyncError::Forbidden => Outcome::ReadOnlyCalendar,
+        SyncError::Rejected(status) => Outcome::Conflict(pending::rejected(status)),
+        SyncError::AlreadyExists => Outcome::Conflict(pending::rejected(412)),
+        SyncError::PreconditionFailed | SyncError::NotFound => Outcome::RetryLater,
+        SyncError::Server(_) => Outcome::RetryLater,
+    })
+}
+
+/// The wait before a change's next attempt: 30 s, doubling, capped at
+/// 5 minutes. `attempts` counts the failures so far.
+fn backoff(attempts: u32) -> jiff::SignedDuration {
+    let secs = 30i64.saturating_mul(1i64 << attempts.min(10)).min(5 * 60);
+    jiff::SignedDuration::from_secs(secs)
+}
+
+fn parse_fresh(raw: &[u8]) -> Result<EventResource, ()> {
+    EventResource::parse(raw).map_err(|_| ())
+}
+
+/// The URL of one stored resource path on this Account's server.
+fn resource_url_for(
+    creds: &Credentials,
+    calendar: &StoredCalendar,
+    path: &str,
+) -> Result<Url, SyncError> {
+    let base = checked_url(&creds.base_url).map_err(|err| SyncError::Setup(err.to_string()))?;
+    let cal_url = calendar_url(&base, &calendar.href)?;
+    resource_url(&cal_url, path)
+}
+
+/// Reverts every live Pending change of a read-only Calendar to the server
+/// copy, keeping the rows as the dismissible notice of how many there
+/// were. Returns how many reverted.
+fn revert_calendar(store: &Mutex<Store>, calendar: CalendarId) -> Result<u32, SyncError> {
+    let changes: Vec<PendingChange> = lock(store)
+        .pending_changes()?
+        .into_iter()
+        .filter(|change| {
+            change.target.calendar == calendar && !matches!(change.state, ChangeState::Reverted)
+        })
+        .collect();
+    let mut reverted = 0;
+    for change in &changes {
+        match Intent::from_stored(&change.kind, &change.intent) {
+            Some(Intent::Create) => {
+                let _ = lock(store).tombstone(calendar, &change.target.href);
+            }
+            Some(Intent::Split { href, .. }) => {
+                let _ = lock(store).tombstone(calendar, &href);
+            }
+            Some(Intent::Delete { .. }) => {
+                let _ = lock(store).untombstone(calendar, &change.target.href);
+            }
+            _ => {}
+        }
+        lock(store).mark_reverted_with_reason(change.id, pending::READ_ONLY_CALENDAR)?;
+        reverted += 1;
+    }
+    Ok(reverted)
 }
 
 fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {

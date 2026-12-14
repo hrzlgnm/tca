@@ -6,5 +6,7 @@
 pub mod account;
 mod dav;
 pub mod ical;
+pub mod intent;
+pub mod pending;
 pub mod store;
 pub mod sync;

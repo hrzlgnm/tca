@@ -277,7 +277,9 @@ fn changed_lines(before: &[u8], after: &[u8]) -> (Vec<String>, Vec<String>) {
 fn renaming_a_series_changes_only_its_summary_line() {
     let raw = fs::read(corpus_dirs()[1].join("weekly-timed-series.ics")).unwrap();
     let mut series = EventResource::parse(&raw).unwrap();
-    series.apply(Edit::SetSummary("Team sync, weekly".into()));
+    series
+        .try_apply(&Edit::SetSummary("Team sync, weekly".into()))
+        .unwrap();
     // The Override carries the same summary and keeps it: only the Series'
     // own line changes.
     assert_eq!(
@@ -302,7 +304,7 @@ fn a_long_summary_replaces_a_folded_one_and_is_folded_again() {
     let mut event = EventResource::parse(&raw).unwrap();
     let long = "A much longer summary that will certainly not fit on one line of \
                 seventy-five octets, so it must be folded again";
-    event.apply(Edit::SetSummary(long.into()));
+    event.try_apply(&Edit::SetSummary(long.into())).unwrap();
     let after = event.to_bytes();
 
     let (removed, added) = changed_lines(&raw, &after);
@@ -332,11 +334,213 @@ fn a_summary_is_added_where_there_was_none() {
                BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n\
                END:VEVENT\r\nEND:VCALENDAR\r\n";
     let mut event = EventResource::parse(raw).unwrap();
-    event.apply(Edit::SetSummary("Named".into()));
+    event.try_apply(&Edit::SetSummary("Named".into())).unwrap();
     // Properties come before subcomponents (RFC 5545 3.6).
     assert_eq!(
         String::from_utf8(event.to_bytes()).unwrap(),
         raw.replace("BEGIN:VALARM", "SUMMARY:Named\r\nBEGIN:VALARM")
+    );
+}
+
+#[test]
+fn a_reply_changes_only_that_attendees_partstat() {
+    let raw = fs::read(corpus_dirs()[1].join("invitation.ics")).unwrap();
+    let mut invitation = EventResource::parse(&raw).unwrap();
+    invitation
+        .try_apply(&Edit::SetPartstat {
+            attendee: "mailto:tca@example.com".into(),
+            partstat: "ACCEPTED".into(),
+        })
+        .unwrap();
+    // The organizer's line and every other byte stay as the server sent them.
+    // The rewritten line is long, so it folds again — unfolded it is whole.
+    let (removed, added) = changed_lines(&raw, &invitation.to_bytes());
+    assert_eq!(
+        removed,
+        ["ATTENDEE;CN=tca;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:tca@example.com\r\n".to_owned()]
+    );
+    assert_eq!(
+        added.concat().replace("\r\n ", ""),
+        "ATTENDEE;CN=tca;PARTSTAT=ACCEPTED;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:tca@example.com\r\n"
+    );
+}
+
+#[test]
+fn a_reply_without_a_partstat_parameter_adds_one_to_the_line() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//inline//EN\r\n\
+                BEGIN:VEVENT\r\nUID:asked@tca.test\r\nDTSTAMP:20270101T000000Z\r\n\
+                DTSTART:20270104T080000Z\r\n\
+                ORGANIZER:mailto:boss@example.org\r\n\
+                ATTENDEE;RSVP=TRUE:mailto:me@example.com\r\n\
+                END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let mut invitation = EventResource::parse(raw).unwrap();
+    invitation
+        .try_apply(&Edit::SetPartstat {
+            attendee: "mailto:me@example.com".into(),
+            partstat: "TENTATIVE".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(invitation.to_bytes()).unwrap(),
+        raw.replace(
+            "ATTENDEE;RSVP=TRUE:",
+            "ATTENDEE;RSVP=TRUE;PARTSTAT=TENTATIVE:"
+        )
+    );
+}
+
+#[test]
+fn a_reply_to_an_attendee_who_left_the_event_cannot_apply() {
+    let raw = fs::read(corpus_dirs()[1].join("invitation.ics")).unwrap();
+    let mut invitation = EventResource::parse(&raw).unwrap();
+    assert_eq!(
+        invitation.try_apply(&Edit::SetPartstat {
+            attendee: "mailto:gone@example.com".into(),
+            partstat: "ACCEPTED".into(),
+        }),
+        Err(tca_core::ical::EditError::AttendeeGone)
+    );
+    // A change that cannot apply leaves every byte alone.
+    assert_eq!(invitation.to_bytes(), raw);
+}
+
+#[test]
+fn a_split_truncates_the_old_series_at_the_cut() {
+    let raw = fs::read(corpus_dirs()[1].join("weekly-timed-series.ics")).unwrap();
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.truncate_at("20270126T100000").unwrap();
+    // The cut Occurrence's identity is 10:00 Berlin; the last kept one
+    // before it is the Jan 12 Override (09:00 UTC), so that is the bound.
+    // The Override and the EXDATE before the cut stay where they were.
+    assert_eq!(
+        changed_lines(&raw, &series.to_bytes()),
+        (
+            vec!["RRULE:FREQ=WEEKLY;UNTIL=20270427T080000Z\r\n".into()],
+            vec!["RRULE:FREQ=WEEKLY;UNTIL=20270112T090000Z\r\n".into()],
+        )
+    );
+    let window = ts("2027-01-01T00:00Z")..ts("2027-03-01T00:00Z");
+    let s = "Weekly timed series";
+    assert_eq!(
+        series.occurrences(window, &zone("Europe/Berlin")),
+        vec![
+            timed("2027-01-05T09:00Z", "2027-01-05T09:30Z", s, false),
+            timed("2027-01-12T10:30Z", "2027-01-12T11:00Z", s, true),
+        ]
+    );
+    // Truncating again changes nothing: the replay after a crash may find
+    // the truncate already landed.
+    let once = series.to_bytes();
+    series.truncate_at("20270126T100000").unwrap();
+    assert_eq!(series.to_bytes(), once);
+}
+
+#[test]
+fn a_split_before_an_override_moves_it_and_its_exclusion_along() {
+    let raw = fs::read(corpus_dirs()[1].join("weekly-timed-series.ics")).unwrap();
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.truncate_at("20270112T100000").unwrap();
+    let (removed, added) = changed_lines(&raw, &series.to_bytes());
+    // The Jan 12 Override and the Jan 19 EXDATE belong to the new Series.
+    assert!(removed.contains(&"EXDATE:20270119T090000Z\r\n".to_owned()));
+    assert!(
+        removed.contains(&"RECURRENCE-ID:20270112T090000Z\r\n".to_owned()),
+        "the Override travels, the {removed:?}"
+    );
+    assert_eq!(
+        added,
+        ["RRULE:FREQ=WEEKLY;UNTIL=20270105T090000Z\r\n".to_owned()]
+    );
+    let window = ts("2027-01-01T00:00Z")..ts("2027-03-01T00:00Z");
+    assert_eq!(
+        series.occurrences(window, &zone("Europe/Berlin")),
+        vec![timed(
+            "2027-01-05T09:00Z",
+            "2027-01-05T09:30Z",
+            "Weekly timed series",
+            false
+        )]
+    );
+}
+
+#[test]
+fn a_split_composes_a_new_series_under_a_new_uid() {
+    let series = fixture("weekly-timed-series.ics");
+    let tail = series
+        .split_tail("20270126T100000", "split-tail@tca")
+        .unwrap();
+    let new = EventResource::parse(&tail).unwrap();
+    assert_eq!(new.uid(), "split-tail@tca");
+    let text = String::from_utf8(tail.clone()).unwrap();
+    assert!(text.contains("BEGIN:VTIMEZONE"), "the zone travels");
+    assert!(text.contains("DTSTART;TZID=Europe/Berlin:20270126T100000\r\n"));
+    assert!(text.contains("DTEND;TZID=Europe/Berlin:20270126T103000\r\n"));
+    // The old end stands: the tail runs to the same UNTIL, and the old
+    // Series' EXDATE and Override, both before the cut, do not travel.
+    assert!(text.contains("RRULE:FREQ=WEEKLY;UNTIL=20270427T080000Z\r\n"));
+    assert!(!text.contains("EXDATE"));
+    assert!(!text.contains("RECURRENCE-ID"));
+    let window = ts("2027-01-20T00:00Z")..ts("2027-02-15T00:00Z");
+    let s = "Weekly timed series";
+    assert_eq!(
+        new.occurrences(window, &zone("Europe/Berlin")),
+        vec![
+            timed("2027-01-26T09:00Z", "2027-01-26T09:30Z", s, false),
+            timed("2027-02-02T09:00Z", "2027-02-02T09:30Z", s, false),
+            timed("2027-02-09T09:00Z", "2027-02-09T09:30Z", s, false),
+        ]
+    );
+}
+
+#[test]
+fn a_split_at_an_overridden_occurrence_keeps_the_override_in_the_tail() {
+    let series = fixture("weekly-timed-series.ics");
+    let tail = series
+        .split_tail("20270112T100000", "split-tail@tca")
+        .unwrap();
+    let new = EventResource::parse(&tail).unwrap();
+    let text = String::from_utf8(tail).unwrap();
+    // The new Series' master starts at the cut Occurrence's rule time; its
+    // Override and the EXDATE after the cut travel verbatim.
+    assert!(text.contains("DTSTART;TZID=Europe/Berlin:20270112T100000\r\n"));
+    assert!(text.contains("RECURRENCE-ID:20270112T090000Z\r\n"));
+    assert!(text.contains("EXDATE:20270119T090000Z\r\n"));
+    let window = ts("2027-01-10T00:00Z")..ts("2027-02-01T00:00Z");
+    let s = "Weekly timed series";
+    assert_eq!(
+        new.occurrences(window, &zone("Europe/Berlin")),
+        vec![
+            timed("2027-01-12T10:30Z", "2027-01-12T11:00Z", s, true),
+            timed("2027-01-26T09:00Z", "2027-01-26T09:30Z", s, false),
+        ]
+    );
+}
+
+#[test]
+fn a_one_off_event_or_a_bad_cut_cannot_be_split() {
+    let mut event = fixture("invitation.ics");
+    assert_eq!(
+        event.truncate_at("20270113T130000"),
+        Err(tca_core::ical::SplitError::NotSeries)
+    );
+    assert_eq!(
+        event.split_tail("20270113T130000", "tail@tca"),
+        Err(tca_core::ical::SplitError::NotSeries)
+    );
+
+    let mut series = fixture("weekly-timed-series.ics");
+    assert_eq!(
+        series.truncate_at("not a date"),
+        Err(tca_core::ical::SplitError::BadCut)
+    );
+    assert_eq!(
+        series.split_tail("20270132T100000", "tail@tca"),
+        Err(tca_core::ical::SplitError::BadCut)
+    );
+    // A date the rule never generates is not an Occurrence to cut at.
+    assert_eq!(
+        series.split_tail("20270127T100000", "tail@tca"),
+        Err(tca_core::ical::SplitError::CutGone)
     );
 }
 
@@ -368,7 +572,9 @@ fn a_resource_holding_only_an_override_can_be_read_and_renamed() {
          END:VEVENT\r\n",
     );
     let mut event = EventResource::parse(&raw).unwrap();
-    event.apply(Edit::SetSummary("Renamed".into()));
+    event
+        .try_apply(&Edit::SetSummary("Renamed".into()))
+        .unwrap();
     assert_eq!(
         String::from_utf8(event.to_bytes()).unwrap(),
         raw.replace("SUMMARY:One instance", "SUMMARY:Renamed")
@@ -522,7 +728,9 @@ fn renaming_a_nextcloud_event_keeps_its_missing_final_line_ending() {
     let raw = fs::read(corpus_dirs()[0].join("nextcloud-two-day-allday.ics")).unwrap();
     assert!(raw.ends_with(b"END:VCALENDAR"), "Nextcloud's own quirk");
     let mut event = EventResource::parse(&raw).unwrap();
-    event.apply(Edit::SetSummary("Two days".into()));
+    event
+        .try_apply(&Edit::SetSummary("Two days".into()))
+        .unwrap();
     let after = event.to_bytes();
     assert_eq!(
         changed_lines(&raw, &after),

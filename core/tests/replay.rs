@@ -1,0 +1,668 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! Pending-change replay + Conflicts (issue #33, ADR 0005), through the
+//! public API only: the hermetic Radicale rig for the real
+//! fetch-replay-PUT paths, scripted fakes for the answers no rig gives
+//! (a read-only 403, a 401 mid-push, a server that only fails).
+
+use std::sync::Mutex;
+
+use jiff::{Timestamp, tz::TimeZone};
+use tca_core::{
+    ical::{EventResource, When},
+    pending,
+    store::{AccountId, CalendarId, ChangeState, NewAccount, Store, Target},
+    sync::{Credentials, Sync, SyncError},
+};
+
+fn rig_url() -> String {
+    std::env::var("TCA_TEST_RADICALE_URL").unwrap_or_else(|_| "http://127.0.0.1:5233".into())
+}
+
+const RIG_USER: &str = "sync";
+const RIG_PASSWORD: &str = "sync";
+
+fn rig() -> (tempfile::TempDir, Mutex<Store>) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    (dir, Mutex::new(store))
+}
+
+fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
+    store
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn account(store: &Mutex<Store>) -> AccountId {
+    lock(store)
+        .add_account(&NewAccount {
+            base_url: format!("{}/", rig_url()),
+            username: RIG_USER.into(),
+            label: "Rig".into(),
+        })
+        .unwrap()
+}
+
+fn creds(account: AccountId) -> Credentials {
+    Credentials {
+        account,
+        base_url: format!("{}/", rig_url()),
+        username: RIG_USER.into(),
+        password: RIG_PASSWORD.into(),
+    }
+}
+
+fn now() -> Timestamp {
+    Timestamp::now()
+}
+
+fn event(uid: &str) -> Vec<u8> {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+         BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\n\
+         SUMMARY:Synced\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    .into_bytes()
+}
+
+const SERIES: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:series@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20270105T090000Z\r\n\
+DTEND:20270105T093000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=6\r\n\
+EXDATE:20270119T090000Z\r\n\
+SUMMARY:Weekly\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:series@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20270112T090000Z\r\n\
+DTSTART:20270112T103000Z\r\n\
+DTEND:20270112T110000Z\r\n\
+SUMMARY:Weekly\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+const INVITATION: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:invite@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T090000Z\r\n\
+DTEND:20261214T091500Z\r\n\
+SUMMARY:Invitation\r\n\
+ORGANIZER:mailto:boss@example.org\r\n\
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@example.com\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+fn rig_put(url: &str, body: &[u8]) {
+    let response = reqwest::blocking::Client::new()
+        .put(url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .header("Content-Type", "text/calendar; charset=utf-8")
+        .body(body.to_vec())
+        .send()
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "PUT {url}: {}",
+        response.status()
+    );
+}
+
+/// A server-side edit, the way another client makes one: read the current
+/// ETag, then PUT with If-Match.
+fn rig_edit(url: &str, edit: impl Fn(&str) -> String) {
+    let client = reqwest::blocking::Client::new();
+    let got = client
+        .get(url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .send()
+        .unwrap();
+    assert!(got.status().is_success(), "GET {url}: {}", got.status());
+    let etag = got
+        .headers()
+        .get("ETag")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let body = got.text().unwrap();
+    let response = client
+        .put(url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .header("Content-Type", "text/calendar; charset=utf-8")
+        .header("If-Match", &etag)
+        .body(edit(&body))
+        .send()
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "PUT {url}: {}",
+        response.status()
+    );
+}
+
+fn rig_get(url: &str) -> Option<String> {
+    let response = reqwest::blocking::Client::new()
+        .get(url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .send()
+        .unwrap();
+    response
+        .status()
+        .is_success()
+        .then(|| response.text().unwrap())
+}
+
+fn rig_delete(url: &str) {
+    let response = reqwest::blocking::Client::new()
+        .delete(url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .send()
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "DELETE {url}: {}",
+        response.status()
+    );
+}
+
+fn mkcalendar(url: &str) {
+    let body = r#"<?xml version="1.0" encoding="utf-8"?>
+<mkcalendar xmlns="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop><d:displayname>Replay test</d:displayname></d:prop></d:set></mkcalendar>"#;
+    let response = reqwest::blocking::Client::new()
+        .request(reqwest::Method::from_bytes(b"MKCALENDAR").unwrap(), url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .header("Content-Type", "application/xml; charset=utf-8")
+        .body(body)
+        .send()
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "MKCALENDAR {url}: {}",
+        response.status()
+    );
+}
+
+struct Scratch {
+    cal: CalendarId,
+    href: String,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let url = format!("{}{}", rig_url(), self.href);
+        let _ = reqwest::blocking::Client::new()
+            .delete(&url)
+            .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+            .send();
+    }
+}
+
+fn scratch(store: &Mutex<Store>, account: AccountId, tag: &str) -> Scratch {
+    let href = format!("/sync/replay-{tag}-{}/", now().as_nanosecond());
+    mkcalendar(&format!("{}{}", rig_url(), href));
+    let cal = lock(store)
+        .add_calendar(account, &href, "Replay test")
+        .unwrap();
+    Scratch { cal, href }
+}
+
+/// Puts one Event on the rig and pulls it into the store.
+fn seeded(
+    store: &Mutex<Store>,
+    account: AccountId,
+    cal_href: &str,
+    name: &str,
+    raw: &[u8],
+) -> String {
+    rig_put(&format!("{}{cal_href}{name}", rig_url()), raw);
+    Sync::new()
+        .sync_account(store, &creds(account), now(), false)
+        .unwrap();
+    format!("{cal_href}{name}")
+}
+
+fn target(cal: CalendarId, href: &str) -> Target {
+    Target {
+        calendar: cal,
+        href: href.into(),
+        recurrence_id: String::new(),
+    }
+}
+
+fn summaries(store: &Mutex<Store>) -> Vec<String> {
+    let window = "2026-12-01T00:00:00Z".parse::<Timestamp>().unwrap()
+        .."2027-03-01T00:00:00Z".parse::<Timestamp>().unwrap();
+    lock(store)
+        .occurrences(window, &TimeZone::UTC)
+        .unwrap()
+        .into_iter()
+        .map(|stored| stored.occurrence.summary)
+        .collect()
+}
+
+#[test]
+fn a_retitle_pushes_and_stores_what_the_server_answers() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "retitle");
+    let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
+    let target = target(scratch.cal, &href);
+
+    pending::queue_retitle(&lock(&store), &target, "Daily").unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!(report.pushed, 1);
+    assert_eq!(report.conflicts, 0);
+
+    let on_server = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(on_server.contains("SUMMARY:Daily"), "{on_server}");
+    let stored = lock(&store)
+        .server_copy(scratch.cal, &href)
+        .unwrap()
+        .unwrap();
+    assert!(stored.etag.is_some(), "the server copy carries its ETag");
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    assert_eq!(summaries(&store), ["Daily"]);
+}
+
+#[test]
+fn a_retitle_replays_onto_a_concurrent_server_edit() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "concurrent");
+    let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
+    let target = target(scratch.cal, &href);
+    pending::queue_retitle(&lock(&store), &target, "Mine").unwrap();
+
+    // Another client renames it and adds a room meanwhile: the replay
+    // lands on their copy, keeps their room, and its own summary wins —
+    // no Conflict, because the intent still applies.
+    rig_edit(&format!("{}{href}", rig_url()), |body| {
+        body.replace("SUMMARY:Synced", "SUMMARY:Theirs")
+            .replace("END:VEVENT", "LOCATION:Theirs room\r\nEND:VEVENT")
+    });
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let on_server = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(on_server.contains("SUMMARY:Mine"), "{on_server}");
+    assert!(on_server.contains("LOCATION:Theirs room"), "{on_server}");
+}
+
+#[test]
+fn an_edit_to_a_server_deleted_event_conflicts_and_can_be_restored() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "gone");
+    let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
+    let target = target(scratch.cal, &href);
+    let change = pending::queue_retitle(&lock(&store), &target, "Mine").unwrap();
+
+    rig_delete(&format!("{}{href}", rig_url()));
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].id, change);
+    assert_eq!(
+        changes[0].state,
+        ChangeState::Conflict(pending::EVENT_GONE.into())
+    );
+    assert!(
+        summaries(&store).is_empty(),
+        "the deletion stands in the view"
+    );
+
+    // "Restore with my change": a new row, same UID, at a fresh href.
+    let restored_href = format!("{}restored.ics", scratch.href);
+    let created = pending::resolve_restore(&mut lock(&store), change, &restored_href).unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let on_server = rig_get(&format!("{}{restored_href}", rig_url())).unwrap();
+    assert!(on_server.contains("SUMMARY:Mine"), "{on_server}");
+    assert!(on_server.contains("UID:a@tca"), "{on_server}");
+    assert_eq!(summaries(&store), ["Mine"]);
+    let _ = created;
+}
+
+#[test]
+fn a_delete_that_races_a_server_edit_conflicts_until_told_to_delete_anyway() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "race");
+    let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
+    let change = pending::queue_delete(&mut lock(&store), &target(scratch.cal, &href)).unwrap();
+
+    rig_edit(&format!("{}{href}", rig_url()), |body| {
+        body.replace("SUMMARY:Synced", "SUMMARY:Edited meanwhile")
+    });
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].state,
+        ChangeState::Conflict(pending::DELETE_RACES_EDIT.into())
+    );
+    assert!(
+        rig_get(&format!("{}{href}", rig_url())).is_some(),
+        "still there"
+    );
+
+    pending::resolve_delete_anyway(&lock(&store), change).unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    assert!(
+        rig_get(&format!("{}{href}", rig_url())).is_none(),
+        "deleted anyway"
+    );
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    assert!(summaries(&store).is_empty());
+}
+
+#[test]
+fn a_created_event_pushes_its_local_row() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "create");
+    Sync::new()
+        .sync_account(&store, &creds(id), now(), false)
+        .unwrap();
+    let href = format!("{}fresh.ics", scratch.href);
+    pending::queue_create(&mut lock(&store), scratch.cal, &href, &event("fresh@tca")).unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!(report.pushed, 1);
+    let on_server = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(on_server.contains("UID:fresh@tca"), "{on_server}");
+    let stored = lock(&store)
+        .server_copy(scratch.cal, &href)
+        .unwrap()
+        .unwrap();
+    assert!(stored.etag.is_some());
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_reply_pushes_its_partstat_and_a_gone_invitation_drops_it_silently() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "reply");
+    let href = seeded(
+        &store,
+        id,
+        &scratch.href,
+        "invite.ics",
+        INVITATION.as_bytes(),
+    );
+    let target = target(scratch.cal, &href);
+    pending::queue_reply(&lock(&store), &target, "mailto:me@example.com", "ACCEPTED").unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let on_server = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(
+        on_server.contains("PARTSTAT=ACCEPTED"),
+        "the Reply landed: {on_server}"
+    );
+
+    // The Invitation is cancelled on the server while a newer Reply waits:
+    // no answer is owed any more, so the intent drops with no Conflict.
+    pending::queue_reply(&lock(&store), &target, "mailto:me@example.com", "DECLINED").unwrap();
+    rig_delete(&format!("{}{href}", rig_url()));
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_split_truncates_first_then_creates_the_new_series() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "split");
+    let href = seeded(&store, id, &scratch.href, "series.ics", SERIES.as_bytes());
+    let tail_href = format!("{}tail.ics", scratch.href);
+    pending::queue_split(
+        &mut lock(&store),
+        &target(scratch.cal, &href),
+        "20270126T090000",
+        "tail@tca",
+        &tail_href,
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+
+    let old = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(
+        old.contains("UNTIL=20270112T090000Z"),
+        "truncate landed: {old}"
+    );
+    let tail = rig_get(&format!("{}{tail_href}", rig_url())).unwrap();
+    assert!(
+        tail.contains("UID:tail@tca"),
+        "the new Series landed: {tail}"
+    );
+    let new = EventResource::parse(tail.as_bytes()).unwrap();
+    let window = "2027-01-01T00:00:00Z".parse::<Timestamp>().unwrap()
+        .."2027-03-01T00:00:00Z".parse::<Timestamp>().unwrap();
+    let starts: Vec<_> = new
+        .occurrences(window, &TimeZone::UTC)
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(starts.len(), 4, "Jan 26, Feb 2, 9 and 16 travel");
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    // The local view agrees with the server: two Occurrences before the cut.
+    assert_eq!(summaries(&store).len(), 6);
+}
+
+// The answers no rig gives, through a scripted fake.
+
+struct Exchange {
+    method: &'static str,
+    path: &'static str,
+    status: &'static str,
+    body: &'static str,
+    headers: Vec<(&'static str, &'static str)>,
+}
+
+fn scripted(exchanges: Vec<Exchange>) -> String {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+        time::Duration,
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    thread::spawn(move || {
+        for exchange in exchanges {
+            let Ok((mut conn, _)) = server.accept() else {
+                return;
+            };
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let n = conn.read(&mut buf).unwrap_or(0);
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                    let headers = &text[..end];
+                    let length = headers
+                        .lines()
+                        .filter_map(|line| {
+                            line.split_once(':').and_then(|(name, value)| {
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                            })
+                        })
+                        .flatten()
+                        .next()
+                        .unwrap_or(0);
+                    raw.len() >= end + 4 + length || n == 0
+                });
+                if complete {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            assert!(
+                text.starts_with(&format!("{} {} ", exchange.method, exchange.path)),
+                "expected {} {}, got {}",
+                exchange.method,
+                exchange.path,
+                text.lines().next().unwrap_or("")
+            );
+            let mut head = format!(
+                "HTTP/1.1 {}\r\nContent-Length: {}\r\n",
+                exchange.status,
+                exchange.body.len()
+            );
+            for (name, value) in &exchange.headers {
+                head.push_str(&format!("{name}: {value}\r\n"));
+            }
+            head.push_str("Connection: close\r\n\r\n");
+            let _ = conn.write_all(head.as_bytes());
+            let _ = conn.write_all(exchange.body.as_bytes());
+        }
+    });
+    base
+}
+
+fn fake_store(base: &str) -> (tempfile::TempDir, Mutex<Store>, Credentials, CalendarId) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let account_id = store
+        .add_account(&NewAccount {
+            base_url: base.into(),
+            username: "me".into(),
+            label: "Fake".into(),
+        })
+        .unwrap();
+    let cal = store.add_calendar(account_id, "/cal/", "Fake").unwrap();
+    store
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), &event("a@tca"))
+        .unwrap();
+    let creds = Credentials {
+        account: account_id,
+        base_url: base.into(),
+        username: "me".into(),
+        password: "secret".into(),
+    };
+    (dir, Mutex::new(store), creds, cal)
+}
+
+const FAKE_EVENT: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:a@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\n\
+SUMMARY:Synced\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+#[test]
+fn a_forbidden_write_reverts_the_calendars_pending_changes_with_a_notice() {
+    let body: &'static str = Box::leak(FAKE_EVENT.into());
+    let base = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/a.ics",
+            status: "403 Forbidden",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let change = pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.reverted), (0, 1));
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].id, change);
+    assert_eq!(changes[0].state, ChangeState::Reverted);
+    // The reverted change stands as the server copy again...
+    let window = "2026-12-01T00:00:00Z".parse::<Timestamp>().unwrap()
+        .."2027-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
+    let found = lock(&store).occurrences(window, &TimeZone::UTC).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].occurrence.summary, "Synced");
+    assert!(!found[0].pending && !found[0].conflict);
+    // ...and its row is the count notice, until dismissed.
+    assert_eq!(
+        lock(&store).change_counts(creds.account).unwrap().reverted,
+        1
+    );
+    assert_eq!(lock(&store).dismiss_reverted(cal).unwrap(), 1);
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_failed_push_backs_off_and_is_not_retried_before_its_time() {
+    let base = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "500 Internal Server Error",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    let at = now();
+    let report = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((report.pushed, report.deferred), (0, 1));
+    let change = &lock(&store).pending_changes().unwrap()[0];
+    assert_eq!(change.attempts, 1);
+    assert_eq!(
+        change.next_attempt_at.unwrap().as_second() - at.as_second(),
+        30,
+        "the first backoff is 30 s"
+    );
+
+    // Before its time the change is deferred without touching the server:
+    // the fake has no second exchange to answer with.
+    let report = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((report.pushed, report.deferred), (0, 1));
+}
+
+#[test]
+fn a_refused_login_mid_push_marks_needs_login_and_queues_on() {
+    let base = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "401 Unauthorized",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    assert!(matches!(
+        Sync::new().push_pending(&store, &creds, now()),
+        Err(SyncError::Unauthorized)
+    ));
+    assert!(lock(&store).accounts().unwrap()[0].needs_login);
+    // The intent stays queued for after the next login.
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].state, ChangeState::Pending);
+}
