@@ -61,6 +61,9 @@ pub enum SyncError {
     PreconditionFailed,
     /// A create found the href taken (412, or SOGo's 405).
     AlreadyExists,
+    /// The server forbade the write (403): the Calendar is read-only, or a
+    /// trashed href refuses the second delete. The replay decides.
+    Forbidden,
     /// The resource is gone (404).
     NotFound,
     /// The Account or Calendar URLs don't join; setup data, not the server.
@@ -78,6 +81,9 @@ impl fmt::Display for SyncError {
                 f.write_str("the server copy changed meanwhile; replay onto the fresh copy")
             }
             Self::AlreadyExists => f.write_str("the server already has a resource there"),
+            Self::Forbidden => f.write_str(
+                "the server forbade the write: read-only, or a trashed href refusing its second delete",
+            ),
             Self::NotFound => f.write_str("the server no longer has the resource"),
             Self::Setup(what) => write!(f, "cannot sync: {what}"),
             Self::Server(what) => write!(f, "the server failed: {what}"),
@@ -100,6 +106,7 @@ impl From<DavError> for SyncError {
             DavError::Unauthorized => Self::Unauthorized,
             DavError::PreconditionFailed => Self::PreconditionFailed,
             DavError::AlreadyExists => Self::AlreadyExists,
+            DavError::Forbidden => Self::Forbidden,
             DavError::NotFound => Self::NotFound,
             other => Self::Server(other.to_string()),
         }
@@ -257,7 +264,14 @@ impl Sync {
                     let path = resource_path(url, href)?;
                     let stored = lock(store).server_copy(calendar, &path)?;
                     match stored {
-                        Some(known) if known.etag == *etag && !known.deleted => {
+                        // A stored ETag that matches a reported one is
+                        // current. A missing ETag on either side proves
+                        // nothing — Nextcloud drops ETags whenever it
+                        // rewrites the body — so it is fetched, never
+                        // skipped.
+                        Some(known)
+                            if !known.deleted && known.etag.is_some() && known.etag == *etag =>
+                        {
                             continue;
                         }
                         Some(known) if known.deleted => continue,
@@ -312,7 +326,13 @@ impl Sync {
         let mut fetched = 0;
         let mut removed = 0;
         for (path, etag) in &listing {
-            if stored.get(path) == Some(etag) {
+            // Equal ETags mean current; a missing ETag on either side
+            // proves nothing, so it is fetched, never skipped.
+            let current = match (stored.get(path), etag) {
+                (Some(Some(known)), Some(listed)) => known == listed,
+                _ => false,
+            };
+            if current {
                 continue;
             }
             match dav::get(&self.client, &resource_url(url, path)?, login)? {
@@ -400,6 +420,8 @@ impl Sync {
 
     /// PUTs a resource that must not exist yet (`If-None-Match: *`) and
     /// returns what the server stored. A collision is [`SyncError::AlreadyExists`].
+    /// Hrefs are never reused: Nextcloud's trashbin makes a second delete of
+    /// the same href fail, so every created resource gets a fresh href.
     pub fn create_resource(
         &self,
         creds: &Credentials,

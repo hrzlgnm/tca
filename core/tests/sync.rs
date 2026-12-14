@@ -671,3 +671,109 @@ fn a_read_returns_the_resource_or_none_when_gone() {
     let url = url::Url::parse(&format!("{base}res.ics")).unwrap();
     assert!(Sync::new().read_resource(&creds, &url).unwrap().is_none());
 }
+
+#[test]
+fn a_reported_change_without_an_etag_is_fetched_not_skipped() {
+    // Nextcloud drops ETags whenever it rewrites the body: a missing ETag on
+    // either side proves nothing, so the resource is GET, never skipped.
+    let body: &'static str = Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:sync-token>tok2</d:sync-token>
+</d:multistatus>"#,
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"7\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", None, &event("a@tca"))
+        .unwrap();
+    lock(&store)
+        .set_sync_state(
+            cal,
+            &SyncState {
+                sync_token: Some("tok1".into()),
+                ctag: Some("\"c2\"".into()),
+                last_reconcile: Some(now()),
+            },
+        )
+        .unwrap();
+
+    let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
+    assert_eq!(report.fetched, 1, "a missing ETag is no reason to skip");
+    assert!(!report.reconciled, "the ctag did not move");
+    let stored = lock(&store)
+        .server_copy(cal, "/cal/a.ics")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.etag.as_deref(), Some("\"7\""));
+}
+
+#[test]
+fn a_listing_without_an_etag_is_fetched_not_skipped() {
+    let body: &'static str = Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: partial_report(),
+            headers: vec![],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
+   <d:resourcetype><d:collection/></d:resourcetype></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#,
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"7\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    state_with_a(&store, cal);
+
+    let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
+    assert_eq!(report.fetched, 1, "a missing ETag is no reason to skip");
+    assert!(report.reconciled);
+}

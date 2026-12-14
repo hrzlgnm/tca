@@ -48,6 +48,9 @@ pub(crate) enum DavError {
     /// The server has no `sync-collection` (405/501/400 on REPORT): change
     /// detection falls back to `getctag` plus the full reconcile.
     SyncUnsupported,
+    /// The server forbade the write (403): the Calendar is read-only, or a
+    /// trashed href refuses the second delete. The replay decides.
+    Forbidden,
     /// A create found the href taken (412, or SOGo's 405).
     AlreadyExists,
     /// The resource is gone (404).
@@ -73,6 +76,9 @@ impl fmt::Display for DavError {
                 f.write_str("the server has no sync-collection; reconciling instead")
             }
             Self::AlreadyExists => f.write_str("the server already has a resource there"),
+            Self::Forbidden => f.write_str(
+                "the server forbade the write: read-only, or a trashed href refusing its second delete",
+            ),
             Self::NotFound => f.write_str("the server no longer has the resource"),
             Self::BadRedirect(to) => write!(f, "redirected to {to}, which is not allowed"),
             Self::Http(err) => write!(f, "{err}"),
@@ -88,6 +94,8 @@ impl From<reqwest::Error> for DavError {
 }
 
 /// Sends a PROPFIND, following redirects; returns the URL that answered.
+const XML: &str = "application/xml; charset=utf-8";
+
 fn propfind(
     client: &Client,
     url: &Url,
@@ -100,7 +108,9 @@ fn propfind(
         Method::from_bytes(b"PROPFIND").expect("a valid method"),
         url,
         Some(depth),
-        Some(body.to_owned()),
+        Some(XML),
+        Some(body.as_bytes().to_vec()),
+        &[],
         login,
     )
 }
@@ -134,12 +144,15 @@ fn redirect_to(current: &Url, location: &str, login: Option<&Login<'_>>) -> Resu
 /// Sends a request with an optional login, following redirects; returns the
 /// URL that answered. PROPFIND and REPORT always say what they are, because
 /// SOGo answers some headerless requests with allprop.
+#[allow(clippy::too_many_arguments)]
 fn exchange(
     client: &Client,
     method: Method,
     url: &Url,
     depth: Option<u8>,
-    body: Option<String>,
+    content_type: Option<&'static str>,
+    body: Option<Vec<u8>>,
+    headers: &[(&str, &str)],
     login: Option<&Login<'_>>,
 ) -> Result<(Url, Response), DavError> {
     let mut url = url.clone();
@@ -148,10 +161,14 @@ fn exchange(
         if let Some(depth) = depth {
             request = request.header("Depth", depth.to_string());
         }
+        if let Some(content_type) = content_type {
+            request = request.header(CONTENT_TYPE, content_type);
+        }
         if let Some(body) = &body {
-            request = request
-                .header(CONTENT_TYPE, "application/xml; charset=utf-8")
-                .body(body.clone());
+            request = request.body(body.clone());
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
         }
         if let Some(login) = login {
             request = request.basic_auth(login.username, Some(login.password));
@@ -274,27 +291,13 @@ fn ctag_in(body: &str) -> Option<String> {
     let doc = parse(body).ok()?;
     doc.descendants()
         .filter(|node| node.has_tag_name((DAV, "response")))
-        .flat_map(|response| {
-            response
-                .descendants()
-                .filter(|node| node.has_tag_name((DAV, "propstat")))
-                .filter(|propstat| {
-                    child(*propstat, (DAV, "status"))
-                        .and_then(|status| status.text())
-                        .is_some_and(|status| status.contains(" 200"))
-                })
-                .filter_map(|propstat| child(propstat, (DAV, "prop")))
-        })
-        .flat_map(|prop| prop.children())
-        .find(|node| node.has_tag_name((CS, "getctag")))
-        .and_then(|node| node.text())
-        .map(|text| text.trim().to_owned())
-        .filter(|ctag| !ctag.is_empty())
+        .filter_map(|response| prop_text(response, CS, "getctag"))
+        .next()
 }
 
-/// What changed on the server since `token`, or everything when `token` is
-/// `None` (the first sync). A 403 means the token went stale: answer with a
-/// full reconcile instead of failing.
+/// A `sync-collection` delta: what changed on the server since `token`, or
+/// everything when `token` is `None` (the first sync). A 403 means the token
+/// went stale: answer with a full reconcile instead of failing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SyncChange {
     Changed { href: String, etag: Option<String> },
@@ -302,7 +305,7 @@ pub(crate) enum SyncChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SyncReport {
+pub(crate) struct SyncDelta {
     pub token: String,
     pub changes: Vec<SyncChange>,
 }
@@ -312,7 +315,7 @@ pub(crate) fn sync_collection(
     url: &Url,
     login: &Login<'_>,
     token: Option<&str>,
-) -> Result<SyncReport, DavError> {
+) -> Result<SyncDelta, DavError> {
     let report = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
          <d:sync-collection xmlns:d=\"DAV:\">{}<d:sync-level>1</d:sync-level>\
@@ -327,7 +330,9 @@ pub(crate) fn sync_collection(
         Method::from_bytes(b"REPORT").expect("a valid method"),
         url,
         None,
-        Some(report),
+        Some(XML),
+        Some(report.into_bytes()),
+        &[],
         Some(login),
     )?;
     match response.status() {
@@ -343,7 +348,7 @@ pub(crate) fn sync_collection(
     }
 }
 
-fn sync_report(body: &str) -> Result<SyncReport, DavError> {
+fn sync_report(body: &str) -> Result<SyncDelta, DavError> {
     let doc = parse(body)?;
     let token = doc
         .descendants()
@@ -373,23 +378,10 @@ fn sync_report(body: &str) -> Result<SyncReport, DavError> {
             changes.push(SyncChange::Deleted { href });
             continue;
         }
-        let etag = response
-            .descendants()
-            .filter(|node| node.has_tag_name((DAV, "propstat")))
-            .filter(|propstat| {
-                child(*propstat, (DAV, "status"))
-                    .and_then(|status| status.text())
-                    .is_some_and(|status| status.contains(" 200"))
-            })
-            .filter_map(|propstat| child(propstat, (DAV, "prop")))
-            .flat_map(|prop| prop.children())
-            .find(|node| node.has_tag_name((DAV, "getetag")))
-            .and_then(|node| node.text())
-            .map(|text| text.trim().to_owned())
-            .filter(|etag| !etag.is_empty());
+        let etag = prop_text(response, DAV, "getetag");
         changes.push(SyncChange::Changed { href, etag });
     }
-    Ok(SyncReport { token, changes })
+    Ok(SyncDelta { token, changes })
 }
 
 /// Every resource's href and ETag in the Calendar, Depth 1. The Calendar
@@ -426,21 +418,7 @@ fn etag_listing(calendar: &Url, body: &str) -> Result<Vec<(String, Option<String
         if href.trim_end_matches('/') == here {
             continue;
         }
-        let etag = response
-            .descendants()
-            .filter(|node| node.has_tag_name((DAV, "propstat")))
-            .filter(|propstat| {
-                child(*propstat, (DAV, "status"))
-                    .and_then(|status| status.text())
-                    .is_some_and(|status| status.contains(" 200"))
-            })
-            .filter_map(|propstat| child(propstat, (DAV, "prop")))
-            .flat_map(|prop| prop.children())
-            .find(|node| node.has_tag_name((DAV, "getetag")))
-            .and_then(|node| node.text())
-            .map(|text| text.trim().to_owned())
-            .filter(|etag| !etag.is_empty());
-        found.push((href, etag));
+        found.push((href, prop_text(response, DAV, "getetag")));
     }
     Ok(found)
 }
@@ -469,7 +447,7 @@ pub(crate) fn get(
     url: &Url,
     login: &Login<'_>,
 ) -> Result<Option<Fetched>, DavError> {
-    let (_, response) = exchange(client, Method::GET, url, None, None, Some(login))?;
+    let (_, response) = exchange(client, Method::GET, url, None, None, None, &[], Some(login))?;
     match response.status() {
         StatusCode::OK => {
             let etag = response
@@ -532,48 +510,34 @@ fn put(
     etag: Option<&str>,
     create: bool,
 ) -> Result<(), DavError> {
-    let mut url = url.clone();
-    for _ in 0..=MAX_REDIRECTS {
-        let mut request = client
-            .request(Method::PUT, url.clone())
-            .header(CONTENT_TYPE, CALENDAR_DATA)
-            .body(body.to_vec())
-            .basic_auth(login.username, Some(login.password));
-        if create {
-            request = request.header("If-None-Match", "*");
-        } else if let Some(etag) = etag {
-            request = request.header("If-Match", etag);
-        }
-        let response = request.send()?;
-        if response.status().is_redirection() {
-            let location = response
-                .headers()
-                .get(LOCATION)
-                .and_then(|value| value.to_str().ok())
-                .ok_or_else(|| DavError::BadRedirect("nowhere".into()))?;
-            url = redirect_to(&url, location, Some(login))?;
-            continue;
-        }
-        match response.status() {
-            StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => return Ok(()),
-            StatusCode::UNAUTHORIZED => return Err(DavError::Unauthorized),
-            StatusCode::NOT_FOUND => return Err(DavError::NotFound),
-            StatusCode::PRECONDITION_FAILED => {
-                return Err(if create {
-                    DavError::AlreadyExists
-                } else {
-                    DavError::PreconditionFailed
-                });
-            }
-            StatusCode::METHOD_NOT_ALLOWED if create => return Err(DavError::AlreadyExists),
-            status => {
-                return Err(DavError::Unexpected(format!(
-                    "the server answered {status}"
-                )));
-            }
-        }
+    let precondition = create
+        .then_some(("If-None-Match", "*"))
+        .or_else(|| etag.map(|etag| ("If-Match", etag)));
+    let (_, response) = exchange(
+        client,
+        Method::PUT,
+        url,
+        None,
+        Some(CALENDAR_DATA),
+        Some(body.to_vec()),
+        precondition.as_slice(),
+        Some(login),
+    )?;
+    match response.status() {
+        StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(()),
+        StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        StatusCode::FORBIDDEN => Err(DavError::Forbidden),
+        StatusCode::NOT_FOUND => Err(DavError::NotFound),
+        StatusCode::PRECONDITION_FAILED => Err(if create {
+            DavError::AlreadyExists
+        } else {
+            DavError::PreconditionFailed
+        }),
+        StatusCode::METHOD_NOT_ALLOWED if create => Err(DavError::AlreadyExists),
+        status => Err(DavError::Unexpected(format!(
+            "the server answered {status}"
+        ))),
     }
-    Err(DavError::Unexpected("too many redirects".into()))
 }
 
 /// Deletes a resource. `etag` is the `If-Match` precondition; SOGo ignores it
@@ -585,37 +549,27 @@ pub(crate) fn delete(
     login: &Login<'_>,
     etag: Option<&str>,
 ) -> Result<(), DavError> {
-    let mut url = url.clone();
-    for _ in 0..=MAX_REDIRECTS {
-        let mut request = client
-            .request(Method::DELETE, url.clone())
-            .basic_auth(login.username, Some(login.password));
-        if let Some(etag) = etag {
-            request = request.header("If-Match", etag);
-        }
-        let response = request.send()?;
-        if response.status().is_redirection() {
-            let location = response
-                .headers()
-                .get(LOCATION)
-                .and_then(|value| value.to_str().ok())
-                .ok_or_else(|| DavError::BadRedirect("nowhere".into()))?;
-            url = redirect_to(&url, location, Some(login))?;
-            continue;
-        }
-        match response.status() {
-            StatusCode::OK | StatusCode::NO_CONTENT => return Ok(()),
-            StatusCode::UNAUTHORIZED => return Err(DavError::Unauthorized),
-            StatusCode::NOT_FOUND => return Err(DavError::NotFound),
-            StatusCode::PRECONDITION_FAILED => return Err(DavError::PreconditionFailed),
-            status => {
-                return Err(DavError::Unexpected(format!(
-                    "the server answered {status}"
-                )));
-            }
-        }
+    let precondition = etag.map(|etag| ("If-Match", etag));
+    let (_, response) = exchange(
+        client,
+        Method::DELETE,
+        url,
+        None,
+        None,
+        None,
+        precondition.as_slice(),
+        Some(login),
+    )?;
+    match response.status() {
+        StatusCode::OK | StatusCode::NO_CONTENT => Ok(()),
+        StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        StatusCode::FORBIDDEN => Err(DavError::Forbidden),
+        StatusCode::NOT_FOUND => Err(DavError::NotFound),
+        StatusCode::PRECONDITION_FAILED => Err(DavError::PreconditionFailed),
+        status => Err(DavError::Unexpected(format!(
+            "the server answered {status}"
+        ))),
     }
-    Err(DavError::Unexpected("too many redirects".into()))
 }
 
 fn join(base: &Url, href: &str) -> Result<Url, DavError> {
@@ -698,6 +652,29 @@ fn child<'a, 'input>(
     name: (&str, &str),
 ) -> Option<roxmltree::Node<'a, 'input>> {
     node.children().find(|child| child.has_tag_name(name))
+}
+
+/// The text of the first `<ns:name>` in a 200 `propstat` of a `response`,
+/// if any.
+fn prop_text<'a, 'input>(
+    response: roxmltree::Node<'a, 'input>,
+    ns: &str,
+    name: &str,
+) -> Option<String> {
+    response
+        .descendants()
+        .filter(|node| node.has_tag_name((DAV, "propstat")))
+        .filter(|propstat| {
+            child(*propstat, (DAV, "status"))
+                .and_then(|status| status.text())
+                .is_some_and(|status| status.contains(" 200"))
+        })
+        .filter_map(|propstat| child(propstat, (DAV, "prop")))
+        .flat_map(|prop| prop.children())
+        .find(|node| node.has_tag_name((ns, name)))
+        .and_then(|node| node.text())
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
 }
 
 fn last_segment(href: &str) -> String {
@@ -1062,6 +1039,26 @@ mod tests {
         assert!(matches!(
             delete(&client(), &url, &login, Some("\"1\"")),
             Err(DavError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn a_forbidden_write_is_neither_a_conflict_nor_gone() {
+        // A read-only Calendar answers 403, and so does the second delete of
+        // a href Nextcloud's trashbin keeps. The replay decides.
+        let (url, _) = serve_queue(vec![("403 Forbidden", "", vec![])], 1);
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        assert!(matches!(
+            put_then_get(&client(), &url, &login, EVENT, Some("\"1\"")),
+            Err(DavError::Forbidden)
+        ));
+        let (url, _) = serve_queue(vec![("403 Forbidden", "", vec![])], 1);
+        assert!(matches!(
+            delete(&client(), &url, &login, Some("\"1\"")),
+            Err(DavError::Forbidden)
         ));
     }
 
