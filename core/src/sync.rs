@@ -18,7 +18,10 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt,
-    sync::{Mutex, MutexGuard},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use jiff::Timestamp;
@@ -185,9 +188,10 @@ impl From<dav::Fetched> for Resource {
 }
 
 /// A push's claim on one Pending change. Dropped once `settled` (its
-/// outcome recorded, or a 401 proving nothing landed), it releases the
-/// claim. A push that stops without a verdict, maybe after its write
-/// landed, keeps it for the session so undo cannot treat it as unsent.
+/// outcome recorded, or a 401 before any write proving nothing landed),
+/// it releases the claim. A push that stops without a verdict, maybe
+/// after its write landed, keeps it for the session so undo cannot
+/// treat it as unsent.
 struct InFlight<'a> {
     store: &'a Mutex<Store>,
     change: ChangeId,
@@ -205,12 +209,17 @@ impl Drop for InFlight<'_> {
 /// The sync engine: one blocking client per instance, reused across runs.
 pub struct Sync {
     client: Client,
+    /// Whether a write went out since the push picked up its current
+    /// change: a 401 after it (on the read-back, say) proves nothing
+    /// about whether the write landed.
+    wrote: AtomicBool,
 }
 
 impl Sync {
     pub fn new() -> Self {
         Self {
             client: dav::client(),
+            wrote: AtomicBool::new(false),
         }
     }
 
@@ -332,6 +341,7 @@ impl Sync {
                 change: change.id,
                 settled: false,
             };
+            self.wrote.store(false, Ordering::Relaxed);
             match self.push_one(store, creds, calendar, change) {
                 Ok((Outcome::Pushed, _)) => report.pushed += 1,
                 Ok((Outcome::Discarded, _)) => {}
@@ -368,8 +378,16 @@ impl Sync {
                     break;
                 }
                 Err(SyncError::Unauthorized) => {
-                    claim.settled = true;
                     let _ = lock(store).set_needs_login(creds.account, true);
+                    if self.wrote.load(Ordering::Relaxed) {
+                        // Refused after a write went out (on its
+                        // read-back): the write may have landed.
+                        let _ =
+                            lock(store).note_attempt_at_revision(change.id, change.revision, None);
+                    } else {
+                        // Refused before anything was written.
+                        claim.settled = true;
+                    }
                     return Err(SyncError::Unauthorized);
                 }
                 Err(err) => {
@@ -1531,6 +1549,7 @@ impl Sync {
         etag: Option<&str>,
     ) -> Result<Resource, SyncError> {
         check_origin(creds, url)?;
+        self.wrote.store(true, Ordering::Relaxed);
         Ok(dav::put_then_get(&self.client, url, &login(creds), body, etag)?.into())
     }
 
@@ -1547,6 +1566,7 @@ impl Sync {
         etag: Option<&str>,
     ) -> Result<(Url, PutConfirmation), SyncError> {
         check_origin(creds, url)?;
+        self.wrote.store(true, Ordering::Relaxed);
         let outcome = dav::put_only(&self.client, url, &login(creds), body, etag)?;
         Ok((
             outcome.url,
@@ -1569,6 +1589,7 @@ impl Sync {
         body: &[u8],
     ) -> Result<Resource, SyncError> {
         check_origin(creds, url)?;
+        self.wrote.store(true, Ordering::Relaxed);
         Ok(dav::create_then_get(&self.client, url, &login(creds), body)?.into())
     }
 
@@ -1584,6 +1605,7 @@ impl Sync {
         etag: Option<&str>,
     ) -> Result<DeleteConfirmation, SyncError> {
         check_origin(creds, url)?;
+        self.wrote.store(true, Ordering::Relaxed);
         let outcome = dav::delete(&self.client, url, &login(creds), etag)?;
         Ok(if outcome.confirmed {
             DeleteConfirmation::Confirmed

@@ -4024,3 +4024,45 @@ fn dismissing_a_reverted_change_refuses_while_it_is_being_sent() {
     contract::discard_pending_change(&mut lock(&store), change.raw()).unwrap();
     assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
+
+#[test]
+fn a_refused_login_on_the_read_back_keeps_the_claim() {
+    // The retitle's PUT lands; its read-back answers 401. The write may
+    // be live, so the claim stays and the attempt is counted: undo
+    // refuses, now and after a restart.
+    let body: &'static str = Box::leak(FAKE_EVENT.into());
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/a.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![("ETag", "\"2\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "401 Unauthorized",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+
+    let err = Sync::new().push_pending(&store, &creds, now()).unwrap_err();
+    assert!(matches!(err, SyncError::Unauthorized));
+    assert!(lock(&store).accounts().unwrap()[0].needs_login);
+    assert!(lock(&store).is_in_flight(change));
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 1);
+    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+}
