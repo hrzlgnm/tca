@@ -484,10 +484,15 @@ fn a_delete_of_a_claimed_create_still_queues_normally() {
     let href = "/dav/calendars/me/work/fresh.ics";
     let fresh = STANDUP.replace("standup@tca", "fresh@tca");
     pending::queue_create(&mut store, cal, href, fresh.as_bytes()).unwrap();
-    // A push already tried (and failed without a verdict): the create
-    // may have landed, so deleting goes through the queued path.
+    // A push already claimed it (its PUT may be on the wire or landed):
+    // deleting goes through the queued path, never cancellation.
     let create = store.pending_changes().unwrap()[0].id;
-    store.note_attempt(create, None).unwrap();
+    store
+        .set_intent(
+            create,
+            &json!({"v": 1, "uid": "fresh@tca", "claimed": true}),
+        )
+        .unwrap();
 
     let delete = pending::queue_delete(&mut store, &target(cal, href)).unwrap();
     assert!(delete.is_some());
@@ -540,4 +545,115 @@ fn a_split_after_a_retitle_births_its_tail_with_the_new_summary() {
         .map(|occurrence| occurrence.summary)
         .collect();
     assert_eq!(summaries, ["Renamed", "Renamed", "Renamed"]);
+}
+
+#[test]
+fn cancelling_a_create_preserves_its_split_tail_as_a_create() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let head_href = "/dav/calendars/me/work/fresh-series.ics";
+    let tail_href = "/dav/calendars/me/work/fresh-tail.ics";
+    pending::queue_create(&mut store, cal, head_href, SERIES.as_bytes()).unwrap();
+    pending::queue_split(
+        &mut store,
+        &target(cal, head_href),
+        "20270126T090000",
+        "tail@tca",
+        tail_href,
+    )
+    .unwrap();
+
+    // Deleting the unclaimed head cancels it — and preserves the tail
+    // it already split off as a Create of its own, so no visible row
+    // is ever left without an intent to push it.
+    let gone = pending::queue_delete(&mut store, &target(cal, head_href)).unwrap();
+    assert_eq!(gone, None);
+    assert!(store.server_copy(cal, head_href).unwrap().is_none());
+    let tail = store.server_copy(cal, tail_href).unwrap().unwrap();
+    assert!(tail.local);
+    let changes = store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, "create");
+    assert_eq!(changes[0].target.href, tail_href);
+}
+
+#[test]
+fn a_phase_transition_only_applies_from_the_expected_phase() {
+    let (_dir, mut store, cal) = store_with(SERIES.as_bytes(), SERIES_HREF);
+    let change = pending::queue_split(
+        &mut store,
+        &target(cal, SERIES_HREF),
+        "20270126T090000",
+        "tail@tca",
+        "/dav/calendars/me/work/tail.ics",
+    )
+    .unwrap();
+    let attempted = json!({
+        "v": 1, "at": "20270126T090000", "uid": "tail@tca",
+        "href": "/dav/calendars/me/work/tail.ics", "phase": "attempted"
+    });
+    // Wrong expectation (none -> confirmed skipping attempted): refused.
+    let confirmed = json!({
+        "v": 1, "at": "20270126T090000", "uid": "tail@tca",
+        "href": "/dav/calendars/me/work/tail.ics", "phase": "confirmed"
+    });
+    assert!(
+        !store
+            .set_intent_if_phase(change, "attempted", &confirmed)
+            .unwrap()
+    );
+    assert_eq!(store.pending_changes().unwrap()[0].intent["phase"], "none");
+    assert!(
+        store
+            .set_intent_if_phase(change, "none", &attempted)
+            .unwrap()
+    );
+    assert!(
+        store
+            .set_intent_if_phase(change, "attempted", &confirmed)
+            .unwrap()
+    );
+    // A stale pusher clearing from attempted must not wipe confirmed.
+    let cleared = json!({
+        "v": 1, "at": "20270126T090000", "uid": "tail@tca",
+        "href": "/dav/calendars/me/work/tail.ics", "phase": "none"
+    });
+    assert!(
+        !store
+            .set_intent_if_phase(change, "attempted", &cleared)
+            .unwrap()
+    );
+    assert_eq!(
+        store.pending_changes().unwrap()[0].intent["phase"],
+        "confirmed"
+    );
+}
+
+#[test]
+fn confirming_a_truncate_is_the_users_recovery_for_an_attempted_split() {
+    let (_dir, mut store, cal) = store_with(SERIES.as_bytes(), SERIES_HREF);
+    let change = pending::queue_split(
+        &mut store,
+        &target(cal, SERIES_HREF),
+        "20270126T090000",
+        "tail@tca",
+        "/dav/calendars/me/work/tail.ics",
+    )
+    .unwrap();
+    store
+        .set_intent(
+            change,
+            &json!({
+                "v": 1, "at": "20270126T090000", "uid": "tail@tca",
+                "href": "/dav/calendars/me/work/tail.ics", "phase": "attempted"
+            }),
+        )
+        .unwrap();
+    store
+        .mark_conflict(change, pending::OCCURRENCE_GONE)
+        .unwrap();
+
+    pending::resolve_confirm_truncate(&store, change).unwrap();
+    let changes = store.pending_changes().unwrap();
+    assert_eq!(changes[0].state, ChangeState::Pending);
+    assert_eq!(changes[0].intent["phase"], "confirmed");
 }

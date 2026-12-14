@@ -321,7 +321,7 @@ impl Sync {
             None => return Ok(Outcome::Conflict(pending::UNREADABLE_INTENT.into())),
         };
         match intent {
-            Intent::Create { uid } => self.push_create(store, creds, calendar, change, &uid),
+            Intent::Create { uid, .. } => self.push_create(store, creds, calendar, change, &uid),
             Intent::Edit(_) => self.push_edit(store, creds, calendar, change, &intent),
             Intent::Delete { .. } => self.push_delete(store, creds, calendar, change, &intent),
             Intent::Split { .. } => self.push_split(store, creds, calendar, change, &intent),
@@ -348,6 +348,30 @@ impl Sync {
         }
     }
 
+    /// After a Create lands over a row a Delete is still queued on,
+    /// restore the delete's tombstone: storing the server copy cleared
+    /// it, and the Event must not reappear locally between the create
+    /// landing and its queued delete pushing.
+    fn restore_delete_tombstone(
+        store: &Mutex<Store>,
+        calendar: CalendarId,
+        href: &str,
+    ) -> Result<(), SyncError> {
+        let delete_pending = lock(store).pending_changes()?.iter().any(|pending| {
+            pending.target.calendar == calendar
+                && pending.target.href == href
+                && matches!(pending.state, ChangeState::Pending)
+                && matches!(
+                    Intent::from_stored(&pending.kind, &pending.intent),
+                    Some(Intent::Delete { .. })
+                )
+        });
+        if delete_pending {
+            lock(store).tombstone(calendar, href)?;
+        }
+        Ok(())
+    }
+
     /// A create collided at its href: an earlier attempt may have landed
     /// and lost its answer. What stands there with this UID is this Event,
     /// so it is adopted; anything else is the user's Conflict to decide.
@@ -368,6 +392,7 @@ impl Sync {
                     found.etag.as_deref(),
                     &found.raw,
                 )?;
+                Self::restore_delete_tombstone(store, change.target.calendar, href)?;
                 lock(store).remove_change_at_revision(change.id, change.revision)?;
                 Ok(Outcome::Pushed)
             }
@@ -475,12 +500,18 @@ impl Sync {
             return Ok(Outcome::Conflict(pending::rejected(412)));
         }
         let url = resource_url_for(creds, calendar, &change.target.href)?;
-        // Claim before sending: attempts is bumped ahead of the PUT, so
-        // a delete racing this push sees a claimed Create (its outcome
-        // may yet land) instead of cancelling a row whose PUT is
-        // already on the wire. A discard that removed the intent
-        // meanwhile stops the push here, before anything is sent.
-        if !lock(store).note_attempt_at_revision(change.id, change.revision, None)? {
+        // Claim before sending: `claimed` is persisted in the intent
+        // itself (retry bookkeeping like attempts can be reset later),
+        // so a delete racing this push sees a claimed Create whose PUT
+        // is already on the wire instead of cancelling its row. The
+        // claim is checked: a discard that removed the intent meanwhile
+        // stops the push here, before anything is sent. Attempts stay
+        // counted once, by the failure path in push_calendar.
+        let claimed = Intent::Create {
+            uid: intended_uid.to_string(),
+            claimed: true,
+        };
+        if !lock(store).set_intent_checked(change.id, &claimed.to_stored().1)? {
             return Ok(Outcome::Discarded);
         }
         match self.create_resource(creds, &url, &row.raw) {
@@ -491,6 +522,7 @@ impl Sync {
                     stored.etag.as_deref(),
                     &stored.raw,
                 )?;
+                Self::restore_delete_tombstone(store, calendar.id, &change.target.href)?;
                 lock(store).remove_change_at_revision(change.id, change.revision)?;
                 Ok(Outcome::Pushed)
             }
@@ -563,10 +595,12 @@ impl Sync {
             }
             match self.delete_resource(creds, &url, fresh.etag.as_deref()) {
                 Ok(()) => {
+                    lock(store).record_server_deletion(calendar.id, &change.target.href)?;
                     lock(store).remove_change_at_revision(change.id, change.revision)?;
                     return Ok(Outcome::Pushed);
                 }
                 Err(SyncError::NotFound) => {
+                    lock(store).record_server_deletion(calendar.id, &change.target.href)?;
                     lock(store).remove_change_at_revision(change.id, change.revision)?;
                     return Ok(Outcome::Pushed);
                 }
@@ -622,14 +656,37 @@ impl Sync {
         // the tail; Confirmed only ever follows a direct 2xx; a
         // definitively rejected attempt clears back to None at once, so
         // neither a later fetch nor the user can mistake it for landed.
-        let persist_phase = |store: &Mutex<Store>, phase: SplitPhase| -> Result<bool, SyncError> {
+        // Compare-and-swap on the phase: transitions only apply from
+        // the phase this push believes is current, so a concurrent
+        // push's Confirmed can never be cleared by this push's stale
+        // snapshot, nor a discarding user's removal mistaken for one.
+        let persist_phase = |store: &Mutex<Store>,
+                             expect: SplitPhase,
+                             phase: SplitPhase|
+         -> Result<bool, SyncError> {
             let split = Intent::Split {
                 at: (*at).clone(),
                 uid: (*uid).clone(),
                 href: (*tail_href).clone(),
                 phase,
             };
-            Ok(lock(store).set_intent_checked(change.id, &split.to_stored().1)?)
+            let expect_text = match expect {
+                SplitPhase::None => "none",
+                SplitPhase::Attempted => "attempted",
+                SplitPhase::Confirmed => "confirmed",
+            };
+            Ok(lock(store).set_intent_if_phase(change.id, expect_text, &split.to_stored().1)?)
+        };
+        let current_phase = |store: &Mutex<Store>| -> Result<Option<SplitPhase>, SyncError> {
+            Ok(lock(store)
+                .pending_changes()?
+                .iter()
+                .find(|pending| pending.id == change.id)
+                .and_then(|pending| Intent::from_stored(&pending.kind, &pending.intent))
+                .map(|intent| match intent {
+                    Intent::Split { phase, .. } => phase,
+                    _ => SplitPhase::None,
+                }))
         };
         for _ in 0..REPLAYS {
             let (fresh, mut event) = match self.fetch_fresh(creds, &url)? {
@@ -641,7 +698,7 @@ impl Sync {
                     // Nothing stands to truncate any more: whatever an
                     // attempt did is moot, so the phase clears and the
                     // Conflict can be discarded like any other.
-                    let _ = persist_phase(store, SplitPhase::None)?;
+                    let _ = persist_phase(store, phase, SplitPhase::None)?;
                     lock(store).record_server_deletion(calendar.id, &change.target.href)?;
                     return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
                 }
@@ -680,16 +737,16 @@ impl Sync {
                     return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into()));
                 }
             }
-            if let Some(tail) = &tail_bytes {
-                lock(store).record_local_copy(calendar.id, tail_href, tail)?;
-            }
-            lock(store).record_server_copy(
-                calendar.id,
-                &change.target.href,
-                fresh.etag.as_deref(),
-                &fresh.raw,
-            )?;
             if truncate_done {
+                if let Some(tail) = &tail_bytes {
+                    lock(store).record_local_copy(calendar.id, tail_href, tail)?;
+                }
+                lock(store).record_server_copy(
+                    calendar.id,
+                    &change.target.href,
+                    fresh.etag.as_deref(),
+                    &fresh.raw,
+                )?;
                 break;
             }
             if let Err(err) = event.truncate_at(at) {
@@ -706,18 +763,34 @@ impl Sync {
             }
             // Attempted is persisted BEFORE the PUT goes out, and checked:
             // if the user discarded this Split while the fetch was in
-            // flight, no row remains to mark and no PUT may follow.
-            if !persist_phase(store, SplitPhase::Attempted)? {
+            // flight, no row remains to mark and no PUT may follow. Only
+            // once the mark lands is the recomposed tail saved locally —
+            // a discarded Split leaves neither tail nor intent behind.
+            if !persist_phase(store, phase, SplitPhase::Attempted)? {
                 return Ok(Outcome::Discarded);
             }
+            phase = SplitPhase::Attempted;
+            if let Some(tail) = &tail_bytes {
+                lock(store).record_local_copy(calendar.id, tail_href, tail)?;
+            }
+            lock(store).record_server_copy(
+                calendar.id,
+                &change.target.href,
+                fresh.etag.as_deref(),
+                &fresh.raw,
+            )?;
             match self.put_resource(creds, &url, &event.to_bytes(), fresh.etag.as_deref()) {
                 Ok((effective, PutConfirmation::Confirmed)) => {
                     // The PUT answered 2xx directly: confirmed, whatever
                     // the read-back says. Only now does a missing cut
                     // prove this Split truncated the head. Read back
                     // from the URL that accepted the write.
-                    if !persist_phase(store, SplitPhase::Confirmed)? {
-                        return Ok(Outcome::Discarded);
+                    if !persist_phase(store, SplitPhase::Attempted, SplitPhase::Confirmed)? {
+                        // A concurrent push may have confirmed first:
+                        // that still proves the truncate, so proceed.
+                        if current_phase(store)? != Some(SplitPhase::Confirmed) {
+                            return Ok(Outcome::Discarded);
+                        }
                     }
                     match self.read_resource(creds, &effective) {
                         Ok(Some(stored)) => {
@@ -746,7 +819,7 @@ impl Sync {
                     // PUT may yet land, and clearing would let a later
                     // discard strand the tail it truncated.
                     if !uncertain_outstanding {
-                        let _ = persist_phase(store, SplitPhase::None)?;
+                        let _ = persist_phase(store, SplitPhase::Attempted, SplitPhase::None)?;
                         phase = SplitPhase::None;
                     }
                     continue;
@@ -759,7 +832,7 @@ impl Sync {
                     if !uncertain_outstanding
                         && matches!(err, SyncError::Rejected(_) | SyncError::Forbidden)
                     {
-                        let _ = persist_phase(store, SplitPhase::None)?;
+                        let _ = persist_phase(store, SplitPhase::Attempted, SplitPhase::None)?;
                     }
                     return classify(err);
                 }
@@ -773,7 +846,7 @@ impl Sync {
             // under the cut three times, and the user decides whether
             // the Split still applies.
             if !uncertain_outstanding {
-                let _ = persist_phase(store, SplitPhase::None)?;
+                let _ = persist_phase(store, SplitPhase::Attempted, SplitPhase::None)?;
             }
             return Ok(Outcome::Conflict(pending::SPLIT_RACED.into()));
         }
@@ -1313,15 +1386,26 @@ fn store_fetched(
     path: &str,
     found: &dav::Fetched,
 ) -> Result<Stored, SyncError> {
-    // The result is bound before matching: the guard the call holds must be
-    // gone before the arms lock the store again.
-    let stored = lock(store).record_server_copy(calendar, path, found.etag.as_deref(), &found.raw);
+    // Ownership is rechecked under the same lock that applies the
+    // response: a Create queued at this href while the GET was in
+    // flight owns the row now, and the fetched bytes must not replace
+    // its local compose (or flip its origin to the server's).
+    let stored = {
+        let guard = lock(store);
+        if guard
+            .server_copy(calendar, path)?
+            .is_some_and(|known| known.local)
+        {
+            return Ok(Stored::SkippedTask);
+        }
+        guard.record_server_copy(calendar, path, found.etag.as_deref(), &found.raw)
+    };
     match stored {
         Ok(()) => Ok(Stored::Fetched),
         Err(StoreError::Parse(_)) if is_task_only(&found.raw) => {
             if lock(store)
                 .server_copy(calendar, path)?
-                .is_some_and(|known| !known.deleted)
+                .is_some_and(|known| !known.deleted && !known.local)
             {
                 lock(store).record_server_deletion(calendar, path)?;
                 return Ok(Stored::RetiredEvent);

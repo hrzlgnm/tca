@@ -1056,6 +1056,54 @@ impl Store {
         Ok(updated == 1)
     }
 
+    /// Rewrites a change's intent only when its stored phase still
+    /// equals `expected_phase`: the compare and the write share one
+    /// lock, so a concurrent push confirming a Split cannot have its
+    /// Confirmed phase cleared by another push's stale snapshot.
+    /// Whether the row was updated.
+    pub fn set_intent_if_phase(
+        &self,
+        change: ChangeId,
+        expected_phase: &str,
+        intent: &serde_json::Value,
+    ) -> Result<bool, StoreError> {
+        let current: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT intent FROM pending_changes WHERE seq = ?1",
+                [change.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(current) = current else {
+            return Ok(false);
+        };
+        let phase = serde_json::from_str::<serde_json::Value>(&current)
+            .ok()
+            .map(
+                |value| match value.get("phase").and_then(serde_json::Value::as_str) {
+                    Some(phase) => phase.to_owned(),
+                    None if value
+                        .get("truncated")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false) =>
+                    {
+                        "attempted".to_owned()
+                    }
+                    None => "none".to_owned(),
+                },
+            )
+            .unwrap_or_else(|| "none".to_owned());
+        if phase != expected_phase {
+            return Ok(false);
+        }
+        let updated = self.conn.execute(
+            "UPDATE pending_changes SET intent = ?2 WHERE seq = ?1 AND intent = ?3",
+            params![change.0, intent.to_string(), current],
+        )?;
+        Ok(updated == 1)
+    }
+
     pub fn mark_conflict(&self, change: ChangeId, reason: &str) -> Result<(), StoreError> {
         self.set_state(change, "conflict", Some(reason))
     }

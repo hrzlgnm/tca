@@ -94,7 +94,11 @@ pub fn queue_create(
     raw: &[u8],
 ) -> Result<ChangeId, PendingError> {
     let uid = EventResource::parse(raw)?.uid().to_owned();
-    let (kind, payload) = Intent::Create { uid }.to_stored();
+    let (kind, payload) = Intent::Create {
+        uid,
+        claimed: false,
+    }
+    .to_stored();
     let target = Target {
         calendar,
         href: href.into(),
@@ -148,11 +152,46 @@ pub fn queue_delete(store: &mut Store, target: &Target) -> Result<Option<ChangeI
             change.target == *target
                 && matches!(
                     Intent::from_stored(&change.kind, &change.intent),
-                    Some(Intent::Create { .. })
+                    Some(Intent::Create { claimed: false, .. })
                 )
-                && change.attempts == 0
         });
         if unclaimed_create {
+            // Preserve any Split tail already composed from this head
+            // as a Create of its own, before the cascade below removes
+            // the Split intent that owns it: a visible local row must
+            // never be left without an intent to push it.
+            let tails: Vec<String> = store
+                .pending_changes()?
+                .iter()
+                .filter(|change| change.target == *target)
+                .filter_map(
+                    |change| match Intent::from_stored(&change.kind, &change.intent) {
+                        Some(Intent::Split { href, .. }) => Some(href),
+                        _ => None,
+                    },
+                )
+                .collect();
+            for tail_href in tails {
+                if let Some(tail_row) = store.server_copy(target.calendar, &tail_href)? {
+                    let tail_uid = EventResource::parse(&tail_row.raw)
+                        .map(|event| event.uid().to_owned())
+                        .unwrap_or_default();
+                    let (kind, payload) = Intent::Create {
+                        uid: tail_uid,
+                        claimed: false,
+                    }
+                    .to_stored();
+                    store.queue_change(
+                        &Target {
+                            calendar: target.calendar,
+                            href: tail_href,
+                            recurrence_id: String::new(),
+                        },
+                        kind,
+                        &payload,
+                    )?;
+                }
+            }
             store.remove_resource(target.calendar, &target.href)?;
             return Ok(None);
         }
@@ -347,6 +386,13 @@ pub fn resolve_restore(
 /// intent on top — what the user would have sent, in full.
 pub fn change_bytes(store: &Store, change: ChangeId) -> Result<Vec<u8>, PendingError> {
     let found = find_change(store, change)?;
+    // A Split's user version is its tail: the head copy alone would
+    // export the truncated Series and lose the future it was cut for.
+    if let Some(Intent::Split { href, .. }) = Intent::from_stored(&found.kind, &found.intent)
+        && let Some(tail) = store.server_copy(found.target.calendar, &href)?
+    {
+        return Ok(tail.raw);
+    }
     let row = store
         .server_copy(found.target.calendar, &found.target.href)?
         .ok_or_else(|| PendingError::WrongState("the last known copy is gone".into()))?;
@@ -357,4 +403,44 @@ pub fn change_bytes(store: &Store, change: ChangeId) -> Result<Vec<u8>, PendingE
         })?;
     }
     Ok(event.to_bytes())
+}
+
+/// "The truncate landed — finish it": the user's explicit confirmation
+/// for a Split stuck in Attempted (its PUT was answered only by a
+/// receipt, or not at all, so no direct response ever confirmed it).
+/// This is an attestation, not an inference: no bound-matching or
+/// unchanged-copy heuristic promotes the attempt. The Split goes back
+/// to pending as Confirmed, and the next push creates the saved tail.
+pub fn resolve_confirm_truncate(store: &Store, change: ChangeId) -> Result<(), PendingError> {
+    let found = find_change(store, change)?;
+    let intent = Intent::from_stored(&found.kind, &found.intent).ok_or_else(|| {
+        PendingError::WrongState("an unreadable intent cannot be confirmed".into())
+    })?;
+    let Intent::Split {
+        at,
+        uid,
+        href,
+        phase,
+    } = intent
+    else {
+        return Err(PendingError::WrongState(
+            "only a Split has a truncate to confirm".into(),
+        ));
+    };
+    if phase == crate::intent::SplitPhase::None {
+        return Err(PendingError::WrongState(
+            "this Split never attempted its truncate".into(),
+        ));
+    }
+    let confirmed = Intent::Split {
+        at,
+        uid,
+        href,
+        phase: crate::intent::SplitPhase::Confirmed,
+    };
+    if !store.set_intent_checked(change, &confirmed.to_stored().1)? {
+        return Err(PendingError::WrongState("no such Pending change".into()));
+    }
+    store.mark_pending(change)?;
+    Ok(())
 }

@@ -61,7 +61,7 @@ pub enum Intent {
     /// PUT. The intent is the marker that they still owe the server one,
     /// and carries the intended UID — the one proof a later collision at
     /// the href can be checked against, whatever a pull stored there.
-    Create { uid: String },
+    Create { uid: String, claimed: bool },
     /// An edit replayed onto a copy: a retitle, or a Reply's PARTSTAT.
     Edit(Edit),
     /// The user's delete of the Event the target row holds. `force` is the
@@ -106,6 +106,10 @@ impl Intent {
         Some(match kind {
             "create" => Self::Create {
                 uid: text("uid").unwrap_or_default(),
+                claimed: intent
+                    .get("claimed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             },
             "retitle" => Self::Edit(Edit::SetSummary(text("summary")?)),
             "reply" => Self::Edit(Edit::SetPartstat {
@@ -151,7 +155,9 @@ impl Intent {
     /// queueing and replaying can never drift apart.
     pub fn to_stored(&self) -> (&'static str, Value) {
         match self {
-            Self::Create { uid } => ("create", json!({"v": 1, "uid": uid})),
+            Self::Create { uid, claimed } => {
+                ("create", json!({"v": 1, "uid": uid, "claimed": claimed}))
+            }
             Self::Edit(Edit::SetSummary(summary)) => {
                 ("retitle", json!({"v": 1, "summary": summary}))
             }

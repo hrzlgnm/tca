@@ -322,7 +322,7 @@ impl EventResource {
         }
         let cut = cut_identity(at, &clock).ok_or(SplitError::BadCut)?;
         let master = self.master().ok_or(SplitError::NotSeries)?;
-        if prop_line(master, "RRULE").is_none() {
+        if !is_series(master) {
             return Err(SplitError::NotSeries);
         }
         let walk = self.walk_to(cut)?;
@@ -334,7 +334,11 @@ impl EventResource {
         // starts — the convention a client writes when every Occurrence
         // is gone.
         let start = IcalRecurDateTime::from_seconds(self.series_start() - DAY_SECONDS);
-        let bound = walk.last.unwrap_or(start);
+        // The bound comes from the rule alone: an RDATE after the last
+        // rule Occurrence must not extend a COUNT-bounded rule when
+        // COUNT is dropped for UNTIL (daily-from-Jan-5 COUNT=1 with an
+        // RDATE on Jan 8 would otherwise gain Jan 6 and 7).
+        let bound = walk.last_rule.unwrap_or(start);
         Ok(Some(until_text(bound, &clock).ok_or(SplitError::BadCut)?))
     }
 
@@ -350,7 +354,7 @@ impl EventResource {
         }
         let cut = cut_identity(at, &clock).ok_or(SplitError::BadCut)?;
         let master = self.master().ok_or(SplitError::NotSeries)?;
-        if prop_line(master, "RRULE").is_none() {
+        if !is_series(master) {
             return Err(SplitError::NotSeries);
         }
         let walk = self.walk_to(cut)?;
@@ -370,22 +374,27 @@ impl EventResource {
         };
         set_prop(tail_master, "UID", uid);
         set_prop(tail_master, "DTSTART", &identity_text(dtstart_id, &clock));
-        if let (Some(start), Some(end)) = (civil_of(master, "DTSTART"), civil_of(master, "DTEND")) {
-            // Elapsed, not civil: a master crossing a DST jump has a
-            // civil span an hour longer than its true duration, and
-            // later Occurrences take their length from this span as
-            // elapsed seconds.
-            let instant = |civil: IcalRecurDateTime| match &clock.zone {
-                Some(zone) => zone.resolve(civil).literal_instant(civil),
-                None => civil.seconds(),
-            };
-            let span = instant(end).saturating_sub(instant(start));
-            let moved_instant = instant(dtstart_id).saturating_add(span);
-            let moved = match &clock.zone {
-                Some(zone) => zone.local(moved_instant),
-                None => IcalRecurDateTime::from_seconds(moved_instant),
-            };
-            set_prop(tail_master, "DTEND", &identity_text(moved, &clock));
+        if let (Some(start_line), Some(end_line)) =
+            (prop_line(master, "DTSTART"), prop_line(master, "DTEND"))
+        {
+            // Elapsed, not civil, and each endpoint on its own clock:
+            // a master crossing a DST jump has a civil span an hour
+            // longer than its true duration, and a DTEND written in
+            // UTC or another zone must be resolved as written, not as
+            // DTSTART's wall time. The zone horizon covers the tail's
+            // own start year, which can sit far past the cut's.
+            let clock = self.clock_through(Some(dtstart_id.year))?;
+            if let (Some(start_i), Some(end_i), Some(placed)) = (
+                instant_of(start_line, &clock),
+                instant_of(end_line, &clock),
+                // dtstart_id is told on DTSTART's clock.
+                instant_of_civil(dtstart_id, start_line, &clock),
+            ) {
+                let moved_instant = placed.saturating_add(end_i.saturating_sub(start_i));
+                if let Some(end_text) = format_instant(moved_instant, end_line, &clock) {
+                    set_prop(tail_master, "DTEND", &end_text);
+                }
+            }
         }
         if drop_rule {
             remove_prop(tail_master, "RRULE");
@@ -427,12 +436,19 @@ impl EventResource {
     /// only to DTSTART + a few years would hold its last offset past
     /// that horizon and convert distant cuts wrongly.
     fn clock_for(&self, at: &str) -> Result<Clock, SplitError> {
+        let cut_year = at.get(..4).and_then(|digits| digits.parse::<i32>().ok());
+        self.clock_through(cut_year)
+    }
+
+    /// The Series' clock with zone definitions loaded through `year`
+    /// (plus margin): conversions at that horizon are true transitions,
+    /// not a held last offset.
+    fn clock_through(&self, year: Option<i32>) -> Result<Clock, SplitError> {
         let master = self.master().ok_or(SplitError::NotSeries)?;
         let cal = self.cst.decode();
         let start_year = civil_of(master, "DTSTART").map_or(9999, |start| start.year);
-        let cut_year = at.get(..4).and_then(|digits| digits.parse::<i32>().ok());
         let through = start_year
-            .max(cut_year.unwrap_or(i32::MIN))
+            .max(year.unwrap_or(i32::MIN))
             .saturating_add(2)
             .clamp(1970, 9999);
         let zones = tzdb::zones(&cal.components, through);
@@ -479,6 +495,7 @@ impl EventResource {
             cut_is: false,
             at_or_after: false,
             next_rule: None,
+            last_rule: None,
         };
         // A rule's COUNT counts the instances it generates, excluded
         // ones included: recounting the tail from the visible expansion
@@ -490,10 +507,18 @@ impl EventResource {
             }
             _ => None,
         };
-        let (rule_before, next_rule) = rule_walk(&set, cut, series_zone.as_ref());
+        let (rule_before, next_rule, last_rule) = rule_walk(&set, cut, series_zone.as_ref());
         found.next_rule = next_rule;
+        found.last_rule = last_rule;
         let mut visible_before = 0;
-        for occurrence in set.expand() {
+        // Zoned, like the timeline: a nonexistent local time in a DST
+        // gap is not an Occurrence (and spends no COUNT slot), so the
+        // civil walk would exhaust COUNT early and lose later cuts.
+        let visible = match &series_zone {
+            Some(zone) => set.expand_in_zone(zone),
+            None => set.expand(),
+        };
+        for occurrence in visible {
             match occurrence.id.cmp(&cut) {
                 std::cmp::Ordering::Less => {
                     found.last = Some(occurrence.id);
@@ -579,6 +604,10 @@ struct WalkTo {
     cut_is: bool,
     /// Whether anything happens at or after the cut.
     at_or_after: bool,
+    /// The last identity the rules generate before the cut, if any:
+    /// the head's bound comes from the rule alone, never from an
+    /// RDATE the merged set happens to place last.
+    last_rule: Option<IcalRecurDateTime>,
     /// The first identity the rules generate at or after the cut, if
     /// any: the tail's DTSTART, preserving the rule's phase when the
     /// cut itself came from an RDATE between rule Occurrences.
@@ -663,6 +692,61 @@ fn identity_of(text: &str, tzid: Option<&str>, clock: &Clock) -> Option<IcalRecu
     })
 }
 
+/// The instant a property line names, resolved on its own written form:
+/// UTC for a `Z` value, its own TZID's zone for a zoned one, the civil
+/// reading itself for floating and date values.
+fn instant_of(line: &IcalLine<'_>, clock: &Clock) -> Option<i64> {
+    let text = line.raw_value_str();
+    let base = IcalRecurDateTime::parse(text.trim_end_matches(['Z', 'z']).trim()).ok()?;
+    instant_of_civil(base, line, clock)
+}
+
+/// The instant a civil reading names when told on `like`'s clock.
+fn instant_of_civil(civil: IcalRecurDateTime, like: &IcalLine<'_>, clock: &Clock) -> Option<i64> {
+    let text = like.raw_value_str();
+    if text.ends_with(['Z', 'z']) || !text.contains(['T', 't']) {
+        return Some(civil.seconds());
+    }
+    match like.param::<TZID>() {
+        Some(tzid) => clock
+            .zones
+            .iter()
+            .find(|zone| zone.id == tzid.as_ref())
+            .map(|zone| zone.resolve(civil).literal_instant(civil)),
+        None => Some(civil.seconds()),
+    }
+}
+
+/// Formats an instant in a property line's own written form, so a moved
+/// DTEND keeps the parameters and shape it was written with.
+fn format_instant(instant: i64, like: &IcalLine<'_>, clock: &Clock) -> Option<String> {
+    let text = like.raw_value_str();
+    let civil = |at: IcalRecurDateTime| {
+        format!(
+            "{:04}{:02}{:02}T{:02}{:02}{:02}",
+            at.year, at.month, at.day, at.hour, at.minute, at.second
+        )
+    };
+    if !text.contains(['T', 't']) {
+        let at = IcalRecurDateTime::from_seconds(instant);
+        return Some(format!("{:04}{:02}{:02}", at.year, at.month, at.day));
+    }
+    if text.ends_with(['Z', 'z']) {
+        return Some(format!(
+            "{}Z",
+            civil(IcalRecurDateTime::from_seconds(instant))
+        ));
+    }
+    match like.param::<TZID>() {
+        Some(tzid) => clock
+            .zones
+            .iter()
+            .find(|zone| zone.id == tzid.as_ref())
+            .map(|zone| civil(zone.local(instant))),
+        None => Some(civil(IcalRecurDateTime::from_seconds(instant))),
+    }
+}
+
 /// An identity as the Series' DTSTART would write it.
 fn identity_text(at: IcalRecurDateTime, clock: &Clock) -> String {
     if clock.date {
@@ -703,12 +787,13 @@ fn rule_walk(
     set: &ical::recur::set::IcalRecurSet,
     cut: IcalRecurDateTime,
     zone: Option<&IcalTz>,
-) -> (u32, Option<IcalRecurDateTime>) {
+) -> (u32, Option<IcalRecurDateTime>, Option<IcalRecurDateTime>) {
     let Some(start) = set.start else {
-        return (0, None);
+        return (0, None, None);
     };
     let mut before = 0;
     let mut next: Option<IcalRecurDateTime> = None;
+    let mut last = None;
     for rule in &set.rules {
         let expand = ical::recur::expand::IcalRecurExpand::new(rule.clone(), start);
         // Zone-aware, like the timeline: a nonexistent local time in a
@@ -722,6 +807,7 @@ fn rule_walk(
         for identity in expand {
             if identity < cut {
                 before += 1;
+                last = Some(identity);
             } else {
                 next = Some(match next {
                     Some(current) if current <= identity => current,
@@ -731,7 +817,7 @@ fn rule_walk(
             }
         }
     }
-    (before, next)
+    (before, next, last)
 }
 
 /// Ends the master's rule at `until`, changing only the parts the bound
@@ -875,6 +961,12 @@ fn filter_datelist(
     for index in drop.iter().rev() {
         component.items.remove(*index);
     }
+}
+
+/// Whether a master is a Series at all: a recurrence rule, or RDATEs
+/// alone (a tail an earlier Split left rule-less can be split again).
+fn is_series(component: &IcalCst<'_>) -> bool {
+    prop_line(component, "RRULE").is_some() || prop_line(component, "RDATE").is_some()
 }
 
 /// The first property line of `name` in a component.

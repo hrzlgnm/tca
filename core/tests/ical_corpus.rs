@@ -416,7 +416,7 @@ fn a_split_truncates_the_old_series_at_the_cut() {
         changed_lines(&raw, &series.to_bytes()),
         (
             vec!["RRULE:FREQ=WEEKLY;UNTIL=20270427T080000Z\r\n".into()],
-            vec!["RRULE:FREQ=WEEKLY;UNTIL=20270112T090000Z\r\n".into()],
+            vec!["RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z\r\n".into()],
         )
     );
     let window = ts("2027-01-01T00:00Z")..ts("2027-03-01T00:00Z");
@@ -983,4 +983,137 @@ fn a_split_tail_keeps_the_elapsed_duration_across_a_dst_jump() {
         }
         When::AllDay { .. } => panic!("a timed Occurrence, surely"),
     }
+}
+
+#[test]
+fn truncating_uses_the_rules_own_last_occurrence_as_bound() {
+    // COUNT=1 daily from Jan 5 plus RDATEs on Jan 8 and 10: cutting on
+    // Jan 10 must bound the rule at Jan 5 (its only generated
+    // Occurrence), not at Jan 8 (the last *visible* one) — UNTIL=Jan 8
+    // with COUNT dropped would let the daily rule invent Jan 6 and 7.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:bound@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=DAILY;COUNT=1\r\nRDATE:20270108T090000Z,20270110T090000Z\r\n\
+         SUMMARY:Bound\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.truncate_at("20270110T090000").unwrap();
+    let window = ts("2027-01-01T00:00Z")..ts("2027-01-20T00:00Z");
+    let starts: Vec<_> = series
+        .occurrences(window, &zone("UTC"))
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [ts("2027-01-05T09:00Z"), ts("2027-01-08T09:00Z")],
+        "Jan 5 (rule) and Jan 8 (RDATE) stay; nothing invented, Jan 10 travels"
+    );
+}
+
+#[test]
+fn a_split_moves_dtend_on_its_own_clock() {
+    // DTSTART is New York wall time; DTEND is UTC. The event lasts 3
+    // elapsed hours (00:00 EST = 05:00Z to 08:00Z). The tail's end must
+    // be written in DTEND's own UTC form: Mar 21 00:00 EDT = 04:00Z,
+    // +3h = 07:00Z — not DTSTART's wall time +7h.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:endclock@tca\r\nDTSTAMP:20270301T000000Z\r\n\
+         DTSTART;TZID=America/New_York:20270314T000000\r\nDTEND:20270314T080000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:End clock\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270321T000000", "endclock-tail@tca")
+        .unwrap();
+    let text = String::from_utf8(tail.clone()).unwrap();
+    assert!(text.contains("DTEND:20270321T070000Z\r\n"), "{text}");
+    let tail = EventResource::parse(&tail).unwrap();
+    let window = ts("2027-03-20T00:00Z")..ts("2027-03-23T00:00Z");
+    let found = tail.occurrences(window, &zone("America/New_York"));
+    assert_eq!(found.len(), 1);
+    match found[0].when {
+        When::Timed { start, end } => {
+            assert_eq!(
+                (start, end),
+                (ts("2027-03-21T04:00Z"), ts("2027-03-21T07:00Z"))
+            );
+        }
+        When::AllDay { .. } => panic!("a timed Occurrence, surely"),
+    }
+}
+
+#[test]
+fn an_rdate_only_tail_can_be_split_again() {
+    // COUNT=1 plus two RDATEs: splitting on Jan 8 leaves a rule-less
+    // tail (both RDATEs). That tail is still a Series for Split
+    // purposes — its Jan 10 Occurrence can be cut again.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:twice@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=DAILY;COUNT=1\r\nRDATE:20270108T090000Z,20270110T090000Z\r\n\
+         SUMMARY:Twice\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    let tail_bytes = series
+        .split_tail("20270108T090000", "twice-tail@tca")
+        .unwrap();
+    let mut tail = EventResource::parse(&tail_bytes).unwrap();
+    tail.truncate_at("20270110T090000").unwrap();
+    let window = ts("2027-01-01T00:00Z")..ts("2027-01-20T00:00Z");
+    let starts: Vec<_> = tail
+        .occurrences(window.clone(), &zone("UTC"))
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(starts, [ts("2027-01-08T09:00Z")]);
+
+    let tail = EventResource::parse(&tail_bytes).unwrap();
+    let tail2 = tail
+        .split_tail("20270110T090000", "twice-tail2@tca")
+        .unwrap();
+    let tail2 = EventResource::parse(&tail2).unwrap();
+    let starts2: Vec<_> = tail2
+        .occurrences(window, &zone("UTC"))
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(starts2, [ts("2027-01-10T09:00Z")]);
+}
+
+#[test]
+fn a_split_tail_end_uses_zones_through_its_own_start_year() {
+    // Yearly on the second Sunday of March from 2020, split on a 2027
+    // RDATE: the tail's DTSTART lands in 2040, decades past any horizon
+    // derived from start+cut. Its DTEND must still convert with 2040's
+    // real transitions (04:00 EDT), not a held EST offset (03:00).
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:decades@tca\r\nDTSTAMP:20200101T000000Z\r\n\
+         DTSTART;TZID=America/New_York:20200308T000000\r\nDTEND;TZID=America/New_York:20200308T040000\r\n\
+         RRULE:FREQ=YEARLY;INTERVAL=20;BYMONTH=3;BYDAY=2SU\r\nRDATE;TZID=America/New_York:20270314T000000\r\n\
+         SUMMARY:Decades\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270314T000000", "decades-tail@tca")
+        .unwrap();
+    let text = String::from_utf8(tail).unwrap();
+    assert!(
+        text.contains("DTSTART;TZID=America/New_York:20400311T000000\r\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("DTEND;TZID=America/New_York:20400311T040000\r\n"),
+        "{text}"
+    );
 }
