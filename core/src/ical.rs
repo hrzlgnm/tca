@@ -102,6 +102,10 @@ pub enum SplitError {
     BadCut,
     /// The cut names no Occurrence the Series generates.
     CutGone,
+    /// The Series' DTSTART names a time zone no VTIMEZONE defines and
+    /// the database does not know: partitioning by it would mean
+    /// treating it as floating time, which it is not.
+    UnresolvedZone,
 }
 
 impl fmt::Display for SplitError {
@@ -110,6 +114,7 @@ impl fmt::Display for SplitError {
             Self::NotSeries => f.write_str("the Event is not a Series"),
             Self::BadCut => f.write_str("the cut is not a readable date or date-time"),
             Self::CutGone => f.write_str("the cut names no Occurrence of the Series"),
+            Self::UnresolvedZone => f.write_str("the Series' time zone is not defined"),
         }
     }
 }
@@ -290,6 +295,9 @@ impl EventResource {
     /// Series already generating nothing at or after the cut is left as is.
     pub fn truncate_at(&mut self, at: &str) -> Result<(), SplitError> {
         let clock = self.clock()?;
+        if clock.unresolved {
+            return Err(SplitError::UnresolvedZone);
+        }
         let cut = cut_identity(at, &clock).ok_or(SplitError::BadCut)?;
         let master = self.master().ok_or(SplitError::NotSeries)?;
         if prop_line(master, "RRULE").is_none() {
@@ -321,6 +329,9 @@ impl EventResource {
     /// a fresh href.
     pub fn split_tail(&self, at: &str, uid: &str) -> Result<Vec<u8>, SplitError> {
         let clock = self.clock()?;
+        if clock.unresolved {
+            return Err(SplitError::UnresolvedZone);
+        }
         let cut = cut_identity(at, &clock).ok_or(SplitError::BadCut)?;
         let master = self.master().ok_or(SplitError::NotSeries)?;
         if prop_line(master, "RRULE").is_none() {
@@ -531,16 +542,22 @@ struct Clock {
     utc: bool,
     /// An All-day Series: identities are dates.
     date: bool,
+    /// DTSTART carries a TZID no zone in the resource (or the database)
+    /// defines. Such a Series cannot be partitioned safely: its clock
+    /// is neither the zone it names nor floating time.
+    unresolved: bool,
 }
 
 /// The Series' clock, from its master's DTSTART line.
 fn clock_of(component: &IcalCst<'_>, zones: &[IcalTz]) -> Option<Clock> {
     let line = prop_line(component, "DTSTART")?;
     let text = line.raw_value_str();
-    let zone = line
-        .param::<TZID>()
+    let tzid = line.param::<TZID>();
+    let zone = tzid
+        .as_ref()
         .and_then(|tzid| zones.iter().find(|zone| zone.id == tzid.as_ref()).cloned());
     Some(Clock {
+        unresolved: tzid.is_some() && zone.is_none(),
         zone,
         zones: zones.to_vec(),
         utc: text.contains(['T', 't']) && text.ends_with(['Z', 'z']),
@@ -557,27 +574,27 @@ fn cut_identity(at: &str, clock: &Clock) -> Option<IcalRecurDateTime> {
     if !utc_written {
         return Some(base);
     }
-    Some(match &clock.zone {
-        Some(zone) => zone.local(base.seconds()),
-        None => base,
-    })
+    match &clock.zone {
+        Some(zone) => Some(zone.local(base.seconds())),
+        None if clock.unresolved => None,
+        None => Some(base),
+    }
 }
 
 /// The identity a date or date-time text names, on the Series' clock: a
 /// value written on that clock is read as is; one written with a `Z`, or
 /// under its own TZID, is placed and re-told through the same zones
-/// expansion uses. A TZID no zone defines reads as written, as the
-/// crate reads it.
+/// expansion uses. A TZID no zone defines is unreadable here.
 fn identity_of(text: &str, tzid: Option<&str>, clock: &Clock) -> Option<IcalRecurDateTime> {
     let utc_written = text.ends_with(['Z', 'z']);
     let base = IcalRecurDateTime::parse(text.trim_end_matches(['Z', 'z']).trim()).ok()?;
     let instant = if utc_written {
         base.seconds()
     } else if let Some(name) = tzid {
-        match clock.zones.iter().find(|zone| zone.id == name) {
-            Some(zone) => zone.resolve(base).literal_instant(base),
-            None => return Some(base),
-        }
+        // A TZID nothing defines cannot be told on the Series' clock:
+        // unreadable, never read as floating.
+        let zone = clock.zones.iter().find(|zone| zone.id == name)?;
+        zone.resolve(base).literal_instant(base)
     } else {
         return Some(base);
     };

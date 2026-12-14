@@ -63,6 +63,10 @@ pub struct PushReport {
     /// Changes not tried yet: still backing off, or failed without a
     /// verdict and waiting for their next attempt.
     pub deferred: u32,
+    /// Of those, changes deferred because the server gave the replay
+    /// no ETag to write against — the reason a caller surfaces when
+    /// sync cannot safely apply a change.
+    pub no_validator: u32,
 }
 
 /// What one Calendar's sync did.
@@ -216,6 +220,7 @@ impl Sync {
             total.conflicts += report.conflicts;
             total.reverted += report.reverted;
             total.deferred += report.deferred;
+            total.no_validator += report.no_validator;
         }
         Ok(total)
     }
@@ -243,6 +248,9 @@ impl Sync {
             let hrefs = affected_hrefs(change);
             if hrefs.iter().any(|href| blocked.contains(href)) {
                 report.deferred += 1;
+                // The deferral propagates: everything this change acts
+                // on (a Split's tail included) is blocked behind it too.
+                blocked.extend(hrefs);
                 continue;
             }
             if !matches!(change.state, ChangeState::Pending) {
@@ -264,7 +272,10 @@ impl Sync {
                     }
                     blocked.extend(hrefs);
                 }
-                Ok(Outcome::RetryLater) => {
+                Ok(outcome @ (Outcome::RetryLater | Outcome::NoValidator)) => {
+                    if matches!(outcome, Outcome::NoValidator) {
+                        report.no_validator += 1;
+                    }
                     let next = now
                         .checked_add(backoff(change.attempts))
                         .unwrap_or(Timestamp::MAX);
@@ -411,7 +422,7 @@ impl Sync {
                 // No validator, no safe PUT: without If-Match a server
                 // edit between this fetch and the write would be
                 // overwritten blind. Keep the intent for a later sync.
-                return Ok(Outcome::RetryLater);
+                return Ok(Outcome::NoValidator);
             }
             match self.write_resource(creds, &url, &event.to_bytes(), fresh.etag.as_deref()) {
                 Ok(stored) => {
@@ -602,6 +613,9 @@ impl Sync {
                 Err(SplitError::BadCut) => {
                     return Ok(Outcome::Conflict(pending::UNREADABLE_INTENT.into()));
                 }
+                Err(SplitError::UnresolvedZone) => {
+                    return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into()));
+                }
             }
             if let Some(tail) = &tail_bytes {
                 lock(store).record_local_copy(calendar.id, tail_href, tail)?;
@@ -619,13 +633,28 @@ impl Sync {
                 return Ok(Outcome::Conflict(match err {
                     SplitError::CutGone | SplitError::NotSeries => pending::OCCURRENCE_GONE.into(),
                     SplitError::BadCut => pending::UNREADABLE_INTENT.into(),
+                    SplitError::UnresolvedZone => pending::UNREADABLE_COPY.into(),
                 }));
             }
             if fresh.etag.is_none() {
                 // No validator, no safe truncate (same rule as edits):
                 // keep the intent for a sync that can prove its write.
-                return Ok(Outcome::RetryLater);
+                return Ok(Outcome::NoValidator);
             }
+            // Persist the phase BEFORE the PUT goes out: the PUT can
+            // land while its follow-up GET fails, and from that moment
+            // the truncate may stand on the server with no record here.
+            // Marking first makes every uncertain outcome safe-sided —
+            // a 412 simply means this attempt did not land (the loop
+            // replays, and a cut that still exists is composed fresh);
+            // discard/revert protection holds from the first attempt.
+            let landed = Intent::Split {
+                at: (*at).clone(),
+                uid: (*uid).clone(),
+                href: (*tail_href).clone(),
+                truncated: true,
+            };
+            lock(store).set_intent(change.id, &landed.to_stored().1)?;
             match self.write_resource(creds, &url, &event.to_bytes(), fresh.etag.as_deref()) {
                 Ok(stored) => {
                     lock(store).record_server_copy(
@@ -634,16 +663,6 @@ impl Sync {
                         stored.etag.as_deref(),
                         &stored.raw,
                     )?;
-                    // Persist the phase before the create is attempted:
-                    // from here on, a missing cut is this Split's own
-                    // doing, and discard/revert must not strand the tail.
-                    let landed = Intent::Split {
-                        at: (*at).clone(),
-                        uid: (*uid).clone(),
-                        href: (*tail_href).clone(),
-                        truncated: true,
-                    };
-                    lock(store).set_intent(change.id, &landed.to_stored().1)?;
                     truncate_done = true;
                     break;
                 }
@@ -1038,6 +1057,10 @@ enum Outcome {
     Conflict(String),
     /// No verdict: back off and try on a later sync. Intents never expire.
     RetryLater,
+    /// No verdict either, but the reason is known: the fetched copy
+    /// carried no ETag, so no safe `If-Match` write exists. Counted
+    /// apart in [`PushReport::no_validator`] so callers can say why.
+    NoValidator,
     /// The server forbade the write: the Calendar is read-only, so every
     /// Pending change of it reverts to the server copy.
     ReadOnlyCalendar,

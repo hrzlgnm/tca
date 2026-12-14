@@ -755,3 +755,124 @@ fn a_delete_whose_etag_cannot_be_compared_conflicts_instead_of_winning() {
         ChangeState::Conflict(pending::DELETE_RACES_EDIT.into())
     );
 }
+
+#[test]
+fn a_deferred_split_blocks_its_tail_from_later_intents() {
+    // Head retitle backs off (500); the following Split defers behind
+    // it; a retitle of the Split's not-yet-created tail must defer too,
+    // never push against a resource that does not exist yet.
+    let (base, _requests) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/series.ics",
+        status: "500 Internal Server Error",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    let head = target(cal, "/cal/series.ics");
+    pending::queue_retitle(&lock(&store), &head, "First").unwrap();
+    pending::queue_split(
+        &mut lock(&store),
+        &head,
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+    let tail_change =
+        pending::queue_retitle(&lock(&store), &target(cal, "/cal/tail.ics"), "Tail edit").unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 3)
+    );
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 3);
+    assert!(changes.iter().all(|c| c.state == ChangeState::Pending));
+    assert_eq!(changes[0].attempts, 1, "the head retitle was tried");
+    let tail = changes.iter().find(|c| c.id == tail_change).unwrap();
+    assert_eq!(tail.attempts, 0, "the tail edit was never attempted");
+}
+
+#[test]
+fn a_push_without_a_validator_defers_and_says_so() {
+    let (base, _requests) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "200 OK",
+        body: FAKE_EVENT,
+        headers: vec![], // no ETag: no safe If-Match write exists
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 0));
+    assert_eq!(report.deferred, 1);
+    assert_eq!(
+        report.no_validator, 1,
+        "the reason is reported, not just deferred"
+    );
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 1);
+}
+
+#[test]
+fn a_truncate_whose_answer_was_lost_is_still_recorded_before_the_put() {
+    // The truncate PUT lands; its follow-up GET answers 500. The phase
+    // was persisted before the PUT went out, so the Split is protected
+    // from discard even though no confirmation came back.
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: SERIES,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/series.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    let change = pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 1)
+    );
+    let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
+    assert_eq!(
+        intent["truncated"], true,
+        "the uncertain phase was recorded first: {intent}"
+    );
+    assert!(matches!(
+        pending::discard_change(&mut lock(&store), change),
+        Err(pending::PendingError::WrongState(_))
+    ));
+}

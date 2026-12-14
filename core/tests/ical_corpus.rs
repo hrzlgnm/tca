@@ -842,3 +842,29 @@ fn a_split_partitions_by_an_embedded_custom_zone() {
         "{tail}"
     );
 }
+
+#[test]
+fn a_series_on_an_undefined_zone_cannot_be_split() {
+    // No VTIMEZONE defines Nowhere/Zone and the database does not know
+    // it: partitioning must refuse instead of treating the Series as
+    // floating time.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:nowhere@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART;TZID=Nowhere/Zone:20270105T100000\r\nDTEND;TZID=Nowhere/Zone:20270105T103000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=6\r\nSUMMARY:Nowhere\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    assert_eq!(
+        series.truncate_at("20270112T100000"),
+        Err(tca_core::ical::SplitError::UnresolvedZone)
+    );
+    assert_eq!(
+        series.split_tail("20270112T100000", "nowhere-tail@tca"),
+        Err(tca_core::ical::SplitError::UnresolvedZone)
+    );
+    // And a UTC-form cut does not sneak past either.
+    assert_eq!(
+        series.truncate_at("20270112T080000Z"),
+        Err(tca_core::ical::SplitError::UnresolvedZone)
+    );
+}
