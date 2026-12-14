@@ -112,6 +112,10 @@
 
   // Loads can finish out of order; only the newest may show.
   let loads = 0
+  // Resolved once the calendarChanged listener is registered (onMount);
+  // the load effect waits for it so a change announced during the
+  // registration gap is picked up by that first load, not missed.
+  let calendarListener: Promise<unknown> = Promise.resolve()
   async function load() {
     const current = ++loads
     const week = days
@@ -136,7 +140,7 @@
   $effect(() => {
     void days
     void zone
-    load()
+    void calendarListener.then(() => load())
   })
 
   // English UI, day-month order and 24-hour times, as the prototype had.
@@ -836,6 +840,7 @@
     const followSystem = () => (theme = currentTheme())
     system?.addEventListener?.('change', followSystem)
     const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, () => load())
+    calendarListener = stopCalendar
     // Subscribe first, then ask for the current state: a sync that started
     // before this view mounted turned the note on before we could hear it.
     // An event arriving in between wins over the fetched value.

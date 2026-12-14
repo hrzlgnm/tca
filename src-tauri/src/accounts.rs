@@ -170,7 +170,13 @@ pub async fn add_account(
     .await?;
     // The initial sync, in the background: the new Account's Calendars
     // have no Events until it runs.
-    background.queue_account(AccountId::from_raw(added.id), false);
+    background.queue_account(
+        AccountId::from_raw(added.id),
+        crate::sync::Trigger {
+            authorized: true,
+            ..Default::default()
+        },
+    );
     Ok(added)
 }
 
@@ -207,7 +213,13 @@ pub async fn log_in_again(
     })
     .await?;
     // Sync again now that the login works (clears the needs-login mark).
-    background.queue_account(AccountId::from_raw(id), false);
+    background.queue_account(
+        AccountId::from_raw(id),
+        crate::sync::Trigger {
+            authorized: true,
+            ..Default::default()
+        },
+    );
     Ok(())
 }
 

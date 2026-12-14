@@ -43,36 +43,43 @@ pub(crate) type SharedSync<'a> = State<'a, Arc<BackgroundSync>>;
 /// Per-Account run coalescing: one run at a time per Account, and triggers
 /// that arrive mid-run collapse into a single follow-up run (a manual sync
 /// or an app-start reconcile queued during a run still forces its own).
+/// Why a run was asked for. `authorized` marks a run following a just-
+/// validated login (`add_account`/`log_in_again`): it may run even when
+/// the Account is marked needs-login (a stale mark a concurrent run left
+/// behind), clearing that mark on the way in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Trigger {
+    pub(crate) force_reconcile: bool,
+    pub(crate) authorized: bool,
+}
+
 #[derive(Default)]
 struct Schedule {
     running: HashSet<AccountId>,
-    queued: HashMap<AccountId, bool>,
+    queued: HashMap<AccountId, Trigger>,
 }
 
 impl Schedule {
-    /// Registers a run for `account` with the given reconcile flag.
-    /// Returns the flag when the caller must start the worker, or `None`
-    /// when a worker is already running and this trigger folds into it.
-    fn begin(&mut self, account: AccountId, force_reconcile: bool) -> Option<bool> {
+    /// Registers a run for `account`. Returns the trigger when the caller
+    /// must start the worker, or `None` when a worker is already running
+    /// and this trigger folds into it (flags OR together).
+    fn begin(&mut self, account: AccountId, trigger: Trigger) -> Option<Trigger> {
         if self.running.contains(&account) {
-            let queued = self.queued.entry(account).or_insert(false);
-            *queued |= force_reconcile;
+            let queued = self.queued.entry(account).or_default();
+            queued.force_reconcile |= trigger.force_reconcile;
+            queued.authorized |= trigger.authorized;
             None
         } else {
             self.running.insert(account);
-            Some(force_reconcile)
+            Some(trigger)
         }
     }
 
-    fn has_queued(&self, account: AccountId) -> bool {
-        self.queued.contains_key(&account)
-    }
-
-    /// Ends the current run: `Some(force)` when a queued trigger asks for
-    /// one more run, `None` when the worker should stop.
-    fn finish(&mut self, account: AccountId) -> Option<bool> {
+    /// Ends the current run: `Some(trigger)` when a queued trigger asks
+    /// for one more run, `None` when the worker should stop.
+    fn finish(&mut self, account: AccountId) -> Option<Trigger> {
         match self.queued.remove(&account) {
-            Some(force_reconcile) => Some(force_reconcile),
+            Some(trigger) => Some(trigger),
             None => {
                 self.running.remove(&account);
                 None
@@ -148,12 +155,12 @@ impl BackgroundSync {
 
     /// Queues a sync of one Account, spawned off the UI thread. Called
     /// right after the Account was added or logged in again.
-    pub fn queue_account(self: &Arc<Self>, account: AccountId, force_reconcile: bool) {
-        let Some(force_reconcile) = lock(&self.schedule).begin(account, force_reconcile) else {
+    pub fn queue_account(self: &Arc<Self>, account: AccountId, trigger: Trigger) {
+        let Some(trigger) = lock(&self.schedule).begin(account, trigger) else {
             return;
         };
         let this = Arc::clone(self);
-        spawn_detached(move || this.run(account, force_reconcile));
+        spawn_detached(move || this.run(account, trigger));
     }
 
     /// Queues a sync of every Account that does not need a login.
@@ -165,7 +172,13 @@ impl BackgroundSync {
                 Ok(accounts) => {
                     for account in accounts {
                         if !account.needs_login {
-                            this.queue_account(account.id, force_reconcile);
+                            this.queue_account(
+                                account.id,
+                                Trigger {
+                                    force_reconcile,
+                                    authorized: false,
+                                },
+                            );
                         }
                     }
                 }
@@ -194,7 +207,7 @@ impl BackgroundSync {
             match lock(store).all_calendars() {
                 Ok(calendars) => {
                     if let Some(owner) = calendars.iter().find(|c| c.id == calendar) {
-                        this.queue_account(owner.account, false);
+                        this.queue_account(owner.account, Trigger::default());
                     }
                 }
                 Err(err) => eprintln!("tca: sync could not resolve Calendar {calendar:?}: {err}"),
@@ -217,20 +230,18 @@ impl BackgroundSync {
 
     /// Drains queued triggers for one Account on a blocking thread. A panic
     /// in a run is caught so it cannot strand the Account in `running`.
-    fn run(&self, account: AccountId, mut force_reconcile: bool) {
+    fn run(&self, account: AccountId, mut trigger: Trigger) {
         if lock(&self.activity).begin() {
             self.emit_activity();
         }
         loop {
-            if std::panic::catch_unwind(AssertUnwindSafe(|| {
-                self.run_once(account, force_reconcile)
-            }))
-            .is_err()
+            if std::panic::catch_unwind(AssertUnwindSafe(|| self.run_once(account, trigger)))
+                .is_err()
             {
                 eprintln!("tca: sync of Account {account:?} panicked and was stopped");
             }
             match lock(&self.schedule).finish(account) {
-                Some(next) => force_reconcile = next,
+                Some(next) => trigger = next,
                 None => break,
             }
         }
@@ -239,7 +250,7 @@ impl BackgroundSync {
         }
     }
 
-    fn run_once(&self, account: AccountId, force_reconcile: bool) {
+    fn run_once(&self, account: AccountId, trigger: Trigger) {
         let Some(store) = self.store() else { return };
         let stored = match lock(store).accounts() {
             Ok(accounts) => accounts.into_iter().find(|a| a.id == account),
@@ -250,7 +261,14 @@ impl BackgroundSync {
         };
         let Some(stored) = stored else { return };
         if stored.needs_login {
-            return;
+            // An authorized run follows a login the core just validated,
+            // so a needs-login mark here can only be stale (left by a
+            // concurrent run's 401): clear it and run. A genuinely bad
+            // password re-marks via this run's own 401.
+            if !trigger.authorized {
+                return;
+            }
+            self.clear_needs_login(store, account);
         }
         let credentials = match self.accounts.setup.password(&stored.account) {
             Ok(Some(password)) => Credentials {
@@ -279,7 +297,7 @@ impl BackgroundSync {
         }
         match self
             .engine
-            .sync_account_now(store, &credentials, force_reconcile)
+            .sync_account_now(store, &credentials, trigger.force_reconcile)
         {
             Ok(reports) => {
                 let ids = reports.iter().map(|report| report.calendar.raw()).collect();
@@ -287,20 +305,17 @@ impl BackgroundSync {
             }
             Err(SyncError::Unauthorized) => {
                 // `sync_account` already marked the Account needs login.
-                // But `log_in_again` may have succeeded while this run was
-                // in flight (clearing the mark and queueing a follow-up
-                // behind us — with a new password, or even the same one);
-                // undo the stale mark so that follow-up runs instead of
-                // seeing needs-login and skipping. If the credentials
-                // really are bad the follow-up's own 401 re-marks it.
+                // But `log_in_again` may have succeeded with a new password
+                // while this run was in flight; undo the stale mark so the
+                // follow-up runs. (An authorized follow-up clears a stale
+                // mark on its own even for the same password — see the
+                // needs-login gate above.)
                 let password_changed = matches!(
                     self.accounts.setup.password(&stored.account),
                     Ok(Some(current)) if current != credentials.password
                 );
-                if (password_changed || lock(&self.schedule).has_queued(account))
-                    && let Err(err) = lock(store).set_needs_login(account, false)
-                {
-                    eprintln!("tca: clearing Account {account:?} needs-login failed: {err}");
+                if password_changed {
+                    self.clear_needs_login(store, account);
                 }
                 self.announce(account_calendar_ids(store, account));
             }
@@ -316,6 +331,12 @@ impl BackgroundSync {
     fn mark_needs_login(&self, store: &Mutex<Store>, account: AccountId) {
         if let Err(err) = lock(store).set_needs_login(account, true) {
             eprintln!("tca: marking Account {account:?} needs-login failed: {err}");
+        }
+    }
+
+    fn clear_needs_login(&self, store: &Mutex<Store>, account: AccountId) {
+        if let Err(err) = lock(store).set_needs_login(account, false) {
+            eprintln!("tca: clearing Account {account:?} needs-login failed: {err}");
         }
     }
 
@@ -378,7 +399,7 @@ pub fn sync_activity(background: SharedSync<'_>) -> bool {
 mod tests {
     use tca_core::store::AccountId;
 
-    use super::{Activity, Schedule};
+    use super::{Activity, Schedule, Trigger};
 
     fn account(raw: i64) -> AccountId {
         AccountId::from_raw(raw)
@@ -387,35 +408,47 @@ mod tests {
     #[test]
     fn a_trigger_during_a_run_folds_into_one_follow_up() {
         let mut schedule = Schedule::default();
-        assert_eq!(schedule.begin(account(1), false), Some(false));
+        let plain = Trigger::default();
+        assert_eq!(schedule.begin(account(1), plain), Some(plain));
         // A second trigger starts no worker; it queues one follow-up run.
-        assert_eq!(schedule.begin(account(1), false), None);
-        assert_eq!(schedule.begin(account(1), true), None);
-        // The follow-up keeps the forced reconcile either trigger asked for.
-        assert_eq!(schedule.finish(account(1)), Some(true));
+        assert_eq!(schedule.begin(account(1), plain), None);
+        assert_eq!(
+            schedule.begin(
+                account(1),
+                Trigger {
+                    force_reconcile: true,
+                    authorized: true,
+                }
+            ),
+            None
+        );
+        // The follow-up keeps every flag either trigger asked for.
+        assert_eq!(
+            schedule.finish(account(1)),
+            Some(Trigger {
+                force_reconcile: true,
+                authorized: true,
+            })
+        );
         assert_eq!(schedule.finish(account(1)), None);
         // After the worker stopped, the next trigger starts one again.
-        assert_eq!(schedule.begin(account(1), false), Some(false));
+        assert_eq!(schedule.begin(account(1), plain), Some(plain));
     }
 
     #[test]
     fn accounts_run_independently() {
         let mut schedule = Schedule::default();
-        assert_eq!(schedule.begin(account(1), false), Some(false));
-        assert_eq!(schedule.begin(account(2), true), Some(true));
+        assert_eq!(
+            schedule.begin(account(1), Trigger::default()),
+            Some(Trigger::default())
+        );
+        let forced = Trigger {
+            force_reconcile: true,
+            authorized: false,
+        };
+        assert_eq!(schedule.begin(account(2), forced), Some(forced));
         assert_eq!(schedule.finish(account(2)), None);
         assert_eq!(schedule.finish(account(1)), None);
-    }
-
-    #[test]
-    fn a_queued_follow_up_is_visible_during_a_run() {
-        let mut schedule = Schedule::default();
-        assert_eq!(schedule.begin(account(1), false), Some(false));
-        assert!(!schedule.has_queued(account(1)));
-        assert_eq!(schedule.begin(account(1), false), None);
-        assert!(schedule.has_queued(account(1)));
-        assert_eq!(schedule.finish(account(1)), Some(false));
-        assert!(!schedule.has_queued(account(1)));
     }
 
     #[test]
