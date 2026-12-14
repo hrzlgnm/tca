@@ -314,7 +314,13 @@ impl Sync {
             // may pass it.
             match lock(store).begin_push(change.id)? {
                 PushClaim::Claimed => {}
-                PushClaim::Gone => continue,
+                // Undone since the push read it, or settled meanwhile by
+                // another push — as a Conflict, maybe: nothing later on
+                // its resource may pass it this run.
+                PushClaim::Gone => {
+                    blocked.extend(hrefs);
+                    continue;
+                }
                 PushClaim::Busy => {
                     report.deferred += 1;
                     blocked.extend(hrefs);

@@ -3938,3 +3938,89 @@ fn a_refused_login_releases_the_claim() {
     contract::undo_change(&mut lock(&store), change.raw()).unwrap();
     assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
+
+#[test]
+fn a_change_settled_by_another_push_mid_run_still_blocks_its_resource() {
+    // The push holds its first change (on b) on the wire. Meanwhile
+    // another push turns the next change (on a) into a Conflict, so this
+    // push finds it Gone; the later change on a must not pass it. The
+    // fake answers only the one GET: a second request fails the test.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+        expect: "GET /cal/b.ics",
+        status: "500 Internal Server Error",
+        body: String::new(),
+        etag: "",
+        hold: true,
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    lock(&store)
+        .record_server_copy(cal, "/cal/b.ics", Some("\"1\""), &event("b@tca"))
+        .unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/b.ics"), "Other").unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "First").unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Second").unwrap();
+    let first_on_a = lock(&store).pending_changes().unwrap()[1].id;
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let push =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    lock(&store).mark_conflict(first_on_a, "theirs").unwrap();
+    let _ = release_tx.send(());
+
+    let report = push.join().unwrap().unwrap();
+    assert_eq!(report.pushed, 0);
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes[2].attempts, 0,
+        "the later change on a was never sent"
+    );
+}
+
+#[test]
+fn dismissing_a_reverted_change_refuses_while_it_is_being_sent() {
+    // Another push's revert marks the change Reverted while this push
+    // is still sending it: dismissing the notice would drop a write
+    // that may yet land.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+        expect: "GET /cal/a.ics",
+        status: "500 Internal Server Error",
+        body: String::new(),
+        etag: "",
+        hold: true,
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let push =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    lock(&store).mark_reverted(change).unwrap();
+    let err = contract::discard_pending_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+
+    let _ = release_tx.send(());
+    push.join().unwrap().unwrap();
+    contract::discard_pending_change(&mut lock(&store), change.raw()).unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}

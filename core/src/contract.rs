@@ -501,6 +501,11 @@ pub fn discard_pending_change(store: &mut Store, change_id: i64) -> Result<i64, 
     let change = find_change(store, change_id)?
         .ok_or_else(|| ApiError::not_found("no such Pending change"))?;
     if change.state == ChangeState::Reverted {
+        // Another push's revert can mark a change Reverted while this
+        // one is still sending it: its write may yet land.
+        if store.is_in_flight(change.id) {
+            return Err(pending_error(PendingError::InFlight));
+        }
         // A reverted change is a notice, already stood down: dismissing
         // it must not undo what happened to the Event since (a reverted
         // Delete no longer owns the Event's tombstone).
