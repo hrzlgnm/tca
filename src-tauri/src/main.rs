@@ -47,7 +47,6 @@ fn main() {
             if let Err(err) = keyring::Entry::store_status() {
                 eprintln!("tca: no keyring available: {err}");
             }
-            app.manage(calendar::SyncNow::default());
             app.manage(Arc::new(accounts::Accounts {
                 setup: AccountSetup::with_default_keyring(),
                 store,
@@ -70,7 +69,6 @@ fn main() {
             calendar::discard_pending_change,
             calendar::retry_pending_change,
             calendar::get_sync_status,
-            calendar::sync_now,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tca");

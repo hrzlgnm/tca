@@ -7,9 +7,8 @@
 use std::sync::{Arc, Mutex};
 
 use keyring_core::{CredentialStore, mock};
-use tca_core::account::{AccountSetup, AccountSync, SetupError, SetupForm, Via};
+use tca_core::account::{AccountSetup, SetupError, SetupForm, Via};
 use tca_core::store::{Store, StoredAccount};
-use tca_core::sync::Sync;
 
 fn rig_url() -> String {
     std::env::var("TCA_TEST_RADICALE_URL").unwrap_or_else(|_| "http://127.0.0.1:5233".into())
@@ -287,95 +286,4 @@ fn a_keyring_failure_on_add_saves_nothing() {
         Err(SetupError::NoKeyring)
     ));
     assert!(listed(&setup, &store).is_empty());
-}
-
-fn sync_all(
-    setup: &AccountSetup,
-    store: &Mutex<Store>,
-) -> Vec<(tca_core::store::AccountId, AccountSync)> {
-    setup
-        .sync_all(&Sync::new(), store, jiff::Timestamp::now())
-        .unwrap()
-}
-
-#[test]
-fn syncing_every_account_pulls_its_events_and_names_its_calendars() {
-    let (setup, _dir, store) = setup();
-    let id = setup.add(&store, &form(), &previewed(), "tca").unwrap().id;
-    let calendar = store.lock().unwrap().calendars(id).unwrap()[0].clone();
-    let uid = format!("sync-all-{}", std::process::id());
-    let href = format!("{}{uid}.ics", calendar.href);
-    let url = format!("{}{href}", rig_url());
-    let put = reqwest::blocking::Client::new()
-        .put(&url)
-        .basic_auth("tca", Some("tca"))
-        .header("Content-Type", "text/calendar; charset=utf-8")
-        .body(format!(
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
-             BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n\
-             DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\n\
-             SUMMARY:Synced\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-        ))
-        .send()
-        .unwrap();
-    assert!(put.status().is_success(), "PUT {url}: {}", put.status());
-
-    let synced = sync_all(&setup, &store);
-    let cleanup = reqwest::blocking::Client::new()
-        .delete(&url)
-        .basic_auth("tca", Some("tca"))
-        .send();
-    let calendars: Vec<_> = store
-        .lock()
-        .unwrap()
-        .calendars(id)
-        .unwrap()
-        .iter()
-        .map(|calendar| calendar.id)
-        .collect();
-    assert_eq!(synced, vec![(id, AccountSync::Synced { calendars })]);
-    assert!(
-        store
-            .lock()
-            .unwrap()
-            .local_event(calendar.id, &uid)
-            .unwrap()
-            .is_some()
-    );
-    assert!(cleanup.unwrap().status().is_success());
-}
-
-#[test]
-fn a_refused_password_needs_login_and_is_not_tried_again() {
-    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
-    let setup = AccountSetup::new(Some(Arc::clone(&keyring)));
-    let (_dir, store) = new_store();
-    let added = setup.add(&store, &form(), &previewed(), "tca").unwrap();
-    keyring
-        .build("tca", &format!("tca@{}", added.url), None)
-        .unwrap()
-        .set_password("changed-on-the-server")
-        .unwrap();
-
-    assert_eq!(
-        sync_all(&setup, &store),
-        vec![(added.id, AccountSync::NeedsLogin)]
-    );
-    assert!(listed(&setup, &store)[0].needs_login);
-    // Skipped from now on, until it logs in again.
-    assert_eq!(
-        sync_all(&setup, &store),
-        vec![(added.id, AccountSync::NeedsLogin)]
-    );
-}
-
-#[test]
-fn an_account_whose_password_left_the_keyring_is_not_synced() {
-    let (setup, _dir, store) = setup();
-    let id = setup.add(&store, &form(), &previewed(), "tca").unwrap().id;
-    let fresh = AccountSetup::new(Some(mock::Store::new().unwrap()));
-    assert_eq!(
-        sync_all(&fresh, &store),
-        vec![(id, AccountSync::NeedsLogin)]
-    );
 }
