@@ -559,7 +559,12 @@ fn scripted(
             let mut raw = Vec::new();
             let mut buf = [0; 4096];
             loop {
-                let n = conn.read(&mut buf).unwrap_or(0);
+                let n = match conn.read(&mut buf) {
+                    Ok(n) => n,
+                    // A timeout or reset before a complete request fails
+                    // the exchange instead of spinning on 0-byte reads.
+                    Err(_) => return,
+                };
                 raw.extend_from_slice(&buf[..n]);
                 let text = String::from_utf8_lossy(&raw);
                 let complete = text.find("\r\n\r\n").is_some_and(|end| {
@@ -612,7 +617,10 @@ fn scripted(
             conn.set_read_timeout(Some(Duration::from_millis(500)))
                 .unwrap();
             let mut buf = [0u8; 8192];
-            let n = conn.read(&mut buf).unwrap_or(0);
+            let n = match conn.read(&mut buf) {
+                Ok(n) => n,
+                Err(err) => panic!("fake read failed: {err}"),
+            };
             let text = String::from_utf8_lossy(&buf[..n]).into_owned();
             let _ = extra_requests.send(text.lines().next().unwrap_or("").to_owned());
             let _ = conn.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -1221,7 +1229,10 @@ fn a_truncate_put_whose_response_is_lost_stays_attempted() {
             let mut raw = Vec::new();
             let mut buf = [0u8; 4096];
             loop {
-                let n = conn.read(&mut buf).unwrap_or(0);
+                let n = match conn.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(err) => panic!("fake read failed: {err}"),
+                };
                 raw.extend_from_slice(&buf[..n]);
                 let text = String::from_utf8_lossy(&raw);
                 let complete = text.find("\r\n\r\n").is_some_and(|end| {
@@ -1312,7 +1323,10 @@ fn a_412_after_a_lost_response_does_not_clear_the_uncertain_attempt() {
             let mut raw = Vec::new();
             let mut buf = [0u8; 4096];
             loop {
-                let n = conn.read(&mut buf).unwrap_or(0);
+                let n = match conn.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(err) => panic!("fake read failed: {err}"),
+                };
                 raw.extend_from_slice(&buf[..n]);
                 let text = String::from_utf8_lossy(&raw);
                 let complete = text.find("\r\n\r\n").is_some_and(|end| {
@@ -1705,7 +1719,10 @@ fn a_delete_queued_during_the_create_put_reconciles_instead_of_cancelling() {
             let mut raw = Vec::new();
             let mut buf = [0u8; 4096];
             loop {
-                let n = conn.read(&mut buf).unwrap_or(0);
+                let n = match conn.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(err) => panic!("fake read failed: {err}"),
+                };
                 raw.extend_from_slice(&buf[..n]);
                 let text = String::from_utf8_lossy(&raw);
                 let complete = text.find("\r\n\r\n").is_some_and(|end| {
@@ -1924,7 +1941,10 @@ fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
             let mut raw = Vec::new();
             let mut buf = [0u8; 4096];
             loop {
-                let n = conn.read(&mut buf).unwrap_or(0);
+                let n = match conn.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(err) => panic!("fake read failed: {err}"),
+                };
                 raw.extend_from_slice(&buf[..n]);
                 let text = String::from_utf8_lossy(&raw);
                 let complete = text.find("\r\n\r\n").is_some_and(|end| {
@@ -2024,4 +2044,200 @@ fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
         0,
         "no DELETE sent"
     );
+}
+
+#[test]
+fn a_confirmed_split_resumes_past_a_one_off_head() {
+    // DTSTART Jan 8 + one RDATE Jan 10, split at Jan 10: truncation
+    // leaves a one-off head (no rule, no RDATEs left). The read-back
+    // after the confirmed PUT fails, so the next push must recognise
+    // the one-off head as the completed truncation — not EVENT_GONE.
+    let head_only: &'static str = Box::leak(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+         BEGIN:VEVENT\r\nUID:oneoff@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20270108T090000Z\r\nDTEND:20270108T093000Z\r\n\
+         SUMMARY:One off\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            .into(),
+    );
+    let full: &'static str = Box::leak(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+         BEGIN:VEVENT\r\nUID:oneoff@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20270108T090000Z\r\nDTEND:20270108T093000Z\r\n\
+         RDATE:20270110T090000Z\r\nSUMMARY:One off\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            .into(),
+    );
+    let tail_body: &'static str = Box::leak(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+         BEGIN:VEVENT\r\nUID:oneoff-tail@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20270110T090000Z\r\nDTEND:20270110T093000Z\r\n\
+         SUMMARY:One off\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            .into(),
+    );
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/oneoff.ics",
+            status: "200 OK",
+            body: full,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/oneoff.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/oneoff.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/oneoff.ics",
+            status: "200 OK",
+            body: head_only,
+            headers: vec![("ETag", "\"2\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/tail.ics",
+            status: "201 Created",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/tail.ics",
+            status: "200 OK",
+            body: tail_body,
+            headers: vec![("ETag", "\"3\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/oneoff.ics", Some("\"1\""), full.as_bytes())
+        .unwrap();
+    pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/oneoff.ics"),
+        "20270110T090000",
+        "oneoff-tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((first.pushed, first.conflicts, first.deferred), (0, 0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].intent["phase"],
+        "confirmed"
+    );
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!(
+        (second.pushed, second.conflicts),
+        (1, 0),
+        "the saved tail is created"
+    );
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn an_amended_reply_is_not_charged_for_the_attempt_it_replaced() {
+    // The Reply GET is held, the user amends ACCEPTED -> TENTATIVE, then
+    // the GET fails (500): the old attempt's backoff must not land on
+    // the amendment — it stays immediately eligible with a clean count.
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{Arc, mpsc},
+        thread,
+        time::Duration,
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    let (signal_tx, signal_rx) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let (mut conn, _) = server.accept().unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut buf = [0u8; 4096];
+        let mut raw = Vec::new();
+        loop {
+            match conn.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    raw.extend_from_slice(&buf[..n]);
+                    if String::from_utf8_lossy(&raw).contains("\r\n\r\n") {
+                        break;
+                    }
+                }
+                Err(err) => panic!("fake read failed: {err}"),
+            }
+        }
+        let _ = signal_tx.send(());
+        thread::sleep(Duration::from_millis(300));
+        let _ = conn.write_all(
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    });
+
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), INVITATION.as_bytes())
+        .unwrap();
+    let invite_target = target(cal, "/cal/a.ics");
+    pending::queue_reply(
+        &lock(&store),
+        &invite_target,
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
+
+    let store = Arc::new(store);
+    let thread_store = Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let at = now();
+    let pusher = thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, at));
+
+    // Amend while the first attempt's GET is in flight.
+    signal_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let amended = pending::queue_reply(
+        &lock(&store),
+        &invite_target,
+        "mailto:me@example.com",
+        "TENTATIVE",
+    )
+    .unwrap();
+
+    let first = pusher.join().unwrap().unwrap();
+    assert_eq!(
+        (first.pushed, first.deferred),
+        (0, 1),
+        "the old attempt deferred"
+    );
+    let current = lock(&store)
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == amended)
+        .unwrap();
+    assert_eq!(current.intent["partstat"], "TENTATIVE");
+    assert_eq!(
+        current.attempts, 0,
+        "the amendment was not charged for the old attempt"
+    );
+    assert_eq!(current.next_attempt_at, None, "still immediately eligible");
+    assert_eq!(current.state, ChangeState::Pending);
 }

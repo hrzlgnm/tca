@@ -302,12 +302,37 @@ impl EventResource {
         let Some(until) = self.truncate_bound(at)? else {
             return Ok(());
         };
+        let exclude_dtstart = prop_line(self.master().expect("checked above"), "RRULE").is_none()
+            && civil_of(self.master().expect("checked above"), "DTSTART")
+                .is_some_and(|start| start >= cut);
         let master = self.master_mut();
         bound_rule(master, &until);
         filter_datelist(master, "EXDATE", &clock, |id| id < cut);
         filter_datelist(master, "RDATE", &clock, |id| id < cut);
+        if exclude_dtstart {
+            // An RDATE-only master has no rule to end before DTSTART,
+            // and DTSTART always occurs: exclude it explicitly so the
+            // head does not keep the cut Occurrence.
+            if let Some(line) = prop_line(master, "DTSTART") {
+                let mut exdate = line.clone();
+                exdate.name.set("EXDATE");
+                master.push_line(exdate);
+            }
+        }
         drop_overrides(&mut self.cst, &clock, |id| id < cut);
         Ok(())
+    }
+
+    /// Whether nothing in this resource happens at or after `at`:
+    /// the standing shape of a completed truncation, including a
+    /// one-off head a Split left behind.
+    pub fn ends_before(&self, at: &str) -> Result<bool, SplitError> {
+        let clock = self.clock_for(at)?;
+        if clock.unresolved {
+            return Err(SplitError::UnresolvedZone);
+        }
+        let cut = cut_identity(at, &clock).ok_or(SplitError::BadCut)?;
+        Ok(!self.walk_to(cut)?.at_or_after)
     }
 
     /// The UNTIL value [`truncate_at`](Self::truncate_at) would write for
@@ -374,27 +399,28 @@ impl EventResource {
         };
         set_prop(tail_master, "UID", uid);
         set_prop(tail_master, "DTSTART", &identity_text(dtstart_id, &clock));
-        if let (Some(start_line), Some(end_line)) =
-            (prop_line(master, "DTSTART"), prop_line(master, "DTEND"))
-        {
+        if prop_line(master, "DTEND").is_some() {
             // Elapsed, not civil, and each endpoint on its own clock:
             // a master crossing a DST jump has a civil span an hour
             // longer than its true duration, and a DTEND written in
             // UTC or another zone must be resolved as written, not as
             // DTSTART's wall time. The zone horizon covers the tail's
-            // own start year, which can sit far past the cut's.
+            // own start year, which can sit far past the cut's. An end
+            // that cannot be resolved or rewritten rejects the Split
+            // outright — queueing a tail with a stale DTEND would
+            // silently corrupt every later Occurrence's end.
             let clock = self.clock_through(Some(dtstart_id.year))?;
-            if let (Some(start_i), Some(end_i), Some(placed)) = (
-                instant_of(start_line, &clock),
-                instant_of(end_line, &clock),
-                // dtstart_id is told on DTSTART's clock.
-                instant_of_civil(dtstart_id, start_line, &clock),
-            ) {
-                let moved_instant = placed.saturating_add(end_i.saturating_sub(start_i));
-                if let Some(end_text) = format_instant(moved_instant, end_line, &clock) {
-                    set_prop(tail_master, "DTEND", &end_text);
-                }
-            }
+            let start_line = prop_line(master, "DTSTART").expect("clock came from it");
+            let end_line = prop_line(master, "DTEND").expect("checked above");
+            let start_i = instant_of(start_line, &clock).ok_or(SplitError::UnresolvedZone)?;
+            let end_i = instant_of(end_line, &clock).ok_or(SplitError::UnresolvedZone)?;
+            // dtstart_id is told on DTSTART's clock.
+            let placed = instant_of_civil(dtstart_id, start_line, &clock)
+                .ok_or(SplitError::UnresolvedZone)?;
+            let moved_instant = placed.saturating_add(end_i.saturating_sub(start_i));
+            let end_text = format_instant(moved_instant, end_line, &clock)
+                .ok_or(SplitError::UnresolvedZone)?;
+            set_prop(tail_master, "DTEND", &end_text);
         }
         if drop_rule {
             remove_prop(tail_master, "RRULE");

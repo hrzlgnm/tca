@@ -487,6 +487,7 @@ impl Store {
         href: &str,
         etag: Option<&str>,
         raw: &[u8],
+        verified_etag: Option<&str>,
     ) -> Result<(), StoreError> {
         let uid = EventResource::parse(raw)?.uid().to_owned();
         let tx = self.conn.transaction()?;
@@ -510,6 +511,20 @@ impl Store {
                 "UPDATE resources SET deleted_at = ?3
                   WHERE calendar_id = ?1 AND href = ?2",
                 params![calendar.0, href, Timestamp::now().as_second()],
+            )?;
+        }
+        // The verified Create validator lands in the same transaction
+        // as the copy it came from: a crash between the two could never
+        // leave a waiting Delete without its baseline (which would
+        // force a spurious conflict on restart).
+        if let Some(verified) = verified_etag {
+            tx.execute(
+                "UPDATE pending_changes
+                  SET intent = json_set(intent, '$.etag', ?3, '$.await_create', json('false'))
+                  WHERE calendar_id = ?1 AND href = ?2 AND kind = 'delete'
+                    AND state = 'pending'
+                    AND json_extract(intent, '$.await_create') = 1",
+                params![calendar.0, href, verified],
             )?;
         }
         tx.commit()?;
@@ -782,8 +797,15 @@ impl Store {
         calendar: CalendarId,
         head_href: &str,
         tail_creates: &[(String, serde_json::Value)],
+        drop_hrefs: &[String],
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
+        for href in drop_hrefs {
+            tx.execute(
+                "DELETE FROM resources WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, href],
+            )?;
+        }
         for (href, payload) in tail_creates {
             tx.execute(
                 "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent)

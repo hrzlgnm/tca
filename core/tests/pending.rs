@@ -699,6 +699,7 @@ fn cancelling_a_create_rolls_back_when_a_tail_insert_fails() {
             "/dav/calendars/me/work/missing.ics".into(),
             json!({"v": 1, "uid": "x@tca", "claimed": false}),
         )],
+        &[],
     );
     assert!(result.is_err());
     assert!(
@@ -750,4 +751,50 @@ fn saving_a_split_tail_attempt_only_applies_from_the_expected_revision() {
         Some(1)
     );
     assert!(store.server_copy(cal, missing).unwrap().is_some());
+}
+
+#[test]
+fn deleting_both_sides_of_an_unsent_split_cancels_both() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let head_href = "/dav/calendars/me/work/head.ics";
+    let tail_href = "/dav/calendars/me/work/tail.ics";
+    pending::queue_create(&mut store, cal, head_href, SERIES.as_bytes()).unwrap();
+    pending::queue_split(
+        &mut store,
+        &target(cal, head_href),
+        "20270126T090000",
+        "tail@tca",
+        tail_href,
+    )
+    .unwrap();
+    // The user deletes the tail, then the head: cancelling the head
+    // must not promote the (also deleted) tail back to a Create.
+    pending::queue_delete(&mut store, &target(cal, tail_href)).unwrap();
+    assert_eq!(
+        pending::queue_delete(&mut store, &target(cal, head_href)).unwrap(),
+        None
+    );
+    assert!(store.server_copy(cal, head_href).unwrap().is_none());
+    assert!(store.server_copy(cal, tail_href).unwrap().is_none());
+    assert!(store.pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_claimed_create_cannot_be_discarded_mid_flight() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let href = "/dav/calendars/me/work/fresh.ics";
+    let fresh = STANDUP.replace("standup@tca", "fresh@tca");
+    let create = pending::queue_create(&mut store, cal, href, fresh.as_bytes()).unwrap();
+    store
+        .set_intent(
+            create,
+            &json!({"v": 1, "uid": "fresh@tca", "claimed": true}),
+        )
+        .unwrap();
+    assert!(matches!(
+        pending::discard_change(&mut store, create),
+        Err(pending::PendingError::WrongState(_))
+    ));
+    assert!(store.server_copy(cal, href).unwrap().is_some());
+    assert_eq!(store.pending_changes().unwrap().len(), 1);
 }

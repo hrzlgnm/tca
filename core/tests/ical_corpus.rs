@@ -1117,3 +1117,57 @@ fn a_split_tail_end_uses_zones_through_its_own_start_year() {
         "{text}"
     );
 }
+
+#[test]
+fn truncating_an_rdate_only_series_at_its_start_leaves_no_head_occurrence() {
+    // DTSTART always occurs, rule or no rule: cutting where it stands
+    // must EXDATE it out of the head, or both sides show January 5.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:headless@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RDATE:20270108T090000Z,20270110T090000Z\r\nSUMMARY:Headless\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.truncate_at("20270105T090000").unwrap();
+    let window = ts("2027-01-01T00:00Z")..ts("2027-01-20T00:00Z");
+    assert!(series.occurrences(window.clone(), &zone("UTC")).is_empty());
+
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270105T090000", "headless-tail@tca")
+        .unwrap();
+    let tail = EventResource::parse(&tail).unwrap();
+    let starts: Vec<_> = tail
+        .occurrences(window, &zone("UTC"))
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            ts("2027-01-05T09:00Z"),
+            ts("2027-01-08T09:00Z"),
+            ts("2027-01-10T09:00Z")
+        ]
+    );
+}
+
+#[test]
+fn a_split_rejects_an_end_it_cannot_resolve_on_its_own_clock() {
+    // DTSTART is UTC (resolvable) but DTEND names a zone nothing
+    // defines: queueing a tail with the stale end would corrupt every
+    // later Occurrence, so the Split refuses before any write.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:endzone@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND;TZID=Nowhere/Zone:20270105T100000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:End zone\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    assert_eq!(
+        series.split_tail("20270112T090000", "endzone-tail@tca"),
+        Err(tca_core::ical::SplitError::UnresolvedZone)
+    );
+}

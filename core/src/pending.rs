@@ -162,33 +162,47 @@ pub fn queue_delete(store: &mut Store, target: &Target) -> Result<Option<ChangeI
             // without an intent to push it, and a failure mid-way
             // rolls the whole cancel back (no duplicate tail intent
             // on retry).
-            let tail_creates: Vec<(String, serde_json::Value)> = store
-                .pending_changes()?
-                .iter()
-                .filter(|change| change.target == *target)
-                .filter_map(
-                    |change| match Intent::from_stored(&change.kind, &change.intent) {
-                        Some(Intent::Split { href, .. }) => Some(href),
-                        _ => None,
-                    },
-                )
-                .filter_map(|tail_href| {
-                    let row = store
-                        .server_copy(target.calendar, &tail_href)
-                        .ok()
-                        .flatten()?;
-                    let tail_uid = EventResource::parse(&row.raw)
-                        .map(|event| event.uid().to_owned())
-                        .ok()?;
+            let all_changes = store.pending_changes()?;
+            let mut tail_creates: Vec<(String, serde_json::Value)> = Vec::new();
+            let mut drop_tails: Vec<String> = Vec::new();
+            for change in &all_changes {
+                if change.target != *target {
+                    continue;
+                }
+                let Some(Intent::Split {
+                    href: tail_href, ..
+                }) = Intent::from_stored(&change.kind, &change.intent)
+                else {
+                    continue;
+                };
+                let Some(row) = store.server_copy(target.calendar, &tail_href)? else {
+                    continue;
+                };
+                // A tail the user also deleted (and that never reached
+                // the server) is cancelled with the head — promoting it
+                // to a Create would resurrect it after both deletes.
+                let tail_deleted = all_changes.iter().any(|other| {
+                    other.target.calendar == target.calendar
+                        && other.target.href == tail_href
+                        && matches!(
+                            Intent::from_stored(&other.kind, &other.intent),
+                            Some(Intent::Delete { .. })
+                        )
+                });
+                if tail_deleted && row.local {
+                    drop_tails.push(tail_href);
+                    continue;
+                }
+                if let Ok(event) = EventResource::parse(&row.raw) {
                     let (_, payload) = Intent::Create {
-                        uid: tail_uid,
+                        uid: event.uid().to_owned(),
                         claimed: false,
                     }
                     .to_stored();
-                    Some((tail_href, payload))
-                })
-                .collect();
-            store.cancel_local_create(target.calendar, &target.href, &tail_creates)?;
+                    tail_creates.push((tail_href, payload));
+                }
+            }
+            store.cancel_local_create(target.calendar, &target.href, &tail_creates, &drop_tails)?;
             return Ok(None);
         }
     }
@@ -254,7 +268,15 @@ pub fn queue_split(
 pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), PendingError> {
     let found = find_change(store, change)?;
     match Intent::from_stored(&found.kind, &found.intent) {
-        Some(Intent::Create { .. }) => {
+        Some(Intent::Create { claimed, .. }) => {
+            if claimed {
+                // The PUT may already be on the wire or landed: removing
+                // the row here would let the landing response resurrect
+                // it with no intent left. A queued Delete reconciles.
+                return Err(PendingError::WrongState(
+                    "this Create is already being sent; queue a Delete instead".into(),
+                ));
+            }
             // Cascades the create intent away with the row.
             store.remove_resource(found.target.calendar, &found.target.href)?;
         }
