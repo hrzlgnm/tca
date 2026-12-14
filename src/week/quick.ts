@@ -83,6 +83,9 @@ export function parseQuick(
   let start = 9 * 60
   let end: number | null = null
   const range = new RegExp(String.raw`\s(?:at\s+)?${TIME}\s*(?:-|–|to)\s*${TIME}(?=\s)`, 'i')
+  // Shaped like a range but not one (`13 - 99`): no Event, rather than
+  // reading its first number as a start time.
+  const ranged = range.test(rest)
   let timed = take(range, (match) => {
     const from = minutesOf(match[1], match[2], match[3] ?? match[6])
     let to = minutesOf(match[4], match[5], match[6] ?? match[3])
@@ -95,6 +98,7 @@ export function parseQuick(
     start = from
     end = to > from ? to : to + 24 * 60
   })
+  if (ranged && !timed) return null
   if (!timed) {
     timed = take(new RegExp(String.raw`\s(?:at\s+)?${TIME}(?=\s)`, 'i'), (match) => {
       const from = minutesOf(match[1], match[2], match[3])

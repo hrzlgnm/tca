@@ -487,13 +487,25 @@
 
   /** Saves new times. The copy drawn while dragging goes as the change
    * is sent: from then on the grid shows what the core answers (ADR 0007). */
+  // Moves go out one after another: two quick drops are absolute times,
+  // and the later one must land last. A move's preview stays until the
+  // core has answered, so a drag started meanwhile starts where it shows.
+  let moving: Promise<unknown> = Promise.resolve()
+
   function commitMove(occurrence: OccurrenceView, start: WallTime, end: WallTime) {
     const fields: EventFields = { start, end }
-    const done = change(`Moved “${occurrence.title}”`, () =>
-      updateEvent(occurrence.id, fields, 'all', zone),
+    const sent = moving.then(() =>
+      change(`Moved “${occurrence.title}”`, () =>
+        updateEvent(occurrence.id, fields, 'all', zone),
+      ).finally(() => {
+        // A later drag may have put its own preview there since.
+        const preview = moved.get(key(occurrence))
+        const times = preview && span(preview)
+        if (times?.start === start && times.end === end) unmove(occurrence)
+      }),
     )
-    unmove(occurrence)
-    return done
+    moving = sent.catch(() => {})
+    return sent
   }
 
   function remove(occurrence: OccurrenceView) {
@@ -643,7 +655,9 @@
       return
     }
     if (was.kind === 'create') {
-      if (ghost) openNew(ghost.start, ghost.end)
+      // Released off the grid: no new Event, as a move off it is none.
+      if (!point) ghost = null
+      else if (ghost) openNew(ghost.start, ghost.end)
       return
     }
     const occurrence = was.occurrence

@@ -43,6 +43,13 @@
   })
 
   let root = $state<HTMLDivElement>()
+  // Its content can grow after opening (details arriving): place it again.
+  const watch = (element: HTMLElement) => {
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(follow)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }
   function onpointerdown(event: PointerEvent) {
     const target = event.target as Node
     if (root?.contains(target) || anchor?.contains(target)) return
@@ -58,6 +65,7 @@
   role="dialog"
   aria-label={label}
   bind:this={root}
+  {@attach watch}
   style="left:{place.left}px; top:{place.top}px; width:{width}px; transform-origin:{place.origin}"
   transition:scale={{ start: 0.96, duration: 160, easing: cubicOut }}
 >

@@ -624,3 +624,41 @@ test('dragging up on empty grid spans the same as dragging down', async () => {
   expect((within(popover).getByLabelText('Start') as HTMLInputElement).value).toBe('13:00')
   expect((within(popover).getByLabelText('End') as HTMLInputElement).value).toBe('14:00')
 })
+
+test('two quick drops are sent one after the other', async () => {
+  let answerFirst: (value: unknown) => void = () => {}
+  let calls = 0
+  const sent = serve([standup()], {
+    update_event: () =>
+      ++calls === 1 ? new Promise((resolve) => (answerFirst = resolve)) : result(8),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Standup/ })
+  sizeGrid()
+  card.getBoundingClientRect = () => new DOMRect(0, 9 * HOUR, 50, 15)
+  await drag(card, point(2, 9.1), point(2, 10.1))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  const again = await screen.findByRole('article', { name: /Standup/ })
+  again.getBoundingClientRect = () => new DOMRect(0, 10 * HOUR, 50, 15)
+  await drag(again, point(2, 10.1), point(2, 12.1))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(sent).toHaveLength(1)
+  answerFirst(result(7))
+  await waitFor(() => expect(sent).toHaveLength(2))
+  expect(sent.map(([, args]) => (args.fields as { start: string }).start)).toEqual([
+    '2026-12-16T10:00',
+    '2026-12-16T12:00',
+  ])
+})
+
+test('a create drag released off the grid makes no Event', async () => {
+  serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await fireEvent.pointerDown(grid, { ...point(3, 13), button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { ...point(3, 14), pointerId: 1 })
+  await fireEvent.pointerUp(grid, { clientX: WIDTH + 50, clientY: 14 * HOUR, pointerId: 1 })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByRole('article', { name: /New Event/ })).toBeNull()
+})

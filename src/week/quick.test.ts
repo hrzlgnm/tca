@@ -75,3 +75,8 @@ test('only weekday names name a day, and a duration is no start time', () => {
   expect(standup?.end).toBe('2026-12-17T09:30')
   expect(parseQuick('Call tomorrow at 9 for 10000000000h', today, calendars)).toBeNull()
 })
+
+test('a range that is no range makes no Event', () => {
+  expect(parseQuick('Lunch 13 - 99', today, calendars)).toBeNull()
+  expect(parseQuick('Lunch today 13-14', today, calendars)?.title).toBe('Lunch')
+})
