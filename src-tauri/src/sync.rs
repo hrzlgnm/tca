@@ -215,7 +215,7 @@ impl BackgroundSync {
     /// in a run is caught so it cannot strand the Account in `running`.
     fn run(&self, account: AccountId, mut force_reconcile: bool) {
         if lock(&self.activity).begin() {
-            self.emit_activity(true);
+            self.emit_activity();
         }
         loop {
             if std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -231,7 +231,7 @@ impl BackgroundSync {
             }
         }
         if lock(&self.activity).end() {
-            self.emit_activity(false);
+            self.emit_activity();
         }
     }
 
@@ -274,6 +274,17 @@ impl BackgroundSync {
             }
             Err(SyncError::Unauthorized) => {
                 // `sync_account` already marked the Account needs login.
+                // But `log_in_again` may have succeeded with a new password
+                // while this run was in flight (clearing the mark and
+                // queueing a follow-up behind us); undo the stale mark so
+                // that follow-up runs with the new credentials instead of
+                // seeing needs-login and skipping.
+                if let Ok(Some(current)) = self.accounts.setup.password(&stored.account)
+                    && current != credentials.password
+                    && let Err(err) = lock(store).set_needs_login(account, false)
+                {
+                    eprintln!("tca: clearing Account {account:?} needs-login failed: {err}");
+                }
                 self.announce(account_calendar_ids(store, account));
             }
             Err(err) => {
@@ -296,13 +307,24 @@ impl BackgroundSync {
     /// and its syncing note stays true (ADR 0007).
     fn announce(&self, calendar_ids: Vec<i64>) {
         announce(&self.app, calendar_ids);
-        self.emit_activity(lock(&self.activity).active());
+        self.emit_activity();
     }
 
-    fn emit_activity(&self, active: bool) {
-        let _ = self
-            .app
-            .emit(events::SYNC_STATUS_CHANGED, SyncStatusChanged { active });
+    /// Emits the activity flag while holding the lock, so read and emit are
+    /// atomic against other workers' emits: a worker ending cannot emit
+    /// `false` after a new worker already emitted `true`.
+    fn emit_activity(&self) {
+        let activity = lock(&self.activity);
+        let _ = self.app.emit(
+            events::SYNC_STATUS_CHANGED,
+            SyncStatusChanged {
+                active: activity.active(),
+            },
+        );
+    }
+
+    fn is_active(&self) -> bool {
+        lock(&self.activity).active()
     }
 }
 
@@ -326,6 +348,13 @@ fn account_calendar_ids(store: &Mutex<Store>, account: AccountId) -> Vec<i64> {
 #[tauri::command]
 pub fn sync_now(background: SharedSync<'_>) {
     background.queue_all(false);
+}
+
+/// Whether any Account is syncing right now, for a view that mounts
+/// mid-sync and so missed the `syncStatusChanged` edge that turned it on.
+#[tauri::command]
+pub fn sync_activity(background: SharedSync<'_>) -> bool {
+    background.is_active()
 }
 
 #[cfg(test)]

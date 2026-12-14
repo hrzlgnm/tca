@@ -262,6 +262,8 @@ export const retryPendingChange = (changeId: number) =>
 export const getSyncStatus = () => invoke<SyncStatus>('get_sync_status')
 /** Queues a background sync of every Account; outcomes arrive as events. */
 export const syncNow = () => invoke<null>('sync_now')
+/** Whether any Account is syncing right now (for a view mounting mid-sync). */
+export const getSyncActivity = () => invoke<boolean>('sync_activity')
 
 /** The core's events. Each says only what changed; re-pull after it. */
 export const CoreEvent = {

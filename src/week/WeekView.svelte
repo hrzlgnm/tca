@@ -23,6 +23,7 @@
     deleteEvent,
     getOccurrence,
     getRange,
+    getSyncActivity,
     listCalendars,
     onCoreEvent,
     syncNow,
@@ -835,9 +836,19 @@
     const followSystem = () => (theme = currentTheme())
     system?.addEventListener?.('change', followSystem)
     const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, () => load())
+    // Subscribe first, then ask for the current state: a sync that started
+    // before this view mounted turned the note on before we could hear it.
+    // An event arriving in between wins over the fetched value.
+    let syncEventSeen = false
     const stopSync = onCoreEvent<SyncStatusChanged>(CoreEvent.syncStatusChanged, (status) => {
+      syncEventSeen = true
       syncing = status.active
     })
+    void getSyncActivity()
+      .then((active) => {
+        if (!syncEventSeen) syncing = active
+      })
+      .catch(() => {})
     return () => {
       clearInterval(tick)
       clearTimeout(toastTimer)

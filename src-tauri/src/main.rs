@@ -86,6 +86,7 @@ fn main() {
             calendar::retry_pending_change,
             calendar::get_sync_status,
             sync::sync_now,
+            sync::sync_activity,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tca");

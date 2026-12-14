@@ -50,6 +50,7 @@ function serve(
         queries.push(query)
         return { occurrences: occurrences(query) }
       }
+      if (cmd === 'sync_activity' && !more[cmd]) return false
       const handler = more[cmd]
       if (!handler) throw new Error(`unexpected command ${cmd}`)
       return handler(args as Args)
@@ -205,6 +206,12 @@ test('a syncStatusChanged event shows and clears the syncing note', async () => 
   await emit('syncStatusChanged', { active: false })
   expect(await screen.findByRole('button', { name: /W51/ })).toBeTruthy()
   expect(screen.queryByText('Syncing…')).toBeNull()
+})
+
+test('a view mounting mid-sync asks for the current activity', async () => {
+  serve(() => [], { sync_activity: () => true })
+  render(WeekView, { zone: 'UTC' })
+  expect(await screen.findByText('Syncing…')).toBeTruthy()
 })
 
 test('a calendarChanged event re-pulls the week', async () => {
