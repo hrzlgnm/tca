@@ -4066,3 +4066,56 @@ fn a_refused_login_on_the_read_back_keeps_the_claim() {
     let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::AlreadySynced);
 }
+
+#[test]
+fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
+    // Push A's retitle PUT lands and its read-back 401 is held. Push B,
+    // on the same Sync, picks up an unrelated change meanwhile. A must
+    // still know its own write went out: the claim stays and undo
+    // refuses once A's 401 comes back.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+        held_step("GET /cal/a.ics", "200 OK", FAKE_EVENT, "\"1\""),
+        held_step("PUT /cal/a.ics", "204 No Content", "", "\"2\""),
+        HeldStep {
+            expect: "GET /cal/a.ics",
+            status: "401 Unauthorized",
+            body: String::new(),
+            etag: "",
+            hold: true,
+        },
+        held_step("GET /cal/b.ics", "500 Internal Server Error", "", ""),
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    lock(&store)
+        .record_server_copy(cal, "/cal/b.ics", Some("\"1\""), &event("b@tca"))
+        .unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    let sync = std::sync::Arc::new(Sync::new());
+
+    let (thread_store, thread_sync) = (std::sync::Arc::clone(&store), std::sync::Arc::clone(&sync));
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let first =
+        std::thread::spawn(move || thread_sync.push_pending(&thread_store, &thread_creds, now()));
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/b.ics"), "Other").unwrap();
+    let second = sync.push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(second.pushed, 0);
+
+    let _ = release_tx.send(());
+    assert!(matches!(
+        first.join().unwrap(),
+        Err(SyncError::Unauthorized)
+    ));
+    assert!(lock(&store).is_in_flight(change), "A's write may be live");
+    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+}

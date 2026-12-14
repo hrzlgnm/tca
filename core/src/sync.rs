@@ -16,12 +16,10 @@
 //! them are replayed by their own slice, which re-checks ETags itself.
 
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     fmt,
-    sync::{
-        Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Mutex, MutexGuard},
 };
 
 use jiff::Timestamp;
@@ -209,17 +207,12 @@ impl Drop for InFlight<'_> {
 /// The sync engine: one blocking client per instance, reused across runs.
 pub struct Sync {
     client: Client,
-    /// Whether a write went out since the push picked up its current
-    /// change: a 401 after it (on the read-back, say) proves nothing
-    /// about whether the write landed.
-    wrote: AtomicBool,
 }
 
 impl Sync {
     pub fn new() -> Self {
         Self {
             client: dav::client(),
-            wrote: AtomicBool::new(false),
         }
     }
 
@@ -341,8 +334,12 @@ impl Sync {
                 change: change.id,
                 settled: false,
             };
-            self.wrote.store(false, Ordering::Relaxed);
-            match self.push_one(store, creds, calendar, change) {
+            // Whether this push sent a write for the change: a 401 after
+            // one (on its read-back, say) proves nothing about whether
+            // it landed. Per push, so an overlapping push on the same
+            // Sync cannot reset it.
+            let wrote = Cell::new(false);
+            match self.push_one(store, creds, calendar, change, &wrote) {
                 Ok((Outcome::Pushed, _)) => report.pushed += 1,
                 Ok((Outcome::Discarded, _)) => {}
                 Ok((Outcome::Conflict(reason), outcome_rev)) => {
@@ -379,7 +376,7 @@ impl Sync {
                 }
                 Err(SyncError::Unauthorized) => {
                     let _ = lock(store).set_needs_login(creds.account, true);
-                    if self.wrote.load(Ordering::Relaxed) {
+                    if wrote.get() {
                         // Refused after a write went out (on its
                         // read-back): the write may have landed.
                         let _ =
@@ -413,6 +410,7 @@ impl Sync {
         creds: &Credentials,
         calendar: &StoredCalendar,
         change: &PendingChange,
+        wrote: &Cell<bool>,
     ) -> Result<(Outcome, u32), SyncError> {
         let intent = match Intent::from_stored(&change.kind, &change.intent) {
             Some(intent) => intent,
@@ -431,21 +429,21 @@ impl Sync {
         // time the caller applies it.
         match intent {
             Intent::Create { uid, .. } => Ok((
-                self.push_create(store, creds, calendar, change, &uid)?,
+                self.push_create(store, creds, calendar, change, &uid, wrote)?,
                 change.revision,
             )),
             Intent::Edit(_) => Ok((
-                self.push_edit(store, creds, calendar, change, &intent)?,
+                self.push_edit(store, creds, calendar, change, &intent, wrote)?,
                 change.revision,
             )),
             Intent::Delete { .. } => Ok((
-                self.push_delete(store, creds, calendar, change, &intent)?,
+                self.push_delete(store, creds, calendar, change, &intent, wrote)?,
                 change.revision,
             )),
             Intent::Split { .. } => {
-                let outcome_rev = std::cell::Cell::new(change.revision);
+                let outcome_rev = Cell::new(change.revision);
                 let outcome =
-                    self.push_split(store, creds, calendar, change, &intent, &outcome_rev)?;
+                    self.push_split(store, creds, calendar, change, &intent, &outcome_rev, wrote)?;
                 Ok((outcome, outcome_rev.get()))
             }
         }
@@ -530,6 +528,7 @@ impl Sync {
         calendar: &StoredCalendar,
         change: &PendingChange,
         intent: &Intent,
+        wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
         let url = resource_url_for(creds, calendar, &change.target.href)?;
         for _ in 0..REPLAYS {
@@ -599,6 +598,7 @@ impl Sync {
                 // overwritten blind. Keep the intent for a later sync.
                 return Ok(Outcome::NoValidator);
             }
+            wrote.set(true);
             match self.write_resource(creds, &url, &event.to_bytes(), fresh.etag.as_deref()) {
                 Ok(stored) => {
                     lock(store).record_server_copy_keeping_delete(
@@ -634,6 +634,7 @@ impl Sync {
         calendar: &StoredCalendar,
         change: &PendingChange,
         intended_uid: &str,
+        wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
         let row = lock(store).server_copy(calendar.id, &change.target.href)?;
         let Some(row) = row else {
@@ -667,6 +668,7 @@ impl Sync {
         if !lock(store).set_intent_checked(change.id, &claimed.to_stored().1)? {
             return Ok(Outcome::Discarded);
         }
+        wrote.set(true);
         match self.create_resource(creds, &url, &row.raw) {
             Ok(stored) => {
                 // Verify the read-back is still this Event before its
@@ -726,6 +728,7 @@ impl Sync {
         calendar: &StoredCalendar,
         change: &PendingChange,
         intent: &Intent,
+        wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
         let Intent::Delete {
             force,
@@ -790,6 +793,7 @@ impl Sync {
             if raced && !force {
                 return Ok(Outcome::Conflict(pending::DELETE_RACES_EDIT.into()));
             }
+            wrote.set(true);
             match self.delete_resource(creds, &url, fresh.etag.as_deref()) {
                 Ok(DeleteConfirmation::Uncertain(effective)) => {
                     // A receipt answered, not the target: read the
@@ -838,6 +842,7 @@ impl Sync {
     /// an Occurrence. A 412 on the truncate sends neither; the create is
     /// retried until confirmed, and a collision there is checked for
     /// whether an earlier attempt already landed it.
+    #[allow(clippy::too_many_arguments)]
     fn push_split(
         &self,
         store: &Mutex<Store>,
@@ -845,7 +850,8 @@ impl Sync {
         calendar: &StoredCalendar,
         change: &PendingChange,
         intent: &Intent,
-        outcome_rev: &std::cell::Cell<u32>,
+        outcome_rev: &Cell<u32>,
+        wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
         let Intent::Split {
             at,
@@ -1093,6 +1099,7 @@ impl Sync {
                 &fresh.raw,
                 None,
             )?;
+            wrote.set(true);
             match self.put_resource(creds, &url, &event.to_bytes(), fresh.etag.as_deref()) {
                 Ok((effective, PutConfirmation::Confirmed)) => {
                     // The PUT answered 2xx directly: confirmed, whatever
@@ -1209,6 +1216,7 @@ impl Sync {
         }) else {
             return Ok(Outcome::RetryLater);
         };
+        wrote.set(true);
         match self.create_resource(creds, &tail_url, &tail) {
             Ok(stored) => {
                 let landed_uid = EventResource::parse(&stored.raw)
@@ -1549,7 +1557,6 @@ impl Sync {
         etag: Option<&str>,
     ) -> Result<Resource, SyncError> {
         check_origin(creds, url)?;
-        self.wrote.store(true, Ordering::Relaxed);
         Ok(dav::put_then_get(&self.client, url, &login(creds), body, etag)?.into())
     }
 
@@ -1566,7 +1573,6 @@ impl Sync {
         etag: Option<&str>,
     ) -> Result<(Url, PutConfirmation), SyncError> {
         check_origin(creds, url)?;
-        self.wrote.store(true, Ordering::Relaxed);
         let outcome = dav::put_only(&self.client, url, &login(creds), body, etag)?;
         Ok((
             outcome.url,
@@ -1589,7 +1595,6 @@ impl Sync {
         body: &[u8],
     ) -> Result<Resource, SyncError> {
         check_origin(creds, url)?;
-        self.wrote.store(true, Ordering::Relaxed);
         Ok(dav::create_then_get(&self.client, url, &login(creds), body)?.into())
     }
 
@@ -1605,7 +1610,6 @@ impl Sync {
         etag: Option<&str>,
     ) -> Result<DeleteConfirmation, SyncError> {
         check_origin(creds, url)?;
-        self.wrote.store(true, Ordering::Relaxed);
         let outcome = dav::delete(&self.client, url, &login(creds), etag)?;
         Ok(if outcome.confirmed {
             DeleteConfirmation::Confirmed
