@@ -85,6 +85,36 @@ ALTER TABLE pending_changes ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
     r#"
 ALTER TABLE resources ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
 "#,
+    // Account and Calendar ids cross to the UI, which can hold one past its
+    // removal: AUTOINCREMENT keeps a removed id from naming a newer row.
+    // SQLite cannot add it in place, so both tables are rebuilt with their
+    // ids; references to them are by name and hold across the rename.
+    r#"
+CREATE TABLE accounts_new (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    base_url    TEXT NOT NULL,
+    username    TEXT NOT NULL,
+    label       TEXT NOT NULL,
+    needs_login INTEGER NOT NULL DEFAULT 0
+) STRICT;
+INSERT INTO accounts_new (id, base_url, username, label, needs_login)
+    SELECT id, base_url, username, label, needs_login FROM accounts;
+
+CREATE TABLE calendars_new (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id   INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    href         TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    UNIQUE (account_id, href)
+) STRICT;
+INSERT INTO calendars_new (id, account_id, href, display_name)
+    SELECT id, account_id, href, display_name FROM calendars;
+
+DROP TABLE calendars;
+DROP TABLE accounts;
+ALTER TABLE accounts_new RENAME TO accounts;
+ALTER TABLE calendars_new RENAME TO calendars;
+"#,
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -1973,6 +2003,60 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         )
         .unwrap();
         assert_eq!(store.pending_changes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_store_from_before_unique_ids_keeps_its_ids_and_data_and_reuses_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        let (account, cal, newest) = {
+            let old = store_with_a_pending_change(&path, &MIGRATIONS[..5]);
+            let account = old.accounts().unwrap()[0].id;
+            let cal = old.calendars(account).unwrap()[0].id;
+            old.set_needs_login(account, true).unwrap();
+            let state = SyncState {
+                sync_token: Some("token".into()),
+                ..SyncState::default()
+            };
+            old.set_sync_state(cal, &state).unwrap();
+            let newest = old
+                .add_account(&NewAccount {
+                    base_url: "https://other.example.org/".into(),
+                    username: "you".into(),
+                    label: "Home".into(),
+                })
+                .unwrap();
+            old.add_calendar(newest, "/home/", "Home").unwrap();
+            (account, cal, newest)
+        };
+
+        let mut store = Store::open(&path).unwrap();
+        let accounts = store.accounts().unwrap();
+        assert_eq!(accounts.len(), 2);
+        assert_eq!(accounts[0].id, account);
+        assert!(accounts[0].needs_login);
+        assert_eq!(accounts[0].unsynced_changes, 1);
+        assert_eq!(store.calendars(account).unwrap()[0].id, cal);
+        assert_eq!(
+            store.sync_state(cal).unwrap().sync_token.as_deref(),
+            Some("token")
+        );
+        assert_eq!(store.pending_changes().unwrap().len(), 1);
+
+        let home_cal = store.calendars(newest).unwrap()[0].id;
+        store.remove_account(newest).unwrap();
+        let again = store
+            .add_account(&NewAccount {
+                base_url: "https://other.example.org/".into(),
+                username: "you".into(),
+                label: "Home".into(),
+            })
+            .unwrap();
+        assert_ne!(again, newest);
+        assert_ne!(
+            store.add_calendar(again, "/home/", "Home").unwrap(),
+            home_cal
+        );
     }
 
     #[test]
