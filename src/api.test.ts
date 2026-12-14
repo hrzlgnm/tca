@@ -8,7 +8,8 @@ import {
   deleteEvent,
   getOccurrence,
   getRange,
-  setTitle,
+  createEvent,
+  updateEvent,
   undoChange,
   type OccurrenceId,
 } from './api'
@@ -39,13 +40,24 @@ test('calendar commands send the argument names the core reads', async () => {
   }
   await getRange(query)
   await getOccurrence(standup, 'Europe/Berlin')
-  await setTitle(standup, 'Daily', 'all', 'Europe/Berlin')
+  await updateEvent(standup, { title: 'Daily' }, 'all', 'Europe/Berlin')
+  const lunch = {
+    calendarId: 1,
+    title: 'Lunch',
+    start: '2026-12-18T13:00',
+    end: '2026-12-18T14:00',
+  }
+  await createEvent(lunch, 'Europe/Berlin')
   await deleteEvent(standup, 'all', 'Europe/Berlin')
   await undoChange(7)
   expect(calls).toEqual([
     ['get_range', { query }],
     ['get_occurrence', { id: standup, displayZone: 'Europe/Berlin' }],
-    ['set_title', { id: standup, title: 'Daily', scope: 'all', displayZone: 'Europe/Berlin' }],
+    [
+      'update_event',
+      { id: standup, fields: { title: 'Daily' }, scope: 'all', displayZone: 'Europe/Berlin' },
+    ],
+    ['create_event', { event: lunch, displayZone: 'Europe/Berlin' }],
     ['delete_event', { id: standup, scope: 'all', displayZone: 'Europe/Berlin' }],
     ['undo_change', { changeId: 7 }],
   ])

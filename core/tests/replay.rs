@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 use jiff::{Timestamp, tz::TimeZone};
 use tca_core::{
-    ical::{EventResource, When},
+    ical::{Changes, EventResource, When},
     pending,
     store::{AccountId, CalendarId, ChangeState, NewAccount, Store, Target},
     sync::{Credentials, Sync, SyncError},
@@ -276,6 +276,39 @@ fn a_retitle_pushes_and_stores_what_the_server_answers() {
     assert!(stored.etag.is_some(), "the server copy carries its ETag");
     assert!(lock(&store).pending_changes().unwrap().is_empty());
     assert_eq!(summaries(&store), ["Daily"]);
+}
+
+#[test]
+fn an_edit_replays_its_new_times_onto_a_concurrent_server_edit() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "edit");
+    let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
+    let target = target(scratch.cal, &href);
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    let changes = Changes {
+        summary: Some("Moved".into()),
+        location: Some("Room 2".into()),
+        times: Some((at("2026-12-15T10:00:00Z"), at("2026-12-15T10:45:00Z"))),
+    };
+    pending::queue_edit(&lock(&store), &target, changes).unwrap();
+    rig_edit(&format!("{}{href}", rig_url()), |body| {
+        body.replace("END:VEVENT", "DESCRIPTION:Theirs\r\nEND:VEVENT")
+    });
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let on_server = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    for line in [
+        "SUMMARY:Moved",
+        "LOCATION:Room 2",
+        "DTSTART:20261215T100000Z",
+        "DTEND:20261215T104500Z",
+        "DESCRIPTION:Theirs",
+    ] {
+        assert!(on_server.contains(line), "{line} in {on_server}");
+    }
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
 
 #[test]

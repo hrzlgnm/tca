@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 use tca_core::{
-    contract::{self, ErrorKind, OccurrenceId, RangeQuery, Scope},
+    contract::{self, ErrorKind, EventFields, NewEvent, OccurrenceId, RangeQuery, Scope},
     pending,
     store::{CalendarId, NewAccount, Store, Target},
 };
@@ -401,14 +401,14 @@ fn get_occurrence_finds_a_series_occurrence_outside_any_visible_range() {
 }
 
 #[test]
-fn set_title_queues_a_pending_change_and_returns_the_changed_occurrence() {
+fn update_event_queues_a_pending_change_and_returns_the_changed_occurrence() {
     let mut f = fixture();
     let standup = id(f.cal, "standup@tca", None);
     let result = json_of(
-        contract::set_title(
+        contract::update_event(
             &mut f.store,
             &standup,
-            " Daily ",
+            &fields(Some(" Daily "), None, None),
             Scope::All,
             "Europe/Berlin",
         )
@@ -427,11 +427,25 @@ fn set_title_queues_a_pending_change_and_returns_the_changed_occurrence() {
 fn mutations_validate_before_queueing_anything() {
     let mut f = fixture();
     let standup = id(f.cal, "standup@tca", None);
-    let err = contract::set_title(&mut f.store, &standup, "  ", Scope::All, "UTC").unwrap_err();
+    let err = contract::update_event(
+        &mut f.store,
+        &standup,
+        &fields(Some("  "), None, None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Validation);
 
     let invite = id(f.cal, "invite@tca", None);
-    let err = contract::set_title(&mut f.store, &invite, "Mine", Scope::All, "UTC").unwrap_err();
+    let err = contract::update_event(
+        &mut f.store,
+        &invite,
+        &fields(Some("Mine"), None, None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
     assert_eq!(err.kind, ErrorKind::ReadOnly);
     let err = contract::delete_event(&mut f.store, &invite, Scope::All, "UTC").unwrap_err();
     assert_eq!(err.kind, ErrorKind::ReadOnly);
@@ -439,13 +453,27 @@ fn mutations_validate_before_queueing_anything() {
     // This one and this-and-following come with Series editing.
     let weekly = id(f.cal, "weekly@tca", Some("20261215T100000Z"));
     for scope in [Scope::ThisOne, Scope::ThisAndFollowing] {
-        let err = contract::set_title(&mut f.store, &weekly, "X", scope, "UTC").unwrap_err();
+        let err = contract::update_event(
+            &mut f.store,
+            &weekly,
+            &fields(Some("X"), None, None),
+            scope,
+            "UTC",
+        )
+        .unwrap_err();
         assert_eq!(err.kind, ErrorKind::Validation);
     }
 
     // ...and are refused for a one-off too, not widened to the whole Event.
     for scope in [Scope::ThisOne, Scope::ThisAndFollowing] {
-        let err = contract::set_title(&mut f.store, &standup, "X", scope, "UTC").unwrap_err();
+        let err = contract::update_event(
+            &mut f.store,
+            &standup,
+            &fields(Some("X"), None, None),
+            scope,
+            "UTC",
+        )
+        .unwrap_err();
         assert_eq!(err.kind, ErrorKind::Validation);
         let err = contract::delete_event(&mut f.store, &standup, scope, "UTC").unwrap_err();
         assert_eq!(err.kind, ErrorKind::Validation);
@@ -460,7 +488,14 @@ fn mutations_validate_before_queueing_anything() {
     let stale = id(f.cal, "weekly@tca", Some("20270112T100000Z"));
     let err = contract::delete_event(&mut f.store, &stale, Scope::All, "UTC").unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
-    let err = contract::set_title(&mut f.store, &stale, "X", Scope::All, "UTC").unwrap_err();
+    let err = contract::update_event(
+        &mut f.store,
+        &stale,
+        &fields(Some("X"), None, None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
 
     assert_eq!(f.store.pending_changes().unwrap(), vec![]);
@@ -491,7 +526,14 @@ fn delete_event_removes_every_occurrence_of_the_event() {
 fn undo_drops_a_change_while_it_is_still_pending() {
     let mut f = fixture();
     let standup = id(f.cal, "standup@tca", None);
-    let result = contract::set_title(&mut f.store, &standup, "Daily", Scope::All, "UTC").unwrap();
+    let result = contract::update_event(
+        &mut f.store,
+        &standup,
+        &fields(Some("Daily"), None, None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
     let change = result.change_id.unwrap();
 
     let touched = contract::undo_change(&mut f.store, change).unwrap();
@@ -519,10 +561,16 @@ fn undo_restores_a_deleted_event() {
 fn a_conflict_cannot_be_undone_only_discarded_or_retried() {
     let mut f = fixture();
     let standup = id(f.cal, "standup@tca", None);
-    let change = contract::set_title(&mut f.store, &standup, "Daily", Scope::All, "UTC")
-        .unwrap()
-        .change_id
-        .unwrap();
+    let change = contract::update_event(
+        &mut f.store,
+        &standup,
+        &fields(Some("Daily"), None, None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap()
+    .change_id
+    .unwrap();
     let stored = f.store.pending_changes().unwrap()[0].id;
     f.store.mark_conflict(stored, "event-gone").unwrap();
 
@@ -535,7 +583,7 @@ fn a_conflict_cannot_be_undone_only_discarded_or_retried() {
         json!([{
             "changeId": change,
             "occurrenceId": {"calendarId": f.cal.raw(), "uid": "standup@tca", "recurrenceId": null},
-            "kind": "retitle",
+            "kind": "edit",
             "state": "conflict",
             "conflictReason": "event-gone",
             // A Conflict still shows the user's version in the local view.
@@ -568,7 +616,14 @@ fn a_conflict_cannot_be_undone_only_discarded_or_retried() {
 fn sync_status_counts_changes_per_account() {
     let mut f = fixture();
     let standup = id(f.cal, "standup@tca", None);
-    contract::set_title(&mut f.store, &standup, "Daily", Scope::All, "UTC").unwrap();
+    contract::update_event(
+        &mut f.store,
+        &standup,
+        &fields(Some("Daily"), None, None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
     let status = json_of(contract::get_sync_status(&f.store).unwrap());
     assert_eq!(status["pending"], 1);
     assert_eq!(status["conflicts"], 0);
@@ -601,10 +656,16 @@ fn occurrence_ids_round_trip_through_json() {
 fn undo_refuses_a_change_a_push_already_tried() {
     let mut f = fixture();
     let standup = id(f.cal, "standup@tca", None);
-    let change = contract::set_title(&mut f.store, &standup, "Daily", Scope::All, "UTC")
-        .unwrap()
-        .change_id
-        .unwrap();
+    let change = contract::update_event(
+        &mut f.store,
+        &standup,
+        &fields(Some("Daily"), None, None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap()
+    .change_id
+    .unwrap();
     // A push that got no verdict may still have landed on the server.
     let stored = f.store.pending_changes().unwrap()[0].id;
     f.store
@@ -751,7 +812,14 @@ fn a_uid_stored_twice_is_not_guessed_at() {
     let standup = id(f.cal, "standup@tca", None);
     let err = contract::delete_event(&mut f.store, &standup, Scope::All, "UTC").unwrap_err();
     assert_eq!(err.kind, ErrorKind::Validation);
-    let err = contract::set_title(&mut f.store, &standup, "X", Scope::All, "UTC").unwrap_err();
+    let err = contract::update_event(
+        &mut f.store,
+        &standup,
+        &fields(Some("X"), None, None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Validation);
     assert_eq!(f.store.pending_changes().unwrap(), vec![]);
 }
@@ -935,4 +1003,162 @@ fn an_id_held_past_its_accounts_removal_never_names_a_newer_calendar() {
     assert_ne!(cal, f.cal);
     let err = contract::get_occurrence(&f.store, &held, "UTC").unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
+}
+
+fn fields(title: Option<&str>, location: Option<&str>, times: Option<(&str, &str)>) -> EventFields {
+    EventFields {
+        title: title.map(Into::into),
+        location: location.map(Into::into),
+        start: times.map(|(start, _)| start.into()),
+        end: times.map(|(_, end)| end.into()),
+    }
+}
+
+#[test]
+fn update_event_moves_an_event_and_keeps_its_own_clock() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    // Told on the Display zone's clock (UTC); written back on Berlin's.
+    let changes = fields(None, None, Some(("2026-12-15T10:30", "2026-12-15T11:00")));
+    let result = json_of(
+        contract::update_event(&mut f.store, &standup, &changes, Scope::All, "UTC").unwrap(),
+    );
+    assert!(result["changeId"].is_i64());
+    let moved = &result["upserted"][0];
+    assert_eq!(moved["start"]["local"], "2026-12-15T11:30:00");
+    assert_eq!(moved["start"]["zoneId"], "Europe/Berlin");
+    assert_eq!(moved["end"]["instantUtc"], "2026-12-15T11:00:00Z");
+    assert_eq!(moved["pending"], true);
+
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
+    let standup = range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["title"] == "Standup")
+        .unwrap();
+    assert_eq!(standup["start"]["local"], "2026-12-15T11:30:00");
+}
+
+#[test]
+fn create_event_queues_a_new_event_that_shows_at_once() {
+    let mut f = fixture();
+    let new = NewEvent {
+        calendar_id: f.cal.raw(),
+        title: "Lunch, with Ana".into(),
+        location: Some("Café Lotte".into()),
+        start: "2026-12-18T13:00".into(),
+        end: "2026-12-18T14:00".into(),
+    };
+    let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
+    assert!(result["changeId"].is_i64());
+    let lunch = &result["upserted"][0];
+    assert_eq!(lunch["title"], "Lunch, with Ana");
+    assert_eq!(lunch["start"]["instantUtc"], "2026-12-18T12:00:00Z");
+    assert_eq!(lunch["end"]["instantUtc"], "2026-12-18T13:00:00Z");
+    assert_eq!(lunch["pending"], true);
+
+    let id: OccurrenceId = serde_json::from_value(lunch["id"].clone()).unwrap();
+    let detail = json_of(contract::get_occurrence(&f.store, &id, "Europe/Berlin").unwrap());
+    assert_eq!(detail["location"], "Café Lotte");
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
+    assert!(titles(&range).contains(&"Lunch, with Ana"));
+
+    // Undo cancels the create.
+    contract::undo_change(&mut f.store, result["changeId"].as_i64().unwrap()).unwrap();
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
+    assert!(!titles(&range).contains(&"Lunch, with Ana"));
+}
+
+#[test]
+fn create_event_validates_before_queueing_anything() {
+    let mut f = fixture();
+    let new = |title: &str, start: &str, end: &str, calendar_id: i64| NewEvent {
+        calendar_id,
+        title: title.into(),
+        location: None,
+        start: start.into(),
+        end: end.into(),
+    };
+    let cal = f.cal.raw();
+    for (bad, kind) in [
+        (
+            new(" ", "2026-12-18T13:00", "2026-12-18T14:00", cal),
+            ErrorKind::Validation,
+        ),
+        (
+            new("X", "2026-12-18T14:00", "2026-12-18T13:00", cal),
+            ErrorKind::Validation,
+        ),
+        (
+            new("X", "fri 13:00", "2026-12-18T14:00", cal),
+            ErrorKind::Validation,
+        ),
+        (
+            new("X", "2026-12-18T13:00", "2026-12-18T14:00", 999),
+            ErrorKind::NotFound,
+        ),
+    ] {
+        let err = contract::create_event(&mut f.store, &bad, "UTC").unwrap_err();
+        assert_eq!(err.kind, kind);
+    }
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
+
+#[test]
+fn update_event_sets_and_clears_the_location() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    contract::update_event(
+        &mut f.store,
+        &standup,
+        &fields(None, Some("Room 1"), None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let detail = json_of(contract::get_occurrence(&f.store, &standup, "UTC").unwrap());
+    assert_eq!(detail["location"], "Room 1");
+    contract::update_event(
+        &mut f.store,
+        &standup,
+        &fields(None, Some(""), None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let detail = json_of(contract::get_occurrence(&f.store, &standup, "UTC").unwrap());
+    assert_eq!(detail["location"], Value::Null);
+}
+
+#[test]
+fn update_event_refuses_moves_it_cannot_make_yet() {
+    let mut f = fixture();
+    let times = Some(("2026-12-15T10:00", "2026-12-15T11:00"));
+    // A Series moves with Series editing; All-day times with #38.
+    let weekly = id(f.cal, "weekly@tca", Some("20261215T100000Z"));
+    let allday = id(f.cal, "allday@tca", None);
+    for target in [weekly, allday] {
+        let err = contract::update_event(
+            &mut f.store,
+            &target,
+            &fields(None, None, times),
+            Scope::All,
+            "UTC",
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation);
+    }
+    let standup = id(f.cal, "standup@tca", None);
+    let backwards = Some(("2026-12-15T11:00", "2026-12-15T10:00"));
+    let err = contract::update_event(
+        &mut f.store,
+        &standup,
+        &fields(None, None, backwards),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
 }
