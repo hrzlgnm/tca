@@ -1,0 +1,664 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+// Creating, viewing and editing Events in the week view (decision #12),
+// driven through the DOM against a mocked core.
+
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { MutationResult, OccurrenceDetail, OccurrenceView } from '../api'
+import { columns, weekDays } from './layout'
+import WeekView from './WeekView.svelte'
+
+type Args = Record<string, unknown>
+
+const calendars = [
+  { id: 1, accountId: 1, name: 'Work' },
+  { id: 2, accountId: 1, name: 'Home' },
+]
+
+function timed(
+  title: string,
+  startUtc: string,
+  endUtc: string,
+  more: Partial<OccurrenceView> = {},
+): OccurrenceView {
+  const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })
+  return {
+    id: { calendarId: 1, uid: title, recurrenceId: null },
+    title,
+    allDay: false,
+    start: at(startUtc),
+    end: at(endUtc),
+    isSeries: false,
+    isOverride: false,
+    isInvitation: false,
+    foreignZone: false,
+    readOnly: false,
+    pending: false,
+    conflict: false,
+    trackedEntryId: null,
+    ...more,
+  }
+}
+
+const standup = (more: Partial<OccurrenceView> = {}) =>
+  timed('Standup', '2026-12-16T09:00:00Z', '2026-12-16T09:15:00Z', more)
+
+function detailOf(occurrence: OccurrenceView, more: Partial<OccurrenceDetail> = {}) {
+  return {
+    occurrence,
+    calendarName: 'Work',
+    location: null,
+    originalZone: 'UTC',
+    organizer: null,
+    attendees: [],
+    replyState: null,
+    ...more,
+  }
+}
+
+const result = (changeId: number | null, upserted: OccurrenceView[] = []): MutationResult => ({
+  changeId,
+  upserted,
+  removed: [],
+})
+
+/** Serves the week and records every mutation the view sends. */
+function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) => unknown> = {}) {
+  const sent: [string, Args][] = []
+  mockIPC(
+    (cmd, args) => {
+      if (cmd === 'list_calendars') return more.list_calendars?.(args as Args) ?? calendars
+      if (cmd === 'get_range') return { occurrences }
+      if (cmd === 'get_occurrence') {
+        const { id } = args as { id: OccurrenceView['id'] }
+        const found = occurrences.find((one) => one.id.uid === id.uid)!
+        return more.get_occurrence?.(args as Args) ?? detailOf(found)
+      }
+      sent.push([cmd, args as Args])
+      const handler = more[cmd]
+      if (handler) return handler(args as Args)
+      if (cmd === 'undo_change') return 1
+      return result(7)
+    },
+    { shouldMockEvents: true },
+  )
+  return sent
+}
+
+const HOUR = 60
+const WIDTH = 700
+
+/** Gives the grid a box, so pointers land on days and times. */
+function sizeGrid() {
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  return grid
+}
+
+/** Where a day and a time of the shown week are on the sized grid. */
+function point(day: number, hours: number) {
+  const days = weekDays('2026-12-16')
+  const column = columns(days, '2026-12-16')[day]
+  return { clientX: ((column.left + column.width / 2) / 100) * WIDTH, clientY: hours * HOUR }
+}
+
+/** Presses on `target` and drags to `to`; the grid holds the pointer
+ * from then on, as its pointer capture does in the app. */
+async function drag(target: Element, from: { clientX: number; clientY: number }, to: typeof from) {
+  const grid = document.querySelector('.grid')!
+  await fireEvent.pointerDown(target, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(grid, { ...to, pointerId: 1 })
+}
+
+beforeEach(() => {
+  // Wednesday, December 16th, 2026, 10:30 UTC.
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-16T10:30:00Z') })
+})
+
+afterEach(async () => {
+  cleanup()
+  await new Promise((resolve) => setTimeout(resolve))
+  clearMocks()
+  vi.useRealTimers()
+})
+
+test('a click opens the popover, Enter saves what changed, and the toast undoes it', async () => {
+  const sent = serve([standup()], {
+    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  sizeGrid()
+  const card = await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.pointerDown(card, { ...point(2, 9.1), button: 0, pointerId: 1 })
+  await fireEvent.pointerUp(card, { ...point(2, 9.1), pointerId: 1 })
+
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  const location = within(popover).getByRole('textbox', { name: 'Location' }) as HTMLInputElement
+  await waitFor(() => expect(location.value).toBe('Room 1'))
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Daily' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'update_event',
+        { id: standup().id, fields: { title: 'Daily' }, scope: 'all', displayZone: 'UTC' },
+      ],
+    ]),
+  )
+  expect(screen.queryByRole('dialog')).toBeNull()
+  const toast = await screen.findByRole('status')
+  expect(toast.textContent).toContain('Saved “Daily”')
+  await fireEvent.click(within(toast).getByRole('button', { name: /Undo/ }))
+  await waitFor(() => expect(sent.at(-1)).toEqual(['undo_change', { changeId: 7 }]))
+})
+
+test('Tab selects in time order, and Alt+arrows move a one-off on each nudge', async () => {
+  const later = timed('Review', '2026-12-16T14:00:00Z', '2026-12-16T15:00:00Z')
+  const week = [standup(), later]
+  // The core moves the Event: the answer and the next pull both show it.
+  const sent = serve(week, {
+    update_event: (args) => {
+      const { start, end } = args.fields as { start: string; end: string }
+      week[0] = timed('Standup', `${start}:00Z`, `${end}:00Z`)
+      return result(7, [week[0]])
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  expect(screen.getByRole('article', { current: true }).getAttribute('aria-label')).toMatch(
+    /^Review/,
+  )
+  expect(document.querySelector('.status')?.textContent).toContain('Review')
+  await fireEvent.keyDown(window, { key: 'Tab', shiftKey: true })
+  await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+  await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true, shiftKey: true })
+  await waitFor(() => expect(sent).toHaveLength(2))
+  expect(sent.map(([, args]) => args.fields)).toEqual([
+    { start: '2026-12-16T09:15', end: '2026-12-16T09:30' },
+    { start: '2026-12-16T09:15', end: '2026-12-16T09:45' },
+  ])
+
+  await fireEvent.keyDown(window, { key: 'Escape' })
+  expect(screen.queryByRole('article', { current: true })).toBeNull()
+})
+
+test('a Series stays put, and a save on it asks the scope the core can apply', async () => {
+  const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  const sent = serve([weekly])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+  expect((await screen.findByRole('status')).textContent).toContain('Series editing')
+
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Weekly' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Weekly sync' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  const scope = await screen.findByRole('listbox', { name: /Save changes/ })
+  // Until Series editing lands only All applies: the others show, disabled.
+  expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('All')
+  expect(
+    within(scope)
+      .getAllByRole('option')
+      .map((option) => option.getAttribute('aria-disabled')),
+  ).toEqual(['true', 'true', 'false'])
+  await fireEvent.keyDown(scope, { key: '1' })
+  expect(sent).toEqual([])
+  await fireEvent.keyDown(scope, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'update_event',
+        { id: weekly.id, fields: { title: 'Weekly sync' }, scope: 'all', displayZone: 'UTC' },
+      ],
+    ]),
+  )
+})
+
+test('dragging on empty grid opens a new Event popover, and Enter creates it', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14.5))
+
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  expect((within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement).value).toBe(
+    '',
+  )
+  await fireEvent.change(within(popover).getByRole('combobox', { name: 'Calendar' }), {
+    target: { value: '2' },
+  })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Focus' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'create_event',
+        {
+          event: {
+            calendarId: 2,
+            title: 'Focus',
+            start: '2026-12-17T13:00',
+            end: '2026-12-17T14:30',
+          },
+          displayZone: 'UTC',
+        },
+      ],
+    ]),
+  )
+})
+
+test('dragging a card moves it, and dragging its bottom edge resizes it', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Standup/ })
+  sizeGrid()
+  card.getBoundingClientRect = () => new DOMRect(0, 9 * HOUR, 50, 15)
+  await drag(card, point(2, 9.1), point(4, 11.1))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({ start: '2026-12-18T11:00', end: '2026-12-18T11:15' })
+
+  const moved = await screen.findByRole('article', { name: /Standup/ })
+  moved.getBoundingClientRect = () => new DOMRect(0, 9 * HOUR, 50, 15)
+  await drag(moved, point(2, 9.24), point(2, 10))
+  await waitFor(() => expect(sent).toHaveLength(2))
+  expect(sent[1][1].fields).toEqual({ start: '2026-12-16T09:00', end: '2026-12-16T10:00' })
+})
+
+test('typing an Event in the palette previews it and Enter creates it', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await fireEvent.keyDown(window, { key: 'n' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'Lunch with Ana fri 13-14 @Café Lotte #home' } })
+
+  expect(screen.getByRole('option', { selected: true }).textContent).toContain(
+    'Create “Lunch with Ana”, Fri 13:00–14:00 in Home',
+  )
+  expect(document.querySelector('.ev.ghost')?.getAttribute('aria-label')).toBe(
+    'Lunch with Ana, 13:00–14:00',
+  )
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'create_event',
+        {
+          event: {
+            calendarId: 2,
+            title: 'Lunch with Ana',
+            location: 'Café Lotte',
+            start: '2026-12-18T13:00',
+            end: '2026-12-18T14:00',
+          },
+          displayZone: 'UTC',
+        },
+      ],
+    ]),
+  )
+  expect(document.querySelector('.ev.ghost')).toBeNull()
+})
+
+test('an Invitation shows its details read-only, and keys do not move it', async () => {
+  const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    isInvitation: true,
+    readOnly: true,
+  })
+  const sent = serve([invite], {
+    get_occurrence: () =>
+      detailOf(invite, {
+        organizer: { email: 'boss@example.com', name: 'Boss' },
+        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Board/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+  expect(sent).toEqual([])
+  expect((await screen.findByRole('status')).textContent).toContain('Only a Reply')
+
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Board' })
+  expect(within(popover).queryByRole('textbox')).toBeNull()
+  await waitFor(() => expect(popover.textContent).toContain('Organized by Boss'))
+  expect(popover.textContent).toContain('me@example.com (you)')
+})
+
+test('Delete on a one-off deletes it, and Ctrl Z undoes the last change', async () => {
+  const sent = serve([standup()], { delete_event: () => result(9) })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0]).toEqual(['delete_event', { id: standup().id, scope: 'all', displayZone: 'UTC' }])
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+  await waitFor(() => expect(sent.at(-1)).toEqual(['undo_change', { changeId: 9 }]))
+})
+
+/** Clicks a card: a press and release on the sized grid without travel. */
+async function click(card: Element, at: { clientX: number; clientY: number }) {
+  const grid = document.querySelector('.grid')!
+  await fireEvent.pointerDown(card, { ...at, button: 0, pointerId: 1 })
+  await fireEvent.pointerUp(grid, { ...at, pointerId: 1 })
+}
+
+test('a redo the core refuses stays on the redo list', async () => {
+  let refuse = true
+  const sent = serve([standup()], {
+    delete_event: () => {
+      if (sent.filter(([cmd]) => cmd === 'delete_event').length === 2 && refuse) {
+        refuse = false
+        throw { kind: 'network', message: 'offline' }
+      }
+      return result(8)
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  await waitFor(() => expect(sent.map(([cmd]) => cmd)).toEqual(['delete_event']))
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+  await waitFor(() => expect(sent.map(([cmd]) => cmd)).toContain('undo_change'))
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true })
+  expect((await screen.findByRole('status')).textContent).toContain('offline')
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true })
+  await waitFor(() => expect(sent.filter(([cmd]) => cmd === 'delete_event')).toHaveLength(3))
+})
+
+test('an older popover failing to load does not close a newer one', async () => {
+  let failOld: (err: unknown) => void = () => {}
+  const dentist = timed('Dentist', '2026-12-16T15:00:00Z', '2026-12-16T16:00:00Z')
+  serve([standup(), dentist], {
+    get_occurrence: (args) =>
+      (args.id as { uid: string }).uid === 'Standup'
+        ? new Promise((_, reject) => (failOld = reject))
+        : undefined,
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  await fireEvent.keyDown(
+    within(await screen.findByRole('dialog', { name: 'Standup' })).getByRole('textbox', {
+      name: 'Title',
+    }),
+    { key: 'Escape' },
+  )
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  await screen.findByRole('dialog', { name: 'Dentist' })
+  failOld({ kind: 'network', message: 'offline' })
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.getByRole('dialog', { name: 'Dentist' })).toBeTruthy()
+})
+
+test('without a Calendar, creating on the grid says to add an Account', async () => {
+  const sent = serve([], { list_calendars: () => [] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  expect((await screen.findByRole('status')).textContent).toContain('Add an Account first')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByRole('article', { name: /New Event/ })).toBeNull()
+  expect(sent).toEqual([])
+})
+
+test('a cancelled drag on empty grid leaves no new Event behind', async () => {
+  serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await fireEvent.pointerDown(grid, { ...point(3, 13), button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { ...point(3, 14), pointerId: 1 })
+  expect(await screen.findByRole('article', { name: /New Event/ })).toBeTruthy()
+  await fireEvent.pointerCancel(grid, { pointerId: 1 })
+  expect(screen.queryByRole('article', { name: /New Event/ })).toBeNull()
+})
+
+test('dragging the later day of an overnight card moves it by what the pointer moved', async () => {
+  const sent = serve([timed('Late', '2026-12-15T22:00:00Z', '2026-12-16T02:00:00Z')])
+  render(WeekView, { zone: 'UTC' })
+  const pieces = await screen.findAllByRole('article', { name: /Late/ })
+  sizeGrid()
+  // Wednesday's piece, 00:00–02:00.
+  pieces[1].getBoundingClientRect = () => new DOMRect(0, 0, 50, 2 * HOUR)
+  await drag(pieces[1], point(2, 1), point(2, 2))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({ start: '2026-12-15T23:00', end: '2026-12-16T03:00' })
+})
+
+test('renaming an Event that ends in the repeated fall-back hour leaves its times', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  // 02:30 summer time to 02:15 winter time, Berlin: 45 minutes.
+  const overnight = timed('Shift', '2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')
+  const sent = serve([overnight])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Shift/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Shift' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Night shift' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({ title: 'Night shift' })
+})
+
+test('saving with an emptied day says what is missing', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  expect(within(popover).getByRole('alert').textContent).toContain('Give it a day and times')
+  expect(sent).toEqual([])
+})
+
+/** Selects the first Event and opens its popover. */
+async function openFirst(name: string) {
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  return screen.findByRole('dialog', { name })
+}
+
+test('Enter on the Delete button deletes rather than saving', async () => {
+  const sent = serve([standup()], { delete_event: () => result(8) })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const remove = within(popover).getByRole('button', { name: /Delete/ })
+  // A real Enter on a focused button clicks it unless something prevents it.
+  const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  remove.dispatchEvent(enter)
+  expect(enter.defaultPrevented).toBe(false)
+  await fireEvent.click(remove)
+  await waitFor(() => expect(sent.map(([cmd]) => cmd)).toEqual(['delete_event']))
+})
+
+test('a read-only popover takes focus, and Escape closes it', async () => {
+  serve([standup({ readOnly: true, isInvitation: true })])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const details = within(popover).getByRole('document')
+  expect(document.activeElement).toBe(details)
+  await fireEvent.keyDown(details, { key: 'Escape' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('a Series popover keeps its times fixed until Series editing', async () => {
+  serve([
+    standup({
+      isSeries: true,
+      id: { calendarId: 1, uid: 'Standup', recurrenceId: '20261216T090000Z' },
+    }),
+  ])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  for (const name of ['Day', 'Start', 'End']) {
+    expect((within(popover).getByLabelText(name) as HTMLInputElement).disabled).toBe(true)
+  }
+  expect(
+    (within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement).disabled,
+  ).toBe(false)
+})
+
+test('two quick redos replay a create once, under its first UID', async () => {
+  let made = 0
+  const sent = serve([], {
+    create_event: (args) => {
+      const event = args.event as { uid?: string; title: string }
+      const uid = event.uid ?? `new-${++made}@tca`
+      return result(9, [
+        timed(event.title, '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+          id: { calendarId: 1, uid, recurrenceId: null },
+        }),
+      ])
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await fireEvent.keyDown(window, { key: '/' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'Lunch today 13-14' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(sent.map(([cmd]) => cmd)).toEqual(['create_event']))
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+  await waitFor(() => expect(sent.map(([cmd]) => cmd)).toContain('undo_change'))
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true })
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const creates = sent.filter(([cmd]) => cmd === 'create_event').map(([, args]) => args.event)
+  expect(creates).toHaveLength(2)
+  expect((creates[1] as { uid?: string }).uid).toBe('new-1@tca')
+})
+
+test('reopening an Event drops an older opening that fails later', async () => {
+  let failFirst: (err: unknown) => void = () => {}
+  let calls = 0
+  serve([standup()], {
+    get_occurrence: () =>
+      ++calls === 1 ? new Promise((_, reject) => (failFirst = reject)) : undefined,
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const first = await openFirst('Standup')
+  await fireEvent.keyDown(within(first).getByRole('textbox', { name: 'Title' }), { key: 'Escape' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  await screen.findByRole('dialog', { name: 'Standup' })
+  failFirst({ kind: 'network', message: 'offline' })
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.getByRole('dialog', { name: 'Standup' })).toBeTruthy()
+})
+
+test('a card released off the grid goes back to where it was', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Standup/ })
+  const grid = sizeGrid()
+  card.getBoundingClientRect = () => new DOMRect(0, 9 * HOUR, 50, 15)
+  await fireEvent.pointerDown(card, { ...point(2, 9.1), button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { ...point(2, 11), pointerId: 1 })
+  expect(screen.getByRole('article', { name: /Standup, 11:/ })).toBeTruthy()
+  await fireEvent.pointerUp(grid, { clientX: WIDTH + 50, clientY: 11 * HOUR, pointerId: 1 })
+  expect(screen.getByRole('article', { name: 'Standup, 09:00–09:15' })).toBeTruthy()
+  expect(sent).toEqual([])
+})
+
+test('a command typed out in full runs instead of creating an Event', async () => {
+  serve([timed('Weekly Friday planning', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z')])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly Friday planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: '/' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'Edit “Weekly Friday planning”' } })
+  expect(screen.getAllByRole('option')[0].textContent).toContain('Edit “Weekly Friday planning”')
+})
+
+test('moving a fall-back Event to another day keeps its real length', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  // 02:30 summer time to 02:15 winter time, Berlin: 45 minutes.
+  const sent = serve([timed('Shift', '2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Shift/ })
+  const popover = await openFirst('Shift')
+  await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '2026-10-26' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({ start: '2026-10-26T02:30', end: '2026-10-26T03:15' })
+})
+
+test('dragging up on empty grid spans the same as dragging down', async () => {
+  serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 14), point(3, 13))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  expect((within(popover).getByLabelText('Start') as HTMLInputElement).value).toBe('13:00')
+  expect((within(popover).getByLabelText('End') as HTMLInputElement).value).toBe('14:00')
+})
+
+test('two quick drops are sent one after the other', async () => {
+  let answerFirst: (value: unknown) => void = () => {}
+  let calls = 0
+  const sent = serve([standup()], {
+    update_event: () =>
+      ++calls === 1 ? new Promise((resolve) => (answerFirst = resolve)) : result(8),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Standup/ })
+  sizeGrid()
+  card.getBoundingClientRect = () => new DOMRect(0, 9 * HOUR, 50, 15)
+  await drag(card, point(2, 9.1), point(2, 10.1))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  const again = await screen.findByRole('article', { name: /Standup/ })
+  again.getBoundingClientRect = () => new DOMRect(0, 10 * HOUR, 50, 15)
+  await drag(again, point(2, 10.1), point(2, 12.1))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(sent).toHaveLength(1)
+  answerFirst(result(7))
+  await waitFor(() => expect(sent).toHaveLength(2))
+  expect(sent.map(([, args]) => (args.fields as { start: string }).start)).toEqual([
+    '2026-12-16T10:00',
+    '2026-12-16T12:00',
+  ])
+})
+
+test('a create drag released off the grid makes no Event', async () => {
+  serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await fireEvent.pointerDown(grid, { ...point(3, 13), button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { ...point(3, 14), pointerId: 1 })
+  await fireEvent.pointerUp(grid, { clientX: WIDTH + 50, clientY: 14 * HOUR, pointerId: 1 })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByRole('article', { name: /New Event/ })).toBeNull()
+})

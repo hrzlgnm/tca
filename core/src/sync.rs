@@ -589,10 +589,18 @@ impl Sync {
             if !intent.is_reply() && event.organizer_with_attendees() {
                 return Ok(Outcome::Conflict(pending::READ_ONLY.into()));
             }
-            if let Err(crate::intent::ReplayError::Edit(EditError::AttendeeGone)) =
-                intent.replay_over(&mut event)
-            {
-                return Ok(Outcome::Conflict(pending::ATTENDEE_GONE.into()));
+            // An edit that can't apply over the fresh copy must not PUT
+            // that copy unchanged: it is the user's Conflict to settle.
+            if let Err(crate::intent::ReplayError::Edit(err)) = intent.replay_over(&mut event) {
+                return Ok(Outcome::Conflict(
+                    match err {
+                        EditError::AttendeeGone => pending::ATTENDEE_GONE,
+                        EditError::NotTimed | EditError::SeriesTimes => {
+                            pending::EDIT_NO_LONGER_APPLIES
+                        }
+                    }
+                    .into(),
+                ));
             }
             if fresh.etag.is_none() {
                 // No validator, no safe PUT: without If-Match a server

@@ -26,6 +26,9 @@ pub const DELETE_RACES_EDIT: &str = "delete-races-edit";
 pub const SPLIT_RACED: &str = "split-raced";
 pub const UNREADABLE_INTENT: &str = "unreadable-intent";
 pub const UNREADABLE_COPY: &str = "unreadable-copy";
+/// The server changed the Event so that the edit no longer applies: a
+/// move of one it made All-day or a Series.
+pub const EDIT_NO_LONGER_APPLIES: &str = "edit-no-longer-applies";
 
 /// A `Rejected by server: ⟨status⟩` Conflict, by the status the server
 /// answered with.
@@ -189,6 +192,17 @@ pub fn queue_retitle(
     summary: &str,
 ) -> Result<ChangeId, PendingError> {
     let intent = Intent::Edit(crate::ical::Edit::SetSummary(summary.into()));
+    let (kind, payload) = intent.to_stored();
+    Ok(store.queue_change(target, kind, &payload)?)
+}
+
+/// Queues the user's edit of an Event's own fields.
+pub fn queue_edit(
+    store: &Store,
+    target: &Target,
+    changes: crate::ical::Changes,
+) -> Result<ChangeId, PendingError> {
+    let intent = Intent::Edit(crate::ical::Edit::Update(changes));
     let (kind, payload) = intent.to_stored();
     Ok(store.queue_change(target, kind, &payload)?)
 }

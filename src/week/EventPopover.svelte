@@ -1,0 +1,357 @@
+<!-- Copyright 2026 hrzlgnm -->
+<!-- SPDX-License-Identifier: MIT -->
+
+<!-- The only form for an Event (decision #12): title, day, start–end,
+     location and Calendar, anchored beside its card. Enter saves; on a
+     Series Occurrence the scope is asked here after. Invitations and
+     other read-only Events show their details, without the form. -->
+<script lang="ts" module>
+  import type { CalendarView, EventFields, OccurrenceDetail, OccurrenceView, Scope } from '../api'
+  import type { WallTime } from './layout'
+
+  /** The fields as the popover starts from them. */
+  export interface Draft {
+    title: string
+    start: WallTime
+    end: WallTime
+    location: string
+    calendarId: number
+    /** How long it really lasts, in minutes: across a fall-back the
+     * shown end can read before the start. */
+    length?: number
+  }
+
+  export interface Saved {
+    /** Only what changed; everything, for a new Event. */
+    fields: EventFields
+    calendarId: number
+    scope: Scope
+  }
+</script>
+
+<script lang="ts">
+  import { untrack } from 'svelte'
+  import { addDays, shiftWall, splitWall } from './layout'
+  import Popover from './Popover.svelte'
+  import ScopePrompt from './ScopePrompt.svelte'
+
+  let {
+    anchor,
+    occurrence,
+    detail,
+    draft,
+    calendars,
+    onsave,
+    ondelete,
+    onclose,
+  }: {
+    anchor: Element | null
+    /** `null` for an Event not created yet. */
+    occurrence: OccurrenceView | null
+    detail: OccurrenceDetail | null
+    draft: Draft
+    calendars: CalendarView[]
+    onsave: (saved: Saved) => void
+    ondelete: () => void
+    onclose: () => void
+  } = $props()
+
+  const time = (wall: WallTime) => wall.slice(11, 16)
+  // How many midnights the Event runs past, kept when its day changes.
+  const extraDays = $derived(
+    (Date.parse(draft.end.slice(0, 10)) - Date.parse(draft.start.slice(0, 10))) / 86_400_000,
+  )
+
+  // The form starts from the draft; a new draft (the location arriving)
+  // refills only what wasn't typed over.
+  let title = $state('')
+  let location = $state('')
+  let day = $state('')
+  let from = $state('')
+  let to = $state('')
+  let calendarId = $state(-1)
+  let filled: Draft | null = null
+  $effect.pre(() => {
+    const next = draft
+    untrack(() => {
+      const keep = <T,>(now: T, was: T | undefined, value: T) =>
+        filled && now !== was ? now : value
+      title = keep(title, filled?.title, next.title)
+      location = keep(location, filled?.location, next.location)
+      day = keep(day, filled ? splitWall(filled.start).day : undefined, splitWall(next.start).day)
+      from = keep(from, filled ? time(filled.start) : undefined, time(next.start))
+      to = keep(to, filled ? time(filled.end) : undefined, time(next.end))
+      calendarId = keep(calendarId, filled?.calendarId, next.calendarId)
+      filled = next
+    })
+  })
+  let error = $state<string | null>(null)
+  let asking = $state<Saved | null>(null)
+
+  const isNew = $derived(occurrence === null)
+  const readOnly = $derived(occurrence?.readOnly ?? false)
+  const allDay = $derived(occurrence?.allDay ?? false)
+
+  function fields(): Saved | null {
+    if (!title.trim()) {
+      error = 'Give it a title'
+      return null
+    }
+    // Enter saves without the form's own checks: an emptied field is
+    // caught here, before it is read as a date.
+    if (!allDay && (!day || !from || !to)) {
+      error = 'Give it a day and times'
+      return null
+    }
+    const start = `${day}T${from}`
+    let end = `${addDays(day, extraDays)}T${to}`
+    if (end <= start) end = shiftWall(end, 24 * 60)
+    // Only the day moved: it keeps its real length, not the one its
+    // shown times would make.
+    const clockKept = from === draft.start.slice(11, 16) && to === draft.end.slice(11, 16)
+    if (clockKept && draft.length !== undefined) end = shiftWall(start, draft.length)
+    // Times go only when one was touched: across a fall-back the shown
+    // end can read before the start, and must not be "fixed" a day on.
+    const timesTouched =
+      day !== splitWall(draft.start).day ||
+      from !== draft.start.slice(11, 16) ||
+      to !== draft.end.slice(11, 16)
+    const changed: EventFields = {}
+    if (isNew || title.trim() !== draft.title) changed.title = title.trim()
+    if (isNew ? location.trim() : location.trim() !== draft.location) {
+      changed.location = location.trim()
+    }
+    if (!allDay && (isNew || timesTouched)) {
+      changed.start = start
+      changed.end = end
+    }
+    return { fields: changed, calendarId, scope: 'all' }
+  }
+
+  function save() {
+    const saved = fields()
+    if (!saved) return
+    if (Object.keys(saved.fields).length === 0) onclose()
+    else if (occurrence?.isSeries) asking = saved
+    else onsave(saved)
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    // Keys typed here are the form's, never the week view's.
+    event.stopPropagation()
+    if (event.key === 'Escape') onclose()
+    // Enter on a button or the Calendar select keeps its own meaning.
+    else if (event.key === 'Enter' && !readOnly && !ownsEnter(event.target)) save()
+    else return
+    event.preventDefault()
+  }
+
+  const ownsEnter = (target: EventTarget | null) =>
+    target instanceof HTMLButtonElement || target instanceof HTMLSelectElement
+  const focus = (element: HTMLElement) => element.focus()
+  // Series times move with Series editing (#37); title and location save.
+  const timesLocked = $derived(occurrence?.isSeries ?? false)
+
+  const focusTitle = (input: HTMLInputElement) => {
+    input.focus()
+    input.select()
+  }
+  const calendarName = $derived(
+    detail?.calendarName ?? calendars.find((calendar) => calendar.id === calendarId)?.name ?? '',
+  )
+  const dayText = (wall: string) =>
+    new Date(`${wall.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-GB', {
+      timeZone: 'UTC',
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+    })
+  const PARTSTAT: Record<string, string> = {
+    accepted: 'accepted',
+    declined: 'declined',
+    tentative: 'maybe',
+    needsAction: 'no answer yet',
+    delegated: 'delegated',
+    unknown: '',
+  }
+</script>
+
+<Popover {anchor} label={isNew ? 'New Event' : (occurrence?.title ?? '')} {onclose}>
+  {#if asking}
+    <ScopePrompt
+      title="Save changes to"
+      onpick={(scope) => asking && onsave({ ...asking, scope })}
+      oncancel={() => (asking = null)}
+    />
+  {:else if readOnly}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div class="details" role="document" tabindex="-1" {onkeydown} {@attach focus}>
+      <h2>{occurrence?.title}</h2>
+      <p>
+        {dayText(draft.start)}{#if !allDay}, {time(draft.start)}–{time(draft.end)}{/if}
+      </p>
+      {#if detail?.location}<p>{detail.location}</p>{/if}
+      <p class="muted">{calendarName}</p>
+      {#if detail?.organizer}
+        <p class="muted">Organized by {detail.organizer.name ?? detail.organizer.email}</p>
+      {/if}
+      {#if detail?.attendees.length}
+        <ul aria-label="Attendees">
+          {#each detail.attendees as attendee (attendee.email)}
+            <li>
+              {attendee.name ?? attendee.email}{attendee.isMe ? ' (you)' : ''}
+              <span class="muted">{PARTSTAT[attendee.partstat]}</span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <p class="muted">Only a Reply can change it.</p>
+    </div>
+  {:else}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <form
+      onsubmit={(event) => {
+        event.preventDefault()
+        save()
+      }}
+      {onkeydown}
+    >
+      <input
+        class="title"
+        aria-label="Title"
+        placeholder="Title"
+        bind:value={title}
+        oninput={() => (error = null)}
+        {@attach focusTitle}
+      />
+      {#if allDay}
+        <p class="muted">All day, {dayText(draft.start)}</p>
+      {:else}
+        <div class="when">
+          <input type="date" aria-label="Day" bind:value={day} required disabled={timesLocked} />
+          <input
+            type="time"
+            aria-label="Start"
+            bind:value={from}
+            step="300"
+            required
+            disabled={timesLocked}
+          />
+          <span aria-hidden="true">–</span>
+          <input
+            type="time"
+            aria-label="End"
+            bind:value={to}
+            step="300"
+            required
+            disabled={timesLocked}
+          />
+        </div>
+        {#if timesLocked}
+          <p class="muted">A Series' times change with Series editing.</p>
+        {/if}
+        {#if occurrence?.foreignZone && detail?.originalZone}
+          <p class="muted">Written in {detail.originalZone}</p>
+        {/if}
+      {/if}
+      <input aria-label="Location" placeholder="Location" bind:value={location} />
+      {#if isNew}
+        <select aria-label="Calendar" bind:value={calendarId}>
+          {#each calendars as calendar (calendar.id)}
+            <option value={calendar.id}>{calendar.name}</option>
+          {/each}
+        </select>
+      {:else}
+        <p class="muted">{calendarName}</p>
+      {/if}
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
+      <div class="actions">
+        {#if !isNew}
+          <button type="button" class="delete" onclick={ondelete}>Delete</button>
+        {/if}
+        <button type="submit" class="save">{isNew ? 'Create' : 'Save'}<kbd>Enter</kbd></button>
+      </div>
+    </form>
+  {/if}
+</Popover>
+
+<style>
+  form,
+  .details {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    outline: none;
+  }
+  input,
+  select {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid var(--line2);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 13px;
+  }
+  input.title {
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .when {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .when input[type='date'] {
+    flex: 1.4;
+  }
+  .when input[type='time'] {
+    flex: 1;
+  }
+  h2 {
+    margin: 0;
+    font-size: 15px;
+  }
+  p,
+  ul {
+    margin: 0;
+    font-size: 13px;
+  }
+  ul {
+    padding-left: 16px;
+  }
+  .muted {
+    color: var(--muted);
+  }
+  .error {
+    color: #d33;
+  }
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .actions button {
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--line2);
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .delete {
+    margin-right: auto;
+  }
+  .save {
+    background: color-mix(in srgb, var(--accent) 18%, transparent) !important;
+  }
+  kbd {
+    margin-left: 6px;
+    font: 500 10px var(--font);
+    color: var(--muted);
+  }
+</style>

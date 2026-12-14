@@ -1,0 +1,88 @@
+<!-- Copyright 2026 hrzlgnm -->
+<!-- SPDX-License-Identifier: MIT -->
+
+<!-- A popover anchored beside an element (decision #12): on its right,
+     flipping to its left near the window's edge. A press outside both
+     closes it. -->
+<script lang="ts">
+  import type { Snippet } from 'svelte'
+  import { cubicOut } from 'svelte/easing'
+  import { scale } from 'svelte/transition'
+
+  let {
+    anchor,
+    label,
+    width = 320,
+    onclose,
+    children,
+  }: {
+    anchor: Element | null
+    label: string
+    width?: number
+    onclose: () => void
+    children: Snippet
+  } = $props()
+
+  const GAP = 10
+  // Bumped on any scroll (the grid's own too) or resize, so the popover
+  // follows its anchor.
+  let moved = $state(0)
+  const follow = () => moved++
+  const place = $derived.by(() => {
+    void moved
+    // Its own height, capped to the window by CSS, keeps it on screen.
+    const height = root?.offsetHeight ?? 0
+    const box = anchor?.getBoundingClientRect()
+    if (!box) return { left: 12, top: 12, origin: 'left top' }
+    const right = box.right + GAP + width < innerWidth
+    return {
+      left: right ? box.right + GAP : Math.max(12, box.left - GAP - width),
+      top: Math.max(12, Math.min(box.top - 8, innerHeight - height - 12)),
+      origin: right ? 'left top' : 'right top',
+    }
+  })
+
+  let root = $state<HTMLDivElement>()
+  // Its content can grow after opening (details arriving): place it again.
+  const watch = (element: HTMLElement) => {
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(follow)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }
+  function onpointerdown(event: PointerEvent) {
+    const target = event.target as Node
+    if (root?.contains(target) || anchor?.contains(target)) return
+    onclose()
+  }
+</script>
+
+<svelte:window {onpointerdown} onresize={follow} />
+<svelte:document onscrollcapture={follow} />
+
+<div
+  class="pop"
+  role="dialog"
+  aria-label={label}
+  bind:this={root}
+  {@attach watch}
+  style="left:{place.left}px; top:{place.top}px; width:{width}px; transform-origin:{place.origin}"
+  transition:scale={{ start: 0.96, duration: 160, easing: cubicOut }}
+>
+  {@render children()}
+</div>
+
+<style>
+  .pop {
+    position: fixed;
+    z-index: 90;
+    box-sizing: border-box;
+    padding: 10px;
+    border-radius: 14px;
+    background: var(--surface);
+    border: 1px solid var(--line2);
+    box-shadow: 0 24px 60px rgb(0 0 0 / 0.28);
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
+  }
+</style>
