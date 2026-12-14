@@ -68,9 +68,12 @@ pub enum Edit {
     SetSummary(String),
     /// A Reply: the participation status on the attendee's own line. The
     /// address is the `mailto:` value as the resource writes it.
+    /// `recurrence_id` scopes the Reply to one Occurrence's Override
+    /// (empty = the Series as a whole, the master's line).
     SetPartstat {
         attendee: String,
         partstat: String,
+        recurrence_id: String,
     },
 }
 
@@ -251,7 +254,21 @@ impl EventResource {
     /// stays as parsed. A change that cannot apply (an [`EditError`]) leaves
     /// the resource exactly as it was.
     pub fn try_apply(&mut self, edit: &Edit) -> Result<(), EditError> {
-        let event = self.master_mut();
+        // A scoped Reply edits only its Occurrence's component; every
+        // other edit goes to the master, as before.
+        let scoped =
+            matches!(edit, Edit::SetPartstat { recurrence_id, .. } if !recurrence_id.is_empty());
+        let event = if scoped {
+            let Edit::SetPartstat { recurrence_id, .. } = edit else {
+                unreachable!()
+            };
+            match self.occurrence_mut(recurrence_id) {
+                Some(event) => event,
+                None => return Err(EditError::AttendeeGone),
+            }
+        } else {
+            self.master_mut()
+        };
         match edit {
             Edit::SetSummary(summary) => {
                 if event.prop::<SUMMARY>().is_none() {
@@ -263,7 +280,9 @@ impl EventResource {
                     .set_text(summary);
                 Ok(())
             }
-            Edit::SetPartstat { attendee, partstat } => {
+            Edit::SetPartstat {
+                attendee, partstat, ..
+            } => {
                 for item in &mut event.items {
                     let IcalItem::Prop(line) = item else { continue };
                     if !line.name.get().eq_ignore_ascii_case("ATTENDEE") {
@@ -447,7 +466,23 @@ impl EventResource {
     /// The PARTSTAT parameter on the named attendee's line, if the
     /// attendee is present and carries one.
     pub fn partstat(&self, attendee: &str) -> Option<String> {
-        let master = self.master()?;
+        self.partstat_for(attendee, "")
+    }
+
+    /// The PARTSTAT on an attendee's line within one Occurrence's
+    /// component (`recurrence_id` empty = the master's).
+    pub fn partstat_for(&self, attendee: &str, recurrence_id: &str) -> Option<String> {
+        let master = if recurrence_id.is_empty() {
+            self.master()?
+        } else {
+            self.vevents().find(|event| {
+                prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
+                    line.raw_value_str()
+                        .trim()
+                        .eq_ignore_ascii_case(recurrence_id.trim())
+                })
+            })?
+        };
         for item in &master.items {
             let IcalItem::Prop(line) = item else { continue };
             if !line.name.get().eq_ignore_ascii_case("ATTENDEE") {
@@ -592,6 +627,28 @@ impl EventResource {
             rule_before
         };
         Ok(found)
+    }
+
+    /// The Override component naming `recurrence_id`, if the resource
+    /// has one: a scoped Reply's target component.
+    fn occurrence_mut(&mut self, recurrence_id: &str) -> Option<&mut IcalCst<'static>> {
+        let mut vevents: Vec<&mut IcalCst<'static>> = self
+            .cst
+            .items
+            .iter_mut()
+            .filter_map(|item| match item {
+                IcalItem::Component(child) if is_vevent(child) => Some(&mut **child),
+                _ => None,
+            })
+            .collect();
+        let at = vevents.iter().position(|event| {
+            prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
+                line.raw_value_str()
+                    .trim()
+                    .eq_ignore_ascii_case(recurrence_id.trim())
+            })
+        })?;
+        Some(vevents.swap_remove(at))
     }
 
     /// The VEVENT an edit goes to: the one-off Event's or the Series' (the

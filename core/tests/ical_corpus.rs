@@ -350,6 +350,7 @@ fn a_reply_changes_only_that_attendees_partstat() {
         .try_apply(&Edit::SetPartstat {
             attendee: "mailto:tca@example.com".into(),
             partstat: "ACCEPTED".into(),
+            recurrence_id: String::new(),
         })
         .unwrap();
     // The organizer's line and every other byte stay as the server sent them.
@@ -378,6 +379,7 @@ fn a_reply_without_a_partstat_parameter_adds_one_to_the_line() {
         .try_apply(&Edit::SetPartstat {
             attendee: "mailto:me@example.com".into(),
             partstat: "TENTATIVE".into(),
+            recurrence_id: String::new(),
         })
         .unwrap();
     assert_eq!(
@@ -397,6 +399,7 @@ fn a_reply_to_an_attendee_who_left_the_event_cannot_apply() {
         invitation.try_apply(&Edit::SetPartstat {
             attendee: "mailto:gone@example.com".into(),
             partstat: "ACCEPTED".into(),
+            recurrence_id: String::new(),
         }),
         Err(tca_core::ical::EditError::AttendeeGone)
     );
@@ -1170,4 +1173,50 @@ fn a_split_rejects_an_end_it_cannot_resolve_on_its_own_clock() {
         series.split_tail("20270112T090000", "endzone-tail@tca"),
         Err(tca_core::ical::SplitError::UnresolvedZone)
     );
+}
+
+#[test]
+fn a_scoped_reply_edits_only_that_occurrences_override() {
+    // The master carries one attendee; an Override carries another.
+    // A Reply scoped to the Override reaches its line — and only its
+    // line — while the same attendee scoped there reports gone when
+    // they are not on that component.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:scoped@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Scoped\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:scoped@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         RECURRENCE-ID:20270112T090000Z\r\nDTSTART:20270112T090000Z\r\nDTEND:20270112T093000Z\r\n\
+         SUMMARY:Scoped\r\nATTENDEE;PARTSTAT=TENTATIVE:mailto:guest@example.com\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series
+        .try_apply(&Edit::SetPartstat {
+            attendee: "mailto:guest@example.com".into(),
+            partstat: "ACCEPTED".into(),
+            recurrence_id: "20270112T090000Z".into(),
+        })
+        .unwrap();
+    let text = String::from_utf8(series.to_bytes()).unwrap();
+    assert!(
+        text.contains("ATTENDEE;PARTSTAT=ACCEPTED:mailto:guest@example.com"),
+        "{text}"
+    );
+    assert!(
+        text.contains("ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com"),
+        "the master's line is untouched: {text}"
+    );
+
+    // The master's attendee does not appear on that Override.
+    let mut series = EventResource::parse(&raw).unwrap();
+    assert_eq!(
+        series.try_apply(&Edit::SetPartstat {
+            attendee: "mailto:me@example.com".into(),
+            partstat: "ACCEPTED".into(),
+            recurrence_id: "20270112T090000Z".into(),
+        }),
+        Err(tca_core::ical::EditError::AttendeeGone)
+    );
+    assert_eq!(series.to_bytes(), raw.as_bytes());
 }

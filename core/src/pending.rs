@@ -130,6 +130,7 @@ pub fn queue_reply(
     let intent = Intent::Edit(crate::ical::Edit::SetPartstat {
         attendee: attendee.into(),
         partstat: partstat.into(),
+        recurrence_id: target.recurrence_id.clone(),
     });
     let (kind, payload) = intent.to_stored();
     Ok(store.queue_change_amending(target, kind, &payload)?)

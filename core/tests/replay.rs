@@ -1768,6 +1768,7 @@ fn a_delete_queued_during_the_create_put_reconciles_instead_of_cancelling() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/", server.local_addr().unwrap());
     let (signal_tx, signal_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
     let fresh_for_thread = fresh_body.clone();
     thread::spawn(move || {
         let read_request = |conn: &mut std::net::TcpStream| {
@@ -1827,7 +1828,9 @@ fn a_delete_queued_during_the_create_put_reconciles_instead_of_cancelling() {
             "expected the Create PUT first"
         );
         let _ = signal_tx.send(());
-        thread::sleep(Duration::from_millis(400));
+        // Held until the test has queued its Delete: synchronization by
+        // channel, not by a fixed sleep a slow runner can outlast.
+        let _ = release_rx.recv();
         let _ = conn
             .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nETag: \"9\"\r\nConnection: close\r\n\r\n");
         // Create read-back, delete recheck fetch, DELETE.
@@ -1864,6 +1867,7 @@ fn a_delete_queued_during_the_create_put_reconciles_instead_of_cancelling() {
         delete.is_some(),
         "a claimed create is deleted, not cancelled"
     );
+    let _ = release_tx.send(());
 
     let first = pusher.join().unwrap().unwrap();
     assert_eq!((first.pushed, first.conflicts), (1, 0), "the create landed");

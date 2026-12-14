@@ -115,6 +115,7 @@ impl Intent {
             "reply" => Self::Edit(Edit::SetPartstat {
                 attendee: text("attendee")?,
                 partstat: text("partstat")?,
+                recurrence_id: text("recurrence_id").unwrap_or_default(),
             }),
             "delete" => Self::Delete {
                 force: intent
@@ -161,9 +162,13 @@ impl Intent {
             Self::Edit(Edit::SetSummary(summary)) => {
                 ("retitle", json!({"v": 1, "summary": summary}))
             }
-            Self::Edit(Edit::SetPartstat { attendee, partstat }) => (
+            Self::Edit(Edit::SetPartstat {
+                attendee,
+                partstat,
+                recurrence_id,
+            }) => (
                 "reply",
-                json!({"v": 1, "attendee": attendee, "partstat": partstat}),
+                json!({"v": 1, "attendee": attendee, "partstat": partstat, "recurrence_id": recurrence_id}),
             ),
             Self::Delete {
                 force,
@@ -217,8 +222,12 @@ impl Intent {
             Self::Edit(Edit::SetSummary(summary)) => {
                 event.summary().is_some_and(|found| &found == summary)
             }
-            Self::Edit(Edit::SetPartstat { attendee, partstat }) => event
-                .partstat(attendee)
+            Self::Edit(Edit::SetPartstat {
+                attendee,
+                partstat,
+                recurrence_id,
+            }) => event
+                .partstat_for(attendee, recurrence_id)
                 .is_some_and(|found| &found == partstat),
             _ => true,
         }

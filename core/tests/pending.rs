@@ -200,7 +200,7 @@ fn an_offline_reply_amends_the_one_pending_intent() {
     assert_eq!(changes[0].kind, "reply");
     assert_eq!(
         changes[0].intent,
-        json!({"v": 1, "attendee": "mailto:me@example.com", "partstat": "TENTATIVE"})
+        json!({"v": 1, "attendee": "mailto:me@example.com", "partstat": "TENTATIVE", "recurrence_id": ""})
     );
 
     // Another kind of change on the same Event queues behind, never amends.
