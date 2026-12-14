@@ -2641,6 +2641,21 @@ fn a_create_whose_readback_is_a_foreign_event_conflicts_without_overwriting() {
         row.raw, local,
         "local bytes untouched by the foreign read-back"
     );
+    // The foreign read-back proved our PUT never landed, so the
+    // claim was released with the Conflict: the unsent local Create
+    // can now be discarded outright (a claimed Create would refuse,
+    // and queuing a Delete at this href would delete the foreign
+    // Event instead).
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    pending::discard_change(&mut lock(&store), change).unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/fresh.ics")
+            .unwrap()
+            .is_none(),
+        "the local row is gone with its intent"
+    );
 }
 
 #[test]
@@ -3739,4 +3754,53 @@ fn a_delayed_404_stands_down_when_the_same_bytes_were_stored_again() {
         .unwrap()
         .unwrap();
     assert!(!row.deleted, "the recreated copy stays live");
+}
+
+#[test]
+fn a_create_colliding_with_a_foreign_event_releases_its_claim() {
+    // PUT answers 412 (AlreadyExists) and the adoption read-back is a
+    // foreign UID: the PUT definitively never landed, so the claim
+    // is released with the Conflict and the local Create can be
+    // discarded — never resolved by deleting the foreign Event.
+    let foreign: &'static str = Box::leak(
+        String::from_utf8(event("foreign@tca"))
+            .unwrap()
+            .into_boxed_str(),
+    );
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "PUT",
+            path: "/cal/fresh.ics",
+            status: "412 Precondition Failed",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/fresh.ics",
+            status: "200 OK",
+            body: foreign,
+            headers: vec![("ETag", "\"9\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_create(
+        &mut lock(&store),
+        cal,
+        "/cal/fresh.ics",
+        &event("fresh@tca"),
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    pending::discard_change(&mut lock(&store), change).unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/fresh.ics")
+            .unwrap()
+            .is_none()
+    );
 }

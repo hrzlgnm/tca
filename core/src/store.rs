@@ -1418,6 +1418,27 @@ impl Store {
     }
 
     /// Drops a change: it reached the server, or the user discarded it.
+    /// Undoes a queued Delete whole: the tombstone lifts and the intent
+    /// goes in one transaction. Splitting the two would let a crash
+    /// between them leave the Delete queued over a live row — the
+    /// next push would then delete the server Event the user kept.
+    pub fn cancel_delete(
+        &mut self,
+        change: ChangeId,
+        calendar: CalendarId,
+        href: &str,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE resources SET deleted_at = NULL WHERE calendar_id = ?1 AND href = ?2",
+            params![calendar.0, href],
+        )?;
+        tx.execute("DELETE FROM pending_changes WHERE seq = ?1", [change.0])?;
+        purge_unreferenced_tombstones(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn remove_change(&mut self, change: ChangeId) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM pending_changes WHERE seq = ?1", [change.0])?;

@@ -354,9 +354,10 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
         Some(Intent::Delete { .. }) => {
             // The user's delete is undone: the server copy stands again.
             // A server-side delete noticed meanwhile is the next pull's
-            // to confirm, not this discard's to decide.
-            store.untombstone(found.target.calendar, &found.target.href)?;
-            store.remove_change(change)?;
+            // to confirm, not this discard's to decide. One transaction:
+            // a crash between untombstoning and removing the intent
+            // would leave the Delete queued over a live row.
+            store.cancel_delete(change, found.target.calendar, &found.target.href)?;
         }
         _ => store.remove_change(change)?,
     }

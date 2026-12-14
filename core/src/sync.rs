@@ -431,7 +431,23 @@ impl Sync {
                 lock(store).remove_change_at_revision(change.id, revision)?;
                 Ok(Outcome::Pushed)
             }
-            Ok(_) => Ok(Outcome::Conflict(pending::rejected(412))),
+            Ok(_) => {
+                // Whatever stands there is not this Event (or is
+                // unreadable): for a Create intent the collision is
+                // definitive proof the PUT never landed, so release
+                // the claim before conflicting — a claimed Conflict
+                // could neither be discarded nor resolved without
+                // deleting the foreign Event. A Split's tail create
+                // has no claim to release.
+                if change.kind == "create" {
+                    let unclaimed = Intent::Create {
+                        uid: uid.to_owned(),
+                        claimed: false,
+                    };
+                    lock(store).set_intent_checked(change.id, &unclaimed.to_stored().1)?;
+                }
+                Ok(Outcome::Conflict(pending::rejected(412)))
+            }
             Err(err) => classify(err),
         }
     }
@@ -589,6 +605,18 @@ impl Sync {
                     .map(|event| event.uid().to_owned())
                     .unwrap_or_default();
                 if landed_uid != intended_uid || intended_uid.is_empty() {
+                    // A foreign Event stands at this href: this PUT
+                    // definitively did not land ours, so the claim
+                    // that protected the in-flight write is released
+                    // — otherwise the Conflicted Create could neither
+                    // be discarded nor safely queued a Delete (that
+                    // would delete the foreign Event). The local row
+                    // stays put for the user to discard or restore.
+                    let unclaimed = Intent::Create {
+                        uid: intended_uid.to_string(),
+                        claimed: false,
+                    };
+                    lock(store).set_intent_checked(change.id, &unclaimed.to_stored().1)?;
                     return Ok(Outcome::Conflict(pending::rejected(412)));
                 }
                 // Attributable only when the PUT's own ETag matches the
