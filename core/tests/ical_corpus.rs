@@ -989,6 +989,43 @@ fn a_split_tail_keeps_the_elapsed_duration_across_a_dst_jump() {
 }
 
 #[test]
+fn a_split_tail_end_in_the_repeated_hour_is_written_in_utc() {
+    // Weekly 00:30-02:30 New York (2 elapsed hours) from Oct 31 2027,
+    // split at the Nov 7 occurrence (fall-back day): the tail starts
+    // 00:30 EDT (04:30Z) and its end is 06:30Z — 01:30 EST, the second
+    // pass through the repeated hour. Written bare under TZID it would
+    // read back as 01:30 EDT (05:30Z), shortening the event an hour;
+    // the end must be written in UTC with no TZID, while an end that
+    // round-trips keeps its zone (see the DST tests).
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:ambiguous@tca\r\nDTSTAMP:20271001T000000Z\r\n\
+         DTSTART;TZID=America/New_York:20271031T003000\r\nDTEND;TZID=America/New_York:20271031T023000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Ambiguous\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20271107T003000", "ambiguous-tail@tca")
+        .unwrap();
+    let text = String::from_utf8(tail.clone()).unwrap();
+    assert!(text.contains("DTEND:20271107T063000Z\r\n"), "{text}");
+    assert!(!text.contains("DTEND;TZID"), "{text}");
+    let tail = EventResource::parse(&tail).unwrap();
+    let window = ts("2027-11-07T00:00Z")..ts("2027-11-08T00:00Z");
+    let found = tail.occurrences(window, &zone("America/New_York"));
+    assert_eq!(found.len(), 1);
+    match found[0].when {
+        When::Timed { start, end } => {
+            assert_eq!(
+                (start, end),
+                (ts("2027-11-07T04:30Z"), ts("2027-11-07T06:30Z")),
+                "two elapsed hours across the repeated hour"
+            );
+        }
+        When::AllDay { .. } => panic!("a timed Occurrence, surely"),
+    }
+}
+
+#[test]
 fn truncating_uses_the_rules_own_last_occurrence_as_bound() {
     // COUNT=1 daily from Jan 5 plus RDATEs on Jan 8 and 10: cutting on
     // Jan 10 must bound the rule at Jan 5 (its only generated
@@ -1134,6 +1171,26 @@ fn truncating_an_rdate_only_series_at_its_start_leaves_no_head_occurrence() {
     series.truncate_at("20270105T090000").unwrap();
     let window = ts("2027-01-01T00:00Z")..ts("2027-01-20T00:00Z");
     assert!(series.occurrences(window.clone(), &zone("UTC")).is_empty());
+    // Idempotent: the head no longer carries any RDATE or rule, yet a
+    // second truncate is a no-op success with unchanged bytes — not
+    // NotSeries — while a true one-off at the cut still rejects.
+    let truncated = series.to_bytes();
+    series.truncate_at("20270105T090000").unwrap();
+    assert_eq!(
+        series.to_bytes(),
+        truncated,
+        "second truncate changes nothing"
+    );
+    let one_off = calendar(
+        "BEGIN:VEVENT\r\nUID:oneoff@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\nSUMMARY:One-off\r\nEND:VEVENT\r\n",
+    );
+    let mut one_off = EventResource::parse(&one_off).unwrap();
+    assert_eq!(
+        one_off.truncate_at("20270105T090000"),
+        Err(tca_core::ical::SplitError::NotSeries),
+        "a true one-off still occurring at the cut is not a Series"
+    );
 
     let series = EventResource::parse(&raw).unwrap();
     let tail = series

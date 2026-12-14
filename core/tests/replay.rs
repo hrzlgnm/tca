@@ -560,6 +560,7 @@ fn scripted(
             let mut buf = [0; 4096];
             loop {
                 let n = match conn.read(&mut buf) {
+                    Ok(0) => return,
                     Ok(n) => n,
                     // A timeout or reset before a complete request fails
                     // the exchange instead of spinning on 0-byte reads.
@@ -580,7 +581,7 @@ fn scripted(
                         .flatten()
                         .next()
                         .unwrap_or(0);
-                    raw.len() >= end + 4 + length || n == 0
+                    raw.len() >= end + 4 + length
                 });
                 if complete {
                     break;
@@ -618,6 +619,7 @@ fn scripted(
                 .unwrap();
             let mut buf = [0u8; 8192];
             let n = match conn.read(&mut buf) {
+                Ok(0) => continue,
                 Ok(n) => n,
                 Err(err) => panic!("fake read failed: {err}"),
             };
@@ -651,6 +653,176 @@ impl Drop for ScriptedGuard {
             let _ = handle.join();
         }
     }
+}
+
+/// One step of a threaded fake: assert the request line starts with
+/// `expect`, optionally hold the response until the test releases it
+/// (signalling on the way), then answer `status` with `body`.
+struct HeldStep {
+    expect: &'static str,
+    status: &'static str,
+    body: String,
+    etag: &'static str,
+    hold: bool,
+}
+
+fn held_step(
+    expect: &'static str,
+    status: &'static str,
+    body: &str,
+    etag: &'static str,
+) -> HeldStep {
+    HeldStep {
+        expect,
+        status,
+        body: body.to_owned(),
+        etag,
+        hold: false,
+    }
+}
+
+/// Owns a threaded fake's accept loop: dropping it stops and joins the
+/// worker, and closing the release channel lets a held handler finish.
+struct ThreadedGuard {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    addr: String,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ThreadedGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(&self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// A fake server for overlapping-push tests: requests are served in
+/// order from `steps`, each on its own thread, so a held step can let
+/// a second push run to completion while the first is mid-flight.
+/// Returns the base URL, a channel signalled when a held request
+/// arrives, the release channel for held responses, and the guard.
+fn threaded_fake(
+    steps: Vec<HeldStep>,
+) -> (
+    String,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+    ThreadedGuard,
+) {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        thread,
+        time::Duration,
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = server.local_addr().unwrap().to_string();
+    let base = format!("http://{addr}/");
+    let (signal_tx, signal_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let next = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let steps = Arc::new(steps);
+    let handle = {
+        let next = Arc::clone(&next);
+        let stop = Arc::clone(&stop);
+        let signal_tx = Arc::new(signal_tx);
+        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+        thread::spawn(move || {
+            server.set_nonblocking(true).unwrap();
+            while !stop.load(Ordering::SeqCst) {
+                let (mut conn, _) = match server.accept() {
+                    Ok(pair) => pair,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                conn.set_nonblocking(false).unwrap();
+                let idx = next.fetch_add(1, Ordering::SeqCst);
+                let steps = Arc::clone(&steps);
+                let signal_tx = Arc::clone(&signal_tx);
+                let release_rx = Arc::clone(&release_rx);
+                thread::spawn(move || {
+                    conn.set_read_timeout(Some(Duration::from_secs(10)))
+                        .unwrap();
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        match conn.read(&mut buf) {
+                            // EOF before a complete request is a failed
+                            // exchange, never a partial one to process.
+                            Ok(0) => panic!("fake read failed: EOF before a complete request"),
+                            Ok(n) => {
+                                raw.extend_from_slice(&buf[..n]);
+                                let text = String::from_utf8_lossy(&raw);
+                                let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                                    let length = text[..end]
+                                        .lines()
+                                        .filter_map(|line| {
+                                            line.split_once(':').and_then(|(name, value)| {
+                                                name.eq_ignore_ascii_case("content-length")
+                                                    .then(|| value.trim().parse::<usize>().ok())
+                                            })
+                                        })
+                                        .flatten()
+                                        .next()
+                                        .unwrap_or(0);
+                                    raw.len() >= end + 4 + length
+                                });
+                                if complete {
+                                    break;
+                                }
+                            }
+                            Err(err) => panic!("fake read failed: {err}"),
+                        }
+                    }
+                    let first_line = String::from_utf8_lossy(&raw)
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_owned();
+                    let step = steps
+                        .get(idx)
+                        .unwrap_or_else(|| panic!("unexpected request {idx}: {first_line}"));
+                    assert!(
+                        first_line.starts_with(step.expect),
+                        "step {idx}: expected {}, got {first_line}",
+                        step.expect
+                    );
+                    if step.hold {
+                        let _ = signal_tx.send(());
+                        let _ = release_rx.lock().unwrap().recv();
+                    }
+                    let _ = conn.write_all(
+                        format!(
+                            "HTTP/1.1 {}\r\nContent-Length: {}\r\nETag: {}\r\nConnection: close\r\n\r\n",
+                            step.status,
+                            step.body.len(),
+                            step.etag
+                        )
+                        .as_bytes(),
+                    );
+                    let _ = conn.write_all(step.body.as_bytes());
+                });
+            }
+        })
+    };
+    let guard = ThreadedGuard {
+        stop: Arc::clone(&stop),
+        addr,
+        handle: Some(handle),
+    };
+    (base, signal_rx, release_tx, guard)
 }
 
 fn fake_store(base: &str) -> (tempfile::TempDir, Mutex<Store>, Credentials, CalendarId) {
@@ -1235,6 +1407,7 @@ fn a_truncate_put_whose_response_is_lost_stays_attempted() {
             let mut buf = [0u8; 4096];
             loop {
                 let n = match conn.read(&mut buf) {
+                    Ok(0) => panic!("fake read failed: EOF before a complete request"),
                     Ok(n) => n,
                     Err(err) => panic!("fake read failed: {err}"),
                 };
@@ -1252,7 +1425,7 @@ fn a_truncate_put_whose_response_is_lost_stays_attempted() {
                         .flatten()
                         .next()
                         .unwrap_or(0);
-                    raw.len() >= end + 4 + length || n == 0
+                    raw.len() >= end + 4 + length
                 });
                 if complete {
                     break;
@@ -1329,6 +1502,7 @@ fn a_412_after_a_lost_response_does_not_clear_the_uncertain_attempt() {
             let mut buf = [0u8; 4096];
             loop {
                 let n = match conn.read(&mut buf) {
+                    Ok(0) => panic!("fake read failed: EOF before a complete request"),
                     Ok(n) => n,
                     Err(err) => panic!("fake read failed: {err}"),
                 };
@@ -1346,7 +1520,7 @@ fn a_412_after_a_lost_response_does_not_clear_the_uncertain_attempt() {
                         .flatten()
                         .next()
                         .unwrap_or(0);
-                    raw.len() >= end + 4 + length || n == 0
+                    raw.len() >= end + 4 + length
                 });
                 if complete {
                     break;
@@ -1798,6 +1972,7 @@ fn a_delete_queued_during_the_create_put_reconciles_instead_of_cancelling() {
             let mut buf = [0u8; 4096];
             loop {
                 let n = match conn.read(&mut buf) {
+                    Ok(0) => panic!("fake read failed: EOF before a complete request"),
                     Ok(n) => n,
                     Err(err) => panic!("fake read failed: {err}"),
                 };
@@ -1815,7 +1990,7 @@ fn a_delete_queued_during_the_create_put_reconciles_instead_of_cancelling() {
                         .flatten()
                         .next()
                         .unwrap_or(0);
-                    raw.len() >= end + 4 + length || n == 0
+                    raw.len() >= end + 4 + length
                 });
                 if complete {
                     break;
@@ -2034,6 +2209,7 @@ fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
             let mut buf = [0u8; 4096];
             loop {
                 let n = match conn.read(&mut buf) {
+                    Ok(0) => panic!("fake read failed: EOF before a complete request"),
                     Ok(n) => n,
                     Err(err) => panic!("fake read failed: {err}"),
                 };
@@ -2051,7 +2227,7 @@ fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
                         .flatten()
                         .next()
                         .unwrap_or(0);
-                    raw.len() >= end + 4 + length || n == 0
+                    raw.len() >= end + 4 + length
                 });
                 if complete {
                     break;
@@ -2286,7 +2462,7 @@ fn an_amended_reply_is_not_charged_for_the_attempt_it_replaced() {
         let mut raw = Vec::new();
         loop {
             match conn.read(&mut buf) {
-                Ok(0) => break,
+                Ok(0) => panic!("fake read failed: EOF before a complete request"),
                 Ok(n) => {
                     raw.extend_from_slice(&buf[..n]);
                     if String::from_utf8_lossy(&raw).contains("\r\n\r\n") {
@@ -2417,9 +2593,11 @@ fn an_unconfirmed_edit_write_does_not_settle_when_the_edit_is_absent() {
 
 #[test]
 fn a_create_whose_readback_is_a_foreign_event_conflicts_without_overwriting() {
-    // PUT -> 303, receipt 412, target read-back is a different UID:
-    // the local bytes must survive untouched and the intent conflicts
-    // instead of settling onto the foreign event.
+    // PUT -> 303, receipt 200 (the success path, not a 412 collision):
+    // the target read-back is a different UID, so the normal Create
+    // read-back check must reject it — the local bytes survive
+    // untouched and the intent conflicts instead of settling onto the
+    // foreign event.
     let foreign: &'static str = Box::leak(
         String::from_utf8(event("foreign@tca"))
             .unwrap()
@@ -2436,7 +2614,7 @@ fn a_create_whose_readback_is_a_foreign_event_conflicts_without_overwriting() {
         Exchange {
             method: "GET",
             path: "/receipt",
-            status: "412 Precondition Failed",
+            status: "200 OK",
             body: "",
             headers: vec![],
         },
@@ -2549,7 +2727,7 @@ fn a_delayed_404_landing_after_a_concurrent_confirm_clears_nothing() {
                     let mut buf = [0u8; 4096];
                     loop {
                         match conn.read(&mut buf) {
-                            Ok(0) => break,
+                            Ok(0) => panic!("fake read failed: EOF before a complete request"),
                             Ok(n) => {
                                 raw.extend_from_slice(&buf[..n]);
                                 let text = String::from_utf8_lossy(&raw);
@@ -2872,7 +3050,7 @@ fn an_amend_back_to_the_same_reply_is_not_settled_by_the_old_attempt() {
         let mut raw = Vec::new();
         loop {
             match conn.read(&mut buf) {
-                Ok(0) => break,
+                Ok(0) => panic!("fake read failed: EOF before a complete request"),
                 Ok(n) => {
                     raw.extend_from_slice(&buf[..n]);
                     if String::from_utf8_lossy(&raw).contains("\r\n\r\n") {
@@ -2949,4 +3127,389 @@ fn an_amend_back_to_the_same_reply_is_not_settled_by_the_old_attempt() {
     );
     assert_eq!(current.next_attempt_at, None, "still immediately eligible");
     assert_eq!(current.state, ChangeState::Pending);
+}
+
+fn truncated_series_body() -> String {
+    SERIES.replace(
+        "RRULE:FREQ=WEEKLY;COUNT=6",
+        "RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z",
+    )
+}
+
+fn tail_series_body() -> String {
+    let master_end = SERIES.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
+    let cal_end = SERIES.rfind("END:VCALENDAR").unwrap();
+    format!("{}{}", &SERIES[..master_end], &SERIES[cal_end..])
+        .replace("series@tca", "tail@tca")
+        .replace("DTSTART:20270105T090000Z", "DTSTART:20270126T090000Z")
+        .replace("DTEND:20270105T093000Z", "DTEND:20270126T093000Z")
+        .replace("RRULE:FREQ=WEEKLY;COUNT=6", "RRULE:FREQ=WEEKLY;COUNT=3")
+        .replace("EXDATE:20270119T090000Z\r\n", "")
+}
+
+fn setup_series_split(store: &Mutex<Store>, cal: CalendarId) {
+    lock(store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    pending::queue_split(
+        &mut lock(store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+}
+
+fn split_phase(store: &Mutex<Store>) -> String {
+    lock(store).pending_changes().unwrap()[0].intent["phase"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned()
+}
+
+#[test]
+fn a_404_while_a_truncate_put_is_outstanding_preserves_the_attempt() {
+    // Push A saves Attempted and its truncate PUT is held on the wire.
+    // Push B (main thread) starts at that Attempted revision and its
+    // GET answers 404: the 404 proves nothing about the PUT still in
+    // flight, so B must defer — phase, saved tail, and the live head
+    // all survive — never clearing the phase a discard could then use
+    // to strand the tail. Releasing A lets it confirm and finish.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+        held_step("GET /cal/series.ics", "200 OK", SERIES, "\"1\""),
+        HeldStep {
+            expect: "PUT /cal/series.ics",
+            status: "204 No Content",
+            body: String::new(),
+            etag: "\"2\"",
+            hold: true,
+        },
+        held_step("GET /cal/series.ics", "404 Not Found", "", "\"1\""),
+        held_step(
+            "GET /cal/series.ics",
+            "200 OK",
+            &truncated_series_body(),
+            "\"2\"",
+        ),
+        held_step("PUT /cal/tail.ics", "201 Created", "", "\"3\""),
+        held_step("GET /cal/tail.ics", "200 OK", &tail_series_body(), "\"3\""),
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    setup_series_split(&store, cal);
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let straddling =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+
+    // A's PUT is on the wire (Attempted saved); B reads a 404.
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let mine = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (mine.pushed, mine.conflicts, mine.deferred),
+        (0, 0, 1),
+        "B defers behind the outstanding PUT"
+    );
+    assert_eq!(split_phase(&store), "attempted", "phase preserved");
+    let head = lock(&store)
+        .server_copy(cal, "/cal/series.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!head.deleted, "the head is not tombstoned by the 404");
+    let tail = lock(&store)
+        .server_copy(cal, "/cal/tail.ics")
+        .unwrap()
+        .expect("the saved tail row survives");
+    assert!(tail.local && !tail.deleted, "the tail stays protected");
+
+    let _ = release_tx.send(());
+    let first = straddling.join().unwrap().unwrap();
+    assert_eq!(
+        (first.pushed, first.conflicts),
+        (1, 0),
+        "A finished the Split"
+    );
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_delayed_404_after_a_confirmed_truncate_with_failed_readback_tombstones_nothing() {
+    // Push A fetches the head; its 404 response is held. Push B
+    // truncates and confirms (direct 204), but its read-back fails
+    // (500), so the stored head still carries the pre-truncate ETag —
+    // only the revision moved. When A's stale 404 lands, the atomic
+    // settlement must stand down on the revision check: B's Confirmed
+    // phase, the live head, and the saved tail all survive.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+        HeldStep {
+            expect: "GET /cal/series.ics",
+            status: "404 Not Found",
+            body: String::new(),
+            etag: "\"1\"",
+            hold: true,
+        },
+        held_step("GET /cal/series.ics", "200 OK", SERIES, "\"1\""),
+        held_step("PUT /cal/series.ics", "204 No Content", "", "\"2\""),
+        held_step(
+            "GET /cal/series.ics",
+            "500 Internal Server Error",
+            "",
+            "\"2\"",
+        ),
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    setup_series_split(&store, cal);
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let stale =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let mine = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (mine.pushed, mine.conflicts, mine.deferred),
+        (0, 0, 1),
+        "the failed read-back defers B at Confirmed"
+    );
+    assert_eq!(split_phase(&store), "confirmed");
+
+    let _ = release_tx.send(());
+    let stale_report = stale.join().unwrap().unwrap();
+    assert_eq!(
+        (stale_report.pushed, stale_report.conflicts),
+        (0, 0),
+        "A stands down instead of settling"
+    );
+    assert_eq!(split_phase(&store), "confirmed", "phase not cleared");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes[0].state, ChangeState::Pending);
+    let head = lock(&store)
+        .server_copy(cal, "/cal/series.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!head.deleted, "the newer head is not tombstoned");
+    let tail = lock(&store)
+        .server_copy(cal, "/cal/tail.ics")
+        .unwrap()
+        .expect("the saved tail row survives");
+    assert!(tail.local && !tail.deleted, "the tail stays protected");
+}
+
+#[test]
+fn an_overlapping_pushs_conflict_does_not_land_on_a_newer_split_revision() {
+    // Push A starts at revision 0; its GET is held. Push B advances
+    // the Split (Attempted, then Confirmed at revision 2) and defers
+    // on a failed read-back. A's held GET now answers with the
+    // truncated head: A's cut is gone, but that Conflict was produced
+    // at revision 0 and must not be applied to B's newer revision —
+    // no fallback to whatever revision is current when A finishes.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+        HeldStep {
+            expect: "GET /cal/series.ics",
+            status: "200 OK",
+            body: truncated_series_body(),
+            etag: "\"2\"",
+            hold: true,
+        },
+        held_step("GET /cal/series.ics", "200 OK", SERIES, "\"1\""),
+        held_step("PUT /cal/series.ics", "204 No Content", "", "\"2\""),
+        held_step(
+            "GET /cal/series.ics",
+            "500 Internal Server Error",
+            "",
+            "\"2\"",
+        ),
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    setup_series_split(&store, cal);
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let stale =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let mine = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((mine.pushed, mine.conflicts, mine.deferred), (0, 0, 1));
+
+    let _ = release_tx.send(());
+    let stale_report = stale.join().unwrap().unwrap();
+    assert_eq!(
+        (stale_report.pushed, stale_report.conflicts),
+        (0, 0),
+        "A's stale Conflict is not counted against the newer revision"
+    );
+    let current = lock(&store).pending_changes().unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(
+        current[0].state,
+        ChangeState::Pending,
+        "B's revision stays pending at Confirmed, not conflicted by A"
+    );
+    assert_eq!(current[0].intent["phase"], "confirmed");
+    assert_eq!(current[0].attempts, 1, "only B's own deferral was charged");
+}
+
+#[test]
+fn a_404_after_a_recorded_attempt_settles_the_split_atomically() {
+    // A first push's truncate PUT is answered only by a receipt
+    // (uncertain): Attempted stands with a recorded attempt. A later
+    // push reads 404: no PUT is outstanding for that revision any
+    // more, so the settlement clears the phase and tombstones the
+    // head in one transaction, and the EVENT_GONE Conflict lands at
+    // the cleared revision — discardable like any other.
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: SERIES,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/series.ics",
+            status: "303 See Other",
+            body: "",
+            headers: vec![("Location", "/receipt")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/receipt",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "404 Not Found",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    setup_series_split(&store, cal);
+
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((first.pushed, first.deferred), (0, 1));
+    assert_eq!(split_phase(&store), "attempted");
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((second.pushed, second.conflicts), (0, 1));
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes[0].state,
+        ChangeState::Conflict(pending::EVENT_GONE.into())
+    );
+    assert_eq!(
+        changes[0].intent["phase"], "none",
+        "the phase cleared with it"
+    );
+    let head = lock(&store)
+        .server_copy(cal, "/cal/series.ics")
+        .unwrap()
+        .unwrap();
+    assert!(head.deleted, "the gone head is tombstoned");
+}
+
+#[test]
+fn a_confirmed_split_whose_head_is_gone_finishes_from_the_saved_tail() {
+    // The truncate confirmed (direct 204) but its read-back failed;
+    // by the next push the head itself is gone (404). The confirmation
+    // stands — the Split finishes by creating the saved tail instead
+    // of clearing the phase and stranding its Occurrences.
+    let tail_body: &'static str = Box::leak(tail_series_body().into_boxed_str());
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: SERIES,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/series.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "404 Not Found",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/tail.ics",
+            status: "201 Created",
+            body: "",
+            headers: vec![("ETag", "\"3\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/tail.ics",
+            status: "200 OK",
+            body: tail_body,
+            headers: vec![("ETag", "\"3\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    setup_series_split(&store, cal);
+
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((first.pushed, first.deferred), (0, 1));
+    assert_eq!(split_phase(&store), "confirmed");
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((second.pushed, second.conflicts), (1, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let tail = lock(&store)
+        .server_copy(cal, "/cal/tail.ics")
+        .unwrap()
+        .unwrap();
+    assert!(
+        !tail.local && !tail.deleted,
+        "the tail landed on the server"
+    );
 }

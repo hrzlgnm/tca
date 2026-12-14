@@ -366,12 +366,18 @@ impl EventResource {
         }
         let cut = cut_identity(at, &clock).ok_or(SplitError::BadCut)?;
         let master = self.master().ok_or(SplitError::NotSeries)?;
-        if !is_series(master) {
-            return Err(SplitError::NotSeries);
-        }
+        // An already-ended head is recognised before the Series check:
+        // truncating an RDATE-only head at its start removes every
+        // RDATE (and rule) it had, so identity must come from the
+        // occurrence walk — nothing left at or after the cut is the
+        // no-op shape, while a true one-off still occurring there is
+        // not a Series to bound.
         let walk = self.walk_to(cut)?;
         if !walk.at_or_after {
             return Ok(None);
+        }
+        if !is_series(master) {
+            return Err(SplitError::NotSeries);
         }
         // The cut is the first Occurrence: the old Series is left with
         // nothing at all, which the wire says by ending its rule before it
@@ -437,9 +443,15 @@ impl EventResource {
             let placed = instant_of_civil(dtstart_id, start_line, &clock)
                 .ok_or(SplitError::UnresolvedZone)?;
             let moved_instant = placed.saturating_add(end_i.saturating_sub(start_i));
-            let end_text = format_instant(moved_instant, end_line, &clock)
+            let (end_text, drop_tzid) = format_instant(moved_instant, end_line, &clock)
                 .ok_or(SplitError::UnresolvedZone)?;
             set_prop(tail_master, "DTEND", &end_text);
+            if drop_tzid {
+                // The moved end fell in a repeated fall-back hour: its
+                // local spelling would read back an hour early under
+                // TZID, so it was written in UTC and the parameter goes.
+                drop_param(tail_master, "DTEND", "TZID");
+            }
         }
         if drop_rule {
             remove_prop(tail_master, "RRULE");
@@ -826,8 +838,12 @@ fn instant_of_civil(civil: IcalRecurDateTime, like: &IcalLine<'_>, clock: &Clock
 }
 
 /// Formats an instant in a property line's own written form, so a moved
-/// DTEND keeps the parameters and shape it was written with.
-fn format_instant(instant: i64, like: &IcalLine<'_>, clock: &Clock) -> Option<String> {
+/// DTEND keeps the parameters and shape it was written with. The flag
+/// reports a TZID that must go: when the instant lands in the second
+/// pass of a repeated fall-back hour, its local spelling resolves back
+/// to the first pass (RFC 5545 reading), an hour early — so the end is
+/// written in UTC instead, which denotes the instant itself.
+fn format_instant(instant: i64, like: &IcalLine<'_>, clock: &Clock) -> Option<(String, bool)> {
     let text = like.raw_value_str();
     let civil = |at: IcalRecurDateTime| {
         format!(
@@ -837,12 +853,12 @@ fn format_instant(instant: i64, like: &IcalLine<'_>, clock: &Clock) -> Option<St
     };
     if !text.contains(['T', 't']) {
         let at = IcalRecurDateTime::from_seconds(instant);
-        return Some(format!("{:04}{:02}{:02}", at.year, at.month, at.day));
+        return Some((format!("{:04}{:02}{:02}", at.year, at.month, at.day), false));
     }
     if text.ends_with(['Z', 'z']) {
-        return Some(format!(
-            "{}Z",
-            civil(IcalRecurDateTime::from_seconds(instant))
+        return Some((
+            format!("{}Z", civil(IcalRecurDateTime::from_seconds(instant))),
+            false,
         ));
     }
     match like.param::<TZID>() {
@@ -850,8 +866,18 @@ fn format_instant(instant: i64, like: &IcalLine<'_>, clock: &Clock) -> Option<St
             .zones
             .iter()
             .find(|zone| zone.id == tzid.as_ref())
-            .map(|zone| civil(zone.local(instant))),
-        None => Some(civil(IcalRecurDateTime::from_seconds(instant))),
+            .map(|zone| {
+                let local = zone.local(instant);
+                if zone.resolve(local).literal_instant(local) == instant {
+                    (civil(local), false)
+                } else {
+                    (
+                        format!("{}Z", civil(IcalRecurDateTime::from_seconds(instant))),
+                        true,
+                    )
+                }
+            }),
+        None => Some((civil(IcalRecurDateTime::from_seconds(instant)), false)),
     }
 }
 
@@ -1092,6 +1118,18 @@ fn set_prop(component: &mut IcalCst<'_>, name: &str, value: &str) {
         let IcalItem::Prop(line) = item else { continue };
         if line.name.get().eq_ignore_ascii_case(name) {
             line.value.set(&[value]);
+            return;
+        }
+    }
+}
+
+/// Drops every `param` parameter from the first property line of `name`.
+fn drop_param(component: &mut IcalCst<'_>, name: &str, param: &str) {
+    for item in &mut component.items {
+        let IcalItem::Prop(line) = item else { continue };
+        if line.name.get().eq_ignore_ascii_case(name) {
+            line.params
+                .retain(|candidate| !candidate.name.get().eq_ignore_ascii_case(param));
             return;
         }
     }

@@ -288,80 +288,36 @@ impl Sync {
                 continue;
             }
             match self.push_one(store, creds, calendar, change) {
-                Ok(Outcome::Pushed) => report.pushed += 1,
-                Ok(Outcome::Discarded) => {}
-                Ok(Outcome::Conflict(reason)) => {
-                    // (fallback below re-reads the current revision)
-                    // The snapshot revision may be stale by design: a
-                    // Split's own phase transitions bump it during its
-                    // push. Re-read and apply at the current revision
-                    // while the change is still pending — the outcome
-                    // came from this push's replay of this change.
-                    let marked = lock(store).mark_conflict_at_revision(
-                        change.id,
-                        change.revision,
-                        &reason,
-                    )?;
-                    // Bound first, again: the scrutinee guard would
-                    // otherwise live through the arm and deadlock.
-                    let pending_now = lock(store).pending_changes()?;
-                    let marked = marked
-                        || match pending_now
-                            .into_iter()
-                            .find(|pending| pending.id == change.id)
-                        {
-                            Some(current)
-                                if matches!(current.state, ChangeState::Pending)
-                                    && change.kind == "split"
-                                    && same_intent_for_outcome(change, &current) =>
-                            {
-                                lock(store).mark_conflict_at_revision(
-                                    change.id,
-                                    current.revision,
-                                    &reason,
-                                )?
-                            }
-                            _ => false,
-                        };
+                Ok((Outcome::Pushed, _)) => report.pushed += 1,
+                Ok((Outcome::Discarded, _)) => {}
+                Ok((Outcome::Conflict(reason), outcome_rev)) => {
+                    // The outcome names the revision it was produced
+                    // at: the snapshot revision for intents that never
+                    // transition, the revision this push's own last
+                    // phase transition produced for a Split. Applying
+                    // it anywhere else would let an earlier push's
+                    // failure settle a newer revision another push (or
+                    // an amendment) owns — so there is no fallback to
+                    // the current revision.
+                    let marked =
+                        lock(store).mark_conflict_at_revision(change.id, outcome_rev, &reason)?;
                     if marked {
                         report.conflicts += 1;
                     }
                     blocked.extend(hrefs);
                 }
-                Ok(outcome @ (Outcome::RetryLater | Outcome::NoValidator)) => {
+                Ok((outcome @ (Outcome::RetryLater | Outcome::NoValidator), outcome_rev)) => {
                     if matches!(outcome, Outcome::NoValidator) {
                         report.no_validator += 1;
                     }
                     let next = now
                         .checked_add(backoff(change.attempts))
                         .unwrap_or(Timestamp::MAX);
-                    if !lock(store).note_attempt_at_revision(
-                        change.id,
-                        change.revision,
-                        Some(next),
-                    )? {
-                        // Bound first: a guard temporary in an if-let
-                        // scrutinee would live through the body and
-                        // deadlock the re-lock below.
-                        let pending_now = lock(store).pending_changes()?;
-                        if let Some(current) = pending_now
-                            .into_iter()
-                            .find(|pending| pending.id == change.id)
-                            && matches!(current.state, ChangeState::Pending)
-                            && change.kind == "split"
-                            && same_intent_for_outcome(change, &current)
-                        {
-                            lock(store).note_attempt_at_revision(
-                                change.id,
-                                current.revision,
-                                Some(next),
-                            )?;
-                        }
-                    }
+                    lock(store).note_attempt_at_revision(change.id, outcome_rev, Some(next))?;
                     report.deferred += 1;
                     blocked.extend(hrefs);
                 }
-                Ok(Outcome::ReadOnlyCalendar) => {
+                Ok((Outcome::ReadOnlyCalendar, _)) => {
                     report.reverted += revert_calendar(store, calendar.id)?;
                     break;
                 }
@@ -384,16 +340,41 @@ impl Sync {
         creds: &Credentials,
         calendar: &StoredCalendar,
         change: &PendingChange,
-    ) -> Result<Outcome, SyncError> {
+    ) -> Result<(Outcome, u32), SyncError> {
         let intent = match Intent::from_stored(&change.kind, &change.intent) {
             Some(intent) => intent,
-            None => return Ok(Outcome::Conflict(pending::UNREADABLE_INTENT.into())),
+            None => {
+                return Ok((
+                    Outcome::Conflict(pending::UNREADABLE_INTENT.into()),
+                    change.revision,
+                ));
+            }
         };
+        // The revision the returned outcome applies at: the snapshot
+        // revision, unless this push's own Split phase transitions (each
+        // bumps the revision) produced a newer token — tracked in the
+        // cell so every return path in `push_split` names the revision
+        // its outcome was produced at, never whatever is current by the
+        // time the caller applies it.
         match intent {
-            Intent::Create { uid, .. } => self.push_create(store, creds, calendar, change, &uid),
-            Intent::Edit(_) => self.push_edit(store, creds, calendar, change, &intent),
-            Intent::Delete { .. } => self.push_delete(store, creds, calendar, change, &intent),
-            Intent::Split { .. } => self.push_split(store, creds, calendar, change, &intent),
+            Intent::Create { uid, .. } => Ok((
+                self.push_create(store, creds, calendar, change, &uid)?,
+                change.revision,
+            )),
+            Intent::Edit(_) => Ok((
+                self.push_edit(store, creds, calendar, change, &intent)?,
+                change.revision,
+            )),
+            Intent::Delete { .. } => Ok((
+                self.push_delete(store, creds, calendar, change, &intent)?,
+                change.revision,
+            )),
+            Intent::Split { .. } => {
+                let outcome_rev = std::cell::Cell::new(change.revision);
+                let outcome =
+                    self.push_split(store, creds, calendar, change, &intent, &outcome_rev)?;
+                Ok((outcome, outcome_rev.get()))
+            }
         }
     }
 
@@ -757,6 +738,7 @@ impl Sync {
         calendar: &StoredCalendar,
         change: &PendingChange,
         intent: &Intent,
+        outcome_rev: &std::cell::Cell<u32>,
     ) -> Result<Outcome, SyncError> {
         let Intent::Split {
             at,
@@ -821,25 +803,57 @@ impl Sync {
                     (fresh, event)
                 }
                 Fresh::Gone => {
-                    // A delayed 404 processed after a concurrent push
-                    // confirmed the truncate must not clear that
-                    // Confirmed phase (or tombstone the fresh head):
-                    // if the stored ETag moved since this fetch began,
-                    // someone else settled this Split meanwhile.
-                    let current_etag = lock(store)
-                        .server_copy(calendar.id, &change.target.href)?
-                        .and_then(|row| row.etag);
-                    if current_etag != before_etag {
+                    // An Attempted phase standing at exactly this push's
+                    // snapshot revision with no recorded attempt outcome
+                    // may still be in flight in a concurrent push (its
+                    // PUT has not answered): a 404 read meanwhile proves
+                    // nothing about that PUT, so the phase and the saved
+                    // tail stay protected and this push simply defers.
+                    // Once a deferral is recorded (attempts > 0) no PUT
+                    // is still outstanding for this revision and the
+                    // settlement below may proceed.
+                    if phase == SplitPhase::Attempted
+                        && attempt_rev.is_none()
+                        && change.attempts == 0
+                    {
+                        return Ok(Outcome::RetryLater);
+                    }
+                    // A Confirmed truncate whose head was deleted since:
+                    // the confirmation itself is proof, so finish the
+                    // Split from the saved tail instead of clearing the
+                    // phase and stranding its Occurrences.
+                    if phase == SplitPhase::Confirmed && attempt_rev.is_none() {
+                        truncate_done = true;
+                        break;
+                    }
+                    // Settled atomically: ETag comparison, the
+                    // revision-checked phase clear, and the tombstone
+                    // commit in one transaction. A delayed 404 landing
+                    // after a concurrent push confirmed the truncate
+                    // (whose revision moved even when its read-back
+                    // failed and the ETag stayed put) stands down here
+                    // instead of clearing that phase or tombstoning the
+                    // fresh head.
+                    let clear_rev = attempt_rev.unwrap_or(change.revision);
+                    let cleared = Intent::Split {
+                        at: (*at).clone(),
+                        uid: (*uid).clone(),
+                        href: (*tail_href).clone(),
+                        phase: SplitPhase::None,
+                    };
+                    let settled = lock(store).settle_gone(
+                        change.id,
+                        clear_rev,
+                        calendar.id,
+                        &change.target.href,
+                        before_etag.as_deref(),
+                        Some(&cleared.to_stored().1),
+                        false,
+                    )?;
+                    if !settled {
                         return Ok(Outcome::Discarded);
                     }
-                    // Nothing stands to truncate any more: whatever an
-                    // attempt did is moot, so the phase clears (CAS on
-                    // this attempt's revision) and the Conflict can be
-                    // discarded like any other.
-                    let clear_rev = attempt_rev.unwrap_or(change.revision);
-                    let _ = persist_phase(store, clear_rev, SplitPhase::None)?;
-                    lock(store)
-                        .record_server_deletion_if_server(calendar.id, &change.target.href)?;
+                    outcome_rev.set(clear_rev + 1);
                     return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
                 }
                 Fresh::Unreadable => {
@@ -939,6 +953,7 @@ impl Sync {
                 return Ok(Outcome::Discarded);
             };
             attempt_rev = Some(rev);
+            outcome_rev.set(rev);
             phase = SplitPhase::Attempted;
             lock(store).record_server_copy_keeping_delete(
                 calendar.id,
@@ -959,6 +974,7 @@ impl Sync {
                     };
                     if let Some(new_rev) = confirmed {
                         attempt_rev = Some(new_rev);
+                        outcome_rev.set(new_rev);
                     } else {
                         // A concurrent push transitioned first (cleared
                         // or confirmed): our own PUT just answered 2xx
@@ -972,6 +988,16 @@ impl Sync {
                         };
                         if !lock(store).set_intent_checked(change.id, &forced.to_stored().1)? {
                             return Ok(Outcome::Discarded);
+                        }
+                        // The forced write bumped the revision by an
+                        // amount this push did not witness: adopt the
+                        // standing revision as this attempt's token.
+                        let standing = lock(store).pending_changes()?;
+                        if let Some(current) =
+                            standing.into_iter().find(|pending| pending.id == change.id)
+                        {
+                            attempt_rev = Some(current.revision);
+                            outcome_rev.set(current.revision);
                         }
                     }
                     match self.read_resource(creds, &effective) {
@@ -1006,6 +1032,7 @@ impl Sync {
                         && let Some(new_rev) = persist_phase(store, rev, SplitPhase::None)?
                     {
                         attempt_rev = Some(new_rev);
+                        outcome_rev.set(new_rev);
                         phase = SplitPhase::None;
                     }
                     continue;
@@ -1018,8 +1045,9 @@ impl Sync {
                     if !uncertain_outstanding
                         && matches!(err, SyncError::Rejected(_) | SyncError::Forbidden)
                         && let Some(rev) = attempt_rev
+                        && let Some(new_rev) = persist_phase(store, rev, SplitPhase::None)?
                     {
-                        let _ = persist_phase(store, rev, SplitPhase::None)?;
+                        outcome_rev.set(new_rev);
                     }
                     return classify(err);
                 }
@@ -1032,8 +1060,11 @@ impl Sync {
             // through the Conflict path (issue #7): the Series moved
             // under the cut three times, and the user decides whether
             // the Split still applies.
-            if !uncertain_outstanding && let Some(rev) = attempt_rev {
-                let _ = persist_phase(store, rev, SplitPhase::None)?;
+            if !uncertain_outstanding
+                && let Some(rev) = attempt_rev
+                && let Some(new_rev) = persist_phase(store, rev, SplitPhase::None)?
+            {
+                outcome_rev.set(new_rev);
             }
             return Ok(Outcome::Conflict(pending::SPLIT_RACED.into()));
         }
@@ -1574,34 +1605,6 @@ fn revert_calendar(store: &Mutex<Store>, calendar: CalendarId) -> Result<u32, Sy
         reverted += 1;
     }
     Ok(reverted)
-}
-
-/// Whether two snapshots of a change carry the same intent for outcome
-/// purposes: a Split's phase transitions change its payload without
-/// changing the intent, while an amended Reply (new PARTSTAT) is a
-/// different intent whose outcome the old send must not settle.
-fn same_intent_for_outcome(snapshot: &PendingChange, current: &PendingChange) -> bool {
-    use crate::intent::Intent;
-    match (
-        Intent::from_stored(&snapshot.kind, &snapshot.intent),
-        Intent::from_stored(&current.kind, &current.intent),
-    ) {
-        (
-            Some(Intent::Split {
-                at: a,
-                uid: u,
-                href: h,
-                ..
-            }),
-            Some(Intent::Split {
-                at: a2,
-                uid: u2,
-                href: h2,
-                ..
-            }),
-        ) => a == a2 && u == u2 && h == h2,
-        (x, y) => x == y,
-    }
 }
 
 /// The hrefs a change acts on: its target, plus a Split's new Series —
