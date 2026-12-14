@@ -7,7 +7,13 @@
 //! them. Occurrences are never materialized: every range query expands them
 //! from `raw`.
 
-use std::{collections::HashMap, fmt, fs, io, ops::Range, path::Path};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    fmt, fs, io,
+    ops::Range,
+    path::Path,
+};
 
 use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -185,6 +191,17 @@ impl ChangeId {
     }
 }
 
+/// What a push's claim on a Pending change found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushClaim {
+    /// The push now owns the change until it records the outcome.
+    Claimed,
+    /// The change was undone, discarded or settled since the push read it.
+    Gone,
+    /// Another push is sending it right now.
+    Busy,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChangeState {
     Pending,
@@ -249,6 +266,11 @@ pub struct LocalEvent {
 
 pub struct Store {
     conn: Connection,
+    /// Pending changes a push has picked up and not yet recorded an
+    /// outcome for (issue #80): undo and discard refuse them, since the
+    /// write may be on the wire. Kept in memory only, so a crash
+    /// mid-push leaves no stale marker behind.
+    in_flight: RefCell<HashSet<ChangeId>>,
 }
 
 impl Store {
@@ -282,7 +304,10 @@ impl Store {
         }
         migrate(&mut conn, migrations)?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            in_flight: RefCell::default(),
+        })
     }
 
     pub fn add_account(&self, account: &NewAccount) -> Result<AccountId, StoreError> {
@@ -1229,6 +1254,35 @@ impl Store {
         purge_unreferenced_tombstones(&tx)?;
         tx.commit()?;
         Ok(u32::try_from(gone).unwrap_or(u32::MAX))
+    }
+
+    /// Marks a change as being sent, if it is still a Pending change no
+    /// other push is sending: one undone or discarded since the push read
+    /// it is not sent, and neither is one already on the wire.
+    pub fn begin_push(&self, change: ChangeId) -> Result<PushClaim, StoreError> {
+        let pending: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_changes
+              WHERE seq = ?1 AND state = 'pending')",
+            params![change.0],
+            |row| row.get(0),
+        )?;
+        Ok(if !pending {
+            PushClaim::Gone
+        } else if self.in_flight.borrow_mut().insert(change) {
+            PushClaim::Claimed
+        } else {
+            PushClaim::Busy
+        })
+    }
+
+    /// Clears the mark once the push recorded the change's outcome.
+    pub fn end_push(&self, change: ChangeId) {
+        self.in_flight.borrow_mut().remove(&change);
+    }
+
+    /// Whether a push is sending the change right now.
+    pub fn is_in_flight(&self, change: ChangeId) -> bool {
+        self.in_flight.borrow().contains(&change)
     }
 
     /// Counts one more failed push of a change, and when the next one may

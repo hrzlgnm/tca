@@ -10,6 +10,7 @@ use std::sync::Mutex;
 
 use jiff::{Timestamp, tz::TimeZone};
 use tca_core::{
+    contract::{self, ErrorKind},
     ical::{EventResource, When},
     pending,
     store::{AccountId, CalendarId, ChangeState, NewAccount, Store, Target},
@@ -823,6 +824,14 @@ fn threaded_fake(
         handle: Some(handle),
     };
     (base, signal_rx, release_tx, guard)
+}
+
+/// A second handle on the store's file, the way another process would
+/// open it. Push claims live in one Store, so a push through this handle
+/// can still overlap one through the first: the case the
+/// revision-scoped outcomes keep defending against.
+fn other_process(dir: &tempfile::TempDir) -> Mutex<Store> {
+    Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap())
 }
 
 fn fake_store(base: &str) -> (tempfile::TempDir, Mutex<Store>, Credentials, CalendarId) {
@@ -2860,7 +2869,9 @@ fn a_delayed_404_landing_after_a_concurrent_confirm_clears_nothing() {
     // A's fetch is in flight (its 404 is being held): B completes the
     // whole Split meanwhile.
     signal_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    let mine = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    let mine = Sync::new()
+        .push_pending(&other_process(&_dir), &creds, now())
+        .unwrap();
     assert_eq!(
         (mine.pushed, mine.conflicts),
         (1, 0),
@@ -3228,7 +3239,9 @@ fn a_404_while_a_truncate_put_is_outstanding_preserves_the_attempt() {
     signal_rx
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
-    let mine = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    let mine = Sync::new()
+        .push_pending(&other_process(&_dir), &creds, now())
+        .unwrap();
     assert_eq!(
         (mine.pushed, mine.conflicts, mine.deferred),
         (0, 0, 1),
@@ -3298,7 +3311,9 @@ fn a_delayed_404_after_a_confirmed_truncate_with_failed_readback_tombstones_noth
     signal_rx
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
-    let mine = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    let mine = Sync::new()
+        .push_pending(&other_process(&_dir), &creds, now())
+        .unwrap();
     assert_eq!(
         (mine.pushed, mine.conflicts, mine.deferred),
         (0, 0, 1),
@@ -3370,7 +3385,9 @@ fn an_overlapping_pushs_conflict_does_not_land_on_a_newer_split_revision() {
     signal_rx
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
-    let mine = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    let mine = Sync::new()
+        .push_pending(&other_process(&_dir), &creds, now())
+        .unwrap();
     assert_eq!((mine.pushed, mine.conflicts, mine.deferred), (0, 0, 1));
 
     let _ = release_tx.send(());
@@ -3803,4 +3820,322 @@ fn a_create_colliding_with_a_foreign_event_releases_its_claim() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn undo_and_discard_refuse_a_change_while_its_push_is_in_flight() {
+    // Issue #80: the push's GET is held, so the retitle is picked up
+    // but has no outcome yet (attempts still 0). The write may land, so
+    // undo and discard both refuse. Once the failed attempt is recorded
+    // the marker is gone: undo refuses on the attempt as before, and
+    // discard goes through.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+        expect: "GET /cal/a.ics",
+        status: "500 Internal Server Error",
+        body: String::new(),
+        etag: "",
+        hold: true,
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let push =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+
+    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced, "undo mid-push");
+    let err = contract::discard_pending_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced, "discard mid-push");
+    assert!(matches!(
+        pending::discard_change(&mut lock(&store), change),
+        Err(pending::PendingError::InFlight)
+    ));
+    assert_eq!(lock(&store).pending_changes().unwrap().len(), 1);
+
+    let _ = release_tx.send(());
+    let report = push.join().unwrap().unwrap();
+    assert_eq!((report.pushed, report.deferred), (0, 1));
+    assert!(!lock(&store).is_in_flight(change), "the outcome clears it");
+
+    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced, "tried once: as before");
+    contract::discard_pending_change(&mut lock(&store), change.raw()).unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_second_push_leaves_a_change_another_push_is_sending_alone() {
+    // Run A's GET is held. Run B picks up the same retitle: it must not
+    // send it again or take over A's claim, so when B returns the change
+    // is still marked and undo still refuses. One attempt in the end.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+        expect: "GET /cal/a.ics",
+        status: "500 Internal Server Error",
+        body: String::new(),
+        etag: "",
+        hold: true,
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let first =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+
+    let second = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((second.pushed, second.deferred), (0, 1), "B waits behind A");
+    assert!(lock(&store).is_in_flight(change), "A still owns the claim");
+    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+
+    let _ = release_tx.send(());
+    first.join().unwrap().unwrap();
+    assert!(!lock(&store).is_in_flight(change));
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 1);
+}
+
+#[test]
+fn a_refused_login_releases_the_claim() {
+    // A 401 proves the write never landed: the claim goes, nothing is
+    // counted, and undo works as before.
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "401 Unauthorized",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+
+    let err = Sync::new().push_pending(&store, &creds, now()).unwrap_err();
+    assert!(matches!(err, SyncError::Unauthorized));
+    assert!(!lock(&store).is_in_flight(change));
+    contract::undo_change(&mut lock(&store), change.raw()).unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_change_settled_by_another_push_mid_run_still_blocks_its_resource() {
+    // The push holds its first change (on b) on the wire. Meanwhile
+    // another push turns the next change (on a) into a Conflict, so this
+    // push finds it Gone; the later change on a must not pass it. The
+    // fake answers only the one GET: a second request fails the test.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+        expect: "GET /cal/b.ics",
+        status: "500 Internal Server Error",
+        body: String::new(),
+        etag: "",
+        hold: true,
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    lock(&store)
+        .record_server_copy(cal, "/cal/b.ics", Some("\"1\""), &event("b@tca"))
+        .unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/b.ics"), "Other").unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "First").unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Second").unwrap();
+    let first_on_a = lock(&store).pending_changes().unwrap()[1].id;
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let push =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    lock(&store).mark_conflict(first_on_a, "theirs").unwrap();
+    let _ = release_tx.send(());
+
+    let report = push.join().unwrap().unwrap();
+    assert_eq!(report.pushed, 0);
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes[2].attempts, 0,
+        "the later change on a was never sent"
+    );
+}
+
+#[test]
+fn dismissing_a_reverted_change_refuses_while_it_is_being_sent() {
+    // Another push's revert marks the change Reverted while this push
+    // is still sending it: dismissing the notice would drop a write
+    // that may yet land.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+        expect: "GET /cal/a.ics",
+        status: "500 Internal Server Error",
+        body: String::new(),
+        etag: "",
+        hold: true,
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let push =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    lock(&store).mark_reverted(change).unwrap();
+    let err = contract::discard_pending_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+
+    let _ = release_tx.send(());
+    push.join().unwrap().unwrap();
+    contract::discard_pending_change(&mut lock(&store), change.raw()).unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_refused_login_on_the_read_back_keeps_the_claim() {
+    // The retitle's PUT lands; its read-back answers 401. The write may
+    // be live, so the claim stays and the attempt is counted: undo
+    // refuses, now and after a restart.
+    let body: &'static str = Box::leak(FAKE_EVENT.into());
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/a.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![("ETag", "\"2\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "401 Unauthorized",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+
+    let err = Sync::new().push_pending(&store, &creds, now()).unwrap_err();
+    assert!(matches!(err, SyncError::Unauthorized));
+    assert!(lock(&store).accounts().unwrap()[0].needs_login);
+    assert!(lock(&store).is_in_flight(change));
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 1);
+    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+}
+
+#[test]
+fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
+    // Push A's retitle on the second Calendar lands its PUT; the
+    // read-back 401 is held. Push B, on the same Sync, starts a change
+    // on the first Calendar meanwhile (its GET held too, so it has
+    // begun before A hears back). A must still know its own write went
+    // out: the claim stays and undo refuses once A's 401 comes back.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+        held_step("GET /cal2/a.ics", "200 OK", FAKE_EVENT, "\"1\""),
+        held_step("PUT /cal2/a.ics", "204 No Content", "", "\"2\""),
+        HeldStep {
+            expect: "GET /cal2/a.ics",
+            status: "401 Unauthorized",
+            body: String::new(),
+            etag: "",
+            hold: true,
+        },
+        HeldStep {
+            expect: "GET /cal/b.ics",
+            status: "500 Internal Server Error",
+            body: String::new(),
+            etag: "",
+            hold: true,
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let cal2 = lock(&store)
+        .add_calendar(creds.account, "/cal2/", "Second")
+        .unwrap();
+    lock(&store)
+        .record_server_copy(cal2, "/cal2/a.ics", Some("\"1\""), FAKE_EVENT.as_bytes())
+        .unwrap();
+    lock(&store)
+        .record_server_copy(cal, "/cal/b.ics", Some("\"1\""), &event("b@tca"))
+        .unwrap();
+    let store = std::sync::Arc::new(store);
+    pending::queue_retitle(&lock(&store), &target(cal2, "/cal2/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    let sync = std::sync::Arc::new(Sync::new());
+    let run = || {
+        let (store, sync) = (std::sync::Arc::clone(&store), std::sync::Arc::clone(&sync));
+        let creds = Credentials {
+            account: creds.account,
+            base_url: creds.base_url.clone(),
+            username: creds.username.clone(),
+            password: creds.password.clone(),
+        };
+        std::thread::spawn(move || sync.push_pending(&store, &creds, now()))
+    };
+    let wait = || {
+        signal_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    };
+
+    let first = run();
+    wait(); // A's read-back is on the wire.
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/b.ics"), "Other").unwrap();
+    let second = run();
+    wait(); // B has begun its own change.
+
+    let _ = release_tx.send(());
+    assert!(matches!(
+        first.join().unwrap(),
+        Err(SyncError::Unauthorized)
+    ));
+    assert!(lock(&store).is_in_flight(change), "A's write may be live");
+    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+    let _ = release_tx.send(());
+    let _ = second.join().unwrap();
 }
