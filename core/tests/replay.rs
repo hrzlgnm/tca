@@ -1618,12 +1618,18 @@ fn a_receipt_confirmed_truncate_recovers_via_user_confirmation() {
             )
             .into_boxed_str(),
     );
-    let tail_body: &'static str = Box::leak(
-        String::from_utf8(event("tail@tca"))
-            .unwrap()
-            .into_boxed_str(),
-    );
-    let (base, _requests, _extra, _guard) = scripted(vec![
+    let tail_body: &'static str = Box::leak({
+        let master_end = SERIES.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
+        let cal_end = SERIES.rfind("END:VCALENDAR").unwrap();
+        format!("{}{}", &SERIES[..master_end], &SERIES[cal_end..])
+            .replace("series@tca", "tail@tca")
+            .replace("DTSTART:20270105T090000Z", "DTSTART:20270126T090000Z")
+            .replace("DTEND:20270105T093000Z", "DTEND:20270126T093000Z")
+            .replace("RRULE:FREQ=WEEKLY;COUNT=6", "RRULE:FREQ=WEEKLY;COUNT=3")
+            .replace("EXDATE:20270119T090000Z\r\n", "")
+            .into_boxed_str()
+    });
+    let (base, requests, _extra, _guard) = scripted(vec![
         Exchange {
             method: "GET",
             path: "/cal/series.ics",
@@ -1714,6 +1720,35 @@ fn a_receipt_confirmed_truncate_recovers_via_user_confirmation() {
         .unwrap()
         .unwrap();
     assert!(!tail.local);
+    // The recovered tail is the saved Series partition, verified in both
+    // the outgoing PUT body and the stored resource.
+    let recovered = EventResource::parse(&tail.raw).unwrap();
+    assert_eq!(recovered.uid(), "tail@tca");
+    let window = "2027-01-01T00:00:00Z".parse::<Timestamp>().unwrap()
+        .."2027-03-01T00:00:00Z".parse::<Timestamp>().unwrap();
+    let starts: Vec<_> = recovered
+        .occurrences(window, &TimeZone::UTC)
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            "2027-01-26T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-02T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-09T09:00:00Z".parse::<Timestamp>().unwrap(),
+        ]
+    );
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the fake served every exchange");
+    assert_eq!(seen.len(), 7, "{seen:?}");
+    let sent_tail_body = seen[5].split("\r\n\r\n").nth(1).expect("a PUT body");
+    let sent_tail = EventResource::parse(sent_tail_body).unwrap();
+    assert_eq!(sent_tail.uid(), "tail@tca");
 }
 
 #[test]
@@ -1966,6 +2001,7 @@ fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/", server.local_addr().unwrap());
     let (count_tx, count_rx) = mpsc::channel::<u32>();
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
     thread::spawn(move || {
         let read_request = |conn: &mut std::net::TcpStream| {
             conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -2018,7 +2054,12 @@ fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
         };
         // PUT #1: read and vanish (response lost, write landed).
         let (mut conn, _) = server.accept().unwrap();
-        let _ = read_request(&mut conn);
+        let raw = read_request(&mut conn);
+        assert!(
+            String::from_utf8_lossy(&raw).starts_with("PUT /cal/fresh.ics "),
+            "expected the Create PUT first, got {}",
+            String::from_utf8_lossy(&raw).lines().next().unwrap_or("")
+        );
         drop(conn);
         // PUT #2 (retry): collision. Then adoption GET + delete fetch.
         respond(
@@ -2030,11 +2071,13 @@ fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
         );
         respond("GET", "/cal/fresh.ics", "200 OK", &edited_body, "\"9\"");
         respond("GET", "/cal/fresh.ics", "200 OK", &edited_body, "\"9\"");
-        // Anything else (a DELETE) is counted, never answered 2xx.
+        // Anything else (a DELETE) is counted, never answered 2xx. The
+        // listener stays up until the test signals stop — after
+        // push_pending has returned, so no late DELETE can slip past
+        // a fixed deadline.
         server.set_nonblocking(true).unwrap();
         let mut deletes = 0u32;
-        let deadline = std::time::Instant::now() + Duration::from_millis(800);
-        while std::time::Instant::now() < deadline {
+        while stop_rx.try_recv().is_err() {
             match server.accept() {
                 Ok((mut conn, _)) => {
                     conn.set_nonblocking(false).unwrap();
@@ -2082,6 +2125,7 @@ fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
         changes[0].state,
         ChangeState::Conflict(pending::DELETE_RACES_EDIT.into())
     );
+    let _ = stop_tx.send(());
     assert_eq!(
         count_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
         0,
@@ -2381,4 +2425,200 @@ fn a_create_whose_readback_is_a_foreign_event_conflicts_without_overwriting() {
         row.raw, local,
         "local bytes untouched by the foreign read-back"
     );
+}
+
+#[test]
+fn a_delayed_404_landing_after_a_concurrent_confirm_clears_nothing() {
+    // Push A fetches the head; its 404 response is held. Push B (main
+    // thread) truncates, confirms, and creates the tail meanwhile.
+    // When A's stale 404 finally lands, it must stand down: the
+    // Confirmed phase (and B's removal of the change) and the freshly
+    // stored truncated head all survive untouched.
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        thread,
+        time::Duration,
+    };
+    let truncated_body: String = SERIES.replace(
+        "RRULE:FREQ=WEEKLY;COUNT=6",
+        "RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z",
+    );
+    let tail_body: String = {
+        let master_end = SERIES.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
+        let cal_end = SERIES.rfind("END:VCALENDAR").unwrap();
+        format!("{}{}", &SERIES[..master_end], &SERIES[cal_end..])
+            .replace("series@tca", "tail@tca")
+            .replace("DTSTART:20270105T090000Z", "DTSTART:20270126T090000Z")
+            .replace("DTEND:20270105T093000Z", "DTEND:20270126T093000Z")
+            .replace("RRULE:FREQ=WEEKLY;COUNT=6", "RRULE:FREQ=WEEKLY;COUNT=3")
+            .replace("EXDATE:20270119T090000Z\r\n", "")
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    let (signal_tx, signal_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let next = Arc::new(AtomicUsize::new(0));
+    let server_thread = {
+        let next = Arc::clone(&next);
+        let signal_tx = Arc::new(signal_tx);
+        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+        thread::spawn(move || {
+            while let Ok((mut conn, _)) = server.accept() {
+                let idx = next.fetch_add(1, Ordering::SeqCst);
+                let signal_tx = Arc::clone(&signal_tx);
+                let release_rx = Arc::clone(&release_rx);
+                let truncated_body = truncated_body.clone();
+                let tail_body = tail_body.clone();
+                thread::spawn(move || {
+                    conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        match conn.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                raw.extend_from_slice(&buf[..n]);
+                                let text = String::from_utf8_lossy(&raw);
+                                let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                                    let length = text[..end]
+                                        .lines()
+                                        .filter_map(|line| {
+                                            line.split_once(':').and_then(|(name, value)| {
+                                                name.eq_ignore_ascii_case("content-length")
+                                                    .then(|| value.trim().parse::<usize>().ok())
+                                            })
+                                        })
+                                        .flatten()
+                                        .next()
+                                        .unwrap_or(0);
+                                    raw.len() >= end + 4 + length
+                                });
+                                if complete {
+                                    break;
+                                }
+                            }
+                            Err(err) => panic!("fake read failed: {err}"),
+                        }
+                    }
+                    let first_line = String::from_utf8_lossy(&raw)
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_owned();
+                    let respond =
+                        |status: &str, body: &str, etag: &str, conn: &mut std::net::TcpStream| {
+                            let _ = conn.write_all(
+                            format!(
+                                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        );
+                            let _ = conn.write_all(body.as_bytes());
+                        };
+                    match idx {
+                        0 => {
+                            assert!(
+                                first_line.starts_with("GET /cal/series.ics"),
+                                "{first_line}"
+                            );
+                            let _ = signal_tx.send(());
+                            let _ = release_rx.lock().unwrap().recv();
+                            respond("404 Not Found", "", "\"1\"", &mut conn);
+                        }
+                        1 => {
+                            assert!(
+                                first_line.starts_with("GET /cal/series.ics"),
+                                "{first_line}"
+                            );
+                            respond("200 OK", SERIES, "\"1\"", &mut conn);
+                        }
+                        2 => {
+                            assert!(
+                                first_line.starts_with("PUT /cal/series.ics"),
+                                "{first_line}"
+                            );
+                            respond("204 No Content", "", "\"2\"", &mut conn);
+                        }
+                        3 => {
+                            assert!(
+                                first_line.starts_with("GET /cal/series.ics"),
+                                "{first_line}"
+                            );
+                            respond("200 OK", &truncated_body, "\"2\"", &mut conn);
+                        }
+                        4 => {
+                            assert!(first_line.starts_with("PUT /cal/tail.ics"), "{first_line}");
+                            respond("201 Created", "", "\"3\"", &mut conn);
+                        }
+                        _ => {
+                            assert!(first_line.starts_with("GET /cal/tail.ics"), "{first_line}");
+                            respond("200 OK", &tail_body, "\"3\"", &mut conn);
+                        }
+                    }
+                });
+            }
+        })
+    };
+    let _ = server_thread;
+
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = Arc::new(store);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let thread_store = Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let at = now();
+    let stale = thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, at));
+
+    // A's fetch is in flight (its 404 is being held): B completes the
+    // whole Split meanwhile.
+    signal_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mine = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (mine.pushed, mine.conflicts),
+        (1, 0),
+        "B completed the Split"
+    );
+
+    // Release A's delayed 404: it must stand down, not clear or hide.
+    let _ = release_tx.send(());
+    let stale_report = stale.join().unwrap().unwrap();
+    assert_eq!((stale_report.pushed, stale_report.conflicts), (0, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let head = lock(&store)
+        .server_copy(cal, "/cal/series.ics")
+        .unwrap()
+        .unwrap();
+    assert!(
+        !head.deleted && !head.local,
+        "B's truncated head stands live"
+    );
+    assert!(String::from_utf8_lossy(&head.raw).contains("UNTIL=20270119T090000Z"));
+    let tail = lock(&store)
+        .server_copy(cal, "/cal/tail.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!tail.local && !tail.deleted);
 }

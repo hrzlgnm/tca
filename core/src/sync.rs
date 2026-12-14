@@ -453,12 +453,25 @@ impl Sync {
     ) -> Result<Outcome, SyncError> {
         let url = resource_url_for(creds, calendar, &change.target.href)?;
         for _ in 0..REPLAYS {
+            let before_etag = lock(store)
+                .server_copy(calendar.id, &change.target.href)?
+                .and_then(|row| row.etag);
             let (fresh, mut event) = match self.fetch_fresh(creds, &url)? {
                 Fresh::Present(fetched) => {
                     let FetchedEvent { fresh, event } = *fetched;
                     (fresh, event)
                 }
                 Fresh::Gone => {
+                    // A delayed 404 landing after a concurrent push
+                    // stored a newer copy is stale news, not a deletion:
+                    // the ETag moved meanwhile, so this attempt stands
+                    // down instead of recording or settling anything.
+                    let current_etag = lock(store)
+                        .server_copy(calendar.id, &change.target.href)?
+                        .and_then(|row| row.etag);
+                    if current_etag != before_etag {
+                        return Ok(Outcome::Discarded);
+                    }
                     if intent.is_reply() {
                         // A cancelled or deleted Invitation needs no
                         // answer: the Reply drops silently — but the
@@ -768,23 +781,34 @@ impl Sync {
             Ok(lock(store).set_intent_at_revision(change.id, expect_rev, &split.to_stored().1)?)
         };
         for _ in 0..REPLAYS {
+            let before_etag = lock(store)
+                .server_copy(calendar.id, &change.target.href)?
+                .and_then(|row| row.etag);
             let (fresh, mut event) = match self.fetch_fresh(creds, &url)? {
                 Fresh::Present(fetched) => {
                     let FetchedEvent { fresh, event } = *fetched;
                     (fresh, event)
                 }
                 Fresh::Gone => {
+                    // A delayed 404 processed after a concurrent push
+                    // confirmed the truncate must not clear that
+                    // Confirmed phase (or tombstone the fresh head):
+                    // if the stored ETag moved since this fetch began,
+                    // someone else settled this Split meanwhile.
+                    let current_etag = lock(store)
+                        .server_copy(calendar.id, &change.target.href)?
+                        .and_then(|row| row.etag);
+                    if current_etag != before_etag {
+                        return Ok(Outcome::Discarded);
+                    }
                     // Nothing stands to truncate any more: whatever an
-                    // attempt did is moot, so the phase clears and the
-                    // Conflict can be discarded like any other.
-                    let gone_split = Intent::Split {
-                        at: (*at).clone(),
-                        uid: (*uid).clone(),
-                        href: (*tail_href).clone(),
-                        phase: SplitPhase::None,
-                    };
-                    let _ = lock(store).set_intent_checked(change.id, &gone_split.to_stored().1)?;
-                    lock(store).record_server_deletion(calendar.id, &change.target.href)?;
+                    // attempt did is moot, so the phase clears (CAS on
+                    // this attempt's revision) and the Conflict can be
+                    // discarded like any other.
+                    let clear_rev = attempt_rev.unwrap_or(change.revision);
+                    let _ = persist_phase(store, clear_rev, SplitPhase::None)?;
+                    lock(store)
+                        .record_server_deletion_if_server(calendar.id, &change.target.href)?;
                     return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
                 }
                 Fresh::Unreadable => {
