@@ -206,6 +206,10 @@
           autocomplete="username"
         />
       </label>
+      <label class="row">
+        <input type="checkbox" bind:checked={showAdvanced} onchange={forgetServer} />
+        Advanced
+      </label>
       {#if showAdvanced}
         <label>
           Advanced: server URL

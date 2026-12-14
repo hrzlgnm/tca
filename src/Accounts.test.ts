@@ -25,6 +25,7 @@ afterEach(() => {
 })
 
 const field = (name: RegExp) => screen.getByLabelText(name) as HTMLInputElement
+const advancedBox = () => screen.getByRole('checkbox', { name: /^advanced$/i }) as HTMLInputElement
 
 test('an email fills the user name, the URL is shown, then the password adds the Account', async () => {
   let accounts: unknown[] = []
@@ -57,6 +58,8 @@ test('an email fills the user name, the URL is shown, then the password adds the
   await fireEvent.click(screen.getByRole('button', { name: /add account/i }))
 
   expect(await screen.findByText(/added with Work, Home/i)).toBeTruthy()
+  expect(advancedBox().checked).toBe(false)
+  expect(screen.queryByLabelText(/server url/i)).toBeNull()
   expect(await screen.findByText('ada@example.org')).toBeTruthy()
   expect(calls.find(([cmd]) => cmd === 'add_account')?.[1]).toMatchObject({
     form: { address: 'ada@example.org', username: 'ada', advancedUrl: null },
@@ -85,6 +88,7 @@ test('when discovery fails the Advanced URL field opens and says what failed', a
   await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
 
   expect(await screen.findByText(/well-known\/caldav: the server answered 404/)).toBeTruthy()
+  expect(advancedBox().checked).toBe(true)
   await fireEvent.input(field(/server url/i), { target: { value: 'https://posteo.de:8443/' } })
   await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
   expect(await screen.findByText('https://posteo.de:8443/')).toBeTruthy()
@@ -160,6 +164,7 @@ test('the form is locked while the server is looked up, and a changed address fo
   await fireEvent.input(field(/email or server/i), { target: { value: 'ada@example.org' } })
   await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
   await vi.waitFor(() => expect(field(/email or server/i).matches(':disabled')).toBe(true))
+  expect(advancedBox().matches(':disabled')).toBe(true)
 
   reply({ url: 'https://dav.example.org/', via: 'wellKnown' })
   await vi.waitFor(() => expect(field(/email or server/i).matches(':disabled')).toBe(false))
@@ -193,6 +198,7 @@ test('when the found server lists no calendars the Advanced URL field opens', as
   await fireEvent.click(screen.getByRole('button', { name: /add account/i }))
 
   expect(await screen.findByText(/has no calendars for events/)).toBeTruthy()
+  expect(advancedBox().checked).toBe(true)
   expect(field(/server url/i)).toBeTruthy()
 })
 
@@ -309,4 +315,58 @@ test('a second Log in waits for the first to finish', async () => {
   expect(calls.filter(([cmd]) => cmd === 'log_in_again')).toHaveLength(1)
   reply(null)
   await vi.waitFor(() => expect(field(/new password for work/i).matches(':disabled')).toBe(false))
+})
+
+test('ticking Advanced shows the server URL field and Continue tries only that URL', async () => {
+  const calls = serve({
+    list_accounts: () => [],
+    preview_account_setup: () => ({ url: 'https://dav.example.org/', via: 'advanced' }),
+  })
+  render(Accounts)
+  const sent = () =>
+    (calls.filter(([cmd]) => cmd === 'preview_account_setup').at(-1)?.[1].form as Args).advancedUrl
+
+  expect(advancedBox().checked).toBe(false)
+  expect(screen.queryByLabelText(/server url/i)).toBeNull()
+  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@example.org' } })
+  await fireEvent.click(advancedBox())
+  // Ticked but left empty, Advanced still lets discovery run.
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+  await screen.findByText('https://dav.example.org/')
+  expect(sent()).toBeNull()
+  await fireEvent.input(field(/server url/i), { target: { value: 'https://dav.example.org/' } })
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+  await screen.findByText('https://dav.example.org/')
+  expect(sent()).toBe('https://dav.example.org/')
+
+  await fireEvent.click(advancedBox())
+  expect(screen.queryByLabelText(/server url/i)).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+  await screen.findByText('https://dav.example.org/')
+  expect(sent()).toBeNull()
+
+  await fireEvent.click(advancedBox())
+  expect(field(/server url/i).value).toBe('https://dav.example.org/')
+})
+
+test('toggling Advanced after a server was found forgets it and the password', async () => {
+  serve({
+    list_accounts: () => [],
+    preview_account_setup: () => ({ url: 'https://dav.example.org/', via: 'wellKnown' }),
+  })
+  render(Accounts)
+
+  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@example.org' } })
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+  await fireEvent.input(await screen.findByLabelText(/app password/i), {
+    target: { value: 's3cret' },
+  })
+  await fireEvent.click(advancedBox())
+
+  expect(screen.queryByText('https://dav.example.org/')).toBeNull()
+  expect(screen.queryByLabelText(/app password/i)).toBeNull()
+  expect(screen.getByRole('button', { name: /continue/i })).toBeTruthy()
+  await fireEvent.click(advancedBox())
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+  await vi.waitFor(() => expect(field(/app password/i).value).toBe(''))
 })
