@@ -123,6 +123,8 @@ jobs:
           python-version: "3.13"
       - name: Start Radicale rig
         run: |
+          # setup-python's bin dir is not on PATH for run steps in a container job.
+          export PATH="$pythonLocation/bin:$PATH"
           pip install --no-cache-dir radicale==3.9.2
           mkdir -p /etc/radicale /var/lib/radicale/collections
           cp core/tests/radicale/config core/tests/radicale/users /etc/radicale/
