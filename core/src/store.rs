@@ -66,6 +66,14 @@ CREATE INDEX pending_changes_target ON pending_changes (calendar_id, href);
     r#"
 ALTER TABLE accounts ADD COLUMN needs_login INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+CREATE TABLE calendar_sync (
+    calendar_id    INTEGER PRIMARY KEY REFERENCES calendars (id) ON DELETE CASCADE,
+    sync_token     TEXT,
+    ctag           TEXT,
+    last_reconcile INTEGER
+) STRICT;
+"#,
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -104,6 +112,24 @@ pub struct StoredAccount {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CalendarId(i64);
+
+/// A Calendar of an Account, as stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredCalendar {
+    pub id: CalendarId,
+    pub account: AccountId,
+    pub href: String,
+    pub display_name: String,
+}
+
+/// Where a Calendar's sync stands: the `sync-collection` token, the last
+/// seen `getctag`, and when the full ETag reconcile last ran.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncState {
+    pub sync_token: Option<String>,
+    pub ctag: Option<String>,
+    pub last_reconcile: Option<Timestamp>,
+}
 
 /// A resource as the server last gave it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -310,6 +336,92 @@ impl Store {
         Ok(CalendarId(self.conn.last_insert_rowid()))
     }
 
+    /// Every Calendar of one Account, oldest first.
+    pub fn calendars(&self, account: AccountId) -> Result<Vec<StoredCalendar>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, account_id, href, display_name FROM calendars
+             WHERE account_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([account.0], |row| {
+            Ok(StoredCalendar {
+                id: CalendarId(row.get(0)?),
+                account: AccountId(row.get(1)?),
+                href: row.get(2)?,
+                display_name: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Where a Calendar's sync stands; empty when it never synced.
+    pub fn sync_state(&self, calendar: CalendarId) -> Result<SyncState, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT sync_token, ctag, last_reconcile FROM calendar_sync
+                 WHERE calendar_id = ?1",
+                [calendar.0],
+                |row| {
+                    let last_reconcile: Option<i64> = row.get(2)?;
+                    Ok(SyncState {
+                        sync_token: row.get(0)?,
+                        ctag: row.get(1)?,
+                        last_reconcile: last_reconcile
+                            .map(Timestamp::from_second)
+                            .transpose()
+                            .map_err(|err| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    2,
+                                    rusqlite::types::Type::Integer,
+                                    Box::new(err),
+                                )
+                            })?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Remembers where a Calendar's sync stands.
+    pub fn set_sync_state(
+        &self,
+        calendar: CalendarId,
+        state: &SyncState,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO calendar_sync (calendar_id, sync_token, ctag, last_reconcile)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (calendar_id) DO UPDATE
+             SET sync_token = excluded.sync_token, ctag = excluded.ctag,
+                 last_reconcile = excluded.last_reconcile",
+            params![
+                calendar.0,
+                state.sync_token,
+                state.ctag,
+                state.last_reconcile.map(|ts| ts.as_second())
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Saves where a Calendar's sync stands, but only when it still stands
+    /// where `expected` says: the comparison and the write share one lock,
+    /// so a run that waited on the server cannot overwrite a checkpoint
+    /// another run saved meanwhile. Whether the save happened.
+    pub fn set_sync_state_if(
+        &self,
+        calendar: CalendarId,
+        expected: &SyncState,
+        state: &SyncState,
+    ) -> Result<bool, StoreError> {
+        if &self.sync_state(calendar)? != expected {
+            return Ok(false);
+        }
+        self.set_sync_state(calendar, state)?;
+        Ok(true)
+    }
+
     /// Stores the server's copy of a resource, as fetched: its exact bytes
     /// and its ETag, which Nextcloud sometimes omits.
     pub fn record_server_copy(
@@ -327,6 +439,25 @@ impl Store {
             params![calendar.0, href, uid, etag, raw],
         )?;
         Ok(())
+    }
+
+    /// Every live resource's href and ETag in one Calendar, for the sync's
+    /// ETag reconcile. Tombstoned resources stay out: the Pending changes
+    /// that keep them own their fate until they reach the server.
+    pub fn resource_etags(
+        &self,
+        calendar: CalendarId,
+    ) -> Result<Vec<(String, Option<String>)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT href, etag FROM resources
+             WHERE calendar_id = ?1 AND deleted_at IS NULL ORDER BY href",
+        )?;
+        let rows = stmt.query_map([calendar.0], |row| {
+            let href: String = row.get(0)?;
+            let etag: Option<String> = row.get(1)?;
+            Ok((href, etag))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The server's copy of a resource, tombstoned or not.
@@ -728,6 +859,32 @@ impl std::error::Error for StoreError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_from_before_sync_state_migrates_to_empty_sync_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        let cal = {
+            let old = Store::open_with(&path, &MIGRATIONS[..2]).unwrap();
+            let account = old
+                .add_account(&NewAccount {
+                    base_url: "https://dav.example.org/".into(),
+                    username: "me".into(),
+                    label: "Work".into(),
+                })
+                .unwrap();
+            old.add_calendar(account, "/cal/", "Work").unwrap()
+        };
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store
+                .calendars(store.accounts().unwrap()[0].id)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(store.sync_state(cal).unwrap(), SyncState::default());
+    }
 
     #[test]
     fn a_connection_that_read_an_old_version_does_not_migrate_twice() {

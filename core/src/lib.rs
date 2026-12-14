@@ -7,3 +7,4 @@ pub mod account;
 mod dav;
 pub mod ical;
 pub mod store;
+pub mod sync;
