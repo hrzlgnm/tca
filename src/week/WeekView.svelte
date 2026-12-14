@@ -844,7 +844,10 @@
       syncEventSeen = true
       syncing = status.active
     })
-    void getSyncActivity()
+    // Only ask once the listener is actually registered: a fetch answered
+    // earlier could read `true` and then miss the ending `false`.
+    void stopSync
+      .then(() => getSyncActivity())
       .then((active) => {
         if (!syncEventSeen) syncing = active
       })

@@ -241,6 +241,17 @@ impl Sync {
             // what a replay that lost its race lands on, and a landed push
             // leaves nothing for the pull to fetch back.
             let report = exclusive(store, calendar.id, now, |now| {
+                // The Account (or this Calendar) may have been removed
+                // after the snapshot above, while an earlier Calendar was
+                // syncing: nothing may be pushed or pulled for it now.
+                if !calendar_exists(store, creds.account, calendar.id)? {
+                    return Ok(SyncReport {
+                        calendar: calendar.id,
+                        fetched: 0,
+                        removed: 0,
+                        reconciled: false,
+                    });
+                }
                 self.push_calendar(store, creds, calendar, now)?;
                 self.sync_calendar(store, creds, &base, calendar, now, force_reconcile)
             });
@@ -352,6 +363,12 @@ impl Sync {
                     blocked.extend(hrefs);
                     continue;
                 }
+            }
+            // Removed between the claim and the write: the cascade took
+            // the claimed row with it, and the change must not upload
+            // after its Account is gone.
+            if !calendar_exists(store, creds.account, calendar.id)? {
+                continue;
             }
             let mut claim = InFlight {
                 store,
@@ -1792,6 +1809,18 @@ fn affected_hrefs(change: &PendingChange) -> Vec<String> {
 /// waits for this one instead of interleaving its fetches and pushes.
 /// `work` gets `now` moved on by the wait, so a retry that came due
 /// meanwhile is not deferred against the time the run was started.
+/// Whether `calendar` still belongs to `account` in the store right now.
+fn calendar_exists(
+    store: &Mutex<Store>,
+    account: AccountId,
+    calendar: CalendarId,
+) -> Result<bool, SyncError> {
+    Ok(lock(store)
+        .calendars(account)?
+        .iter()
+        .any(|c| c.id == calendar))
+}
+
 fn exclusive<T>(
     store: &Mutex<Store>,
     calendar: CalendarId,

@@ -64,6 +64,10 @@ impl Schedule {
         }
     }
 
+    fn has_queued(&self, account: AccountId) -> bool {
+        self.queued.contains_key(&account)
+    }
+
     /// Ends the current run: `Some(force)` when a queued trigger asks for
     /// one more run, `None` when the worker should stop.
     fn finish(&mut self, account: AccountId) -> Option<bool> {
@@ -264,6 +268,15 @@ impl BackgroundSync {
                 return;
             }
         };
+        // Removed while the password was fetched: do not sync (and upload
+        // claimed Pending changes) for an Account that is gone.
+        let still_there = lock(store)
+            .accounts()
+            .map(|accounts| accounts.iter().any(|a| a.id == account))
+            .unwrap_or(false);
+        if !still_there {
+            return;
+        }
         match self
             .engine
             .sync_account_now(store, &credentials, force_reconcile)
@@ -274,13 +287,17 @@ impl BackgroundSync {
             }
             Err(SyncError::Unauthorized) => {
                 // `sync_account` already marked the Account needs login.
-                // But `log_in_again` may have succeeded with a new password
-                // while this run was in flight (clearing the mark and
-                // queueing a follow-up behind us); undo the stale mark so
-                // that follow-up runs with the new credentials instead of
-                // seeing needs-login and skipping.
-                if let Ok(Some(current)) = self.accounts.setup.password(&stored.account)
-                    && current != credentials.password
+                // But `log_in_again` may have succeeded while this run was
+                // in flight (clearing the mark and queueing a follow-up
+                // behind us — with a new password, or even the same one);
+                // undo the stale mark so that follow-up runs instead of
+                // seeing needs-login and skipping. If the credentials
+                // really are bad the follow-up's own 401 re-marks it.
+                let password_changed = matches!(
+                    self.accounts.setup.password(&stored.account),
+                    Ok(Some(current)) if current != credentials.password
+                );
+                if (password_changed || lock(&self.schedule).has_queued(account))
                     && let Err(err) = lock(store).set_needs_login(account, false)
                 {
                     eprintln!("tca: clearing Account {account:?} needs-login failed: {err}");
@@ -388,6 +405,17 @@ mod tests {
         assert_eq!(schedule.begin(account(2), true), Some(true));
         assert_eq!(schedule.finish(account(2)), None);
         assert_eq!(schedule.finish(account(1)), None);
+    }
+
+    #[test]
+    fn a_queued_follow_up_is_visible_during_a_run() {
+        let mut schedule = Schedule::default();
+        assert_eq!(schedule.begin(account(1), false), Some(false));
+        assert!(!schedule.has_queued(account(1)));
+        assert_eq!(schedule.begin(account(1), false), None);
+        assert!(schedule.has_queued(account(1)));
+        assert_eq!(schedule.finish(account(1)), Some(false));
+        assert!(!schedule.has_queued(account(1)));
     }
 
     #[test]
