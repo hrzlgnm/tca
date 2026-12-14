@@ -1,0 +1,720 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! The core ↔ UI contract (ADR 0007, issue #34), asserted on the JSON the
+//! UI receives: shapes are the contract, so they are what is checked.
+
+use serde_json::{Value, json};
+use tca_core::{
+    contract::{self, ErrorKind, OccurrenceId, RangeQuery, Scope},
+    pending,
+    store::{CalendarId, NewAccount, Store, Target},
+};
+
+const STANDUP_HREF: &str = "/dav/calendars/me/work/standup.ics";
+const SERIES_HREF: &str = "/dav/calendars/me/work/weekly.ics";
+const INVITE_HREF: &str = "/dav/calendars/me/work/invite.ics";
+
+/// A one-off Event in Berlin time: Dec 14, 09:00–09:15 CET.
+const STANDUP: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:standup@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART;TZID=Europe/Berlin:20261214T090000\r\n\
+DTEND;TZID=Europe/Berlin:20261214T091500\r\n\
+SUMMARY:Standup\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+/// A weekly UTC Series from Dec 15, its Dec 22 Occurrence moved an hour.
+const SERIES: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:weekly@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\n\
+DTEND:20261215T110000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=4\r\n\
+SUMMARY:Weekly\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:weekly@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261222T100000Z\r\n\
+DTSTART:20261222T110000Z\r\n\
+DTEND:20261222T120000Z\r\n\
+SUMMARY:Weekly (moved)\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+/// An Invitation from someone else to `me@example.org`, still unanswered,
+/// in New York time.
+const INVITE: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:invite@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART;TZID=America/New_York:20261216T090000\r\n\
+DTEND;TZID=America/New_York:20261216T100000\r\n\
+SUMMARY:Planning\r\n\
+ORGANIZER;CN=Chair:mailto:chair@example.org\r\n\
+ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION:mailto:me@example.org\r\n\
+ATTENDEE;PARTSTAT=ACCEPTED;SCHEDULE-STATUS=2.0:mailto:other@example.org\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+/// An All-day Event on Dec 17.
+const ALL_DAY: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:allday@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART;VALUE=DATE:20261217\r\n\
+DTEND;VALUE=DATE:20261218\r\n\
+SUMMARY:Offsite\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    store: Store,
+    cal: CalendarId,
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let account = store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "me@example.org".into(),
+            label: "Work".into(),
+        })
+        .unwrap();
+    let cal = store
+        .add_calendar(account, "/dav/calendars/me/work/", "Work")
+        .unwrap();
+    for (href, raw) in [
+        (STANDUP_HREF, STANDUP),
+        (SERIES_HREF, SERIES),
+        (INVITE_HREF, INVITE),
+        ("/dav/calendars/me/work/allday.ics", ALL_DAY),
+    ] {
+        store
+            .record_server_copy(cal, href, Some("\"1\""), raw.as_bytes())
+            .unwrap();
+    }
+    Fixture {
+        _dir: dir,
+        store,
+        cal,
+    }
+}
+
+fn week(cal: CalendarId, zone: &str) -> RangeQuery {
+    RangeQuery {
+        from_date: "2026-12-14".into(),
+        to_date: "2026-12-20".into(),
+        calendar_ids: vec![cal.raw()],
+        display_zone: zone.into(),
+        include_time_entries: true,
+    }
+}
+
+fn json_of(value: impl serde::Serialize) -> Value {
+    serde_json::to_value(value).unwrap()
+}
+
+fn titles(range: &Value) -> Vec<&str> {
+    range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|occurrence| occurrence["title"].as_str().unwrap())
+        .collect()
+}
+
+fn id(cal: CalendarId, uid: &str, recurrence_id: Option<&str>) -> OccurrenceId {
+    OccurrenceId {
+        calendar_id: cal.raw(),
+        uid: uid.into(),
+        recurrence_id: recurrence_id.map(Into::into),
+    }
+}
+
+#[test]
+fn get_range_joins_a_week_in_time_order_with_zoned_times() {
+    let f = fixture();
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
+
+    assert_eq!(
+        titles(&range),
+        vec!["Standup", "Weekly", "Planning", "Offsite"]
+    );
+    assert_eq!(range["timeEntries"], json!([]));
+    assert_eq!(
+        range["occurrences"][0],
+        json!({
+            "id": {"calendarId": f.cal.raw(), "uid": "standup@tca", "recurrenceId": null},
+            "title": "Standup",
+            "allDay": false,
+            "start": {
+                "local": "2026-12-14T09:00:00",
+                "zoneId": "Europe/Berlin",
+                "instantUtc": "2026-12-14T08:00:00Z",
+            },
+            "end": {
+                "local": "2026-12-14T09:15:00",
+                "zoneId": "Europe/Berlin",
+                "instantUtc": "2026-12-14T08:15:00Z",
+            },
+            "isSeries": false,
+            "isOverride": false,
+            "isInvitation": false,
+            "foreignZone": false,
+            "readOnly": false,
+            "pending": false,
+            "conflict": false,
+            "trackedEntryId": null,
+        })
+    );
+}
+
+#[test]
+fn series_occurrences_are_addressed_by_their_recurrence_identity() {
+    let f = fixture();
+    let mut query = week(f.cal, "Europe/Berlin");
+    query.to_date = "2026-12-27".into();
+    let range = json_of(contract::get_range(&f.store, &query).unwrap());
+    let weekly: Vec<&Value> = range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|occurrence| occurrence["id"]["uid"] == "weekly@tca")
+        .collect();
+    assert_eq!(weekly.len(), 2);
+    assert_eq!(weekly[0]["id"]["recurrenceId"], "20261215T100000Z");
+    assert_eq!(weekly[0]["isSeries"], true);
+    assert_eq!(weekly[0]["isOverride"], false);
+    assert_eq!(weekly[1]["id"]["recurrenceId"], "20261222T100000Z");
+    assert_eq!(weekly[1]["title"], "Weekly (moved)");
+    assert_eq!(weekly[1]["isOverride"], true);
+    // UTC is how the Event was written, not a zone the user chose.
+    assert_eq!(weekly[0]["start"]["zoneId"], "UTC");
+    assert_eq!(weekly[0]["foreignZone"], false);
+}
+
+#[test]
+fn all_day_times_are_plain_dates_and_the_end_is_exclusive() {
+    let f = fixture();
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
+    let offsite = &range["occurrences"][3];
+    assert_eq!(offsite["allDay"], true);
+    assert_eq!(offsite["start"], "2026-12-17");
+    assert_eq!(offsite["end"], "2026-12-18");
+}
+
+#[test]
+fn an_invitation_is_read_only_and_marked_foreign_outside_its_zone() {
+    let f = fixture();
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
+    let planning = &range["occurrences"][2];
+    assert_eq!(planning["isInvitation"], true);
+    assert_eq!(planning["readOnly"], true);
+    assert_eq!(planning["foreignZone"], true);
+    assert_eq!(planning["start"]["local"], "2026-12-16T09:00:00");
+    assert_eq!(planning["start"]["zoneId"], "America/New_York");
+
+    let at_home = json_of(contract::get_range(&f.store, &week(f.cal, "America/New_York")).unwrap());
+    let planning = at_home["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|occurrence| occurrence["title"] == "Planning")
+        .unwrap();
+    assert_eq!(planning["foreignZone"], false);
+}
+
+#[test]
+fn the_range_is_bounded_by_dates_in_the_display_zone() {
+    let f = fixture();
+    // Standup is 08:00Z on Dec 14: Dec 14 in Berlin, Dec 13 in Honolulu…
+    let mut query = week(f.cal, "Pacific/Honolulu");
+    query.from_date = "2026-12-14".into();
+    query.to_date = "2026-12-14".into();
+    let range = json_of(contract::get_range(&f.store, &query).unwrap());
+    assert!(!titles(&range).contains(&"Standup"));
+    // …and the last day is inclusive.
+    let mut query = week(f.cal, "Europe/Berlin");
+    query.from_date = "2026-12-10".into();
+    query.to_date = "2026-12-14".into();
+    let range = json_of(contract::get_range(&f.store, &query).unwrap());
+    assert_eq!(titles(&range), vec!["Standup"]);
+}
+
+#[test]
+fn no_calendar_ids_means_no_occurrences() {
+    let f = fixture();
+    let mut query = week(f.cal, "Europe/Berlin");
+    query.calendar_ids = vec![];
+    let range = json_of(contract::get_range(&f.store, &query).unwrap());
+    assert_eq!(range["occurrences"], json!([]));
+}
+
+#[test]
+fn the_time_entry_lane_is_dropped_when_not_asked_for() {
+    let f = fixture();
+    let mut query = week(f.cal, "Europe/Berlin");
+    query.include_time_entries = false;
+    let range = json_of(contract::get_range(&f.store, &query).unwrap());
+    assert_eq!(range.get("timeEntries"), None);
+}
+
+#[test]
+fn bad_range_queries_are_validation_errors() {
+    let f = fixture();
+    let cases = [
+        ("2026-12-14", "2027-12-15", "Europe/Berlin"),
+        ("2026-12-14", "2026-12-13", "Europe/Berlin"),
+        ("14.12.2026", "2026-12-20", "Europe/Berlin"),
+        ("2026-12-14", "2026-12-20", "Mars/Olympus_Mons"),
+    ];
+    for (from, to, zone) in cases {
+        let mut query = week(f.cal, zone);
+        query.from_date = from.into();
+        query.to_date = to.into();
+        let err = contract::get_range(&f.store, &query).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation, "{from}..{to} in {zone}");
+    }
+    // A full leap year is the longest range.
+    let mut query = week(f.cal, "Europe/Berlin");
+    query.from_date = "2028-01-01".into();
+    query.to_date = "2028-12-31".into();
+    assert!(contract::get_range(&f.store, &query).is_ok());
+}
+
+#[test]
+fn errors_cross_as_a_kind_and_a_message() {
+    let f = fixture();
+    let err = contract::get_occurrence(&f.store, &id(f.cal, "nope@tca", None), "UTC").unwrap_err();
+    let err = json_of(err);
+    assert_eq!(err["kind"], "notFound");
+    assert!(err["message"].as_str().is_some_and(|text| !text.is_empty()));
+}
+
+#[test]
+fn get_occurrence_details_an_invitation_with_its_attendees_and_reply_state() {
+    let f = fixture();
+    let detail = json_of(
+        contract::get_occurrence(&f.store, &id(f.cal, "invite@tca", None), "Europe/Berlin")
+            .unwrap(),
+    );
+    assert_eq!(detail["occurrence"]["title"], "Planning");
+    assert_eq!(detail["calendarName"], "Work");
+    assert_eq!(detail["originalZone"], "America/New_York");
+    assert_eq!(
+        detail["organizer"],
+        json!({"email": "chair@example.org", "name": "Chair"})
+    );
+    assert_eq!(
+        detail["attendees"],
+        json!([
+            {"email": "me@example.org", "name": "Me", "partstat": "needsAction", "isMe": true},
+            {"email": "other@example.org", "name": null, "partstat": "accepted", "isMe": false},
+        ])
+    );
+    // Not answered yet: no Reply, so no Reply state.
+    assert_eq!(detail["replyState"], Value::Null);
+}
+
+#[test]
+fn a_queued_reply_reads_as_pending_until_it_is_sent() {
+    let f = fixture();
+    let target = Target {
+        calendar: f.cal,
+        href: INVITE_HREF.into(),
+        recurrence_id: String::new(),
+    };
+    pending::queue_reply(&f.store, &target, "mailto:me@example.org", "ACCEPTED").unwrap();
+    let detail =
+        json_of(contract::get_occurrence(&f.store, &id(f.cal, "invite@tca", None), "UTC").unwrap());
+    assert_eq!(detail["replyState"], "pending");
+    assert_eq!(detail["attendees"][0]["partstat"], "accepted");
+    assert_eq!(detail["occurrence"]["pending"], true);
+}
+
+#[test]
+fn a_stored_partstat_reads_as_sent_and_a_delivery_failure_as_failed() {
+    let f = fixture();
+    let answered = INVITE.replace(
+        "ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION:",
+        "ATTENDEE;CN=Me;PARTSTAT=TENTATIVE:",
+    );
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), answered.as_bytes())
+        .unwrap();
+    let detail =
+        json_of(contract::get_occurrence(&f.store, &id(f.cal, "invite@tca", None), "UTC").unwrap());
+    assert_eq!(detail["replyState"], "sent");
+
+    let failed = answered.replace(
+        "ORGANIZER;CN=Chair:",
+        "ORGANIZER;CN=Chair;SCHEDULE-STATUS=5.1:",
+    );
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"3\""), failed.as_bytes())
+        .unwrap();
+    let detail =
+        json_of(contract::get_occurrence(&f.store, &id(f.cal, "invite@tca", None), "UTC").unwrap());
+    assert_eq!(detail["replyState"], "failed");
+}
+
+#[test]
+fn get_occurrence_finds_a_series_occurrence_outside_any_visible_range() {
+    let f = fixture();
+    let detail = json_of(
+        contract::get_occurrence(
+            &f.store,
+            &id(f.cal, "weekly@tca", Some("20261229T100000Z")),
+            "UTC",
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        detail["occurrence"]["start"]["local"],
+        "2026-12-29T10:00:00"
+    );
+    assert_eq!(detail["occurrence"]["isSeries"], true);
+
+    let err = contract::get_occurrence(
+        &f.store,
+        &id(f.cal, "weekly@tca", Some("20270112T100000Z")),
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound, "COUNT=4 ends on Jan 5");
+}
+
+#[test]
+fn set_title_queues_a_pending_change_and_returns_the_changed_occurrence() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    let result = json_of(
+        contract::set_title(
+            &mut f.store,
+            &standup,
+            " Daily ",
+            Scope::All,
+            "Europe/Berlin",
+        )
+        .unwrap(),
+    );
+    assert!(result["changeId"].is_i64());
+    assert_eq!(result["removed"], json!([]));
+    assert_eq!(result["upserted"][0]["title"], "Daily");
+    assert_eq!(result["upserted"][0]["pending"], true);
+
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
+    assert_eq!(titles(&range)[0], "Daily");
+}
+
+#[test]
+fn mutations_validate_before_queueing_anything() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    let err = contract::set_title(&mut f.store, &standup, "  ", Scope::All, "UTC").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+
+    let invite = id(f.cal, "invite@tca", None);
+    let err = contract::set_title(&mut f.store, &invite, "Mine", Scope::All, "UTC").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+    let err = contract::delete_event(&mut f.store, &invite, Scope::All, "UTC").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+
+    // This one and this-and-following come with Series editing.
+    let weekly = id(f.cal, "weekly@tca", Some("20261215T100000Z"));
+    for scope in [Scope::ThisOne, Scope::ThisAndFollowing] {
+        let err = contract::set_title(&mut f.store, &weekly, "X", scope, "UTC").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation);
+    }
+
+    let gone = id(f.cal, "gone@tca", None);
+    let err = contract::delete_event(&mut f.store, &gone, Scope::All, "UTC").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
+
+#[test]
+fn delete_event_removes_every_occurrence_of_the_event() {
+    let mut f = fixture();
+    let weekly = id(f.cal, "weekly@tca", Some("20261222T100000Z"));
+    let result = json_of(contract::delete_event(&mut f.store, &weekly, Scope::All, "UTC").unwrap());
+    assert!(result["changeId"].is_i64());
+    assert_eq!(result["upserted"], json!([]));
+    assert_eq!(
+        result["removed"],
+        json!([{"calendarId": f.cal.raw(), "uid": "weekly@tca", "recurrenceId": null}])
+    );
+    let mut query = week(f.cal, "UTC");
+    query.to_date = "2026-12-31".into();
+    let range = json_of(contract::get_range(&f.store, &query).unwrap());
+    assert!(
+        !titles(&range)
+            .iter()
+            .any(|title| title.starts_with("Weekly"))
+    );
+}
+
+#[test]
+fn undo_drops_a_change_while_it_is_still_pending() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    let result = contract::set_title(&mut f.store, &standup, "Daily", Scope::All, "UTC").unwrap();
+    let change = result.change_id.unwrap();
+
+    let touched = contract::undo_change(&mut f.store, change).unwrap();
+    assert_eq!(touched, f.cal.raw(), "the Calendar to announce as changed");
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    assert_eq!(titles(&range)[0], "Standup");
+    assert_eq!(range["occurrences"][0]["pending"], false);
+
+    // Gone from the queue (here: undone; in life: pushed) — too late.
+    let err = contract::undo_change(&mut f.store, change).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+}
+
+#[test]
+fn undo_restores_a_deleted_event() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    let result = contract::delete_event(&mut f.store, &standup, Scope::All, "UTC").unwrap();
+    contract::undo_change(&mut f.store, result.change_id.unwrap()).unwrap();
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    assert!(titles(&range).contains(&"Standup"));
+}
+
+#[test]
+fn a_conflict_cannot_be_undone_only_discarded_or_retried() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    let change = contract::set_title(&mut f.store, &standup, "Daily", Scope::All, "UTC")
+        .unwrap()
+        .change_id
+        .unwrap();
+    let stored = f.store.pending_changes().unwrap()[0].id;
+    f.store.mark_conflict(stored, "event-gone").unwrap();
+
+    let err = contract::undo_change(&mut f.store, change).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+
+    let listed = json_of(contract::list_pending_changes(&f.store).unwrap());
+    assert_eq!(
+        listed,
+        json!([{
+            "changeId": change,
+            "occurrenceId": {"calendarId": f.cal.raw(), "uid": "standup@tca", "recurrenceId": null},
+            "kind": "retitle",
+            "state": "conflict",
+            "conflictReason": "event-gone",
+            // A Conflict still shows the user's version in the local view.
+            "title": "Daily",
+            "attempts": 0,
+        }])
+    );
+
+    assert_eq!(
+        contract::retry_pending_change(&f.store, change).unwrap(),
+        f.cal.raw()
+    );
+    let listed = json_of(contract::list_pending_changes(&f.store).unwrap());
+    assert_eq!(listed[0]["state"], "pending");
+    assert_eq!(listed[0]["title"], "Daily");
+
+    assert_eq!(
+        contract::discard_pending_change(&mut f.store, change).unwrap(),
+        f.cal.raw()
+    );
+    assert_eq!(
+        json_of(contract::list_pending_changes(&f.store).unwrap()),
+        json!([])
+    );
+    let err = contract::discard_pending_change(&mut f.store, change).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+}
+
+#[test]
+fn sync_status_counts_changes_per_account() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    contract::set_title(&mut f.store, &standup, "Daily", Scope::All, "UTC").unwrap();
+    let status = json_of(contract::get_sync_status(&f.store).unwrap());
+    assert_eq!(status["pending"], 1);
+    assert_eq!(status["conflicts"], 0);
+    assert_eq!(status["accounts"][0]["label"], "Work");
+    assert_eq!(status["accounts"][0]["needsLogin"], false);
+    assert_eq!(status["accounts"][0]["pending"], 1);
+}
+
+#[test]
+fn list_calendars_names_every_calendar_with_its_account() {
+    let f = fixture();
+    let calendars = json_of(contract::list_calendars(&f.store).unwrap());
+    assert_eq!(calendars[0]["id"], f.cal.raw());
+    assert_eq!(calendars[0]["name"], "Work");
+    assert!(calendars[0]["accountId"].is_i64());
+    // Hrefs stay inside the core.
+    assert_eq!(calendars[0].get("href"), None);
+}
+
+#[test]
+fn occurrence_ids_round_trip_through_json() {
+    let wire = json!({"calendarId": 3, "uid": "u@tca", "recurrenceId": "20261215T100000Z"});
+    let id: OccurrenceId = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(json_of(&id), wire);
+    let scope: Scope = serde_json::from_value(json!("thisAndFollowing")).unwrap();
+    assert_eq!(scope, Scope::ThisAndFollowing);
+}
+
+#[test]
+fn undo_refuses_a_change_a_push_already_tried() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    let change = contract::set_title(&mut f.store, &standup, "Daily", Scope::All, "UTC")
+        .unwrap()
+        .change_id
+        .unwrap();
+    // A push that got no verdict may still have landed on the server.
+    let stored = f.store.pending_changes().unwrap()[0].id;
+    f.store
+        .note_attempt(stored, Some("2026-12-14T10:00:00Z".parse().unwrap()))
+        .unwrap();
+    let err = contract::undo_change(&mut f.store, change).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+}
+
+const SOGO_SERIES_HREF: &str = "/dav/calendars/me/work/sogo-weekly.ics";
+
+fn with_sogo_series(f: &Fixture) {
+    let raw = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/ical-corpus/sogo-weekly-timed-series.ics"),
+    )
+    .unwrap();
+    let raw = String::from_utf8(raw)
+        .unwrap()
+        // Both VEVENTs (not their VALARMs) become an Invitation to me.
+        .replace(
+            "SUMMARY:Weekly\r\nCLASS",
+            "SUMMARY:Weekly\r\nORGANIZER:mailto:chair@example.org\r\n\
+             ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.org\r\nCLASS",
+        );
+    f.store
+        .record_server_copy(f.cal, SOGO_SERIES_HREF, Some("\"1\""), raw.as_bytes())
+        .unwrap();
+}
+
+#[test]
+fn a_reply_to_one_occurrence_leaves_the_others_unanswered() {
+    let f = fixture();
+    with_sogo_series(&f);
+    // SOGo writes the Override's RECURRENCE-ID in UTC; the Reply targets
+    // it as written.
+    let target = Target {
+        calendar: f.cal,
+        href: SOGO_SERIES_HREF.into(),
+        recurrence_id: "20261221T080000Z".into(),
+    };
+    pending::queue_reply(&f.store, &target, "mailto:me@example.org", "ACCEPTED").unwrap();
+    let uid = "1885F7-6B1EBD00-5-27665E80";
+    let answered = json_of(
+        contract::get_occurrence(&f.store, &id(f.cal, uid, Some("20261221T090000")), "UTC")
+            .unwrap(),
+    );
+    assert_eq!(answered["replyState"], "pending");
+    let other = json_of(
+        contract::get_occurrence(&f.store, &id(f.cal, uid, Some("20261214T090000")), "UTC")
+            .unwrap(),
+    );
+    assert_eq!(other["replyState"], Value::Null);
+
+    // The pending list addresses the Occurrence the way get_range does.
+    let listed = json_of(contract::list_pending_changes(&f.store).unwrap());
+    assert_eq!(listed[0]["occurrenceId"]["recurrenceId"], "20261221T090000");
+}
+
+#[test]
+fn an_invitation_to_one_occurrence_is_still_an_invitation() {
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:one@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261215T100000Z\r\nDTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+SUMMARY:Just this one\r\nORGANIZER:mailto:chair@example.org\r\n\
+ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/one.ics",
+            None,
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    let one = range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|occurrence| occurrence["title"] == "Just this one")
+        .unwrap()
+        .clone();
+    assert_eq!(one["isInvitation"], true);
+    let id: OccurrenceId = serde_json::from_value(one["id"].clone()).unwrap();
+    let detail = json_of(contract::get_occurrence(&f.store, &id, "UTC").unwrap());
+    assert_eq!(detail["organizer"]["email"], "chair@example.org");
+    assert_eq!(detail["attendees"][0]["isMe"], true);
+}
+
+#[test]
+fn a_zone_is_foreign_by_its_clock_not_its_name() {
+    let f = fixture();
+    // An Exchange-style TZID with a VTIMEZONE that keeps Berlin's rules.
+    let corpus = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/ical-corpus/sogo-weekly-timed-series.ics"),
+    )
+    .unwrap();
+    let start = corpus.find("BEGIN:VTIMEZONE").unwrap();
+    // The fixture is CRLF, like the wire.
+    let end = corpus.find("END:VTIMEZONE").unwrap() + "END:VTIMEZONE\r\n".len();
+    let vtimezone =
+        corpus[start..end].replace("TZID:Europe/Berlin", "TZID:W. Europe Standard Time");
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n{vtimezone}\
+BEGIN:VEVENT\r\nUID:exchange@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART;TZID=W. Europe Standard Time:20261218T090000\r\n\
+DTEND;TZID=W. Europe Standard Time:20261218T100000\r\n\
+SUMMARY:Exchange\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    f.store
+        .record_server_copy(f.cal, "/dav/calendars/me/work/x.ics", None, raw.as_bytes())
+        .unwrap();
+    let find = |zone: &str| {
+        let range = json_of(contract::get_range(&f.store, &week(f.cal, zone)).unwrap());
+        range["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|occurrence| occurrence["title"] == "Exchange")
+            .unwrap()
+            .clone()
+    };
+    let at_home = find("Europe/Berlin");
+    assert_eq!(at_home["start"]["zoneId"], "W. Europe Standard Time");
+    assert_eq!(at_home["foreignZone"], false);
+    assert_eq!(find("America/New_York")["foreignZone"], true);
+}

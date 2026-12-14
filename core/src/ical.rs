@@ -23,13 +23,20 @@ use ical::{
     tree::{
         cst::{IcalCst, IcalItem},
         line::IcalLine,
-        param::{lens::IcalParamLens, partstat::PARTSTAT, tzid::TZID},
+        param::{
+            cn::CN, lens::IcalParamLens, partstat::PARTSTAT, schedule_status::SCHEDULE_STATUS,
+            tzid::TZID,
+        },
     },
     tz::IcalTz,
     tzdb,
     value::IcalValue,
 };
-use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
+use jiff::{
+    SignedDuration, Timestamp,
+    civil::{Date, DateTime},
+    tz::TimeZone,
+};
 
 /// How far a wall clock may read from UTC, and then some: the crate walks
 /// Floating and All-day times as if on UTC, so its window is widened by this
@@ -51,6 +58,46 @@ pub struct Occurrence {
     pub summary: String,
     /// Whether an Override placed it, rather than the Series' rule.
     pub overridden: bool,
+}
+
+/// An Occurrence with what addresses it across the core ↔ UI seam and the
+/// clock its times were written on (ADR 0007).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub occurrence: Occurrence,
+    /// The Occurrence's identity as a RECURRENCE-ID names it, told on the
+    /// Series' clock (`20261214T090000`, `…Z` for a UTC Series, a bare
+    /// date for an All-day one); `None` for a one-off Event.
+    pub recurrence_id: Option<String>,
+    /// The zone the Event's times are written in: its TZID verbatim, or
+    /// `UTC`. `None` for Floating and All-day times, which belong to no zone.
+    pub zone: Option<String>,
+    /// Start and end on the wall clock they were written on: the Event's
+    /// zone, UTC, or the floating clock. `None` for All-day Occurrences.
+    /// An Override is read on its Series' clock.
+    pub local: Option<(DateTime, DateTime)>,
+}
+
+/// Someone an Event names: its organizer or an attendee, with the
+/// scheduling parameters their line carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Party {
+    /// The calendar address as the resource writes it (`mailto:…`).
+    pub address: String,
+    /// The `CN` parameter.
+    pub name: Option<String>,
+    /// The `PARTSTAT` parameter, as written.
+    pub partstat: Option<String>,
+    /// The `SCHEDULE-STATUS` parameter (RFC 6638): how the server's
+    /// delivery of the last scheduling message to this party went.
+    pub schedule_status: Option<String>,
+}
+
+/// An Occurrence's organizer and attendees.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct People {
+    pub organizer: Option<Party>,
+    pub attendees: Vec<Party>,
 }
 
 /// An alert the user asked to receive at a set time before an Occurrence.
@@ -179,6 +226,16 @@ impl EventResource {
     /// The Event's Occurrences that overlap `window`, in time order. Floating
     /// times happen at their clock time in `display`, the Display zone.
     pub fn occurrences(&self, window: Range<Timestamp>, display: &TimeZone) -> Vec<Occurrence> {
+        self.placed(window, display)
+            .into_iter()
+            .map(|placed| placed.occurrence)
+            .collect()
+    }
+
+    /// [`EventResource::occurrences`], each with its identity and the clock
+    /// its times were written on.
+    pub fn placed(&self, window: Range<Timestamp>, display: &TimeZone) -> Vec<Placed> {
+        let series = self.is_series();
         let cal = self.cst.decode();
         let zones = tzdb::zones(&cal.components, through_year(&window));
         let timeline = IcalRecurTimeline::of_uid(&cal.components, &self.uid, &zones);
@@ -194,6 +251,11 @@ impl EventResource {
             .unwrap_or(Timestamp::MAX);
         // The crate yields Occurrences in identity order, which an Override
         // moving one past its neighbours breaks: sort by start.
+        let set_zone = timeline.set().zone.clone();
+        let series_zone = match &set_zone {
+            ical::recur::set::IcalRecurZone::Tz(id) => zones.iter().find(|zone| &zone.id == id),
+            _ => None,
+        };
         let mut placed: Vec<_> = timeline
             .expand(from.as_second(), until.as_second())
             .filter_map(|instant| {
@@ -205,15 +267,111 @@ impl EventResource {
                         summary: summaries.summary(instant.over.then_some(instant.id)),
                         overridden: instant.over,
                     };
-                    (start, occurrence)
+                    let (zone, local) = written_clock(&instant, &set_zone, series_zone);
+                    let recurrence_id = (series || instant.over)
+                        .then(|| recurrence_text(instant.id, instant.date, &set_zone));
+                    (
+                        start,
+                        Placed {
+                            occurrence,
+                            recurrence_id,
+                            zone,
+                            local,
+                        },
+                    )
                 })
             })
             .collect();
         placed.sort_by_key(|(start, _)| *start);
-        placed
-            .into_iter()
-            .map(|(_, occurrence)| occurrence)
-            .collect()
+        placed.into_iter().map(|(_, placed)| placed).collect()
+    }
+
+    /// Whether the Event is a Series: its master has a recurrence rule or
+    /// RDATEs.
+    pub fn is_series(&self) -> bool {
+        self.master()
+            .is_some_and(|master| !has_recurrence_id(master) && is_series(master))
+    }
+
+    /// The RECURRENCE-ID text this resource writes for the Occurrence an
+    /// identity names (as [`Placed::recurrence_id`] gives it, on the
+    /// Series' clock). Servers spell it their own way, such as SOGo in UTC,
+    /// so an existing Override is matched by the instant it names, never
+    /// by its text. An Occurrence without an Override is written as its
+    /// identity. `None` when the identity can't be read on the Series'
+    /// clock.
+    pub fn written_recurrence_id(&self, identity: &str) -> Option<String> {
+        let year = identity
+            .get(..4)
+            .and_then(|digits| digits.parse::<i32>().ok());
+        let clock = self.clock_through(year).ok()?;
+        let wanted = cut_identity(identity, &clock)?;
+        for event in self.vevents() {
+            let Some(line) = prop_line(event, "RECURRENCE-ID") else {
+                continue;
+            };
+            let tzid = line.param::<TZID>();
+            if identity_of(&line.raw_value_str(), tzid.as_deref(), &clock) == Some(wanted) {
+                return Some(line.raw_value_str().trim().to_owned());
+            }
+        }
+        Some(identity.to_owned())
+    }
+
+    /// The identity (as [`Placed::recurrence_id`] gives it) of the
+    /// Occurrence a RECURRENCE-ID value names as written: the reverse of
+    /// [`EventResource::written_recurrence_id`]. A value that can't be told
+    /// on the Series' clock comes back as written.
+    pub fn recurrence_identity(&self, written: &str) -> Option<String> {
+        let year = written
+            .get(..4)
+            .and_then(|digits| digits.parse::<i32>().ok());
+        let Ok(clock) = self.clock_through(year) else {
+            return Some(written.to_owned());
+        };
+        identity_of(written, None, &clock).map(|id| identity_text(id, &clock))
+    }
+
+    /// The organizer and attendees of the Occurrence `recurrence_id` names
+    /// (its Override's lines when it has one), or of the whole Event when
+    /// it is empty.
+    pub fn people(&self, recurrence_id: &str) -> People {
+        let component = if recurrence_id.is_empty() {
+            None
+        } else {
+            self.vevents().find(|event| {
+                prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
+                    line.raw_value_str()
+                        .trim()
+                        .eq_ignore_ascii_case(recurrence_id.trim())
+                })
+            })
+        };
+        // A resource holding only Overrides (an Invitation to one
+        // Occurrence) has no master: its first Override stands in.
+        let Some(component) = component
+            .or_else(|| self.master())
+            .or_else(|| self.vevents().next())
+        else {
+            return People::default();
+        };
+        let party = |line: &IcalLine<'_>| Party {
+            address: line.raw_value_str().trim().to_owned(),
+            name: line.param::<CN>().map(Cow::into_owned),
+            partstat: line.param::<PARTSTAT>().map(Cow::into_owned),
+            schedule_status: line.param::<SCHEDULE_STATUS>().map(Cow::into_owned),
+        };
+        let mut people = People::default();
+        for item in &component.items {
+            let IcalItem::Prop(line) = item else { continue };
+            let name = line.name.get();
+            if name.eq_ignore_ascii_case("ORGANIZER") && people.organizer.is_none() {
+                people.organizer = Some(party(line));
+            } else if name.eq_ignore_ascii_case("ATTENDEE") {
+                people.attendees.push(party(line));
+            }
+        }
+        people
     }
 
     /// The Reminders that fire inside `window`, in time order. Floating and
@@ -1283,6 +1441,70 @@ fn when_of(instant: &IcalRecurInstant, display: &TimeZone) -> Option<When> {
 /// The crate reaches the year 10000, one past jiff's range.
 fn timestamp(seconds: i64) -> Option<Timestamp> {
     Timestamp::from_second(seconds).ok()
+}
+
+/// The zone an instant's times were written in and its start and end on
+/// that clock: the Series' zone, UTC, or the floating clock (no zone).
+/// All-day instants have neither.
+fn written_clock(
+    instant: &IcalRecurInstant,
+    set_zone: &ical::recur::set::IcalRecurZone,
+    series_zone: Option<&IcalTz>,
+) -> (Option<String>, Option<(DateTime, DateTime)>) {
+    use ical::recur::set::IcalRecurZone;
+    if instant.date {
+        return (None, None);
+    }
+    let wall = |seconds: i64| civil_datetime(IcalRecurDateTime::from_seconds(seconds));
+    let pair =
+        |read: &dyn Fn(i64) -> Option<DateTime>| Some((read(instant.start)?, read(instant.end)?));
+    if instant.floating {
+        return (None, pair(&wall));
+    }
+    match (set_zone, series_zone) {
+        (IcalRecurZone::Tz(id), Some(zone)) => (
+            Some(id.clone()),
+            pair(&|seconds| civil_datetime(zone.local(seconds))),
+        ),
+        // A Series written in UTC, or an Override whose own clock differs
+        // from a floating Series': the UTC wall clock is the written one.
+        _ => (Some("UTC".to_owned()), pair(&wall)),
+    }
+}
+
+/// A crate civil reading as a jiff one; `None` outside jiff's range.
+fn civil_datetime(at: IcalRecurDateTime) -> Option<DateTime> {
+    DateTime::new(
+        i16::try_from(at.year).ok()?,
+        i8::try_from(at.month).ok()?,
+        i8::try_from(at.day).ok()?,
+        i8::try_from(at.hour).ok()?,
+        i8::try_from(at.minute).ok()?,
+        // A leap second reads as the second before it.
+        i8::try_from(at.second.min(59)).ok()?,
+        0,
+    )
+    .ok()
+}
+
+/// An Occurrence identity as a RECURRENCE-ID writes it on the Series' clock.
+fn recurrence_text(
+    id: IcalRecurDateTime,
+    date: bool,
+    zone: &ical::recur::set::IcalRecurZone,
+) -> String {
+    if date {
+        return format!("{:04}{:02}{:02}", id.year, id.month, id.day);
+    }
+    let z = if matches!(zone, ical::recur::set::IcalRecurZone::Utc) {
+        "Z"
+    } else {
+        ""
+    };
+    format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}{z}",
+        id.year, id.month, id.day, id.hour, id.minute, id.second
+    )
 }
 
 /// The instants `when` starts and ends at; All-day dates run from midnight

@@ -124,6 +124,17 @@ pub struct StoredAccount {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CalendarId(i64);
 
+impl CalendarId {
+    /// The id as an opaque number for the UI; [`CalendarId::from_raw`] takes it back.
+    pub fn raw(self) -> i64 {
+        self.0
+    }
+
+    pub fn from_raw(raw: i64) -> Self {
+        Self(raw)
+    }
+}
+
 /// A Calendar of an Account, as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredCalendar {
@@ -225,6 +236,19 @@ pub struct StoredOccurrence {
     pub calendar: CalendarId,
     pub href: String,
     pub occurrence: Occurrence,
+    /// A Pending change of this Event has not reached the server yet.
+    pub pending: bool,
+    /// A Conflict waits on this Event for the user to decide.
+    pub conflict: bool,
+}
+
+/// One Event as the user sees it: its stored copy with its Pending changes
+/// replayed over it (ADR 0006).
+#[derive(Clone, Debug)]
+pub struct LocalEvent {
+    pub calendar: CalendarId,
+    pub href: String,
+    pub event: EventResource,
     /// A Pending change of this Event has not reached the server yet.
     pub pending: bool,
     /// A Conflict waits on this Event for the user to decide.
@@ -392,6 +416,22 @@ impl Store {
              WHERE account_id = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map([account.0], |row| {
+            Ok(StoredCalendar {
+                id: CalendarId(row.get(0)?),
+                account: AccountId(row.get(1)?),
+                href: row.get(2)?,
+                display_name: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Every Calendar of every Account, oldest first.
+    pub fn all_calendars(&self) -> Result<Vec<StoredCalendar>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, account_id, href, display_name FROM calendars ORDER BY id")?;
+        let rows = stmt.query_map([], |row| {
             Ok(StoredCalendar {
                 id: CalendarId(row.get(0)?),
                 account: AccountId(row.get(1)?),
@@ -953,12 +993,60 @@ impl Store {
         window: Range<Timestamp>,
         display: &TimeZone,
     ) -> Result<Vec<StoredOccurrence>, StoreError> {
+        let mut found = Vec::new();
+        for local in self.local_events()? {
+            found.extend(
+                local
+                    .event
+                    .occurrences(window.clone(), display)
+                    .into_iter()
+                    .map(|occurrence| StoredOccurrence {
+                        calendar: local.calendar,
+                        href: local.href.clone(),
+                        occurrence,
+                        pending: local.pending,
+                        conflict: local.conflict,
+                    }),
+            );
+        }
+        found.sort_by_key(|stored| start(&stored.occurrence, display));
+        Ok(found)
+    }
+
+    /// Every live Event's local view: its stored copy with its Pending
+    /// changes replayed over it in the order they were made. A reverted
+    /// change stands as the server copy again; an intent that cannot
+    /// apply is skipped, and what is underneath shows.
+    pub fn local_events(&self) -> Result<Vec<LocalEvent>, StoreError> {
+        self.local_events_where("deleted_at IS NULL", [])
+    }
+
+    /// The local view of the live Event with `uid` in `calendar`, if any.
+    pub fn local_event(
+        &self,
+        calendar: CalendarId,
+        uid: &str,
+    ) -> Result<Option<LocalEvent>, StoreError> {
+        Ok(self
+            .local_events_where(
+                "deleted_at IS NULL AND calendar_id = ?1 AND uid = ?2",
+                params![calendar.0, uid],
+            )?
+            .into_iter()
+            .next())
+    }
+
+    fn local_events_where(
+        &self,
+        filter: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<LocalEvent>, StoreError> {
         let changes = self.pending_changes()?;
         let replayed = replayed_by_resource(&changes);
-        let mut stmt = self
-            .conn
-            .prepare("SELECT calendar_id, href, raw FROM resources WHERE deleted_at IS NULL")?;
-        let mut rows = stmt.query([])?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT calendar_id, href, raw FROM resources WHERE {filter} ORDER BY calendar_id, href"
+        ))?;
+        let mut rows = stmt.query(params)?;
         let mut found = Vec::new();
         while let Some(row) = rows.next()? {
             let calendar = CalendarId(row.get(0)?);
@@ -967,28 +1055,24 @@ impl Store {
                 .get(&(calendar, href.as_str()))
                 .cloned()
                 .unwrap_or_default();
-            let (pending, conflict, changes) = (flags.pending, flags.conflict, flags.changes);
             // Bytes were parsed when stored; if a newer parser rejects
             // them, the other Events must still show. The raw bytes stay.
             let Ok(mut event) = EventResource::parse(row.get_ref(2)?.as_blob()?) else {
                 continue;
             };
-            for change in changes {
+            for change in flags.changes {
                 if let Some(intent) = Intent::from_stored(&change.kind, &change.intent) {
                     let _ = intent.replay_over(&mut event);
                 }
             }
-            found.extend(event.occurrences(window.clone(), display).into_iter().map(
-                |occurrence| StoredOccurrence {
-                    calendar,
-                    href: href.clone(),
-                    occurrence,
-                    pending,
-                    conflict,
-                },
-            ));
+            found.push(LocalEvent {
+                calendar,
+                href,
+                event,
+                pending: flags.pending,
+                conflict: flags.conflict,
+            });
         }
-        found.sort_by_key(|stored| start(&stored.occurrence, display));
         Ok(found)
     }
 

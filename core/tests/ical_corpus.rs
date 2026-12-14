@@ -1277,3 +1277,172 @@ fn a_scoped_reply_edits_only_that_occurrences_override() {
     );
     assert_eq!(series.to_bytes(), raw.as_bytes());
 }
+
+// Placement (issue #34, ADR 0007): what addresses an Occurrence across the
+// core ↔ UI seam and which clock its times were written on.
+
+fn civil(at: &str) -> jiff::civil::DateTime {
+    at.parse().unwrap()
+}
+
+#[test]
+fn placed_series_occurrences_carry_their_identity_and_zone_clock() {
+    let series = fixture("sogo-weekly-timed-series.ics");
+    let window = ts("2026-12-14T00:00Z")..ts("2026-12-23T00:00Z");
+    let placed = series.placed(window, &zone("America/New_York"));
+    let summary: Vec<_> = placed
+        .iter()
+        .map(|placed| {
+            (
+                placed.recurrence_id.clone(),
+                placed.zone.clone(),
+                placed.local,
+                placed.occurrence.overridden,
+            )
+        })
+        .collect();
+    let berlin = Some("Europe/Berlin".to_string());
+    assert_eq!(
+        summary,
+        vec![
+            (
+                Some("20261214T090000".into()),
+                berlin.clone(),
+                Some((civil("2026-12-14T09:00"), civil("2026-12-14T09:30"))),
+                false
+            ),
+            // The Override names the Occurrence it replaces on the Series'
+            // clock, however its RECURRENCE-ID was written (here in UTC).
+            (
+                Some("20261221T090000".into()),
+                berlin,
+                Some((civil("2026-12-22T09:00"), civil("2026-12-22T09:30"))),
+                true
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_one_off_event_has_no_recurrence_identity() {
+    let event = fixture("nextcloud-invitation.ics");
+    let window = ts("2026-12-15T00:00Z")..ts("2026-12-16T00:00Z");
+    let placed = event.placed(window, &zone("Europe/Berlin"));
+    assert_eq!(placed.len(), 1);
+    assert_eq!(placed[0].recurrence_id, None);
+    assert_eq!(placed[0].zone.as_deref(), Some("Europe/Berlin"));
+    assert_eq!(
+        placed[0].local,
+        Some((civil("2026-12-15T08:00"), civil("2026-12-15T08:45")))
+    );
+    assert!(!event.is_series());
+}
+
+#[test]
+fn floating_and_all_day_occurrences_have_no_zone() {
+    let window = ts("2027-01-01T00:00Z")..ts("2027-02-01T00:00Z");
+    let floating = fixture("floating-lf-only.ics").placed(window, &zone("Europe/Berlin"));
+    assert_eq!(floating[0].zone, None);
+    assert_eq!(
+        floating[0].local,
+        Some((civil("2027-01-05T09:00"), civil("2027-01-05T09:45")))
+    );
+
+    let all_day = fixture("nextcloud-two-day-allday.ics");
+    let window = ts("2020-01-01T00:00Z")..ts("2030-01-01T00:00Z");
+    let placed = all_day.placed(window, &zone("Europe/Berlin"));
+    assert!(!placed.is_empty());
+    assert_eq!((placed[0].zone.clone(), placed[0].local), (None, None));
+}
+
+#[test]
+fn placed_and_occurrences_agree() {
+    for (path, raw) in corpus() {
+        let event = EventResource::parse(raw).unwrap();
+        let window = ts("2020-01-01T00:00Z")..ts("2030-01-01T00:00Z");
+        let berlin = zone("Europe/Berlin");
+        let placed: Vec<_> = event
+            .placed(window.clone(), &berlin)
+            .into_iter()
+            .map(|placed| placed.occurrence)
+            .collect();
+        assert_eq!(
+            placed,
+            event.occurrences(window, &berlin),
+            "{}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn people_reads_organizer_and_attendees_with_their_scheduling_params() {
+    let event = fixture("nextcloud-invitation.ics");
+    let people = event.people("");
+    let organizer = people.organizer.unwrap();
+    assert_eq!(organizer.address, "mailto:chair1@example.de");
+    assert_eq!(organizer.name.as_deref(), Some("Organizer One"));
+    assert_eq!(organizer.schedule_status.as_deref(), Some("1.1"));
+    assert_eq!(people.attendees.len(), 1);
+    let attendee = &people.attendees[0];
+    assert_eq!(attendee.address, "mailto:attendee.xx@example.org");
+    assert_eq!(attendee.partstat.as_deref(), Some("ACCEPTED"));
+    assert_eq!(attendee.name, None);
+}
+
+#[test]
+fn a_series_knows_it_is_one() {
+    assert!(fixture("sogo-weekly-timed-series.ics").is_series());
+    assert!(
+        fixture("sogo-weekly-timed-series.ics")
+            .people("")
+            .organizer
+            .is_none()
+    );
+}
+
+#[test]
+fn an_identity_maps_to_the_recurrence_id_as_the_resource_writes_it() {
+    // SOGo writes the Override's RECURRENCE-ID in UTC; the identity the
+    // contract hands out is on the Series' Berlin clock.
+    let series = fixture("sogo-weekly-timed-series.ics");
+    assert_eq!(
+        series.written_recurrence_id("20261221T090000").as_deref(),
+        Some("20261221T080000Z")
+    );
+    // An Occurrence without an Override yet is written as its identity.
+    assert_eq!(
+        series.written_recurrence_id("20261214T090000").as_deref(),
+        Some("20261214T090000")
+    );
+    assert_eq!(series.written_recurrence_id("not a date"), None);
+}
+
+#[test]
+fn a_written_recurrence_id_maps_back_to_its_identity() {
+    let series = fixture("sogo-weekly-timed-series.ics");
+    assert_eq!(
+        series.recurrence_identity("20261221T080000Z").as_deref(),
+        Some("20261221T090000")
+    );
+    assert_eq!(
+        series.recurrence_identity("20261214T090000").as_deref(),
+        Some("20261214T090000")
+    );
+}
+
+#[test]
+fn a_resource_holding_only_an_override_names_its_people() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:one@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261221T100000Z\r\nDTSTART:20261221T100000Z\r\nDTEND:20261221T110000Z\r\n\
+SUMMARY:Just this one\r\nORGANIZER:mailto:chair@example.org\r\n\
+ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let event = EventResource::parse(raw).unwrap();
+    let people = event.people("");
+    assert_eq!(
+        people.organizer.map(|party| party.address).as_deref(),
+        Some("mailto:chair@example.org")
+    );
+    assert_eq!(people.attendees.len(), 1);
+}
