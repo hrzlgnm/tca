@@ -10,6 +10,7 @@ use std::sync::Mutex;
 
 use jiff::{Timestamp, tz::TimeZone};
 use tca_core::{
+    contract::{self, ErrorKind},
     ical::{EventResource, When},
     pending,
     store::{AccountId, CalendarId, ChangeState, NewAccount, Store, Target},
@@ -3803,4 +3804,57 @@ fn a_create_colliding_with_a_foreign_event_releases_its_claim() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn undo_and_discard_refuse_a_change_while_its_push_is_in_flight() {
+    // Issue #80: the push's GET is held, so the retitle is picked up
+    // but has no outcome yet (attempts still 0). The write may land, so
+    // undo and discard both refuse. Once the failed attempt is recorded
+    // the marker is gone: undo refuses on the attempt as before, and
+    // discard goes through.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+        expect: "GET /cal/a.ics",
+        status: "500 Internal Server Error",
+        body: String::new(),
+        etag: "",
+        hold: true,
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let push =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+
+    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced, "undo mid-push");
+    let err = contract::discard_pending_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced, "discard mid-push");
+    assert!(matches!(
+        pending::discard_change(&mut lock(&store), change),
+        Err(pending::PendingError::InFlight)
+    ));
+    assert_eq!(lock(&store).pending_changes().unwrap().len(), 1);
+
+    let _ = release_tx.send(());
+    let report = push.join().unwrap().unwrap();
+    assert_eq!((report.pushed, report.deferred), (0, 1));
+    assert!(!lock(&store).is_in_flight(change), "the outcome clears it");
+
+    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced, "tried once: as before");
+    contract::discard_pending_change(&mut lock(&store), change.raw()).unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
 }

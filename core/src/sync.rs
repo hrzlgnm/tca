@@ -32,8 +32,8 @@ use crate::{
     intent::{Intent, SplitPhase},
     pending,
     store::{
-        AccountId, CalendarId, ChangeState, PendingChange, Store, StoreError, StoredCalendar,
-        SyncState,
+        AccountId, CalendarId, ChangeId, ChangeState, PendingChange, Store, StoreError,
+        StoredCalendar, SyncState,
     },
 };
 
@@ -184,6 +184,19 @@ impl From<dav::Fetched> for Resource {
     }
 }
 
+/// A push's claim on one Pending change, released when dropped: after
+/// its outcome is recorded, or when the push bails out early.
+struct InFlight<'a> {
+    store: &'a Mutex<Store>,
+    change: ChangeId,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        lock(self.store).end_push(self.change);
+    }
+}
+
 /// The sync engine: one blocking client per instance, reused across runs.
 pub struct Sync {
     client: Client,
@@ -289,6 +302,16 @@ impl Sync {
                 blocked.extend(hrefs);
                 continue;
             }
+            // Claimed under the lock, so undo refuses it from here until
+            // the outcome is recorded; the guard clears the claim after
+            // the match, on every path out of it.
+            if !lock(store).begin_push(change.id)? {
+                continue;
+            }
+            let _in_flight = InFlight {
+                store,
+                change: change.id,
+            };
             match self.push_one(store, creds, calendar, change) {
                 Ok((Outcome::Pushed, _)) => report.pushed += 1,
                 Ok((Outcome::Discarded, _)) => {}
