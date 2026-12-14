@@ -1,0 +1,907 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! The core ↔ UI contract (ADR 0007): what crosses IPC, and the functions
+//! the Tauri commands wrap. Reads return fully joined data; mutations are
+//! applied by the core (a Pending change) before they return; events only
+//! say what to re-pull.
+//!
+//! Nothing internal crosses: no raw iCalendar, hrefs, ETags, sync tokens or
+//! intent payloads. An Occurrence is addressed by [`OccurrenceId`], and the
+//! core resolves it to the resource it lives in.
+
+use std::{collections::HashMap, fmt};
+
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    ical::{Party, Placed, When},
+    pending::{self, PendingError},
+    store::{CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError, Target},
+};
+
+/// The longest range [`get_range`] answers, in days: a leap year.
+const MAX_RANGE_DAYS: i32 = 366;
+
+/// How far from its identity an Override may have moved and still be
+/// found by [`get_occurrence`].
+const OVERRIDE_REACH_DAYS: i64 = 400;
+
+/// The named events the core emits. Each carries scope only; the UI
+/// re-pulls what it shows after it.
+pub mod events {
+    pub const CALENDAR_CHANGED: &str = "calendarChanged";
+    pub const SYNC_STATUS_CHANGED: &str = "syncStatusChanged";
+    pub const PENDING_CHANGED: &str = "pendingChanged";
+    pub const TIME_ENTRIES_CHANGED: &str = "timeEntriesChanged";
+    pub const CLOCKODO_CHANGED: &str = "clockodoChanged";
+    pub const REMINDER_FIRED: &str = "reminderFired";
+    pub const OPEN_OCCURRENCE: &str = "openOccurrence";
+    pub const DISPLAY_ZONE_CHANGED: &str = "displayZoneChanged";
+}
+
+/// `calendarChanged`'s payload: the Calendars whose Occurrences changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarChanged {
+    pub calendar_ids: Vec<i64>,
+}
+
+/// What every failed command answers with: a kind to branch on and a
+/// message to show.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiError {
+    pub kind: ErrorKind,
+    pub message: String,
+}
+
+/// The closed set of error kinds (ADR 0007). `internal` is the one kind
+/// the ADR doesn't list: a store or runtime failure nothing the user did
+/// caused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorKind {
+    Validation,
+    NotFound,
+    ReadOnly,
+    NeedsLogin,
+    Network,
+    DoubleBooking,
+    StaleMapping,
+    AlreadySynced,
+    BookingUncertain,
+    Internal,
+}
+
+impl ApiError {
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    fn validation(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Validation, message)
+    }
+
+    fn not_found(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::NotFound, message)
+    }
+}
+
+impl fmt::Display for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+impl From<StoreError> for ApiError {
+    fn from(err: StoreError) -> Self {
+        Self::new(ErrorKind::Internal, err.to_string())
+    }
+}
+
+/// Addresses one Occurrence: its Calendar, its Event's UID, and its
+/// identity within a Series (`null` for a one-off Event, or for the whole
+/// Event where a result says so).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OccurrenceId {
+    pub calendar_id: i64,
+    pub uid: String,
+    pub recurrence_id: Option<String>,
+}
+
+/// Which Occurrences of a Series an edit reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Scope {
+    ThisOne,
+    ThisAndFollowing,
+    All,
+}
+
+/// A point in time as the UI gets it: a timed value, or a plain date for
+/// an All-day Event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Moment {
+    Timed(ZonedTime),
+    /// `YYYY-MM-DD`; an All-day end is exclusive.
+    Date(String),
+}
+
+/// A timed value: the wall clock it was written on, that clock's zone
+/// (`null` for Floating time) and the instant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZonedTime {
+    /// `YYYY-MM-DDTHH:MM:SS` on the Event's own clock.
+    pub local: String,
+    pub zone_id: Option<String>,
+    /// RFC 3339 in UTC.
+    pub instant_utc: String,
+}
+
+/// One Occurrence as the week view shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OccurrenceView {
+    pub id: OccurrenceId,
+    pub title: String,
+    pub all_day: bool,
+    pub start: Moment,
+    pub end: Moment,
+    pub is_series: bool,
+    pub is_override: bool,
+    pub is_invitation: bool,
+    /// Written in a zone other than the Display zone.
+    pub foreign_zone: bool,
+    /// Only a Reply (and Reminders) may change it in v1.
+    pub read_only: bool,
+    pub pending: bool,
+    pub conflict: bool,
+    /// The Time entry booked from it; always `null` until Tracking lands.
+    pub tracked_entry_id: Option<i64>,
+}
+
+/// [`get_range`]'s question. Dates are in the Display zone; both ends are
+/// included.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RangeQuery {
+    pub from_date: String,
+    pub to_date: String,
+    /// The Calendars to show; empty means none.
+    pub calendar_ids: Vec<i64>,
+    /// An IANA zone name, from `Intl`.
+    pub display_zone: String,
+    pub include_time_entries: bool,
+}
+
+/// A Time entry in the lane. None can exist until the Time tracker lands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum TimeEntryView {}
+
+/// [`get_range`]'s answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RangeView {
+    pub occurrences: Vec<OccurrenceView>,
+    /// Left out when the lane wasn't asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_entries: Option<Vec<TimeEntryView>>,
+}
+
+/// An organizer, as the popover shows them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonView {
+    pub email: String,
+    pub name: Option<String>,
+}
+
+/// An attendee, as the popover shows them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendeeView {
+    pub email: String,
+    pub name: Option<String>,
+    pub partstat: Partstat,
+    /// The user, by their Account's login address.
+    pub is_me: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Partstat {
+    NeedsAction,
+    Accepted,
+    Declined,
+    Tentative,
+    Delegated,
+    Unknown,
+}
+
+/// Where the user's most recent Reply stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReplyState {
+    Pending,
+    Sent,
+    Failed,
+}
+
+/// [`get_occurrence`]'s answer: everything the popover shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OccurrenceDetail {
+    pub occurrence: OccurrenceView,
+    pub calendar_name: String,
+    /// The zone the Event was written in; `null` for Floating and All-day.
+    pub original_zone: Option<String>,
+    pub organizer: Option<PersonView>,
+    pub attendees: Vec<AttendeeView>,
+    /// `null` until the user has replied.
+    pub reply_state: Option<ReplyState>,
+}
+
+/// What a core-applied mutation did. The change is queued; the push
+/// follows asynchronously.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MutationResult {
+    /// The Pending change to undo, or `null` when nothing is left to undo
+    /// (deleting a create that never reached the server cancels it).
+    pub change_id: Option<i64>,
+    /// The addressed Occurrence(s) as they now are.
+    pub upserted: Vec<OccurrenceView>,
+    /// Occurrences gone; a `null` `recurrenceId` means every Occurrence
+    /// of that Event.
+    pub removed: Vec<OccurrenceId>,
+}
+
+/// A Calendar, as the UI lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarView {
+    pub id: i64,
+    pub account_id: i64,
+    pub name: String,
+}
+
+/// A Pending change, as the status list shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingChangeView {
+    pub change_id: i64,
+    pub occurrence_id: Option<OccurrenceId>,
+    /// `create`, `retitle`, `reply`, `delete`, `split` or `unknown`.
+    pub kind: String,
+    /// `pending`, `conflict` or `reverted`.
+    pub state: &'static str,
+    pub conflict_reason: Option<String>,
+    pub title: Option<String>,
+    pub attempts: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountStatus {
+    pub account_id: i64,
+    pub label: String,
+    pub needs_login: bool,
+    pub pending: u32,
+    pub conflicts: u32,
+    pub reverted: u32,
+}
+
+/// Where sync stands, overall and per Account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatus {
+    pub pending: u32,
+    pub conflicts: u32,
+    pub accounts: Vec<AccountStatus>,
+}
+
+/// Every Occurrence in the Calendars asked for, from `fromDate` to
+/// `toDate` in the Display zone, in time order.
+pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiError> {
+    let display = display_zone(&query.display_zone)?;
+    let date = |text: &str| {
+        text.parse::<Date>()
+            .map_err(|_| ApiError::validation(format!("{text:?} is not a YYYY-MM-DD date")))
+    };
+    let (from, to) = (date(&query.from_date)?, date(&query.to_date)?);
+    if to < from {
+        return Err(ApiError::validation("the range ends before it starts"));
+    }
+    let days = from
+        .until(to)
+        .map_err(|err| ApiError::validation(err.to_string()))?
+        .get_days()
+        + 1;
+    if days > MAX_RANGE_DAYS {
+        return Err(ApiError::validation(format!(
+            "a range spans at most {MAX_RANGE_DAYS} days, not {days}"
+        )));
+    }
+    let midnight = |day: Date| {
+        day.to_zoned_datetime(display.clone())
+            .map(|zoned| zoned.timestamp())
+            .map_err(|err| ApiError::validation(err.to_string()))
+    };
+    let after = to
+        .tomorrow()
+        .map_err(|err| ApiError::validation(err.to_string()))?;
+    let window = midnight(from)?..midnight(after)?;
+
+    let context = Context::of(store)?;
+    let mut placed = Vec::new();
+    for local in store.local_events()? {
+        if !query.calendar_ids.contains(&local.calendar.raw()) {
+            continue;
+        }
+        let facts = context.facts(&local);
+        for one in local.event.placed(window.clone(), &display) {
+            let at = sort_key(&one, &display);
+            placed.push((at, view(&local, &one, &facts, &display)));
+        }
+    }
+    placed.sort_by_key(|(at, _)| *at);
+    Ok(RangeView {
+        occurrences: placed.into_iter().map(|(_, view)| view).collect(),
+        time_entries: query.include_time_entries.then(Vec::new),
+    })
+}
+
+/// One Occurrence in detail, wherever it lies in time: for the popover
+/// and for a notification clicked outside the visible range.
+pub fn get_occurrence(
+    store: &Store,
+    id: &OccurrenceId,
+    display_zone: &str,
+) -> Result<OccurrenceDetail, ApiError> {
+    let display = self::display_zone(display_zone)?;
+    let local = find_event(store, id)?;
+    let one = find_placed(&local, id, &display)
+        .ok_or_else(|| ApiError::not_found("that Occurrence no longer exists"))?;
+    let context = Context::of(store)?;
+    let facts = context.facts(&local);
+    let me = context.me(local.calendar);
+    let written = one
+        .recurrence_id
+        .as_deref()
+        .and_then(|identity| local.event.written_recurrence_id(identity))
+        .unwrap_or_default();
+    let people = local.event.people(&written);
+    let reply_state = facts
+        .invitation
+        .then(|| reply_state(store, &local, &written, &people, me))
+        .transpose()?
+        .flatten();
+    Ok(OccurrenceDetail {
+        occurrence: view(&local, &one, &facts, &display),
+        calendar_name: context
+            .calendar_names
+            .get(&local.calendar.raw())
+            .cloned()
+            .unwrap_or_default(),
+        original_zone: one.zone.clone(),
+        organizer: people.organizer.as_ref().map(|party| PersonView {
+            email: email(&party.address),
+            name: party.name.clone(),
+        }),
+        attendees: people
+            .attendees
+            .iter()
+            .map(|party| AttendeeView {
+                email: email(&party.address),
+                name: party.name.clone(),
+                partstat: partstat(party.partstat.as_deref()),
+                is_me: is_me(party, me),
+            })
+            .collect(),
+        reply_state,
+    })
+}
+
+/// Retitles an Event. Only scope `all` exists until Series editing lands:
+/// a Series' Overrides keep a title changed individually.
+pub fn set_title(
+    store: &mut Store,
+    id: &OccurrenceId,
+    title: &str,
+    scope: Scope,
+    display_zone: &str,
+) -> Result<MutationResult, ApiError> {
+    let display = self::display_zone(display_zone)?;
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(ApiError::validation("a title can't be empty"));
+    }
+    let local = editable(store, id, scope)?;
+    // Every fallible read before the write: once the intent is queued,
+    // the caller must get its change id back.
+    let context = Context::of(store)?;
+    let change = pending::queue_retitle(store, &whole(&local), title).map_err(pending_error)?;
+    let upserted = match find_event(store, id) {
+        Ok(local) => {
+            let facts = context.facts(&local);
+            find_placed(&local, id, &display)
+                .map(|one| view(&local, &one, &facts, &display))
+                .into_iter()
+                .collect()
+        }
+        Err(_) => vec![],
+    };
+    Ok(MutationResult {
+        change_id: Some(change.raw()),
+        upserted,
+        removed: vec![],
+    })
+}
+
+/// Deletes an Event, every Occurrence of it. Only scope `all` exists until
+/// Series editing lands.
+pub fn delete_event(
+    store: &mut Store,
+    id: &OccurrenceId,
+    scope: Scope,
+    display_zone: &str,
+) -> Result<MutationResult, ApiError> {
+    self::display_zone(display_zone)?;
+    let local = editable(store, id, scope)?;
+    let change = pending::queue_delete(store, &whole(&local)).map_err(pending_error)?;
+    Ok(MutationResult {
+        change_id: change.map(|change| change.raw()),
+        upserted: vec![],
+        removed: vec![OccurrenceId {
+            calendar_id: id.calendar_id,
+            uid: id.uid.clone(),
+            recurrence_id: None,
+        }],
+    })
+}
+
+/// Undoes a change while it is still pending. Once it reached the server,
+/// became a Conflict, or a push tried it (an attempt without a verdict
+/// may have landed), it is too late. Answers the Calendar whose
+/// Occurrences changed.
+pub fn undo_change(store: &mut Store, change_id: i64) -> Result<i64, ApiError> {
+    let too_late = |why: &str| ApiError::new(ErrorKind::AlreadySynced, why);
+    let change = find_change(store, change_id)?
+        .ok_or_else(|| too_late("this change already reached the server"))?;
+    if change.state != ChangeState::Pending {
+        return Err(too_late(
+            "this change is no longer pending: it waits for you to decide",
+        ));
+    }
+    if change.attempts > 0 {
+        return Err(too_late("this change may already have reached the server"));
+    }
+    pending::discard_change(store, change.id).map_err(|err| match err {
+        PendingError::WrongState(_) => too_late("this change is already being sent"),
+        other => pending_error(other),
+    })?;
+    Ok(change.target.calendar.raw())
+}
+
+/// Drops a Pending change or Conflict: the server copy stands again.
+/// Answers the Calendar whose Occurrences changed.
+pub fn discard_pending_change(store: &mut Store, change_id: i64) -> Result<i64, ApiError> {
+    let change = find_change(store, change_id)?
+        .ok_or_else(|| ApiError::not_found("no such Pending change"))?;
+    if change.state == ChangeState::Reverted {
+        // A reverted change is a notice, already stood down: dismissing
+        // it must not undo what happened to the Event since (a reverted
+        // Delete no longer owns the Event's tombstone).
+        store.remove_change(change.id)?;
+    } else {
+        pending::discard_change(store, change.id).map_err(pending_error)?;
+    }
+    Ok(change.target.calendar.raw())
+}
+
+/// Sends a Conflict again, replayed onto the server's current copy.
+/// Answers the Calendar whose Occurrences changed (their flags did).
+pub fn retry_pending_change(store: &Store, change_id: i64) -> Result<i64, ApiError> {
+    let change = find_change(store, change_id)?
+        .ok_or_else(|| ApiError::not_found("no such Pending change"))?;
+    if !matches!(change.state, ChangeState::Conflict(_)) {
+        return Err(ApiError::validation("only a Conflict can be retried"));
+    }
+    pending::retry_change(store, change.id).map_err(pending_error)?;
+    Ok(change.target.calendar.raw())
+}
+
+/// Every Pending change, Conflict and reverted change, oldest first.
+pub fn list_pending_changes(store: &Store) -> Result<Vec<PendingChangeView>, ApiError> {
+    let changes = store.pending_changes()?;
+    if changes.is_empty() {
+        return Ok(vec![]);
+    }
+    // One replay for the whole list; a tombstoned target has no local
+    // view and falls back to its server copy.
+    let locals = store.local_events()?;
+    let local_of: HashMap<(i64, &str), &LocalEvent> = locals
+        .iter()
+        .map(|local| ((local.calendar.raw(), local.href.as_str()), local))
+        .collect();
+    let mut views = Vec::new();
+    for change in changes {
+        let copy = store
+            .server_copy(change.target.calendar, &change.target.href)?
+            .and_then(|row| crate::ical::EventResource::parse(&row.raw).ok());
+        let local = local_of
+            .get(&(change.target.calendar.raw(), change.target.href.as_str()))
+            .copied();
+        let uid = local
+            .map(|local| local.event.uid().to_owned())
+            .or_else(|| copy.as_ref().map(|event| event.uid().to_owned()));
+        let title = local
+            .and_then(|local| local.event.summary())
+            .or_else(|| copy.as_ref().and_then(|event| event.summary()));
+        let (state, conflict_reason) = match &change.state {
+            ChangeState::Pending => ("pending", None),
+            ChangeState::Conflict(reason) => ("conflict", Some(reason.clone())),
+            ChangeState::Reverted => ("reverted", None),
+        };
+        views.push(PendingChangeView {
+            change_id: change.id.raw(),
+            occurrence_id: uid.map(|uid| OccurrenceId {
+                calendar_id: change.target.calendar.raw(),
+                uid,
+                // Stored as the resource writes it; the UI addresses by
+                // identity, as get_range hands it out.
+                recurrence_id: if change.target.recurrence_id.is_empty() {
+                    None
+                } else {
+                    copy.as_ref()
+                        .and_then(|event| event.recurrence_identity(&change.target.recurrence_id))
+                },
+            }),
+            kind: match change.kind.as_str() {
+                kind @ ("create" | "retitle" | "reply" | "delete" | "split") => kind.to_owned(),
+                _ => "unknown".to_owned(),
+            },
+            state,
+            conflict_reason,
+            title,
+            attempts: change.attempts,
+        });
+    }
+    Ok(views)
+}
+
+/// Pending changes and Conflicts, overall and per Account.
+pub fn get_sync_status(store: &Store) -> Result<SyncStatus, ApiError> {
+    let mut status = SyncStatus {
+        pending: 0,
+        conflicts: 0,
+        accounts: vec![],
+    };
+    for account in store.accounts()? {
+        let counts = store.change_counts(account.id)?;
+        status.pending += counts.pending;
+        status.conflicts += counts.conflict;
+        status.accounts.push(AccountStatus {
+            account_id: account.id.raw(),
+            label: account.account.label,
+            needs_login: account.needs_login,
+            pending: counts.pending,
+            conflicts: counts.conflict,
+            reverted: counts.reverted,
+        });
+    }
+    Ok(status)
+}
+
+/// Every Calendar of every Account.
+pub fn list_calendars(store: &Store) -> Result<Vec<CalendarView>, ApiError> {
+    Ok(store
+        .all_calendars()?
+        .into_iter()
+        .map(|calendar| CalendarView {
+            id: calendar.id.raw(),
+            account_id: calendar.account.raw(),
+            name: calendar.display_name,
+        })
+        .collect())
+}
+
+fn display_zone(name: &str) -> Result<TimeZone, ApiError> {
+    TimeZone::get(name)
+        .map_err(|_| ApiError::validation(format!("{name:?} is not a known time zone")))
+}
+
+fn find_change(store: &Store, change_id: i64) -> Result<Option<PendingChange>, ApiError> {
+    Ok(store
+        .pending_changes()?
+        .into_iter()
+        .find(|change| change.id.raw() == change_id))
+}
+
+fn find_event(store: &Store, id: &OccurrenceId) -> Result<LocalEvent, ApiError> {
+    store
+        .local_event(CalendarId::from_raw(id.calendar_id), &id.uid)?
+        .ok_or_else(|| ApiError::not_found("that Event no longer exists"))
+}
+
+/// The Occurrence `id` names. Its identity bounds where to look; a one-off
+/// Event has only one.
+fn find_placed(local: &LocalEvent, id: &OccurrenceId, display: &TimeZone) -> Option<Placed> {
+    let window = match id.recurrence_id.as_deref() {
+        Some(identity) => {
+            let day: Date = jiff::fmt::strtime::parse("%Y%m%d", identity.get(..8)?)
+                .ok()?
+                .to_date()
+                .ok()?;
+            let at = day.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp();
+            let reach = jiff::SignedDuration::from_hours(24 * OVERRIDE_REACH_DAYS);
+            at.saturating_sub(reach).ok()?..at.saturating_add(reach).ok()?
+        }
+        // Every Occurrence of a Series has an identity; a one-off has a
+        // single Occurrence, wherever get_range found it.
+        None if local.event.is_series() => return None,
+        None => Timestamp::MIN..Timestamp::MAX,
+    };
+    local
+        .event
+        .placed(window, display)
+        .into_iter()
+        .find(|one| one.recurrence_id == id.recurrence_id)
+}
+
+/// The Event a whole-Event edit may change, or why it may not.
+fn editable(store: &Store, id: &OccurrenceId, scope: Scope) -> Result<LocalEvent, ApiError> {
+    if scope != Scope::All {
+        return Err(ApiError::validation(
+            "only a whole Event, all its Occurrences, can be changed for now",
+        ));
+    }
+    let calendar = CalendarId::from_raw(id.calendar_id);
+    if store.live_resources_with_uid(calendar, &id.uid)? > 1 {
+        // Mid-sync (a renamed resource stored before the old one's
+        // deletion) or a server that broke RFC 4791's UID rule: which
+        // resource the UI means can't be told.
+        return Err(ApiError::validation(
+            "this Event is stored twice in its Calendar; try again after the next sync",
+        ));
+    }
+    let local = find_event(store, id)?;
+    // A stale identity must not reach the whole Event it was part of.
+    if id.recurrence_id.is_some() && find_placed(&local, id, &TimeZone::UTC).is_none() {
+        return Err(ApiError::not_found("that Occurrence no longer exists"));
+    }
+    if local.event.organizer_with_attendees() {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            "an Event with attendees can't be changed in tca yet, only answered",
+        ));
+    }
+    Ok(local)
+}
+
+fn whole(local: &LocalEvent) -> Target {
+    Target {
+        calendar: local.calendar,
+        href: local.href.clone(),
+        recurrence_id: String::new(),
+    }
+}
+
+fn pending_error(err: PendingError) -> ApiError {
+    match err {
+        PendingError::WrongState(why) => ApiError::validation(why),
+        other => ApiError::new(ErrorKind::Internal, other.to_string()),
+    }
+}
+
+/// What the store knows around an Event: whose Calendar it is in.
+struct Context {
+    calendar_names: HashMap<i64, String>,
+    /// The user's address per Calendar, from the Account's login when it
+    /// is one.
+    me_by_calendar: HashMap<i64, Option<String>>,
+}
+
+/// An Event's flags, the same for each of its Occurrences.
+struct Facts {
+    series: bool,
+    invitation: bool,
+    read_only: bool,
+}
+
+impl Context {
+    fn of(store: &Store) -> Result<Self, ApiError> {
+        let logins: HashMap<i64, String> = store
+            .accounts()?
+            .into_iter()
+            .map(|account| (account.id.raw(), account.account.username))
+            .collect();
+        let mut context = Self {
+            calendar_names: HashMap::new(),
+            me_by_calendar: HashMap::new(),
+        };
+        for calendar in store.all_calendars()? {
+            let me = logins
+                .get(&calendar.account.raw())
+                .filter(|login| login.contains('@'))
+                .map(|login| login.to_lowercase());
+            context
+                .calendar_names
+                .insert(calendar.id.raw(), calendar.display_name);
+            context.me_by_calendar.insert(calendar.id.raw(), me);
+        }
+        Ok(context)
+    }
+
+    fn me(&self, calendar: CalendarId) -> Option<&str> {
+        self.me_by_calendar
+            .get(&calendar.raw())
+            .and_then(Option::as_deref)
+    }
+
+    /// An Invitation is organized by someone else and names attendees.
+    /// Without a login address to tell the user by, any organized Event
+    /// with attendees counts as one.
+    fn facts(&self, local: &LocalEvent) -> Facts {
+        let people = local.event.people("");
+        let me = self.me(local.calendar);
+        let invitation = people
+            .organizer
+            .as_ref()
+            .is_some_and(|organizer| !people.attendees.is_empty() && !is_me(organizer, me));
+        Facts {
+            series: local.event.is_series(),
+            invitation,
+            read_only: local.event.organizer_with_attendees(),
+        }
+    }
+}
+
+fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> OccurrenceView {
+    let (all_day, start, end) = match one.occurrence.when {
+        When::AllDay { start, end } => (
+            true,
+            Moment::Date(start.to_string()),
+            Moment::Date(end.to_string()),
+        ),
+        When::Timed { start, end } => {
+            let moment = |at: Timestamp, written: Option<jiff::civil::DateTime>| {
+                let local =
+                    written.unwrap_or_else(|| at.to_zoned_datetime(display.clone()).datetime());
+                Moment::Timed(ZonedTime {
+                    local: local.strftime("%Y-%m-%dT%H:%M:%S").to_string(),
+                    zone_id: one.zone.clone(),
+                    instant_utc: at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                })
+            };
+            (
+                false,
+                moment(start, one.local.map(|(start, _)| start)),
+                moment(end, one.local.map(|(_, end)| end)),
+            )
+        }
+    };
+    OccurrenceView {
+        id: OccurrenceId {
+            calendar_id: local.calendar.raw(),
+            uid: local.event.uid().to_owned(),
+            recurrence_id: one.recurrence_id.clone(),
+        },
+        title: one.occurrence.summary.clone(),
+        all_day,
+        start,
+        end,
+        is_series: facts.series,
+        is_override: one.occurrence.overridden,
+        is_invitation: facts.invitation,
+        foreign_zone: foreign(one, display),
+        read_only: facts.read_only,
+        pending: local.pending,
+        conflict: local.conflict,
+        tracked_entry_id: None,
+    }
+}
+
+/// Whether an Occurrence was written on a clock other than the Display
+/// zone's: its written start differs from the same instant in the Display
+/// zone. Told by the clock, never the name, so Exchange TZIDs, custom
+/// VTIMEZONEs and IANA aliases read right. UTC is how an Event was
+/// written, not a zone someone chose, so it is never foreign; Floating
+/// and All-day times belong to no zone.
+fn foreign(one: &Placed, display: &TimeZone) -> bool {
+    let (Some(zone), Some((written, _)), When::Timed { start, .. }) =
+        (one.zone.as_deref(), one.local, one.occurrence.when)
+    else {
+        return false;
+    };
+    zone != "UTC" && start.to_zoned_datetime(display.clone()).datetime() != written
+}
+
+fn sort_key(one: &Placed, display: &TimeZone) -> Timestamp {
+    match one.occurrence.when {
+        When::Timed { start, .. } => start,
+        When::AllDay { start, .. } => start
+            .to_zoned_datetime(display.clone())
+            .map_or(Timestamp::MIN, |zoned| zoned.timestamp()),
+    }
+}
+
+/// A calendar address without its `mailto:`.
+fn email(address: &str) -> String {
+    match address.get(..7) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("mailto:") => address[7..].to_owned(),
+        _ => address.to_owned(),
+    }
+}
+
+fn is_me(party: &Party, me: Option<&str>) -> bool {
+    me.is_some_and(|me| email(&party.address).eq_ignore_ascii_case(me))
+}
+
+fn partstat(written: Option<&str>) -> Partstat {
+    match written.map(str::to_ascii_uppercase).as_deref() {
+        None | Some("NEEDS-ACTION") => Partstat::NeedsAction,
+        Some("ACCEPTED") => Partstat::Accepted,
+        Some("DECLINED") => Partstat::Declined,
+        Some("TENTATIVE") => Partstat::Tentative,
+        Some("DELEGATED") => Partstat::Delegated,
+        Some(_) => Partstat::Unknown,
+    }
+}
+
+/// The Reply state (decision #22): a queued Reply is pending (a Conflict
+/// failed); otherwise a delivery failure on the organizer's line is
+/// failed, and a stored answer is sent. Nothing when the user hasn't
+/// answered, or can't be told among the attendees.
+fn reply_state(
+    store: &Store,
+    local: &LocalEvent,
+    written: &str,
+    people: &crate::ical::People,
+    me: Option<&str>,
+) -> Result<Option<ReplyState>, ApiError> {
+    // A Reply to the whole Event answers every Occurrence; one scoped to
+    // an Occurrence (its RECURRENCE-ID as written) answers that one. As in
+    // replay, the newest that applies wins.
+    let reply = store.pending_changes()?.into_iter().rev().find(|change| {
+        change.kind == "reply"
+            && change.target.calendar == local.calendar
+            && change.target.href == local.href
+            && (change.target.recurrence_id.is_empty()
+                || change
+                    .target
+                    .recurrence_id
+                    .trim()
+                    .eq_ignore_ascii_case(written.trim()))
+            && change.state != ChangeState::Reverted
+    });
+    if let Some(reply) = reply {
+        return Ok(Some(match reply.state {
+            ChangeState::Conflict(_) => ReplyState::Failed,
+            _ => ReplyState::Pending,
+        }));
+    }
+    let Some(mine) = people.attendees.iter().find(|party| is_me(party, me)) else {
+        return Ok(None);
+    };
+    let failed = people
+        .organizer
+        .as_ref()
+        .and_then(|organizer| organizer.schedule_status.as_deref())
+        .is_some_and(|status| status.starts_with(['3', '5']));
+    Ok(match partstat(mine.partstat.as_deref()) {
+        Partstat::NeedsAction => None,
+        _ if failed => Some(ReplyState::Failed),
+        _ => Some(ReplyState::Sent),
+    })
+}

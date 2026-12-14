@@ -4,6 +4,7 @@
 // Typed wrappers over the core's Tauri commands (ADR 0007).
 
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 
 export interface SetupForm {
   address: string
@@ -57,3 +58,197 @@ export function failure(err: unknown): Failure {
   }
   return { kind: 'internal', message: String(err), tried: [] }
 }
+
+// ── Calendar contract (ADR 0007) ─────────────────────────────────────────
+// Mirrors `tca_core::contract`. The core applies every mutation; events
+// carry scope only, and the UI re-pulls what it shows after each.
+
+/** Addresses one Occurrence. `recurrenceId` is `null` for a one-off Event,
+ * and in `MutationResult.removed` for every Occurrence of the Event. */
+export interface OccurrenceId {
+  calendarId: number
+  uid: string
+  recurrenceId: string | null
+}
+
+export type Scope = 'thisOne' | 'thisAndFollowing' | 'all'
+
+/** A timed value on the wall clock it was written on. `zoneId` names that
+ * clock as the Event writes it (`null` for Floating time): a label, not
+ * always an IANA name, so place times with `instantUtc` (RFC 3339 in UTC),
+ * never by handing `zoneId` to `Intl`. */
+export interface ZonedTime {
+  local: string
+  zoneId: string | null
+  instantUtc: string
+}
+
+/** Timed, or a `YYYY-MM-DD` date for an All-day Event (end exclusive). */
+export type Moment = ZonedTime | string
+
+export interface OccurrenceView {
+  id: OccurrenceId
+  title: string
+  allDay: boolean
+  start: Moment
+  end: Moment
+  isSeries: boolean
+  isOverride: boolean
+  isInvitation: boolean
+  foreignZone: boolean
+  readOnly: boolean
+  pending: boolean
+  conflict: boolean
+  trackedEntryId: number | null
+}
+
+/** Dates are in the Display zone, both ends included, at most 366 days. */
+export interface RangeQuery {
+  fromDate: string
+  toDate: string
+  /** Empty means none. */
+  calendarIds: number[]
+  displayZone: string
+  includeTimeEntries: boolean
+}
+
+/** A Time entry in the lane; the Time tracker fills it in later. */
+export type TimeEntryView = never
+
+export interface RangeView {
+  occurrences: OccurrenceView[]
+  /** Left out when `includeTimeEntries` was false. */
+  timeEntries?: TimeEntryView[]
+}
+
+export type Partstat =
+  'needsAction' | 'accepted' | 'declined' | 'tentative' | 'delegated' | 'unknown'
+
+export type ReplyState = 'pending' | 'sent' | 'failed'
+
+export interface PersonView {
+  email: string
+  name: string | null
+}
+
+export interface AttendeeView extends PersonView {
+  partstat: Partstat
+  isMe: boolean
+}
+
+export interface OccurrenceDetail {
+  occurrence: OccurrenceView
+  calendarName: string
+  originalZone: string | null
+  organizer: PersonView | null
+  attendees: AttendeeView[]
+  replyState: ReplyState | null
+}
+
+export interface MutationResult {
+  /** `null` when nothing is left to undo. */
+  changeId: number | null
+  upserted: OccurrenceView[]
+  removed: OccurrenceId[]
+}
+
+export interface CalendarView {
+  id: number
+  accountId: number
+  name: string
+}
+
+export interface PendingChangeView {
+  changeId: number
+  occurrenceId: OccurrenceId | null
+  kind: 'create' | 'retitle' | 'reply' | 'delete' | 'split' | 'unknown'
+  state: 'pending' | 'conflict' | 'reverted'
+  conflictReason: string | null
+  title: string | null
+  attempts: number
+}
+
+export interface AccountStatus {
+  accountId: number
+  label: string
+  needsLogin: boolean
+  pending: number
+  conflicts: number
+  reverted: number
+}
+
+export interface SyncStatus {
+  pending: number
+  conflicts: number
+  accounts: AccountStatus[]
+}
+
+export type ErrorKind =
+  | 'validation'
+  | 'notFound'
+  | 'readOnly'
+  | 'needsLogin'
+  | 'network'
+  | 'doubleBooking'
+  | 'staleMapping'
+  | 'alreadySynced'
+  | 'bookingUncertain'
+  | 'internal'
+
+/** What a failed calendar command rejects with. */
+export interface ApiError {
+  kind: ErrorKind
+  message: string
+}
+
+/** A rejected calendar command's ApiError, or one made from whatever else
+ * was thrown. */
+export function apiError(err: unknown): ApiError {
+  if (err && typeof err === 'object' && 'kind' in err && 'message' in err) {
+    const { kind, message } = err as ApiError
+    return { kind, message }
+  }
+  return { kind: 'internal', message: String(err) }
+}
+
+/** The system zone, passed with every query: travel needs no cache bust. */
+export const displayZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
+
+export const listCalendars = () => invoke<CalendarView[]>('list_calendars')
+export const getRange = (query: RangeQuery) => invoke<RangeView>('get_range', { query })
+export const getOccurrence = (id: OccurrenceId, zone = displayZone()) =>
+  invoke<OccurrenceDetail>('get_occurrence', { id, displayZone: zone })
+export const setTitle = (id: OccurrenceId, title: string, scope: Scope, zone = displayZone()) =>
+  invoke<MutationResult>('set_title', { id, title, scope, displayZone: zone })
+export const deleteEvent = (id: OccurrenceId, scope: Scope, zone = displayZone()) =>
+  invoke<MutationResult>('delete_event', { id, scope, displayZone: zone })
+/** Valid only while the change is pending; rejects with `alreadySynced` after. */
+export const undoChange = (changeId: number) => invoke<null>('undo_change', { changeId })
+export const listPendingChanges = () => invoke<PendingChangeView[]>('list_pending_changes')
+export const discardPendingChange = (changeId: number) =>
+  invoke<null>('discard_pending_change', { changeId })
+export const retryPendingChange = (changeId: number) =>
+  invoke<null>('retry_pending_change', { changeId })
+export const getSyncStatus = () => invoke<SyncStatus>('get_sync_status')
+
+/** The core's events. Each says only what changed; re-pull after it. */
+export const CoreEvent = {
+  calendarChanged: 'calendarChanged',
+  syncStatusChanged: 'syncStatusChanged',
+  pendingChanged: 'pendingChanged',
+  timeEntriesChanged: 'timeEntriesChanged',
+  clockodoChanged: 'clockodoChanged',
+  reminderFired: 'reminderFired',
+  openOccurrence: 'openOccurrence',
+  displayZoneChanged: 'displayZoneChanged',
+} as const
+
+export type CoreEventName = (typeof CoreEvent)[keyof typeof CoreEvent]
+
+export interface CalendarChanged {
+  calendarIds: number[]
+}
+
+/** Listens for a core event; resolves to the function that stops it. */
+export const onCoreEvent = <T = unknown>(name: CoreEventName, handle: (payload: T) => void) =>
+  listen<T>(name, (event) => handle(event.payload))

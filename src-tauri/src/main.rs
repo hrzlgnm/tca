@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accounts;
+mod calendar;
 
 use std::sync::{Arc, Mutex};
 
@@ -58,6 +59,16 @@ fn main() {
             accounts::list_accounts,
             accounts::log_in_again,
             accounts::remove_account,
+            calendar::list_calendars,
+            calendar::get_range,
+            calendar::get_occurrence,
+            calendar::set_title,
+            calendar::delete_event,
+            calendar::undo_change,
+            calendar::list_pending_changes,
+            calendar::discard_pending_change,
+            calendar::retry_pending_change,
+            calendar::get_sync_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tca");
