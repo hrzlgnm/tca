@@ -139,7 +139,6 @@ export interface AttendeeView extends PersonView {
 export interface OccurrenceDetail {
   occurrence: OccurrenceView
   calendarName: string
-  location: string | null
   originalZone: string | null
   organizer: PersonView | null
   attendees: AttendeeView[]
@@ -219,35 +218,8 @@ export const listCalendars = () => invoke<CalendarView[]>('list_calendars')
 export const getRange = (query: RangeQuery) => invoke<RangeView>('get_range', { query })
 export const getOccurrence = (id: OccurrenceId, zone = displayZone()) =>
   invoke<OccurrenceDetail>('get_occurrence', { id, displayZone: zone })
-/** A wall-clock time in the Display zone, `YYYY-MM-DDTHH:MM`: what the
- * core reads an edit's times as. */
-export type WallTime = string
-
-/** What an edit sets; a field left out stays as it is. An empty
- * location removes it. */
-export interface EventFields {
-  title?: string
-  location?: string
-  start?: WallTime
-  end?: WallTime
-}
-
-export interface NewEvent {
-  calendarId: number
-  title: string
-  location?: string
-  start: WallTime
-  end: WallTime
-}
-
-export const createEvent = (event: NewEvent, zone = displayZone()) =>
-  invoke<MutationResult>('create_event', { event, displayZone: zone })
-export const updateEvent = (
-  id: OccurrenceId,
-  fields: EventFields,
-  scope: Scope,
-  zone = displayZone(),
-) => invoke<MutationResult>('update_event', { id, fields, scope, displayZone: zone })
+export const setTitle = (id: OccurrenceId, title: string, scope: Scope, zone = displayZone()) =>
+  invoke<MutationResult>('set_title', { id, title, scope, displayZone: zone })
 export const deleteEvent = (id: OccurrenceId, scope: Scope, zone = displayZone()) =>
   invoke<MutationResult>('delete_event', { id, scope, displayZone: zone })
 /** Valid only while the change is pending; rejects with `alreadySynced` after. */
