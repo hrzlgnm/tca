@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import Accounts from './Accounts.svelte'
   import { displayZone, listAccounts } from './api'
   import WeekView from './week/WeekView.svelte'
@@ -25,25 +26,53 @@
   async function decide() {
     try {
       const accounts = await listAccounts()
+      // A lookup, add or login started meanwhile keeps setup open.
+      if (accountsWorking) return
       screen = accounts.length ? 'week' : 'setup'
     } catch {
+      if (accountsWorking) return
       // Account setup says what is wrong with the store.
       screen = 'setup'
     }
   }
   decide()
 
-  function closeAccounts() {
+  let calendar = $state<HTMLElement>()
+
+  async function closeAccounts() {
     if (accountsWorking) return
     accountsOpen = false
     decide()
+    // Back on a control that stays: whatever opened Accounts (the palette)
+    // is gone. Once the calendar is no longer inert.
+    await tick()
+    calendar?.querySelector<HTMLElement>('.cmd')?.focus()
   }
 
+  const STOPS =
+    'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
+
   const focusIn = (dialog: HTMLElement) => {
-    const previous = document.activeElement
-    dialog.querySelector<HTMLElement>('input, button:not(:disabled)')?.focus()
-    return () => {
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus()
+    dialog.querySelector<HTMLElement>(STOPS)?.focus()
+  }
+
+  /** Escape closes; Tab wraps around inside the dialog. */
+  function dialogKeys(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      closeAccounts()
+      return
+    }
+    if (event.key !== 'Tab') return
+    const stops = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(STOPS)]
+    if (!stops.length) return
+    const [first, last] = [stops[0], stops[stops.length - 1]]
+    const at = document.activeElement
+    if (event.shiftKey && (at === first || !stops.includes(at as HTMLElement))) {
+      event.preventDefault()
+      last.focus()
+    } else if (!event.shiftKey && (at === last || !stops.includes(at as HTMLElement))) {
+      event.preventDefault()
+      first.focus()
     }
   }
 </script>
@@ -57,7 +86,7 @@
       <button onclick={decide} disabled={accountsWorking}>Open the calendar</button>
     </p>
   {:else if screen === 'week'}
-    <div class="calendar" inert={accountsOpen}>
+    <div class="calendar" inert={accountsOpen} bind:this={calendar}>
       <WeekView {zone} paused={accountsOpen} onaccounts={() => (accountsOpen = true)} />
     </div>
     {#if accountsOpen}
@@ -68,7 +97,7 @@
         aria-modal="true"
         tabindex="-1"
         {@attach focusIn}
-        onkeydown={(event) => event.key === 'Escape' && closeAccounts()}
+        onkeydown={dialogKeys}
       >
         <button class="back" onclick={closeAccounts} disabled={accountsWorking}>
           Back to the calendar

@@ -75,8 +75,54 @@ test('with Accounts, the week view shows; Accounts open from the palette', async
   await fireEvent.keyDown(window, { key: 'm' })
   expect(screen.queryByRole('dialog', { name: 'Pick a week' })).toBeNull()
 
+  // Tab wraps around inside the dialog, both ways.
+  const dialog = screen.getByRole('dialog', { name: 'Accounts' })
+  const stops = [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input')]
+  stops.at(-1)!.focus()
+  await fireEvent.keyDown(stops.at(-1)!, { key: 'Tab' })
+  expect(document.activeElement).toBe(stops[0])
+  await fireEvent.keyDown(stops[0], { key: 'Tab', shiftKey: true })
+  expect(document.activeElement).toBe(stops.at(-1))
+
+  // Closing hands focus back to the calendar, not to the gone palette.
   await fireEvent.click(screen.getByRole('button', { name: 'Back to the calendar' }))
   expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull()
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Commands/ })),
+  )
+})
+
+test('a slow check for Accounts never leaves setup while a lookup runs', async () => {
+  let listed: (value: unknown) => void = () => {}
+  let lookedUp: (value: unknown) => void = () => {}
+  let first = true
+  serve([], {
+    list_accounts: () => {
+      if (first) {
+        first = false
+        return []
+      }
+      return new Promise((resolve) => (listed = resolve))
+    },
+    preview_account_setup: () => new Promise((resolve) => (lookedUp = resolve)),
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Open the calendar' }))
+  // The check is still out when a lookup starts.
+  await fireEvent.input(screen.getByLabelText(/Email or server/), {
+    target: { value: 'new@example.org' },
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+  listed([account])
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.getByRole('heading', { name: 'Accounts' })).toBeTruthy()
+
+  lookedUp({ url: 'https://dav.example.org/', via: 'wellKnown' })
+  await vi.waitFor(() =>
+    expect(
+      (screen.getByRole('button', { name: 'Open the calendar' }) as HTMLButtonElement).disabled,
+    ).toBe(false),
+  )
 })
 
 test('Accounts stay open while an Account is being looked up', async () => {
