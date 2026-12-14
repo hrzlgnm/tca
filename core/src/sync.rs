@@ -180,14 +180,7 @@ impl Sync {
         let (token, ctag) =
             match dav::sync_collection(&self.client, &url, &login, state.sync_token.as_deref()) {
                 Ok(report) => {
-                    let deleted: HashSet<String> = report
-                        .changes
-                        .iter()
-                        .filter_map(|change| match change {
-                            dav::SyncChange::Deleted { href } => resource_path(&url, href).ok(),
-                            _ => None,
-                        })
-                        .collect();
+                    let deleted = deleted_hrefs(&url, &report.changes);
                     let (f, r) = self.apply(store, &url, &login, calendar.id, &report.changes)?;
                     fetched += f;
                     removed += r;
@@ -201,13 +194,16 @@ impl Sync {
                 }
                 Err(DavError::StaleSyncToken) => {
                     // Only Radicale says so; the others silently return a partial
-                    // list, which the reconcile below still catches up with.
+                    // list. A tokenless report lists everything present, but a
+                    // stored href it omits is only confirmed by the reconcile.
                     let report = dav::sync_collection(&self.client, &url, &login, None)?;
+                    let deleted = deleted_hrefs(&url, &report.changes);
                     let (f, r) = self.apply(store, &url, &login, calendar.id, &report.changes)?;
                     fetched += f;
                     removed += r;
-                    // An tokenless report lists everything present: that is the
-                    // full reconcile.
+                    let (f, r) = self.reconcile(store, &url, &login, calendar.id, &deleted)?;
+                    fetched += f;
+                    removed += r;
                     reconciled = true;
                     (Some(report.token), dav::ctag(&self.client, &url, &login)?)
                 }
@@ -335,6 +331,14 @@ impl Sync {
             if current {
                 continue;
             }
+            // A tombstoned resource stays dead: its Pending change owns it
+            // until replay, even when the server still lists it.
+            if lock(store)
+                .server_copy(calendar, path)?
+                .is_some_and(|known| known.deleted)
+            {
+                continue;
+            }
             match dav::get(&self.client, &resource_url(url, path)?, login)? {
                 Some(found) => {
                     lock(store).record_server_copy(
@@ -394,6 +398,19 @@ fn login(creds: &Credentials) -> Login<'_> {
     }
 }
 
+/// The URL must belong to the Account: the password goes only to the origin
+/// it was typed in for. The sync's own URLs are built origin-checked, but
+/// these methods take any URL from their caller.
+fn check_origin(creds: &Credentials, url: &Url) -> Result<(), SyncError> {
+    let base = checked_url(&creds.base_url).map_err(|err| SyncError::Setup(err.to_string()))?;
+    if url.origin() != base.origin() {
+        return Err(SyncError::Setup(
+            "the resource URL is on another server".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Sync {
     /// GETs a resource; `None` means the server no longer has it. The replay
     /// re-checks ETags through this before every write and delete.
@@ -402,6 +419,7 @@ impl Sync {
         creds: &Credentials,
         url: &Url,
     ) -> Result<Option<Resource>, SyncError> {
+        check_origin(creds, url)?;
         Ok(dav::get(&self.client, url, &login(creds))?.map(Resource::from))
     }
 
@@ -415,6 +433,7 @@ impl Sync {
         body: &[u8],
         etag: Option<&str>,
     ) -> Result<Resource, SyncError> {
+        check_origin(creds, url)?;
         Ok(dav::put_then_get(&self.client, url, &login(creds), body, etag)?.into())
     }
 
@@ -428,6 +447,7 @@ impl Sync {
         url: &Url,
         body: &[u8],
     ) -> Result<Resource, SyncError> {
+        check_origin(creds, url)?;
         Ok(dav::create_then_get(&self.client, url, &login(creds), body)?.into())
     }
 
@@ -440,6 +460,7 @@ impl Sync {
         url: &Url,
         etag: Option<&str>,
     ) -> Result<(), SyncError> {
+        check_origin(creds, url)?;
         Ok(dav::delete(&self.client, url, &login(creds), etag)?)
     }
 }
@@ -448,6 +469,18 @@ fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
     store
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The store spelling of every href a report lists as deleted. Hrefs that do
+/// not resolve stay out: the reconcile confirms them by GET instead.
+fn deleted_hrefs(url: &Url, changes: &[dav::SyncChange]) -> HashSet<String> {
+    changes
+        .iter()
+        .filter_map(|change| match change {
+            dav::SyncChange::Deleted { href } => resource_path(url, href).ok(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The Calendar's URL: the stored href resolved against the Account's URL,

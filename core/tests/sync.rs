@@ -8,7 +8,7 @@
 use std::sync::Mutex;
 
 use jiff::Timestamp;
-use tca_core::store::{AccountId, CalendarId, NewAccount, Store, SyncState};
+use tca_core::store::{AccountId, CalendarId, NewAccount, Store, SyncState, Target};
 use tca_core::sync::{Credentials, Sync, SyncError};
 
 fn rig_url() -> String {
@@ -776,4 +776,181 @@ fn a_listing_without_an_etag_is_fetched_not_skipped() {
     let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
     assert_eq!(report.fetched, 1, "a missing ETag is no reason to skip");
     assert!(report.reconciled);
+}
+
+#[test]
+fn a_stale_token_resync_confirms_what_the_full_listing_omits() {
+    // A tokenless report lists everything present, but a stored href it
+    // omits without reporting deleted is only confirmed by the reconcile.
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "403 Forbidden",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: partial_report(),
+            headers: vec![],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: listing_without_a(),
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "404 Not Found",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    state_with_a(&store, cal);
+
+    let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
+    assert!(report.reconciled);
+    assert_eq!(report.removed, 1);
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/a.ics")
+            .unwrap()
+            .is_none()
+    );
+    let state = lock(&store).sync_state(cal).unwrap();
+    assert_eq!(state.sync_token.as_deref(), Some("tok2"));
+}
+
+#[test]
+fn a_reconcile_leaves_a_tombstoned_resource_dead() {
+    let (base, requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: partial_report(),
+            headers: vec![],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
+   <d:resourcetype><d:collection/></d:resourcetype></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"9"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#,
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), &event("a@tca"))
+        .unwrap();
+    // A Pending change owns the resource, so its deletion tombstones it.
+    lock(&store)
+        .queue_change(
+            &Target {
+                calendar: cal,
+                href: "/cal/a.ics".into(),
+                recurrence_id: String::new(),
+            },
+            "retitle",
+            &serde_json::json!({"v": 1}),
+        )
+        .unwrap();
+    lock(&store)
+        .record_server_deletion(cal, "/cal/a.ics")
+        .unwrap();
+    state_token(&store, cal);
+
+    let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
+    assert_eq!(report.fetched, 0, "a tombstone is never refetched");
+    assert_eq!(report.removed, 0);
+    let kept = lock(&store)
+        .server_copy(cal, "/cal/a.ics")
+        .unwrap()
+        .unwrap();
+    assert!(kept.deleted, "the Pending change still owns it");
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(seen.len(), 3, "ctag, REPORT, listing — and no GET");
+    assert!(seen.iter().all(|request| !request.starts_with("GET ")));
+}
+
+fn state_token(store: &Mutex<Store>, cal: CalendarId) {
+    lock(store)
+        .set_sync_state(
+            cal,
+            &SyncState {
+                sync_token: Some("tok1".into()),
+                ctag: Some("\"c1\"".into()),
+                last_reconcile: Some(now()),
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_resource_url_on_another_server_is_refused_before_any_request() {
+    let (base, requests) = scripted(vec![]);
+    let (_dir, _store, creds, _cal) = fake_store(&base, "/cal/");
+    let evil = url::Url::parse("http://127.0.0.1:9/res.ics").unwrap();
+    let sync = Sync::new();
+    assert!(matches!(
+        sync.read_resource(&creds, &evil),
+        Err(SyncError::Setup(_))
+    ));
+    assert!(matches!(
+        sync.write_resource(&creds, &evil, &event("x@tca"), None),
+        Err(SyncError::Setup(_))
+    ));
+    assert!(matches!(
+        sync.create_resource(&creds, &evil, &event("x@tca")),
+        Err(SyncError::Setup(_))
+    ));
+    assert!(matches!(
+        sync.delete_resource(&creds, &evil, None),
+        Err(SyncError::Setup(_))
+    ));
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(
+        seen.is_empty(),
+        "no request may carry the password elsewhere"
+    );
 }
