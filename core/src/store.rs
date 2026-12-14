@@ -830,12 +830,18 @@ impl Store {
     }
 
     /// Settles a replay's 404 observation atomically: only when the
-    /// row still carries the ETag the fetch started from (nobody else
-    /// stored a newer copy meanwhile) and the change still stands at
-    /// the expected revision. Tombstones the row, applies the optional
-    /// intent rewrite/removal, all in one transaction — a delayed 404
-    /// can neither clear a concurrent settlement nor hide a newer
-    /// head. Returns whether it settled.
+    /// row still carries the ETag and bytes the fetch started from
+    /// (nobody else stored a newer copy meanwhile) and the change
+    /// still stands at the expected revision. Tombstones the row,
+    /// applies the optional intent rewrite/removal, all in one
+    /// transaction — a delayed 404 can neither clear a concurrent
+    /// settlement nor hide a newer head. Returns whether it settled.
+    ///
+    /// The bytes are compared as well as the ETag: a server that
+    /// supplies no ETag would otherwise make `None == None` pass for
+    /// a copy a concurrent pull replaced with different bytes, and
+    /// the stale 404 would hide the replacement. Identical bytes are
+    /// the unchanged copy whatever the validator situation.
     #[allow(clippy::too_many_arguments)]
     pub fn settle_gone(
         &mut self,
@@ -844,22 +850,29 @@ impl Store {
         calendar: CalendarId,
         href: &str,
         before_etag: Option<&str>,
+        before_raw: Option<&[u8]>,
         new_intent: Option<&serde_json::Value>,
         remove_intent: bool,
     ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
-        let row: Option<(Option<String>, bool)> = tx
+        let row: Option<(Option<String>, bool, Vec<u8>)> = tx
             .query_row(
-                "SELECT etag, origin = 'local' FROM resources
+                "SELECT etag, origin = 'local', raw FROM resources
                   WHERE calendar_id = ?1 AND href = ?2",
                 params![calendar.0, href],
-                |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, bool>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((etag, local)) = row else {
+        let Some((etag, local, raw)) = row else {
             return Ok(false);
         };
-        if local || etag.as_deref() != before_etag {
+        if local || etag.as_deref() != before_etag || before_raw != Some(raw.as_slice()) {
             return Ok(false);
         }
         let current_revision: Option<i64> = tx
@@ -1235,6 +1248,35 @@ impl Store {
             params![change.0, intent.to_string(), i64::from(expected_revision)],
         )?;
         Ok((updated == 1).then(|| expected_revision + 1))
+    }
+
+    /// Rewrites a change's intent unconditionally, advancing its
+    /// revision in the same operation, and returns the new revision:
+    /// the forced path for a write this push itself just proved (a
+    /// direct 2xx) whose CAS lost to a concurrent push's transition.
+    /// The returned token invalidates every earlier attempt's outcome
+    /// for this change, exactly as a won CAS would — reading the
+    /// standing revision afterwards could adopt a token that belongs
+    /// to the concurrent attempt instead. `None` when no row stands.
+    pub fn set_intent_bumping_revision(
+        &self,
+        change: ChangeId,
+        intent: &serde_json::Value,
+    ) -> Result<Option<u32>, StoreError> {
+        let updated = self.conn.execute(
+            "UPDATE pending_changes SET intent = ?2, revision = revision + 1
+              WHERE seq = ?1",
+            params![change.0, intent.to_string()],
+        )?;
+        if updated != 1 {
+            return Ok(None);
+        }
+        let revision: i64 = self.conn.query_row(
+            "SELECT revision FROM pending_changes WHERE seq = ?1",
+            [change.0],
+            |row| row.get(0),
+        )?;
+        Ok(u32::try_from(revision).ok())
     }
 
     /// Marks a Split Attempted and saves its recomposed tail row in one

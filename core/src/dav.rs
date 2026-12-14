@@ -712,11 +712,18 @@ pub(crate) fn delete(
     match response.status() {
         StatusCode::OK | StatusCode::NO_CONTENT => Ok(DeleteOutcome {
             confirmed: !sent.receipt,
+            resource: sent.resource,
         }),
         // Any other receipt-chain answer (409, 412, …) says nothing
         // about the target: uncertain, never a rejection verdict. A
-        // direct DELETE keeps its exact mapping below.
-        _ if sent.receipt => Ok(DeleteOutcome { confirmed: false }),
+        // direct DELETE keeps its exact mapping below. The effective
+        // target rides along: a redirect may have moved the resource,
+        // and the read-back must ask about the URL that was deleted,
+        // not the original href (nor the receipt's).
+        _ if sent.receipt => Ok(DeleteOutcome {
+            confirmed: false,
+            resource: sent.resource,
+        }),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::FORBIDDEN => Err(DavError::Forbidden),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
@@ -730,9 +737,12 @@ pub(crate) fn delete(
 
 /// What a DELETE established: a direct 2xx proves the deletion; a
 /// receipt-chain answer leaves it uncertain until the target is read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `resource` is the effective target after redirects (never the
+/// receipt URL), for that read-back.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DeleteOutcome {
     pub confirmed: bool,
+    pub resource: Url,
 }
 
 fn join(base: &Url, href: &str) -> Result<Url, DavError> {
@@ -1221,6 +1231,47 @@ mod tests {
         assert!(seen[0].starts_with("PUT /cal/a.ics"), "{}", seen[0]);
         assert!(seen[1].starts_with("GET /cal/receipt"), "{}", seen[1]);
         assert!(seen[2].starts_with("GET /cal/a.ics"), "{}", seen[2]);
+    }
+
+    #[test]
+    fn a_redirected_delete_receipt_keeps_the_effective_target() {
+        // DELETE /cal/a.ics 301 -> /canonical.ics (method preserved),
+        // DELETE there 303 -> receipt, receipt 409: Uncertain, and the
+        // outcome's resource is the canonical target — not the receipt
+        // URL, not the original href — for the caller's read-back.
+        let (url, requests) = serve_queue(
+            vec![
+                (
+                    "301 Moved Permanently",
+                    "",
+                    vec![("Location", "/cal/canonical.ics")],
+                ),
+                ("303 See Other", "", vec![("Location", "/cal/receipt")]),
+                ("409 Conflict", "", vec![]),
+            ],
+            3,
+        );
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        let outcome = delete(&client(), &url, &login, Some("\"1\"")).unwrap();
+        assert!(!outcome.confirmed);
+        assert_eq!(
+            outcome.resource.path(),
+            "/cal/canonical.ics",
+            "the effective target, not the receipt or the original href"
+        );
+        let seen = requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(
+            seen[1].starts_with("DELETE /cal/canonical.ics"),
+            "{}",
+            seen[1]
+        );
+        assert!(seen[2].starts_with("GET /cal/receipt"), "{}", seen[2]);
     }
 
     #[test]

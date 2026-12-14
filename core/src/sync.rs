@@ -78,11 +78,13 @@ pub enum PutConfirmation {
 }
 
 /// What a DELETE established: a direct 2xx proves the deletion; a
-/// receipt-chain answer leaves it uncertain until the target is read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// receipt-chain answer leaves it uncertain until the target is read,
+/// at the effective URL the DELETE actually reached (redirects may
+/// have moved it from the href the caller named).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeleteConfirmation {
     Confirmed,
-    Uncertain,
+    Uncertain(Url),
 }
 
 /// What one Calendar's sync did.
@@ -444,9 +446,9 @@ impl Sync {
     ) -> Result<Outcome, SyncError> {
         let url = resource_url_for(creds, calendar, &change.target.href)?;
         for _ in 0..REPLAYS {
-            let before_etag = lock(store)
-                .server_copy(calendar.id, &change.target.href)?
-                .and_then(|row| row.etag);
+            let before = lock(store).server_copy(calendar.id, &change.target.href)?;
+            let before_etag = before.as_ref().and_then(|row| row.etag.clone());
+            let before_raw = before.map(|row| row.raw);
             let (fresh, mut event) = match self.fetch_fresh(creds, &url)? {
                 Fresh::Present(fetched) => {
                     let FetchedEvent { fresh, event } = *fetched;
@@ -464,6 +466,7 @@ impl Sync {
                         calendar.id,
                         &change.target.href,
                         before_etag.as_deref(),
+                        before_raw.as_deref(),
                         None,
                         intent.is_reply(),
                     )?;
@@ -687,11 +690,14 @@ impl Sync {
                 return Ok(Outcome::Conflict(pending::DELETE_RACES_EDIT.into()));
             }
             match self.delete_resource(creds, &url, fresh.etag.as_deref()) {
-                Ok(DeleteConfirmation::Uncertain) => {
+                Ok(DeleteConfirmation::Uncertain(effective)) => {
                     // A receipt answered, not the target: read the
                     // target to decide — gone settles the delete,
                     // still-present keeps the intent for a later sync.
-                    match self.read_resource(creds, &url) {
+                    // The read-back asks the effective URL: redirects
+                    // may have moved the resource, and a 404 at the
+                    // original href proves nothing about it there.
+                    match self.read_resource(creds, &effective) {
                         Ok(None) => {
                             let _ = lock(store).record_server_deletion_if_server(
                                 calendar.id,
@@ -794,9 +800,9 @@ impl Sync {
             Ok(lock(store).set_intent_at_revision(change.id, expect_rev, &split.to_stored().1)?)
         };
         for _ in 0..REPLAYS {
-            let before_etag = lock(store)
-                .server_copy(calendar.id, &change.target.href)?
-                .and_then(|row| row.etag);
+            let before = lock(store).server_copy(calendar.id, &change.target.href)?;
+            let before_etag = before.as_ref().and_then(|row| row.etag.clone());
+            let before_raw = before.map(|row| row.raw);
             let (fresh, mut event) = match self.fetch_fresh(creds, &url)? {
                 Fresh::Present(fetched) => {
                     let FetchedEvent { fresh, event } = *fetched;
@@ -821,8 +827,28 @@ impl Sync {
                     // A Confirmed truncate whose head was deleted since:
                     // the confirmation itself is proof, so finish the
                     // Split from the saved tail instead of clearing the
-                    // phase and stranding its Occurrences.
+                    // phase and stranding its Occurrences. The head's
+                    // deletion is recorded first, under the same ETag,
+                    // bytes, and revision checks as an ordinary 404
+                    // settlement (the intent itself stands: Confirmed
+                    // is not cleared, and its revision does not move) —
+                    // otherwise the cached untruncated head would
+                    // outlive the Split intent and resurrect beside
+                    // the tail in the view.
                     if phase == SplitPhase::Confirmed && attempt_rev.is_none() {
+                        let recorded = lock(store).settle_gone(
+                            change.id,
+                            change.revision,
+                            calendar.id,
+                            &change.target.href,
+                            before_etag.as_deref(),
+                            before_raw.as_deref(),
+                            None,
+                            false,
+                        )?;
+                        if !recorded {
+                            return Ok(Outcome::Discarded);
+                        }
                         truncate_done = true;
                         break;
                     }
@@ -847,6 +873,7 @@ impl Sync {
                         calendar.id,
                         &change.target.href,
                         before_etag.as_deref(),
+                        before_raw.as_deref(),
                         Some(&cleared.to_stored().1),
                         false,
                     )?;
@@ -979,26 +1006,25 @@ impl Sync {
                         // A concurrent push transitioned first (cleared
                         // or confirmed): our own PUT just answered 2xx
                         // directly, which is proof regardless — record
-                        // Confirmed unconditionally while the row lives.
+                        // Confirmed unconditionally while the row
+                        // lives, advancing the revision in the same
+                        // operation so the returned token invalidates
+                        // the concurrent attempt's outcome (adopting
+                        // its standing revision would share a token
+                        // with its Attempted outcome instead).
                         let forced = Intent::Split {
                             at: (*at).clone(),
                             uid: (*uid).clone(),
                             href: (*tail_href).clone(),
                             phase: SplitPhase::Confirmed,
                         };
-                        if !lock(store).set_intent_checked(change.id, &forced.to_stored().1)? {
+                        let Some(forced_rev) = lock(store)
+                            .set_intent_bumping_revision(change.id, &forced.to_stored().1)?
+                        else {
                             return Ok(Outcome::Discarded);
-                        }
-                        // The forced write bumped the revision by an
-                        // amount this push did not witness: adopt the
-                        // standing revision as this attempt's token.
-                        let standing = lock(store).pending_changes()?;
-                        if let Some(current) =
-                            standing.into_iter().find(|pending| pending.id == change.id)
-                        {
-                            attempt_rev = Some(current.revision);
-                            outcome_rev.set(current.revision);
-                        }
+                        };
+                        attempt_rev = Some(forced_rev);
+                        outcome_rev.set(forced_rev);
                     }
                     match self.read_resource(creds, &effective) {
                         Ok(Some(stored)) => {
@@ -1476,7 +1502,7 @@ impl Sync {
         Ok(if outcome.confirmed {
             DeleteConfirmation::Confirmed
         } else {
-            DeleteConfirmation::Uncertain
+            DeleteConfirmation::Uncertain(outcome.resource)
         })
     }
 }

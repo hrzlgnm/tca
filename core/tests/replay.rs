@@ -3512,4 +3512,173 @@ fn a_confirmed_split_whose_head_is_gone_finishes_from_the_saved_tail() {
         !tail.local && !tail.deleted,
         "the tail landed on the server"
     );
+    // The missing head's deletion was recorded: tombstoned while the
+    // Split stood, then purged once nothing referenced it — either
+    // way it stays hidden instead of resurrecting from cached bytes.
+    match lock(&store).server_copy(cal, "/cal/series.ics").unwrap() {
+        None => {}
+        Some(head) => assert!(head.deleted, "the head row is tombstoned"),
+    }
+}
+
+#[test]
+fn a_delete_receipt_reads_back_the_effective_redirected_target() {
+    // DELETE /cal/a.ics redirects (301) to /cal/canonical.ics, which
+    // answers 303 to a receipt that answers 409: uncertain. The
+    // read-back must ask the effective target /cal/canonical.ics —
+    // still present there — so the Delete stays queued; a 404 at the
+    // original href proves nothing about it. A direct 204 on the
+    // next push then settles.
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "DELETE",
+            path: "/cal/a.ics",
+            status: "301 Moved Permanently",
+            body: "",
+            headers: vec![("Location", "/cal/canonical.ics")],
+        },
+        Exchange {
+            method: "DELETE",
+            path: "/cal/canonical.ics",
+            status: "303 See Other",
+            body: "",
+            headers: vec![("Location", "/receipt")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/receipt",
+            status: "409 Conflict",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/canonical.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "DELETE",
+            path: "/cal/a.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics")).unwrap();
+
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!(
+        (first.pushed, first.conflicts, first.deferred),
+        (0, 0, 1),
+        "still present at the effective target: deferred, not settled"
+    );
+    assert_eq!(lock(&store).pending_changes().unwrap().len(), 1);
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((second.pushed, second.conflicts), (1, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_delayed_404_with_no_etags_does_not_hide_a_replaced_copy() {
+    // The server supplies no ETags. Push A's GET is held; meanwhile a
+    // concurrent pull stores a different copy (still no ETag) at the
+    // same href. A's delayed 404 must not settle on `None == None`:
+    // the bytes moved, so the new copy and the retitle survive.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+        expect: "GET /cal/a.ics",
+        status: "404 Not Found",
+        body: String::new(),
+        etag: "",
+        hold: true,
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", None, FAKE_EVENT.as_bytes())
+        .unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let stale =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+
+    let replacement = String::from_utf8(event("a@tca"))
+        .unwrap()
+        .replace("SUMMARY:Synced", "SUMMARY:Theirs");
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", None, replacement.as_bytes())
+        .unwrap();
+
+    let _ = release_tx.send(());
+    let report = stale.join().unwrap().unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 0),
+        "the stale 404 stands down"
+    );
+    let current = lock(&store).pending_changes().unwrap();
+    assert_eq!(current.len(), 1, "the retitle is still queued");
+    assert_eq!(current[0].state, ChangeState::Pending);
+    let row = lock(&store)
+        .server_copy(cal, "/cal/a.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!row.deleted, "the replacement copy stays live");
+    assert_eq!(row.raw, replacement.as_bytes());
+}
+
+#[test]
+fn a_current_404_settles_even_when_the_server_supplies_no_etag() {
+    // No concurrent replacement: the cached bytes are the ones the
+    // fetch started from, so a current 404 settles (Conflict +
+    // tombstone) despite both validators being absent.
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "404 Not Found",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", None, FAKE_EVENT.as_bytes())
+        .unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    let row = lock(&store)
+        .server_copy(cal, "/cal/a.ics")
+        .unwrap()
+        .unwrap();
+    assert!(row.deleted, "the gone copy is tombstoned");
 }

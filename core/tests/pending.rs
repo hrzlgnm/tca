@@ -855,10 +855,28 @@ fn settle_gone_only_applies_at_the_expected_etag_and_revision() {
         "/dav/calendars/me/work/tail.ics",
     )
     .unwrap();
+    // Seed the phase the settlement exists to clear: starting from
+    // `none` would let a settlement that never rewrites the intent
+    // (or never bumps its revision) pass unnoticed.
+    let attempted = json!({
+        "v": 1, "at": "20270126T090000", "uid": "tail@tca",
+        "href": "/dav/calendars/me/work/tail.ics", "phase": "attempted"
+    });
+    assert!(store.set_intent_checked(change, &attempted).unwrap());
     let cleared = json!({
         "v": 1, "at": "20270126T090000", "uid": "tail@tca",
         "href": "/dav/calendars/me/work/tail.ics", "phase": "none"
     });
+    let preserved = |store: &Store, what: &str| {
+        let current = store.pending_changes().unwrap();
+        assert_eq!(
+            current[0].intent["phase"], "attempted",
+            "{what}: phase preserved"
+        );
+        assert_eq!(current[0].revision, 0, "{what}: revision preserved");
+        let row = store.server_copy(cal, SERIES_HREF).unwrap().unwrap();
+        assert!(!row.deleted, "{what}: nothing was tombstoned");
+    };
     // Stale ETag (a concurrent push stored a newer copy): refuses.
     assert!(
         !store
@@ -868,14 +886,31 @@ fn settle_gone_only_applies_at_the_expected_etag_and_revision() {
                 cal,
                 SERIES_HREF,
                 Some("\"other\""),
+                Some(SERIES.as_bytes()),
                 Some(&cleared),
                 false
             )
             .unwrap()
     );
-    let row = store.server_copy(cal, SERIES_HREF).unwrap().unwrap();
-    assert!(!row.deleted, "nothing was tombstoned");
-    // Right ETag, wrong revision: refuses too.
+    preserved(&store, "stale etag");
+    // Right ETag, wrong bytes (a no-ETag server replaced the copy):
+    // refuses too, rather than treating equal validators as proof.
+    assert!(
+        !store
+            .settle_gone(
+                change,
+                0,
+                cal,
+                SERIES_HREF,
+                Some("\"1\""),
+                Some(b"different bytes"),
+                Some(&cleared),
+                false
+            )
+            .unwrap()
+    );
+    preserved(&store, "drifted bytes");
+    // Right ETag and bytes, wrong revision: refuses as well.
     assert!(
         !store
             .settle_gone(
@@ -884,12 +919,15 @@ fn settle_gone_only_applies_at_the_expected_etag_and_revision() {
                 cal,
                 SERIES_HREF,
                 Some("\"1\""),
+                Some(SERIES.as_bytes()),
                 Some(&cleared),
                 false
             )
             .unwrap()
     );
-    // Both right: phase cleared and row tombstoned in one transaction.
+    preserved(&store, "stale revision");
+    // Both right: phase cleared and row tombstoned in one transaction,
+    // the revision advancing with the rewrite.
     assert!(
         store
             .settle_gone(
@@ -898,6 +936,7 @@ fn settle_gone_only_applies_at_the_expected_etag_and_revision() {
                 cal,
                 SERIES_HREF,
                 Some("\"1\""),
+                Some(SERIES.as_bytes()),
                 Some(&cleared),
                 false
             )
@@ -905,5 +944,51 @@ fn settle_gone_only_applies_at_the_expected_etag_and_revision() {
     );
     let row = store.server_copy(cal, SERIES_HREF).unwrap().unwrap();
     assert!(row.deleted);
-    assert_eq!(store.pending_changes().unwrap()[0].intent["phase"], "none");
+    let current = store.pending_changes().unwrap();
+    assert_eq!(
+        current[0].intent["phase"], "none",
+        "phase cleared by settlement"
+    );
+    assert_eq!(current[0].revision, 1, "revision advanced by settlement");
+}
+
+#[test]
+fn a_reverted_split_is_not_promoted_when_its_head_create_is_cancelled() {
+    // A read-only reversion stood the Split (and a retitle of its
+    // tail) down and tombstoned the tail row. Cancelling the
+    // unclaimed head Create runs the shared descendant traversal:
+    // the reverted Split is settled history, so its tail must not be
+    // promoted to a pending Create that a later writable push would
+    // send. An active Split's tail still promotes (see
+    // `cancelling_a_create_preserves_its_split_tail_as_a_create`).
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let head_href = "/dav/calendars/me/work/fresh-series.ics";
+    let tail_href = "/dav/calendars/me/work/fresh-tail.ics";
+    pending::queue_create(&mut store, cal, head_href, SERIES.as_bytes()).unwrap();
+    let split = pending::queue_split(
+        &mut store,
+        &target(cal, head_href),
+        "20270126T090000",
+        "tail@tca",
+        tail_href,
+    )
+    .unwrap();
+    let retitle = pending::queue_retitle(&store, &target(cal, tail_href), "Mine").unwrap();
+    store
+        .mark_reverted_with_reason(split, pending::READ_ONLY_CALENDAR)
+        .unwrap();
+    store
+        .mark_reverted_with_reason(retitle, pending::READ_ONLY_CALENDAR)
+        .unwrap();
+    store.tombstone(cal, tail_href).unwrap();
+
+    let gone = pending::queue_delete(&mut store, &target(cal, head_href)).unwrap();
+    assert_eq!(gone, None);
+    let changes = store.pending_changes().unwrap();
+    assert!(
+        changes.iter().all(|change| change.kind != "create"),
+        "no pending Create was promoted for the reverted tail: {changes:?}"
+    );
+    let tail = store.server_copy(cal, tail_href).unwrap().unwrap();
+    assert!(tail.deleted, "the reverted tail stays stood down");
 }

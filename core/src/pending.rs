@@ -106,10 +106,15 @@ fn split_descendants(
     let mut seen: Vec<String> = vec![root_href.to_string()];
     let mut queue: Vec<String> = vec![root_href.to_string()];
     while let Some(parent) = queue.pop() {
-        for change in all
-            .iter()
-            .filter(|change| change.target.calendar == calendar && change.target.href == parent)
-        {
+        for change in all.iter().filter(|change| {
+            change.target.calendar == calendar
+                && change.target.href == parent
+                // A reverted Split is settled history, not a live
+                // descendant: promoting its tail to a pending Create
+                // would resurrect, on a later writable push, a tail
+                // the read-only reversion already stood down.
+                && !matches!(change.state, crate::store::ChangeState::Reverted)
+        }) {
             let Some(Intent::Split { href: child, .. }) =
                 Intent::from_stored(&change.kind, &change.intent)
             else {
@@ -125,6 +130,10 @@ fn split_descendants(
             let child_deleted = all.iter().any(|other| {
                 other.target.calendar == calendar
                     && other.target.href == child
+                    // A reverted Delete was stood down with the
+                    // read-only calendar: it no longer marks the
+                    // child as deleted by the user.
+                    && !matches!(other.state, crate::store::ChangeState::Reverted)
                     && matches!(
                         Intent::from_stored(&other.kind, &other.intent),
                         Some(Intent::Delete { .. })
