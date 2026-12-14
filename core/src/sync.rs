@@ -234,22 +234,22 @@ impl Sync {
             };
         // Another run may have completed while this one waited on the
         // server: save only when the checkpoint is still the one this run
-        // started from, so a slower run never rolls back a newer token.
-        // The copies this run fetched stay stored either way.
-        if lock(store).sync_state(calendar.id)? == state {
-            lock(store).set_sync_state(
-                calendar.id,
-                &SyncState {
-                    sync_token: token,
-                    ctag,
-                    last_reconcile: if reconciled {
-                        Some(now)
-                    } else {
-                        state.last_reconcile
-                    },
+        // started from, compared and written under one lock, so a slower
+        // run never rolls back a newer token. The copies this run fetched
+        // stay stored either way.
+        lock(store).set_sync_state_if(
+            calendar.id,
+            &state,
+            &SyncState {
+                sync_token: token,
+                ctag,
+                last_reconcile: if reconciled {
+                    Some(now)
+                } else {
+                    state.last_reconcile
                 },
-            )?;
-        }
+            },
+        )?;
         Ok(SyncReport {
             calendar: calendar.id,
             fetched,

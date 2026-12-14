@@ -436,3 +436,50 @@ fn resource_etags_lists_every_live_resource_of_one_calendar() {
     );
     assert!(store.resource_etags(cal).unwrap().is_empty());
 }
+
+#[test]
+fn a_sync_checkpoint_save_happens_only_when_the_checkpoint_stands_still() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let cal = calendar(&store);
+
+    let state = SyncState {
+        sync_token: Some("tok1".into()),
+        ctag: Some("\"1\"".into()),
+        last_reconcile: Some("2026-12-14T00:00:00Z".parse().unwrap()),
+    };
+    store.set_sync_state(cal, &state).unwrap();
+
+    // The checkpoint moved on since this run read the default: its save is
+    // dropped, and the newer checkpoint stands.
+    let stale = store
+        .set_sync_state_if(
+            cal,
+            &SyncState::default(),
+            &SyncState {
+                sync_token: Some("older".into()),
+                ..SyncState::default()
+            },
+        )
+        .unwrap();
+    assert!(!stale, "an outdated expectation saves nothing");
+    assert_eq!(store.sync_state(cal).unwrap(), state);
+
+    // The checkpoint is still the one this run started from: its save lands.
+    let current = store
+        .set_sync_state_if(
+            cal,
+            &state,
+            &SyncState {
+                sync_token: Some("tok2".into()),
+                ctag: Some("\"2\"".into()),
+                last_reconcile: Some("2026-12-15T00:00:00Z".parse().unwrap()),
+            },
+        )
+        .unwrap();
+    assert!(current, "an unchanged expectation saves");
+    assert_eq!(
+        store.sync_state(cal).unwrap().sync_token.as_deref(),
+        Some("tok2")
+    );
+}

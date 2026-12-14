@@ -405,6 +405,23 @@ impl Store {
         Ok(())
     }
 
+    /// Saves where a Calendar's sync stands, but only when it still stands
+    /// where `expected` says: the comparison and the write share one lock,
+    /// so a run that waited on the server cannot overwrite a checkpoint
+    /// another run saved meanwhile. Whether the save happened.
+    pub fn set_sync_state_if(
+        &self,
+        calendar: CalendarId,
+        expected: &SyncState,
+        state: &SyncState,
+    ) -> Result<bool, StoreError> {
+        if &self.sync_state(calendar)? != expected {
+            return Ok(false);
+        }
+        self.set_sync_state(calendar, state)?;
+        Ok(true)
+    }
+
     /// Stores the server's copy of a resource, as fetched: its exact bytes
     /// and its ETag, which Nextcloud sometimes omits.
     pub fn record_server_copy(
