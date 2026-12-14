@@ -600,3 +600,27 @@ test('a command typed out in full runs instead of creating an Event', async () =
   await fireEvent.input(input, { target: { value: 'Edit “Weekly Friday planning”' } })
   expect(screen.getAllByRole('option')[0].textContent).toContain('Edit “Weekly Friday planning”')
 })
+
+test('moving a fall-back Event to another day keeps its real length', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  // 02:30 summer time to 02:15 winter time, Berlin: 45 minutes.
+  const sent = serve([timed('Shift', '2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Shift/ })
+  const popover = await openFirst('Shift')
+  await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '2026-10-26' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({ start: '2026-10-26T02:30', end: '2026-10-26T03:15' })
+})
+
+test('dragging up on empty grid spans the same as dragging down', async () => {
+  serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 14), point(3, 13))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  expect((within(popover).getByLabelText('Start') as HTMLInputElement).value).toBe('13:00')
+  expect((within(popover).getByLabelText('End') as HTMLInputElement).value).toBe('14:00')
+})

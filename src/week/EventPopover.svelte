@@ -16,6 +16,9 @@
     end: WallTime
     location: string
     calendarId: number
+    /** How long it really lasts, in minutes: across a fall-back the
+     * shown end can read before the start. */
+    length?: number
   }
 
   export interface Saved {
@@ -103,6 +106,10 @@
     const start = `${day}T${from}`
     let end = `${addDays(day, extraDays)}T${to}`
     if (end <= start) end = shiftWall(end, 24 * 60)
+    // Only the day moved: it keeps its real length, not the one its
+    // shown times would make.
+    const clockKept = from === draft.start.slice(11, 16) && to === draft.end.slice(11, 16)
+    if (clockKept && draft.length !== undefined) end = shiftWall(start, draft.length)
     // Times go only when one was touched: across a fall-back the shown
     // end can read before the start, and must not be "fixed" a day on.
     const timesTouched =

@@ -617,7 +617,8 @@
     if (!point) return
     const { origin, occurrence } = drag
     if (drag.kind === 'create') {
-      const [start, end] = point < origin.start ? [point, origin.end] : [origin.start, point]
+      // Upward, the press point is the end: the same span either way.
+      const [start, end] = point < origin.start ? [point, origin.start] : [origin.start, point]
       ghost = { title: '', start, end: end > start ? end : shiftWall(start, SNAP) }
     } else if (occurrence && movable(occurrence)) {
       if (drag.kind === 'resize') {
