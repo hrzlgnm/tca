@@ -147,7 +147,9 @@ fn a_first_sync_pulls_every_event_with_its_etag_and_remembers_where_it_got_to() 
         .add_calendar(id, "/sync/seed/", "Seed")
         .unwrap();
 
-    let reports = Sync::new().sync_account(&store, &creds(id), now()).unwrap();
+    let reports = Sync::new()
+        .sync_account(&store, &creds(id), now(), false)
+        .unwrap();
     assert_eq!(reports.len(), 1);
     let report = &reports[0];
     assert_eq!(report.fetched, 4, "the seeded Events");
@@ -172,10 +174,10 @@ fn a_second_sync_with_nothing_new_fetches_nothing_and_skips_the_reconcile() {
     let cal = scratch.cal;
 
     let sync = Sync::new();
-    let first = &sync.sync_account(&store, &creds(id), now()).unwrap()[0];
+    let first = &sync.sync_account(&store, &creds(id), now(), false).unwrap()[0];
     assert_eq!(first.calendar, cal);
     assert_eq!(first.fetched, 0);
-    let second = &sync.sync_account(&store, &creds(id), now()).unwrap()[0];
+    let second = &sync.sync_account(&store, &creds(id), now(), false).unwrap()[0];
     assert_eq!(second.fetched, 0);
     assert_eq!(second.removed, 0);
     assert!(
@@ -191,11 +193,11 @@ fn an_event_created_on_the_server_is_fetched_with_its_etag() {
     let scratch = scratch(&store, id, "created");
     let (cal, href) = (scratch.cal, scratch.href.clone());
     let sync = Sync::new();
-    sync.sync_account(&store, &creds(id), now()).unwrap();
+    sync.sync_account(&store, &creds(id), now(), false).unwrap();
 
     let resource = format!("{href}created.ics");
     rig_put(&format!("{}{resource}", rig_url()), &event("created@tca"));
-    let report = &sync.sync_account(&store, &creds(id), now()).unwrap()[0];
+    let report = &sync.sync_account(&store, &creds(id), now(), false).unwrap()[0];
     assert_eq!(report.calendar, cal);
     assert_eq!(report.fetched, 1);
 
@@ -219,16 +221,16 @@ fn an_event_deleted_on_the_server_is_forgotten() {
     let scratch = scratch(&store, id, "deleted");
     let (cal, href) = (scratch.cal, scratch.href.clone());
     let sync = Sync::new();
-    sync.sync_account(&store, &creds(id), now()).unwrap();
+    sync.sync_account(&store, &creds(id), now(), false).unwrap();
 
     let resource = format!("{href}deleted.ics");
     let url = format!("{}{resource}", rig_url());
     rig_put(&url, &event("deleted@tca"));
-    sync.sync_account(&store, &creds(id), now()).unwrap();
+    sync.sync_account(&store, &creds(id), now(), false).unwrap();
     assert!(lock(&store).server_copy(cal, &resource).unwrap().is_some());
 
     rig_delete(&url);
-    let report = &sync.sync_account(&store, &creds(id), now()).unwrap()[0];
+    let report = &sync.sync_account(&store, &creds(id), now(), false).unwrap()[0];
     assert_eq!(report.removed, 1);
     assert!(lock(&store).server_copy(cal, &resource).unwrap().is_none());
 }
@@ -240,7 +242,7 @@ fn a_rejected_sync_token_resyncs_from_scratch() {
     let scratch = scratch(&store, id, "stale");
     let cal = scratch.cal;
     let sync = Sync::new();
-    sync.sync_account(&store, &creds(id), now()).unwrap();
+    sync.sync_account(&store, &creds(id), now(), false).unwrap();
 
     lock(&store)
         .set_sync_state(
@@ -254,7 +256,7 @@ fn a_rejected_sync_token_resyncs_from_scratch() {
         .unwrap();
     // Radicale rejects the bogus token; Nextcloud and SOGo would silently
     // return a partial list, which the daily reconcile below still catches.
-    let report = &sync.sync_account(&store, &creds(id), now()).unwrap()[0];
+    let report = &sync.sync_account(&store, &creds(id), now(), false).unwrap()[0];
     assert!(report.reconciled);
     let state = lock(&store).sync_state(cal).unwrap();
     assert_ne!(state.sync_token.as_deref(), Some("bogus"));
@@ -345,6 +347,13 @@ const CTAG_C2: &str = r#"<?xml version="1.0"?>
 <d:multistatus xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/">
   <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
    <cs:getctag>"c2"</cs:getctag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#;
+
+const CTAG_C1: &str = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/">
+  <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
+   <cs:getctag>"c1"</cs:getctag></d:prop>
    <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
 </d:multistatus>"#;
 
@@ -441,7 +450,9 @@ fn a_deletion_the_report_misses_but_the_listing_confirms_is_forgotten() {
     let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
     state_with_a(&store, cal);
 
-    let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
     assert_eq!(report.removed, 1);
     assert!(report.reconciled);
     assert!(
@@ -491,7 +502,9 @@ fn a_resource_hidden_but_not_deleted_is_kept_with_its_fresh_copy() {
     let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
     state_with_a(&store, cal);
 
-    let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
     assert_eq!(report.removed, 0);
     let stored = lock(&store)
         .server_copy(cal, "/cal/a.ics")
@@ -545,7 +558,9 @@ fn a_server_without_sync_collection_reconciles_when_the_ctag_moves() {
     let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
     state_with_a(&store, cal);
 
-    let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
     assert_eq!(report.fetched, 1);
     assert!(report.reconciled);
     let state = lock(&store).sync_state(cal).unwrap();
@@ -569,7 +584,7 @@ fn a_refused_login_surfaces_as_unauthorized() {
         .unwrap();
 
     assert!(matches!(
-        Sync::new().sync_account(&store, &creds, now()),
+        Sync::new().sync_account(&store, &creds, now(), false),
         Err(tca_core::sync::SyncError::Unauthorized)
     ));
 }
@@ -720,7 +735,9 @@ fn a_reported_change_without_an_etag_is_fetched_not_skipped() {
         )
         .unwrap();
 
-    let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
     assert_eq!(report.fetched, 1, "a missing ETag is no reason to skip");
     assert!(!report.reconciled, "the ctag did not move");
     let stored = lock(&store)
@@ -773,7 +790,9 @@ fn a_listing_without_an_etag_is_fetched_not_skipped() {
     let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
     state_with_a(&store, cal);
 
-    let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
     assert_eq!(report.fetched, 1, "a missing ETag is no reason to skip");
     assert!(report.reconciled);
 }
@@ -829,7 +848,9 @@ fn a_stale_token_resync_confirms_what_the_full_listing_omits() {
     let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
     state_with_a(&store, cal);
 
-    let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
     assert!(report.reconciled);
     assert_eq!(report.removed, 1);
     assert!(
@@ -896,7 +917,9 @@ fn a_reconcile_leaves_a_tombstoned_resource_dead() {
         .unwrap();
     state_token(&store, cal);
 
-    let report = &Sync::new().sync_account(&store, &creds, now()).unwrap()[0];
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
     assert_eq!(report.fetched, 0, "a tombstone is never refetched");
     assert_eq!(report.removed, 0);
     let kept = lock(&store)
@@ -952,5 +975,454 @@ fn a_resource_url_on_another_server_is_refused_before_any_request() {
     assert!(
         seen.is_empty(),
         "no request may carry the password elsewhere"
+    );
+}
+
+#[test]
+fn a_forced_sync_reconciles_even_with_a_fresh_checkpoint() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let (_cal, _) = (scratch(&store, id, "forced"), ());
+    let sync = Sync::new();
+    let first = &sync.sync_account(&store, &creds(id), now(), false).unwrap()[0];
+    assert!(first.reconciled, "the first sync is a full listing");
+    let second = &sync.sync_account(&store, &creds(id), now(), false).unwrap()[0];
+    assert!(
+        !second.reconciled,
+        "nothing changed and the reconcile is fresh"
+    );
+    // App start reconciles regardless, per ADR 0004.
+    let forced = &sync.sync_account(&store, &creds(id), now(), true).unwrap()[0];
+    assert!(forced.reconciled);
+}
+
+#[test]
+fn a_redirected_calendar_skips_the_collection_that_answered() {
+    // /alias/ redirects to /cal/: the Depth-1 listing names /cal/ itself,
+    // which must not be fetched as a member.
+    let body: &'static str = Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let (base, requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/alias/",
+            status: "301 Moved Permanently",
+            body: "",
+            headers: vec![("Location", "/cal/")],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/alias/",
+            status: "301 Moved Permanently",
+            body: "",
+            headers: vec![("Location", "/cal/")],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: partial_report(),
+            headers: vec![],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/alias/",
+            status: "301 Moved Permanently",
+            body: "",
+            headers: vec![("Location", "/cal/")],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
+   <d:resourcetype><d:collection/></d:resourcetype></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"9"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#,
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"9\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/alias/");
+    state_with_a(&store, cal);
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert_eq!(report.fetched, 1);
+    // Without the skip the run would GET /cal/ itself, whose multistatus
+    // body fails to parse as an Event.
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(
+        seen.iter()
+            .all(|request| !request.starts_with("GET /cal/ "))
+    );
+    let stored = lock(&store)
+        .server_copy(cal, "/cal/a.ics")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.etag.as_deref(), Some("\"9\""));
+}
+
+#[test]
+fn a_truncated_answer_lists_no_collection_as_a_member() {
+    // A 507 on the collection is a continuation marker, not a member: it is
+    // dropped, never fetched as an Event.
+    let body: &'static str = Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let (base, requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/</d:href>
+   <d:status>HTTP/1.1 507 Insufficient Storage</d:status></d:response>
+  <d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"9"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:sync-token>tok2</d:sync-token>
+</d:multistatus>"#,
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"9\"")],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
+   <d:resourcetype><d:collection/></d:resourcetype></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"9"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#,
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    state_with_a(&store, cal);
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert_eq!(report.fetched, 1);
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(
+        seen.iter()
+            .all(|request| !request.starts_with("GET /cal/ "))
+    );
+}
+
+const VTODO: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VTODO\r\nUID:task@tca\r\nDTSTAMP:20261201T000000Z\r\nSUMMARY:Task\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+
+#[test]
+fn a_todo_in_a_mixed_calendar_is_skipped_not_fatal() {
+    // Discovery accepts VEVENT+VTODO Calendars; a task-only resource is no
+    // Event, so it is skipped and the checkpoint still advances.
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/task.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"1"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:sync-token>tok2</d:sync-token>
+</d:multistatus>"#,
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/task.ics",
+            status: "200 OK",
+            body: VTODO,
+            headers: vec![("ETag", "\"1\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    // The ctag is current, so only the REPORT runs: the point is what the
+    // apply does with a task, not the reconcile.
+    lock(&store)
+        .set_sync_state(
+            cal,
+            &SyncState {
+                sync_token: Some("tok1".into()),
+                ctag: Some("\"c2\"".into()),
+                last_reconcile: Some(now()),
+            },
+        )
+        .unwrap();
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert_eq!(report.fetched, 0);
+    assert_eq!(report.removed, 0);
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/task.ics")
+            .unwrap()
+            .is_none()
+    );
+    let state = lock(&store).sync_state(cal).unwrap();
+    assert_eq!(state.sync_token.as_deref(), Some("tok2"));
+}
+
+#[test]
+fn an_unreadable_event_still_fails_the_run() {
+    // Only recognized VTODO content is skipped; anything else unparsable
+    // fails loudly instead of passing silently.
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/broken.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"1"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:sync-token>tok2</d:sync-token>
+</d:multistatus>"#,
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/broken.ics",
+            status: "200 OK",
+            body: "not an event at all",
+            headers: vec![("ETag", "\"1\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    lock(&store)
+        .set_sync_state(
+            cal,
+            &SyncState {
+                sync_token: Some("tok1".into()),
+                ctag: Some("\"c1\"".into()),
+                last_reconcile: Some(now()),
+            },
+        )
+        .unwrap();
+
+    assert!(matches!(
+        Sync::new().sync_account(&store, &creds, now(), false),
+        Err(SyncError::Store(_))
+    ));
+}
+
+#[test]
+fn a_repeated_deletion_report_counts_nothing_and_keeps_the_tombstone() {
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C1,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/a.ics</d:href>
+   <d:status>HTTP/1.1 404 Not Found</d:status></d:response>
+  <d:sync-token>tok2</d:sync-token>
+</d:multistatus>"#,
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), &event("a@tca"))
+        .unwrap();
+    // A Pending change owns the resource, so its deletion tombstones it.
+    lock(&store)
+        .queue_change(
+            &Target {
+                calendar: cal,
+                href: "/cal/a.ics".into(),
+                recurrence_id: String::new(),
+            },
+            "retitle",
+            &serde_json::json!({"v": 1}),
+        )
+        .unwrap();
+    lock(&store)
+        .record_server_deletion(cal, "/cal/a.ics")
+        .unwrap();
+    lock(&store)
+        .set_sync_state(
+            cal,
+            &SyncState {
+                sync_token: Some("tok1".into()),
+                ctag: Some("\"c1\"".into()),
+                last_reconcile: Some(now()),
+            },
+        )
+        .unwrap();
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert_eq!(report.removed, 0, "the tombstone is already gone");
+    assert!(!report.reconciled, "the ctag did not move");
+    let kept = lock(&store)
+        .server_copy(cal, "/cal/a.ics")
+        .unwrap()
+        .unwrap();
+    assert!(kept.deleted);
+}
+
+#[test]
+fn a_network_path_href_is_refused_before_any_fetch() {
+    // An absolute href whose path starts with `//` would swap the host when
+    // joined back: refuse it instead of sending the password elsewhere. The
+    // href needs the fake's own origin to reach that guard, so this test
+    // serves its two exchanges by hand.
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        time::Duration,
+    };
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    let report: &'static str = Box::leak(
+        format!(
+            r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>{base}/evil.example/a.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"1"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:sync-token>tok2</d:sync-token>
+</d:multistatus>"#
+        )
+        .into_boxed_str(),
+    );
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = seen.clone();
+    std::thread::spawn(move || {
+        for body in [CTAG_C2, report] {
+            let (mut conn, _) = server.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0; 4096];
+            // Headers first, then exactly the body they promise.
+            loop {
+                let n = conn.read(&mut buf).unwrap_or(0);
+                raw.extend_from_slice(&buf[..n]);
+                if n == 0 || received(&raw) {
+                    break;
+                }
+            }
+            recorded
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&raw).into_owned());
+            let head = format!(
+                "HTTP/1.1 207 Multi-Status\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = conn.write_all(head.as_bytes());
+            let _ = conn.write_all(body.as_bytes());
+        }
+    });
+
+    fn received(raw: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(raw);
+        let Some(end) = text.find("\r\n\r\n") else {
+            return false;
+        };
+        let length = text[..end]
+            .lines()
+            .filter_map(|line| {
+                line.split_once(':').and_then(|(name, value)| {
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                })
+            })
+            .flatten()
+            .next()
+            .unwrap_or(0);
+        raw.len() >= end + 4 + length
+    }
+
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    lock(&store)
+        .set_sync_state(
+            cal,
+            &SyncState {
+                sync_token: Some("tok1".into()),
+                ctag: Some("\"c1\"".into()),
+                last_reconcile: Some(now()),
+            },
+        )
+        .unwrap();
+
+    let result = Sync::new().sync_account(&store, &creds, now(), false);
+    assert!(matches!(result, Err(SyncError::Setup(_))));
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .all(|request| !request.starts_with("GET "))
     );
 }

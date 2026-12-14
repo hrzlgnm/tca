@@ -144,17 +144,21 @@ impl Sync {
 
     /// Syncs every Calendar of the Account: the `sync-collection` delta,
     /// then the full ETag reconcile when it is due or the ctag moved.
+    /// `force_reconcile` runs the reconcile regardless: the tray passes it
+    /// on app start, when ADR 0004 wants a full listing even with a fresh
+    /// checkpoint.
     pub fn sync_account(
         &self,
         store: &Mutex<Store>,
         creds: &Credentials,
         now: Timestamp,
+        force_reconcile: bool,
     ) -> Result<Vec<SyncReport>, SyncError> {
         let base = checked_url(&creds.base_url).map_err(|err| SyncError::Setup(err.to_string()))?;
         let calendars = lock(store).calendars(creds.account)?;
         calendars
             .iter()
-            .map(|calendar| self.sync_calendar(store, creds, &base, calendar, now))
+            .map(|calendar| self.sync_calendar(store, creds, &base, calendar, now, force_reconcile))
             .collect()
     }
 
@@ -165,6 +169,7 @@ impl Sync {
         base: &Url,
         calendar: &StoredCalendar,
         now: Timestamp,
+        force_reconcile: bool,
     ) -> Result<SyncReport, SyncError> {
         let url = calendar_url(base, &calendar.href)?;
         let login = login(creds);
@@ -184,7 +189,7 @@ impl Sync {
                     let (f, r) = self.apply(store, &url, &login, calendar.id, &report.changes)?;
                     fetched += f;
                     removed += r;
-                    if full_due || ctag != state.ctag {
+                    if force_reconcile || full_due || ctag != state.ctag {
                         let (f, r) = self.reconcile(store, &url, &login, calendar.id, &deleted)?;
                         fetched += f;
                         removed += r;
@@ -210,7 +215,7 @@ impl Sync {
                 Err(DavError::SyncUnsupported) => {
                     // No `sync-collection` on this server: the ctag gates a full
                     // reconcile, which is all the change detection there is.
-                    if full_due || ctag != state.ctag {
+                    if force_reconcile || full_due || ctag != state.ctag {
                         let (f, r) =
                             self.reconcile(store, &url, &login, calendar.id, &HashSet::new())?;
                         fetched += f;
@@ -275,13 +280,9 @@ impl Sync {
                     }
                     match dav::get(&self.client, &resource_url(url, &path)?, login)? {
                         Some(found) => {
-                            lock(store).record_server_copy(
-                                calendar,
-                                &path,
-                                found.etag.as_deref(),
-                                &found.raw,
-                            )?;
-                            fetched += 1;
+                            if store_fetched(store, calendar, &path, &found)? {
+                                fetched += 1;
+                            }
                         }
                         None => {
                             lock(store).record_server_deletion(calendar, &path)?;
@@ -291,7 +292,12 @@ impl Sync {
                 }
                 dav::SyncChange::Deleted { href } => {
                     let path = resource_path(url, href)?;
-                    if lock(store).server_copy(calendar, &path)?.is_some() {
+                    // A tombstone is already gone: re-reporting it rewrites
+                    // nothing and counts nothing.
+                    if lock(store)
+                        .server_copy(calendar, &path)?
+                        .is_some_and(|known| !known.deleted)
+                    {
                         lock(store).record_server_deletion(calendar, &path)?;
                         removed += 1;
                     }
@@ -341,13 +347,9 @@ impl Sync {
             }
             match dav::get(&self.client, &resource_url(url, path)?, login)? {
                 Some(found) => {
-                    lock(store).record_server_copy(
-                        calendar,
-                        path,
-                        found.etag.as_deref(),
-                        &found.raw,
-                    )?;
-                    fetched += 1;
+                    if store_fetched(store, calendar, path, &found)? {
+                        fetched += 1;
+                    }
                 }
                 None => {
                     lock(store).record_server_deletion(calendar, path)?;
@@ -369,13 +371,9 @@ impl Sync {
                         removed += 1;
                     }
                     Some(found) => {
-                        lock(store).record_server_copy(
-                            calendar,
-                            path,
-                            found.etag.as_deref(),
-                            &found.raw,
-                        )?;
-                        fetched += 1;
+                        if store_fetched(store, calendar, path, &found)? {
+                            fetched += 1;
+                        }
                     }
                 }
             }
@@ -471,6 +469,30 @@ fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Stores a fetched copy; whether it was stored. A recognized non-Event
+/// resource — a VTODO in a mixed Calendar — is skipped: not stored, not
+/// counted, never fatal, so one task can never wedge the Calendar's sync.
+/// Anything else that does not parse stays a failure.
+fn store_fetched(
+    store: &Mutex<Store>,
+    calendar: CalendarId,
+    path: &str,
+    found: &dav::Fetched,
+) -> Result<bool, SyncError> {
+    match lock(store).record_server_copy(calendar, path, found.etag.as_deref(), &found.raw) {
+        Ok(()) => Ok(true),
+        Err(StoreError::Parse(_)) if is_todo(&found.raw) => Ok(false),
+        Err(other) => Err(other.into()),
+    }
+}
+
+/// Whether the bytes are a VTODO without a VEVENT: task-only content in a
+/// Calendar that also takes Events. Component names travel uppercase.
+fn is_todo(raw: &[u8]) -> bool {
+    let has = |name: &[u8]| raw.windows(name.len()).any(|window| window == name);
+    has(b"BEGIN:VTODO") && !has(b"BEGIN:VEVENT")
+}
+
 /// The store spelling of every href a report lists as deleted. Hrefs that do
 /// not resolve stay out: the reconcile confirms them by GET instead.
 fn deleted_hrefs(url: &Url, changes: &[dav::SyncChange]) -> HashSet<String> {
@@ -497,7 +519,9 @@ fn calendar_url(base: &Url, href: &str) -> Result<Url, SyncError> {
     Ok(url)
 }
 
-/// The store's spelling of a resource href: its path on this server.
+/// The store's spelling of a resource href: its path on this server. A path
+/// starting with `//` is refused: joining it back would read it as a
+/// network-path reference and swap the host under the account's password.
 fn resource_path(calendar: &Url, href: &str) -> Result<String, SyncError> {
     let url = calendar
         .join(href)
@@ -507,7 +531,13 @@ fn resource_path(calendar: &Url, href: &str) -> Result<String, SyncError> {
             "the resource href {href:?} is on another server"
         )));
     }
-    Ok(url.path().to_owned())
+    let path = url.path().to_owned();
+    if path.starts_with("//") {
+        return Err(SyncError::Setup(format!(
+            "the resource href {href:?} is not a path on this server"
+        )));
+    }
+    Ok(path)
 }
 
 fn resource_url(calendar: &Url, path: &str) -> Result<Url, SyncError> {

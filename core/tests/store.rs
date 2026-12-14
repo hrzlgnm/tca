@@ -412,6 +412,27 @@ fn resource_etags_lists_every_live_resource_of_one_calendar() {
         store.resource_etags(cal).unwrap(),
         [(STANDUP_HREF.to_owned(), Some("\"1\"".to_owned()))]
     );
+    // A Pending change owns the resource, so its deletion tombstones the
+    // row instead of purging it: the tombstone stays readable but out of
+    // the listing.
+    store
+        .queue_change(
+            &Target {
+                calendar: cal,
+                href: STANDUP_HREF.into(),
+                recurrence_id: String::new(),
+            },
+            "retitle",
+            &json!({"v": 1}),
+        )
+        .unwrap();
     store.record_server_deletion(cal, STANDUP_HREF).unwrap();
+    assert!(
+        store
+            .server_copy(cal, STANDUP_HREF)
+            .unwrap()
+            .unwrap()
+            .deleted
+    );
     assert!(store.resource_etags(cal).unwrap().is_empty());
 }

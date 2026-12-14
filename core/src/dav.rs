@@ -156,6 +156,10 @@ fn exchange(
     login: Option<&Login<'_>>,
 ) -> Result<(Url, Response), DavError> {
     let mut url = url.clone();
+    let mut method = method;
+    let mut content_type = content_type;
+    let mut body = body;
+    let mut headers = headers;
     for _ in 0..=MAX_REDIRECTS {
         let mut request = client.request(method.clone(), url.clone());
         if let Some(depth) = depth {
@@ -182,6 +186,15 @@ fn exchange(
             .get(LOCATION)
             .and_then(|value| value.to_str().ok())
             .ok_or_else(|| DavError::BadRedirect("nowhere".into()))?;
+        if response.status() == StatusCode::SEE_OTHER {
+            // A 303 names a receipt or status resource, not the mutation's
+            // target: follow it with a plain GET, never the PUT or DELETE,
+            // its body or its preconditions.
+            method = Method::GET;
+            content_type = None;
+            body = None;
+            headers = &[];
+        }
         url = redirect_to(&url, location, login)?;
     }
     Err(DavError::Unexpected("too many redirects".into()))
@@ -316,14 +329,23 @@ pub(crate) fn sync_collection(
     login: &Login<'_>,
     token: Option<&str>,
 ) -> Result<SyncDelta, DavError> {
+    // RFC 6578 wants the element even for the first sync, when it is
+    // empty; some servers answer a missing one with 400, which would look
+    // like no sync-collection support and lose the resume token.
+    let token = token.map_or_else(
+        || "<d:sync-token/>".to_owned(),
+        |token| {
+            format!(
+                "<d:sync-token>{}</d:sync-token>",
+                token.replace('&', "&amp;").replace('<', "&lt;")
+            )
+        },
+    );
     let report = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
-         <d:sync-collection xmlns:d=\"DAV:\">{}<d:sync-level>1</d:sync-level>\
+         <d:sync-collection xmlns:d=\"DAV:\">{token}\
+         <d:sync-level>1</d:sync-level>\
          <d:prop><d:getetag/></d:prop></d:sync-collection>",
-        token.map_or(String::new(), |token| format!(
-            "<d:sync-token>{}</d:sync-token>",
-            token.replace('&', "&amp;").replace('<', "&lt;")
-        )),
     );
     let (_, response) = exchange(
         client,
@@ -336,7 +358,23 @@ pub(crate) fn sync_collection(
         Some(login),
     )?;
     match response.status() {
-        StatusCode::MULTI_STATUS => sync_report(&response.text()?),
+        StatusCode::MULTI_STATUS => {
+            let mut report = sync_report(&response.text()?)?;
+            // A truncated answer (RFC 6578 3.6) lists the collection itself
+            // with 507 as a continuation marker. No v1 server truncates, so
+            // paging is out of scope — but the marker must never be fetched
+            // as a member either.
+            let here = url.path().trim_end_matches('/');
+            report.changes.retain(|change| {
+                let href = match change {
+                    SyncChange::Changed { href, .. } | SyncChange::Deleted { href } => {
+                        href.as_str()
+                    }
+                };
+                path_of(url, href).trim_end_matches('/') != here
+            });
+            Ok(report)
+        }
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::FORBIDDEN => Err(DavError::StaleSyncToken),
         StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED | StatusCode::BAD_REQUEST => {
@@ -391,9 +429,11 @@ pub(crate) fn etags(
     url: &Url,
     login: &Login<'_>,
 ) -> Result<Vec<(String, Option<String>)>, DavError> {
-    let (_, response) = propfind(client, url, 1, ETAGS, Some(login))?;
+    // The URL that answered, not the one asked: a redirect may have moved
+    // the request, and the answering collection is what the listing names.
+    let (url, response) = propfind(client, url, 1, ETAGS, Some(login))?;
     match response.status() {
-        StatusCode::MULTI_STATUS => etag_listing(url, &response.text()?),
+        StatusCode::MULTI_STATUS => etag_listing(&url, &response.text()?),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         status => Err(DavError::Unexpected(format!(
             "the server answered {status}"
@@ -484,8 +524,8 @@ pub(crate) fn put_then_get(
     body: &[u8],
     etag: Option<&str>,
 ) -> Result<Fetched, DavError> {
-    put(client, url, login, body, etag, false)?;
-    get(client, url, login)?
+    let url = put(client, url, login, body, etag, false)?;
+    get(client, &url, login)?
         .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))
 }
 
@@ -497,8 +537,8 @@ pub(crate) fn create_then_get(
     login: &Login<'_>,
     body: &[u8],
 ) -> Result<Fetched, DavError> {
-    put(client, url, login, body, None, true)?;
-    get(client, url, login)?
+    let url = put(client, url, login, body, None, true)?;
+    get(client, &url, login)?
         .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))
 }
 
@@ -509,11 +549,11 @@ fn put(
     body: &[u8],
     etag: Option<&str>,
     create: bool,
-) -> Result<(), DavError> {
+) -> Result<Url, DavError> {
     let precondition = create
         .then_some(("If-None-Match", "*"))
         .or_else(|| etag.map(|etag| ("If-Match", etag)));
-    let (_, response) = exchange(
+    let (url, response) = exchange(
         client,
         Method::PUT,
         url,
@@ -524,7 +564,7 @@ fn put(
         Some(login),
     )?;
     match response.status() {
-        StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(()),
+        StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(url),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::FORBIDDEN => Err(DavError::Forbidden),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
@@ -689,6 +729,24 @@ fn last_segment(href: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Whether `raw` holds a complete request: the headers plus exactly the
+    /// body they promise.
+    fn content_received(raw: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(raw);
+        let Some(end) = text.find("\r\n\r\n") else {
+            return false;
+        };
+        let headers = &text[..end];
+        let Some(length) = headers.lines().find_map(|line| {
+            line.strip_prefix("Content-Length:")
+                .or_else(|| line.strip_prefix("content-length:"))
+                .and_then(|value| value.trim().parse::<usize>().ok())
+        }) else {
+            return true;
+        };
+        raw.len() >= end + 4 + length
+    }
+
     /// Serves one canned response, records the raw request, and returns the
     /// URL to talk to plus the recorded request.
     fn serve_once(
@@ -727,23 +785,7 @@ mod tests {
             );
             let _ = conn.write_all(body.as_bytes());
         });
-        return (url, received_request);
-
-        fn content_received(raw: &[u8]) -> bool {
-            let text = String::from_utf8_lossy(raw);
-            let Some(end) = text.find("\r\n\r\n") else {
-                return false;
-            };
-            let headers = &text[..end];
-            let Some(length) = headers.lines().find_map(|line| {
-                line.strip_prefix("Content-Length:")
-                    .or_else(|| line.strip_prefix("content-length:"))
-                    .and_then(|value| value.trim().parse::<usize>().ok())
-            }) else {
-                return true;
-            };
-            raw.len() >= end + 4 + length
-        }
+        (url, received_request)
     }
 
     const CHANGES: &str = r#"<?xml version="1.0"?>
@@ -799,7 +841,9 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         assert!(sent.contains("sync-collection"), "{sent}");
-        assert!(!sent.contains("tok1"), "{sent}");
+        // RFC 6578 wants the element even when it is empty; a missing one
+        // can read as no sync-collection support and lose the resume token.
+        assert!(sent.contains("<d:sync-token/>"), "{sent}");
         assert_eq!(report.token, "tok2");
         assert_eq!(report.changes.len(), 2);
     }
@@ -898,9 +942,18 @@ mod tests {
             for (status, response_body, headers) in responses {
                 let (mut conn, _) = server.accept().unwrap();
                 conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                let mut raw = vec![0; 16384];
-                let n = conn.read(&mut raw).unwrap_or(0);
-                seen.push(String::from_utf8_lossy(&raw[..n]).into_owned());
+                let mut raw = Vec::new();
+                let mut buf = [0; 4096];
+                // Read the headers, then exactly the body the headers
+                // promise: one read can end mid-header on loopback too.
+                loop {
+                    let n = conn.read(&mut buf).unwrap_or(0);
+                    raw.extend_from_slice(&buf[..n]);
+                    if n == 0 || content_received(&raw) {
+                        break;
+                    }
+                }
+                seen.push(String::from_utf8_lossy(&raw).into_owned());
                 let mut head = format!(
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\n",
                     response_body.len()
@@ -919,6 +972,72 @@ mod tests {
     }
 
     const EVENT: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn a_303_after_a_put_is_followed_with_a_plain_get() {
+        // A 303 names a receipt or status resource, not the mutation's
+        // target: the follow-up must not resend the PUT, its body or its
+        // preconditions there.
+        let (url, requests) = serve_queue(
+            vec![
+                ("303 See Other", "", vec![("Location", "/cal/receipt")]),
+                ("200 OK", "stored", vec![("ETag", "\"2\"")]),
+                ("200 OK", "stored", vec![("ETag", "\"2\"")]),
+            ],
+            3,
+        );
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        let fetched = put_then_get(&client(), &url, &login, EVENT, Some("\"1\"")).unwrap();
+        assert_eq!(fetched.raw, b"stored");
+        let seen = requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(seen[0].starts_with("PUT /cal/a.ics"), "{}", seen[0]);
+        // The redirect follow-up and the readback both GET the receipt:
+        // neither resends the PUT, its body or its preconditions.
+        assert!(seen[1].starts_with("GET /cal/receipt"), "{}", seen[1]);
+        assert!(seen[2].starts_with("GET /cal/receipt"), "{}", seen[2]);
+        assert!(
+            seen[1..]
+                .iter()
+                .all(|request| !request.contains("if-match"))
+        );
+    }
+
+    #[test]
+    fn a_put_reads_back_from_the_url_that_accepted_it() {
+        // A PUT redirected to a canonical URL must GET there, not from the
+        // original URL, which may no longer serve the resource at all.
+        let (url, requests) = serve_queue(
+            vec![
+                (
+                    "301 Moved Permanently",
+                    "",
+                    vec![("Location", "/cal/canon.ics")],
+                ),
+                ("204 No Content", "", vec![]),
+                ("200 OK", "server copy", vec![("ETag", "\"2\"")]),
+            ],
+            3,
+        );
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        let fetched = put_then_get(&client(), &url, &login, EVENT, Some("\"1\"")).unwrap();
+        assert_eq!(fetched.raw, b"server copy");
+        let seen = requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(seen[0].starts_with("PUT /cal/a.ics"), "{}", seen[0]);
+        assert!(seen[1].starts_with("PUT /cal/canon.ics"), "{}", seen[1]);
+        assert!(seen[2].starts_with("GET /cal/canon.ics"), "{}", seen[2]);
+    }
 
     #[test]
     fn a_put_sends_if_match_and_the_stored_copy_is_what_the_get_brings_back() {
