@@ -106,9 +106,14 @@ export function parseQuick(
       start = from
     })
   }
-  // An explicit `at` at the end must name a time: `at 25` is a mistake,
-  // not a title — but `at 25 Main St` is an address in one.
-  if (!timed && /\sat\s+\d+(?::\d+)?\s*(?:am|pm)?$/i.test(rest)) return null
+  // An explicit `at` must name a time: `at 25` (even mid-title) is a
+  // mistake, not a title — unless a capital follows, an address: `at 25 Main St`.
+  if (
+    !timed &&
+    /\sat\s+\d/i.test(rest) &&
+    !/\s[Aa]t\s+\d+(?::\d+)?\s*(?:[Aa][Mm]|[Pp][Mm])?\s+[A-Z]/.test(rest)
+  )
+    return null
   if (lasting !== null && end === null) end = start + lasting
 
   const title = rest.replace(/\s+/g, ' ').trim()
