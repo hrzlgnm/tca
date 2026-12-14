@@ -11,6 +11,10 @@
     type SetupForm,
   } from './api'
 
+  /** Whether a lookup, add, login or removal is still running: whoever
+   * shows this screen keeps it open until they settle. */
+  let { working = $bindable(false) }: { working?: boolean } = $props()
+
   let accounts = $state<Account[]>([])
   let address = $state('')
   let username = $state('')
@@ -29,6 +33,10 @@
   // Accounts with a re-login running: a second one could finish first and
   // be overwritten by the older password.
   let loggingIn = $state<Record<number, boolean>>({})
+  let removing = $state(0)
+  $effect(() => {
+    working = busy || removing > 0 || Object.values(loggingIn).some(Boolean)
+  })
 
   const form = (): SetupForm => ({
     address,
@@ -120,11 +128,14 @@
       )
       if (!ok) return
     }
+    removing++
     try {
       await removeAccount(account.id)
       await refresh()
     } catch (err) {
       accountErrors[account.id] = failure(err).message
+    } finally {
+      removing--
     }
   }
 </script>

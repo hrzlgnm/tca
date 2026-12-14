@@ -1,13 +1,132 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import Accounts from './Accounts.svelte'
+  import { displayZone, listAccounts } from './api'
+  import WeekView from './week/WeekView.svelte'
+
+  // Account setup is the first screen until an Account exists; then the
+  // week view owns the window, and Accounts open over it from the palette.
+  let screen = $state<'loading' | 'setup' | 'week'>('loading')
+  let accountsOpen = $state(false)
+  // Something in Accounts is still running: leaving would hide its answer.
+  let accountsWorking = $state(false)
+
+  // The Display zone is the system's, which can change while tca is open
+  // (travel, a manual change): looked at again on focus and every minute.
+  let zone = $state(displayZone())
+  const checkZone = () => {
+    const current = displayZone()
+    if (current !== zone) zone = current
+  }
+  $effect(() => {
+    const tick = setInterval(checkZone, 60_000)
+    return () => clearInterval(tick)
+  })
+
+  async function decide() {
+    try {
+      const accounts = await listAccounts()
+      // A lookup, add or login started meanwhile keeps setup open.
+      if (accountsWorking) return
+      screen = accounts.length ? 'week' : 'setup'
+    } catch {
+      if (accountsWorking) return
+      // Account setup says what is wrong with the store.
+      screen = 'setup'
+    }
+  }
+  decide()
+
+  let calendar = $state<HTMLElement>()
+
+  async function closeAccounts() {
+    if (accountsWorking) return
+    accountsOpen = false
+    decide()
+    // Back on a control that stays: whatever opened Accounts (the palette)
+    // is gone. Once the calendar is no longer inert.
+    await tick()
+    calendar?.querySelector<HTMLElement>('.cmd')?.focus()
+  }
+
+  const STOPS =
+    'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
+
+  const focusIn = (dialog: HTMLElement) => {
+    dialog.querySelector<HTMLElement>(STOPS)?.focus()
+  }
+
+  /** Escape closes; Tab wraps around inside the dialog. */
+  function dialogKeys(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      closeAccounts()
+      return
+    }
+    if (event.key !== 'Tab') return
+    const stops = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(STOPS)]
+    if (!stops.length) return
+    const [first, last] = [stops[0], stops[stops.length - 1]]
+    const at = document.activeElement
+    if (event.shiftKey && (at === first || !stops.includes(at as HTMLElement))) {
+      event.preventDefault()
+      last.focus()
+    } else if (!event.shiftKey && (at === last || !stops.includes(at as HTMLElement))) {
+      event.preventDefault()
+      first.focus()
+    }
+  }
 </script>
 
+<svelte:window onfocus={checkZone} />
+
 <main>
-  <Accounts />
+  {#if screen === 'setup'}
+    <Accounts bind:working={accountsWorking} />
+    <p class="next">
+      <button onclick={decide} disabled={accountsWorking}>Open the calendar</button>
+    </p>
+  {:else if screen === 'week'}
+    <div class="calendar" inert={accountsOpen} bind:this={calendar}>
+      <WeekView {zone} paused={accountsOpen} onaccounts={() => (accountsOpen = true)} />
+    </div>
+    {#if accountsOpen}
+      <div
+        class="overlay"
+        role="dialog"
+        aria-label="Accounts"
+        aria-modal="true"
+        tabindex="-1"
+        {@attach focusIn}
+        onkeydown={dialogKeys}
+      >
+        <button class="back" onclick={closeAccounts} disabled={accountsWorking}>
+          Back to the calendar
+        </button>
+        <Accounts bind:working={accountsWorking} />
+      </div>
+    {/if}
+  {/if}
 </main>
 
 <style>
   main {
     height: 100vh;
+  }
+  .next {
+    max-width: 36rem;
+    margin: 0 auto;
+    padding: 0 1rem;
+  }
+  .overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    overflow-y: auto;
+    background: var(--glow), var(--bg);
+  }
+  .back {
+    position: absolute;
+    top: 18px;
+    left: 24px;
   }
 </style>
