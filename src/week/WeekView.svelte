@@ -15,7 +15,6 @@
     getRange,
     listCalendars,
     onCoreEvent,
-    syncNow,
     type CalendarView,
     type OccurrenceView,
   } from '../api'
@@ -40,14 +39,11 @@
   let {
     zone,
     paused = false,
-    syncRequests = 0,
     onaccounts,
   }: {
     zone: string
     /** Another screen (Accounts) is on top: keys are its own. */
     paused?: boolean
-    /** Each increase asks for one "Sync now". */
-    syncRequests?: number
     /** Opens Account setup, from the palette. */
     onaccounts?: () => void
   } = $props()
@@ -58,6 +54,17 @@
   const today = $derived(wallClock(now, zone).day)
   // A day of the week shown: this week's at first.
   let anchor = $state(untrack(() => today))
+  // When today moves on (past midnight, or a new Display zone), a view
+  // showing today's week moves along; one showing another week stays.
+  let lastToday = untrack(() => today)
+  $effect(() => {
+    const current = today
+    untrack(() => {
+      if (current === lastToday) return
+      if (weekDays(lastToday).includes(anchor)) anchor = current
+      lastToday = current
+    })
+  })
   const days = $derived(weekDays(anchor))
   const cols = $derived(columns(days, today))
 
@@ -98,6 +105,7 @@
 
   $effect(() => {
     void days
+    void zone
     load()
   })
 
@@ -162,32 +170,8 @@
     { label: 'Previous week', key: 'h', run: () => go(-1) },
     { label: 'Pick a week…', key: 'm', run: togglePicker },
     { label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, key: 'd', run: switchTheme },
-    { label: 'Sync now', run: () => sync() },
     ...(onaccounts ? [{ label: 'Accounts…', run: onaccounts }] : []),
   ])
-
-  let syncState = $state('')
-  async function sync() {
-    syncState = 'Syncing…'
-    try {
-      const outcomes = await syncNow()
-      // Another sync was already running; its end reports.
-      if (!outcomes) return
-      const needLogin = outcomes.filter((one) => one.outcome === 'needsLogin').length
-      const failed = outcomes.find((one) => one.outcome === 'failed')
-      syncState = failed
-        ? `Sync failed: ${failed.message}`
-        : needLogin
-          ? `${needLogin} ${needLogin === 1 ? 'Account needs' : 'Accounts need'} login`
-          : 'Synced'
-    } catch (err) {
-      syncState = `Sync failed: ${apiError(err).message}`
-    }
-  }
-
-  $effect(() => {
-    if (syncRequests > 0) sync()
-  })
 
   function onkeydown(event: KeyboardEvent) {
     if (paused || palette || typing(event.target)) return
@@ -211,9 +195,14 @@
   onMount(() => {
     if (scroller) scroller.scrollTop = HOUR * 7.5
     const tick = setInterval(() => (now = Date.now()), 30_000)
+    // Until the user picks a theme, the label follows the system's.
+    const system = window.matchMedia?.('(prefers-color-scheme: dark)')
+    const followSystem = () => (theme = currentTheme())
+    system?.addEventListener?.('change', followSystem)
     const stop = onCoreEvent(CoreEvent.calendarChanged, () => load())
     return () => {
       clearInterval(tick)
+      system?.removeEventListener?.('change', followSystem)
       stop.then((unlisten) => unlisten())
     }
   })
@@ -269,7 +258,6 @@
         <li style="--c:{colorOf.get(calendar.id)}">{calendar.name}</li>
       {/each}
     </ul>
-    <span class="sync" role="status">{syncState}</span>
     <button class="cmd" onclick={openPalette}><kbd>Ctrl K</kbd> Commands</button>
   </header>
 
@@ -337,7 +325,7 @@
             {#each cards as card, i (`${key(card.occurrence)}/${card.day}`)}
               {@const box = cardBox(card, cols[card.day])}
               {@const from = clockText(card.start)}
-              {@const to = clockText(card.end)}
+              {@const to = clockText(card.endLabel)}
               <article
                 class="ev"
                 class:stacked={card.lane > 0 && card.lanes === 2}
@@ -521,13 +509,8 @@
     margin-right: 6px;
     vertical-align: 1px;
   }
-  .sync {
-    margin-left: auto;
-    white-space: nowrap;
-    font-size: 12px;
-    color: var(--muted);
-  }
   .cmd {
+    margin-left: auto;
     flex: none;
     white-space: nowrap;
     display: flex;

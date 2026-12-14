@@ -150,13 +150,7 @@ test('the mini-month opens from the title or m, and a day jumps to its week', as
 })
 
 test('the command palette filters as you type and runs the chosen command', async () => {
-  let synced = 0
-  serve(() => [], {
-    sync_now: () => {
-      synced++
-      return [{ accountId: 1, outcome: 'synced', message: null }]
-    },
-  })
+  serve(() => [])
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
 
@@ -184,11 +178,9 @@ test('the command palette filters as you type and runs the chosen command', asyn
   expect(screen.queryByRole('dialog', { name: 'Commands' })).toBeNull()
   expect(screen.getByRole('button', { name: /W52/ })).toBeTruthy()
 
+  // The Commands button opens it too.
   await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
-  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'sync' } })
-  await fireEvent.click(screen.getByRole('option', { name: /Sync now/ }))
-  expect(await screen.findByText('Synced')).toBeTruthy()
-  expect(synced).toBe(1)
+  expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
 })
 
 test('a calendarChanged event re-pulls the week', async () => {
@@ -220,4 +212,73 @@ test('d switches between light and dark, and the choice is kept', async () => {
   await fireEvent.keyDown(window, { key: 'd' })
   expect(document.documentElement.dataset.theme).toBe('dark')
   expect(localStorage.getItem('tca.theme')).toBe('dark')
+})
+
+test('a card across the repeated hour is labelled with its real end', async () => {
+  vi.setSystemTime(new Date('2026-10-25T12:00:00Z'))
+  serve(() => [timed('Overnight', '2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  expect(await screen.findByRole('article', { name: 'Overnight, 02:30–02:15' })).toBeTruthy()
+})
+
+test('Tab stays in the open palette', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await fireEvent.keyDown(window, { key: '/' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  // Not prevented, focus would leave for the calendar behind.
+  expect(await fireEvent.keyDown(input, { key: 'Tab', shiftKey: true })).toBe(false)
+})
+
+test('the theme command follows the system until a theme is picked', async () => {
+  serve(() => [])
+  localStorage.clear()
+  delete document.documentElement.dataset.theme
+  let dark = false
+  const listeners: (() => void)[] = []
+  window.matchMedia = (() => ({
+    get matches() {
+      return dark
+    },
+    addEventListener: (_: string, listener: () => void) => listeners.push(listener),
+    removeEventListener: () => {},
+  })) as unknown as typeof window.matchMedia
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  dark = true
+  listeners.forEach((listener) => listener())
+  await fireEvent.keyDown(window, { key: '/' })
+  expect(screen.getByRole('option', { name: /Switch to light theme/ })).toBeTruthy()
+})
+
+test('a new Display zone re-places and re-pulls the week', async () => {
+  const { queries } = serve(() => [standup()])
+  const view = render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: 'Standup, 09:00–09:15' })
+
+  await view.rerender({ zone: 'Europe/Berlin' })
+  expect(await screen.findByRole('article', { name: 'Standup, 10:00–10:15' })).toBeTruthy()
+  await vi.waitFor(() => expect(queries.at(-1)?.displayZone).toBe('Europe/Berlin'))
+})
+
+test('the shown week follows today into a new week, unless another week was picked', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  vi.setSystemTime(new Date('2026-12-20T23:59:50Z'))
+  const { queries } = serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  vi.setSystemTime(new Date('2026-12-21T00:00:20Z'))
+  vi.advanceTimersByTime(30_000)
+  expect(await screen.findByRole('button', { name: /W52/ })).toBeTruthy()
+
+  // Looking at another week, a new day leaves it alone.
+  await fireEvent.keyDown(window, { key: 'l' })
+  await screen.findByRole('button', { name: /W53/ })
+  vi.setSystemTime(new Date('2026-12-22T00:00:20Z'))
+  vi.advanceTimersByTime(30_000)
+  await vi.waitFor(() => expect(queries.at(-1)?.fromDate).toBe('2026-12-28'))
+  expect(screen.getByRole('button', { name: /W53/ })).toBeTruthy()
 })

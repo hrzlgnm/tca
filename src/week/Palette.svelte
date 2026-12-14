@@ -32,6 +32,12 @@
   function onkeydown(event: KeyboardEvent) {
     // Keys typed here are the palette's, never the week view's shortcuts.
     event.stopPropagation()
+    // The input is the palette's only stop: Tab never leaves it for the
+    // calendar behind.
+    if (event.key === 'Tab') {
+      event.preventDefault()
+      return
+    }
     if (event.key === 'Escape') onclose()
     else if (event.key === 'ArrowDown') chosen = Math.min(chosen + 1, matches.length - 1)
     else if (event.key === 'ArrowUp') chosen = Math.max(chosen - 1, 0)

@@ -210,3 +210,30 @@ test('cards too short to show apart share no lane', () => {
     [1, 2],
   ])
 })
+
+test('across the repeated hour, an Occurrence is drawn as long as it lasts, labelled with its real end', () => {
+  const fallBack = weekDays('2026-10-25')
+  const cards = placeTimed(
+    [
+      // 02:30 summer time to 02:30 winter time: one hour on the same wall time.
+      timed('Same', '2026-10-25T00:30:00Z', '2026-10-25T01:30:00Z'),
+      // 02:15 summer time to 02:45 winter time: 90 minutes, 30 on the wall.
+      timed('Later', '2026-10-25T00:15:00Z', '2026-10-25T01:45:00Z'),
+      // 02:30 summer time to 02:15 winter time.
+      timed('Earlier', '2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z'),
+      // A real zero-length Occurrence stays a point.
+      timed('Point', '2026-10-25T10:00:00Z', '2026-10-25T10:00:00Z'),
+    ],
+    fallBack,
+    'Europe/Berlin',
+  )
+  const shown = Object.fromEntries(
+    cards.map((c) => [c.occurrence.title, [c.start, c.end, c.endLabel]]),
+  )
+  expect(shown).toEqual({
+    Same: [2.5, 3.5, 2.5],
+    Later: [2.25, 3.75, 2.75],
+    Earlier: [2.5, 3.25, 2.25],
+    Point: [11, 11, 11],
+  })
+})

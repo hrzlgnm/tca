@@ -86,13 +86,15 @@ export function wallClock(instant: string | number | Date, zone: string): WallCl
 }
 
 /** One day's piece of a timed Occurrence. `start` and `end` are hours
- * from that day's midnight; `lane` and `lanes` place it among the
- * Occurrences it overlaps. */
+ * from that day's midnight, as drawn; `endLabel` is the wall-clock end to
+ * show, which differs from `end` only across a fall-back's repeated hour.
+ * `lane` and `lanes` place it among the Occurrences it overlaps. */
 export interface TimedCard {
   occurrence: OccurrenceView
   day: number
   start: number
   end: number
+  endLabel: number
   lane: number
   lanes: number
 }
@@ -109,13 +111,15 @@ export function placeTimed(
     if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string') continue
     const from = wallClock(occurrence.start.instantUtc, zone)
     const to = wallClock(occurrence.end.instantUtc, zone)
-    // Across the hour a fall-back repeats, the wall clock can run back:
-    // keep the real length instead.
-    if (to.day === from.day && to.hours < from.hours) {
+    // Across the hour a fall-back repeats, the wall clock shows less time
+    // than passes (or runs back): draw the real length, label the real end.
+    // A spring-forward's skipped hour is never drawn, so the wall wins there.
+    const endLabel = to.hours
+    if (to.day === from.day) {
       const hours =
         (Date.parse(occurrence.end.instantUtc) - Date.parse(occurrence.start.instantUtc)) /
         3_600_000
-      to.hours = Math.min(24, from.hours + hours)
+      to.hours = Math.min(24, Math.max(to.hours, from.hours + hours))
     }
     days.forEach((day, index) => {
       if (day < from.day || day > to.day) return
@@ -124,7 +128,8 @@ export function placeTimed(
       // An Occurrence ending at midnight has no piece on the next day; a
       // zero-length one keeps its single point.
       if (end > start || (from.day === to.day && end === start)) {
-        cards.push({ occurrence, day: index, start, end, lane: 0, lanes: 1 })
+        const label = day === to.day ? endLabel : end
+        cards.push({ occurrence, day: index, start, end, endLabel: label, lane: 0, lanes: 1 })
       }
     })
   }

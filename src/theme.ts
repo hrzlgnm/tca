@@ -19,7 +19,12 @@ export function currentTheme(): Theme {
 
 /** Puts back the theme the user picked last time, if any. */
 export function restoreTheme() {
-  const saved = localStorage.getItem(KEY)
+  let saved: string | null = null
+  try {
+    saved = localStorage.getItem(KEY)
+  } catch {
+    // Storage refused: the system's theme it is.
+  }
   if (saved === 'light' || saved === 'dark') root().dataset.theme = saved
 }
 
@@ -27,6 +32,10 @@ export function restoreTheme() {
 export function toggleTheme(): Theme {
   const next: Theme = currentTheme() === 'dark' ? 'light' : 'dark'
   root().dataset.theme = next
-  localStorage.setItem(KEY, next)
+  try {
+    localStorage.setItem(KEY, next)
+  } catch {
+    // Storage refused: the pick holds until the app closes.
+  }
   return next
 }

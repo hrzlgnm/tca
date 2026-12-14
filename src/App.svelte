@@ -7,14 +7,24 @@
   // week view owns the window, and Accounts open over it from the palette.
   let screen = $state<'loading' | 'setup' | 'week'>('loading')
   let accountsOpen = $state(false)
-  // Each request syncs every Account once: at start, and after Accounts
-  // were open (one may have been added or logged in again).
-  let syncRequests = $state(0)
+  // Something in Accounts is still running: leaving would hide its answer.
+  let accountsWorking = $state(false)
+
+  // The Display zone is the system's, which can change while tca is open
+  // (travel, a manual change): looked at again on focus and every minute.
+  let zone = $state(displayZone())
+  const checkZone = () => {
+    const current = displayZone()
+    if (current !== zone) zone = current
+  }
+  $effect(() => {
+    const tick = setInterval(checkZone, 60_000)
+    return () => clearInterval(tick)
+  })
 
   async function decide() {
     try {
       const accounts = await listAccounts()
-      if (accounts.length && screen !== 'week') syncRequests++
       screen = accounts.length ? 'week' : 'setup'
     } catch {
       // Account setup says what is wrong with the store.
@@ -24,35 +34,46 @@
   decide()
 
   function closeAccounts() {
+    if (accountsWorking) return
     accountsOpen = false
-    syncRequests++
     decide()
+  }
+
+  const focusIn = (dialog: HTMLElement) => {
+    const previous = document.activeElement
+    dialog.querySelector<HTMLElement>('input, button:not(:disabled)')?.focus()
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus()
+    }
   }
 </script>
 
+<svelte:window onfocus={checkZone} />
+
 <main>
   {#if screen === 'setup'}
-    <Accounts />
+    <Accounts bind:working={accountsWorking} />
     <p class="next">
-      <button onclick={decide}>Open the calendar</button>
+      <button onclick={decide} disabled={accountsWorking}>Open the calendar</button>
     </p>
   {:else if screen === 'week'}
-    <WeekView
-      zone={displayZone()}
-      paused={accountsOpen}
-      {syncRequests}
-      onaccounts={() => (accountsOpen = true)}
-    />
+    <div class="calendar" inert={accountsOpen}>
+      <WeekView {zone} paused={accountsOpen} onaccounts={() => (accountsOpen = true)} />
+    </div>
     {#if accountsOpen}
       <div
         class="overlay"
         role="dialog"
         aria-label="Accounts"
+        aria-modal="true"
         tabindex="-1"
+        {@attach focusIn}
         onkeydown={(event) => event.key === 'Escape' && closeAccounts()}
       >
-        <button class="back" onclick={closeAccounts}>Back to the calendar</button>
-        <Accounts />
+        <button class="back" onclick={closeAccounts} disabled={accountsWorking}>
+          Back to the calendar
+        </button>
+        <Accounts bind:working={accountsWorking} />
       </div>
     {/if}
   {/if}
