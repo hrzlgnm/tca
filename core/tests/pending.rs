@@ -692,14 +692,15 @@ fn cancelling_a_create_rolls_back_when_a_tail_insert_fails() {
     pending::queue_create(&mut store, cal, head, SERIES.as_bytes()).unwrap();
     // A tail href with no stored row violates the pending_changes FK:
     // the whole cancel transaction must roll back.
-    let result = store.cancel_local_create(
+    let result = store.apply_cancellation(
         cal,
-        head,
+        &[head.to_string()],
         &[(
             "/dav/calendars/me/work/missing.ics".into(),
+            9999,
             json!({"v": 1, "uid": "x@tca", "claimed": false}),
         )],
-        &[],
+        None,
     );
     assert!(result.is_err());
     assert!(
@@ -841,4 +842,68 @@ fn saving_a_recomposed_tail_keeps_its_pending_delete_hidden() {
         .unwrap()
         .unwrap();
     assert!(tail.deleted, "the queued Delete still hides the tail");
+}
+
+#[test]
+fn settle_gone_only_applies_at_the_expected_etag_and_revision() {
+    let (_dir, mut store, cal) = store_with(SERIES.as_bytes(), SERIES_HREF);
+    let change = pending::queue_split(
+        &mut store,
+        &target(cal, SERIES_HREF),
+        "20270126T090000",
+        "tail@tca",
+        "/dav/calendars/me/work/tail.ics",
+    )
+    .unwrap();
+    let cleared = json!({
+        "v": 1, "at": "20270126T090000", "uid": "tail@tca",
+        "href": "/dav/calendars/me/work/tail.ics", "phase": "none"
+    });
+    // Stale ETag (a concurrent push stored a newer copy): refuses.
+    assert!(
+        !store
+            .settle_gone(
+                change,
+                0,
+                cal,
+                SERIES_HREF,
+                Some("\"other\""),
+                Some(&cleared),
+                false
+            )
+            .unwrap()
+    );
+    let row = store.server_copy(cal, SERIES_HREF).unwrap().unwrap();
+    assert!(!row.deleted, "nothing was tombstoned");
+    // Right ETag, wrong revision: refuses too.
+    assert!(
+        !store
+            .settle_gone(
+                change,
+                99,
+                cal,
+                SERIES_HREF,
+                Some("\"1\""),
+                Some(&cleared),
+                false
+            )
+            .unwrap()
+    );
+    // Both right: phase cleared and row tombstoned in one transaction.
+    assert!(
+        store
+            .settle_gone(
+                change,
+                0,
+                cal,
+                SERIES_HREF,
+                Some("\"1\""),
+                Some(&cleared),
+                false
+            )
+            .unwrap()
+    );
+    let row = store.server_copy(cal, SERIES_HREF).unwrap().unwrap();
+    assert!(row.deleted);
+    assert_eq!(store.pending_changes().unwrap()[0].intent["phase"], "none");
 }

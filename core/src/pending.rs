@@ -85,6 +85,69 @@ impl From<SplitError> for PendingError {
     }
 }
 
+/// Walks the Split tree under `root_href`: each descendant tail is
+/// either preserved as its own Create at the seq of the Split that
+/// composed it (push order preserved), or — when the user also deleted
+/// it and it never reached the server — dropped with its row. Kept
+/// descendants are not walked (their own intents still target them);
+/// dropped ones are, so their kept descendants survive.
+/// Preserved descendant Creates (href, inherited seq, payload) and
+/// descendant rows to drop with a cancellation.
+type SplitDescendants = (Vec<(String, i64, serde_json::Value)>, Vec<String>);
+
+fn split_descendants(
+    store: &Store,
+    calendar: CalendarId,
+    root_href: &str,
+    all: &[crate::store::PendingChange],
+) -> Result<SplitDescendants, PendingError> {
+    let mut creates: Vec<(String, i64, serde_json::Value)> = Vec::new();
+    let mut drops: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = vec![root_href.to_string()];
+    let mut queue: Vec<String> = vec![root_href.to_string()];
+    while let Some(parent) = queue.pop() {
+        for change in all
+            .iter()
+            .filter(|change| change.target.calendar == calendar && change.target.href == parent)
+        {
+            let Some(Intent::Split { href: child, .. }) =
+                Intent::from_stored(&change.kind, &change.intent)
+            else {
+                continue;
+            };
+            if seen.contains(&child) {
+                continue;
+            }
+            seen.push(child.clone());
+            let Some(row) = store.server_copy(calendar, &child)? else {
+                continue;
+            };
+            let child_deleted = all.iter().any(|other| {
+                other.target.calendar == calendar
+                    && other.target.href == child
+                    && matches!(
+                        Intent::from_stored(&other.kind, &other.intent),
+                        Some(Intent::Delete { .. })
+                    )
+            });
+            if child_deleted && row.local {
+                drops.push(child.clone());
+                queue.push(child);
+                continue;
+            }
+            if let Ok(event) = EventResource::parse(&row.raw) {
+                let (_, payload) = Intent::Create {
+                    uid: event.uid().to_owned(),
+                    claimed: false,
+                }
+                .to_stored();
+                creates.push((child, change.id.raw(), payload));
+            }
+        }
+    }
+    Ok((creates, drops))
+}
+
 /// Queues a locally created Event: its composed bytes become a local row
 /// under `href`, and the create intent is what pushes them to the server.
 pub fn queue_create(
@@ -157,53 +220,15 @@ pub fn queue_delete(store: &mut Store, target: &Target) -> Result<Option<ChangeI
                 )
         });
         if unclaimed_create {
-            // Preserve any Split tail already composed from this head
-            // as a Create of its own, in the same transaction as the
-            // cancellation: a visible local row must never be left
-            // without an intent to push it, and a failure mid-way
-            // rolls the whole cancel back (no duplicate tail intent
-            // on retry).
+            // Preserve surviving Split descendants as Creates at the
+            // seq of the Split that composed each, and drop deleted
+            // ones — all in the cancellation transaction.
             let all_changes = store.pending_changes()?;
-            let mut tail_creates: Vec<(String, serde_json::Value)> = Vec::new();
-            let mut drop_tails: Vec<String> = Vec::new();
-            for change in &all_changes {
-                if change.target != *target {
-                    continue;
-                }
-                let Some(Intent::Split {
-                    href: tail_href, ..
-                }) = Intent::from_stored(&change.kind, &change.intent)
-                else {
-                    continue;
-                };
-                let Some(row) = store.server_copy(target.calendar, &tail_href)? else {
-                    continue;
-                };
-                // A tail the user also deleted (and that never reached
-                // the server) is cancelled with the head — promoting it
-                // to a Create would resurrect it after both deletes.
-                let tail_deleted = all_changes.iter().any(|other| {
-                    other.target.calendar == target.calendar
-                        && other.target.href == tail_href
-                        && matches!(
-                            Intent::from_stored(&other.kind, &other.intent),
-                            Some(Intent::Delete { .. })
-                        )
-                });
-                if tail_deleted && row.local {
-                    drop_tails.push(tail_href);
-                    continue;
-                }
-                if let Ok(event) = EventResource::parse(&row.raw) {
-                    let (_, payload) = Intent::Create {
-                        uid: event.uid().to_owned(),
-                        claimed: false,
-                    }
-                    .to_stored();
-                    tail_creates.push((tail_href, payload));
-                }
-            }
-            store.cancel_local_create(target.calendar, &target.href, &tail_creates, &drop_tails)?;
+            let (creates, drops) =
+                split_descendants(store, target.calendar, &target.href, &all_changes)?;
+            let mut delete_rows = drops;
+            delete_rows.push(target.href.clone());
+            store.apply_cancellation(target.calendar, &delete_rows, &creates, None)?;
             return Ok(None);
         }
     }
@@ -278,8 +303,18 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
                     "this Create is already being sent; queue a Delete instead".into(),
                 ));
             }
-            // Cascades the create intent away with the row.
-            store.remove_resource(found.target.calendar, &found.target.href)?;
+            // Cascades the create intent away with the row, preserving
+            // any Split descendants as Creates (at their Split's seq).
+            let all_changes = store.pending_changes()?;
+            let (creates, drops) = split_descendants(
+                store,
+                found.target.calendar,
+                &found.target.href,
+                &all_changes,
+            )?;
+            let mut delete_rows = drops;
+            delete_rows.push(found.target.href.clone());
+            store.apply_cancellation(found.target.calendar, &delete_rows, &creates, None)?;
         }
         Some(Intent::Split { href, phase, .. }) => {
             if phase != crate::intent::SplitPhase::None {
@@ -292,9 +327,20 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
                     "this Split's truncate is in flight on the server; retry it to finish".into(),
                 ));
             }
-            // Intent and still-local tail go in one transaction; a tail
-            // the server already confirms is left standing.
-            store.remove_split_tail(change, found.target.calendar, &href)?;
+            // Resolve the tail's descendants first, then remove the
+            // tail + this intent in one transaction with their
+            // preservation/drop applied alongside.
+            let all_changes = store.pending_changes()?;
+            let (creates, drops) =
+                split_descendants(store, found.target.calendar, &href, &all_changes)?;
+            let mut delete_rows = drops;
+            delete_rows.push(href.clone());
+            store.apply_cancellation(
+                found.target.calendar,
+                &delete_rows,
+                &creates,
+                Some(change),
+            )?;
         }
         Some(Intent::Delete { .. }) => {
             // The user's delete is undone: the server copy stands again.

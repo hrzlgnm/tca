@@ -166,6 +166,14 @@ pub struct Target {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChangeId(i64);
 
+impl ChangeId {
+    /// The id as an opaque number: its place in the global order, which
+    /// a preserved descendant Create inherits from the Split that made it.
+    pub fn raw(self) -> i64 {
+        self.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChangeState {
     Pending,
@@ -792,34 +800,96 @@ impl Store {
     /// in one transaction, so a failure or crash mid-way rolls back to
     /// the pre-cancel state instead of stranding a tail or duplicating
     /// its intent on retry.
-    pub fn cancel_local_create(
+    pub fn apply_cancellation(
         &mut self,
         calendar: CalendarId,
-        head_href: &str,
-        tail_creates: &[(String, serde_json::Value)],
-        drop_hrefs: &[String],
+        delete_rows: &[String],
+        creates: &[(String, i64, serde_json::Value)],
+        also_delete_change: Option<ChangeId>,
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
-        for href in drop_hrefs {
+        for href in delete_rows {
             tx.execute(
                 "DELETE FROM resources WHERE calendar_id = ?1 AND href = ?2",
                 params![calendar.0, href],
             )?;
         }
-        for (href, payload) in tail_creates {
+        if let Some(change) = also_delete_change {
+            tx.execute("DELETE FROM pending_changes WHERE seq = ?1", [change.0])?;
+        }
+        for (href, seq, payload) in creates {
             tx.execute(
-                "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent)
-                 VALUES (?1, ?2, '', 'create', ?3)",
-                params![calendar.0, href, payload.to_string()],
+                "INSERT INTO pending_changes (seq, calendar_id, href, recurrence_id, kind, intent)
+                 VALUES (?1, ?2, ?3, '', 'create', ?4)",
+                params![seq, calendar.0, href, payload.to_string()],
             )?;
         }
-        tx.execute(
-            "DELETE FROM resources WHERE calendar_id = ?1 AND href = ?2",
-            params![calendar.0, head_href],
-        )?;
         purge_unreferenced_tombstones(&tx)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Settles a replay's 404 observation atomically: only when the
+    /// row still carries the ETag the fetch started from (nobody else
+    /// stored a newer copy meanwhile) and the change still stands at
+    /// the expected revision. Tombstones the row, applies the optional
+    /// intent rewrite/removal, all in one transaction — a delayed 404
+    /// can neither clear a concurrent settlement nor hide a newer
+    /// head. Returns whether it settled.
+    #[allow(clippy::too_many_arguments)]
+    pub fn settle_gone(
+        &mut self,
+        change: ChangeId,
+        expected_revision: u32,
+        calendar: CalendarId,
+        href: &str,
+        before_etag: Option<&str>,
+        new_intent: Option<&serde_json::Value>,
+        remove_intent: bool,
+    ) -> Result<bool, StoreError> {
+        let tx = self.conn.transaction()?;
+        let row: Option<(Option<String>, bool)> = tx
+            .query_row(
+                "SELECT etag, origin = 'local' FROM resources
+                  WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, href],
+                |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)),
+            )
+            .optional()?;
+        let Some((etag, local)) = row else {
+            return Ok(false);
+        };
+        if local || etag.as_deref() != before_etag {
+            return Ok(false);
+        }
+        let current_revision: Option<i64> = tx
+            .query_row(
+                "SELECT revision FROM pending_changes WHERE seq = ?1",
+                [change.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if current_revision != Some(i64::from(expected_revision)) {
+            return Ok(false);
+        }
+        if let Some(intent) = new_intent {
+            tx.execute(
+                "UPDATE pending_changes SET intent = ?2, revision = revision + 1
+                  WHERE seq = ?1",
+                params![change.0, intent.to_string()],
+            )?;
+        }
+        if remove_intent {
+            tx.execute("DELETE FROM pending_changes WHERE seq = ?1", [change.0])?;
+        }
+        tx.execute(
+            "UPDATE resources SET deleted_at = ?3
+              WHERE calendar_id = ?1 AND href = ?2",
+            params![calendar.0, href, Timestamp::now().as_second()],
+        )?;
+        purge_unreferenced_tombstones(&tx)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Forgets a resource the server no longer has, keeping a tombstone
@@ -1108,33 +1178,6 @@ impl Store {
     /// transaction. A tail the server already confirms (the create
     /// landed, its bookkeeping did not) is left standing: only the
     /// intent goes.
-    pub fn remove_split_tail(
-        &mut self,
-        change: ChangeId,
-        calendar: CalendarId,
-        tail_href: &str,
-    ) -> Result<(), StoreError> {
-        let tx = self.conn.transaction()?;
-        let local_tail: Option<bool> = tx
-            .query_row(
-                "SELECT origin = 'local' FROM resources
-                  WHERE calendar_id = ?1 AND href = ?2",
-                params![calendar.0, tail_href],
-                |row| row.get::<_, bool>(0),
-            )
-            .optional()?;
-        if local_tail == Some(true) {
-            tx.execute(
-                "DELETE FROM resources WHERE calendar_id = ?1 AND href = ?2",
-                params![calendar.0, tail_href],
-            )?;
-        }
-        tx.execute("DELETE FROM pending_changes WHERE seq = ?1", [change.0])?;
-        purge_unreferenced_tombstones(&tx)?;
-        tx.commit()?;
-        Ok(())
-    }
-
     /// Puts a change back to pending, fresh: the user retried it, or a
     /// resolution amended it. Backoff and Conflict reason are forgotten.
     pub fn mark_pending(&self, change: ChangeId) -> Result<(), StoreError> {

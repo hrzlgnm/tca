@@ -1749,6 +1749,27 @@ fn a_receipt_confirmed_truncate_recovers_via_user_confirmation() {
     let sent_tail_body = seen[5].split("\r\n\r\n").nth(1).expect("a PUT body");
     let sent_tail = EventResource::parse(sent_tail_body).unwrap();
     assert_eq!(sent_tail.uid(), "tail@tca");
+    let sent_starts: Vec<_> = sent_tail
+        .occurrences(
+            "2027-01-01T00:00:00Z".parse::<Timestamp>().unwrap()
+                .."2027-03-01T00:00:00Z".parse::<Timestamp>().unwrap(),
+            &TimeZone::UTC,
+        )
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(
+        sent_starts,
+        [
+            "2027-01-26T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-02T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-09T09:00:00Z".parse::<Timestamp>().unwrap(),
+        ],
+        "the outgoing PUT itself carries the recovered partition"
+    );
 }
 
 #[test]
@@ -2081,7 +2102,10 @@ fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
         // a fixed deadline.
         server.set_nonblocking(true).unwrap();
         let mut deletes = 0u32;
-        while stop_rx.try_recv().is_err() {
+        while matches!(
+            stop_rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ) {
             match server.accept() {
                 Ok((mut conn, _)) => {
                     conn.set_nonblocking(false).unwrap();
@@ -2254,6 +2278,7 @@ fn an_amended_reply_is_not_charged_for_the_attempt_it_replaced() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/", server.local_addr().unwrap());
     let (signal_tx, signal_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
     thread::spawn(move || {
         let (mut conn, _) = server.accept().unwrap();
         conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -2272,7 +2297,7 @@ fn an_amended_reply_is_not_charged_for_the_attempt_it_replaced() {
             }
         }
         let _ = signal_tx.send(());
-        thread::sleep(Duration::from_millis(300));
+        let _ = release_rx.recv();
         let _ = conn.write_all(
             b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         );
@@ -2311,6 +2336,7 @@ fn an_amended_reply_is_not_charged_for_the_attempt_it_replaced() {
         "TENTATIVE",
     )
     .unwrap();
+    let _ = release_tx.send(());
 
     let first = pusher.join().unwrap().unwrap();
     assert_eq!(
@@ -2338,7 +2364,7 @@ fn an_unconfirmed_edit_write_does_not_settle_when_the_edit_is_absent() {
     // PUT -> 303, receipt 503, target read-back still shows the old
     // title: nothing proved the edit landed, so the intent stays
     // queued instead of being settled on an unchanged copy.
-    let (base, _requests, _extra, _guard) = scripted(vec![
+    let (base, requests, _extra, _guard) = scripted(vec![
         Exchange {
             method: "GET",
             path: "/cal/a.ics",
@@ -2379,6 +2405,14 @@ fn an_unconfirmed_edit_write_does_not_settle_when_the_edit_is_absent() {
     let changes = lock(&store).pending_changes().unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].state, ChangeState::Pending);
+    // The full script was consumed — fetch, PUT, receipt, and the target
+    // read-back that proved the edit absent (skipping it would leave
+    // the seen count short and mask a misclassified receipt error).
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the fake served every exchange");
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    assert!(seen[3].starts_with("GET /cal/a.ics"), "{}", seen[3]);
 }
 
 #[test]
@@ -2468,12 +2502,42 @@ fn a_delayed_404_landing_after_a_concurrent_confirm_clears_nothing() {
     let (signal_tx, signal_rx) = mpsc::channel::<()>();
     let (release_tx, release_rx) = mpsc::channel::<()>();
     let next = Arc::new(AtomicUsize::new(0));
+    // Shutdown guard: signals the accept loop, wakes it with a
+    // self-connect, and joins it — dropping the test's release sender
+    // afterwards lets any held handler finish on its own.
+    struct ConcurrentGuard {
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        addr: String,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+    impl Drop for ConcurrentGuard {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(&self.addr);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_addr = server.local_addr().unwrap().to_string();
     let server_thread = {
         let next = Arc::clone(&next);
+        let stop = Arc::clone(&stop);
         let signal_tx = Arc::new(signal_tx);
         let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
         thread::spawn(move || {
-            while let Ok((mut conn, _)) = server.accept() {
+            server.set_nonblocking(true).unwrap();
+            while !stop.load(Ordering::SeqCst) {
+                let (mut conn, _) = match server.accept() {
+                    Ok(pair) => pair,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                conn.set_nonblocking(false).unwrap();
                 let idx = next.fetch_add(1, Ordering::SeqCst);
                 let signal_tx = Arc::clone(&signal_tx);
                 let release_rx = Arc::clone(&release_rx);
@@ -2570,7 +2634,11 @@ fn a_delayed_404_landing_after_a_concurrent_confirm_clears_nothing() {
             }
         })
     };
-    let _ = server_thread;
+    let _guard = ConcurrentGuard {
+        stop: Arc::clone(&stop),
+        addr: server_addr,
+        handle: Some(server_thread),
+    };
 
     let (_dir, store, creds, cal) = fake_store(&base);
     let store = Arc::new(store);
@@ -2625,4 +2693,260 @@ fn a_delayed_404_landing_after_a_concurrent_confirm_clears_nothing() {
         .unwrap()
         .unwrap();
     assert!(!tail.local && !tail.deleted);
+}
+
+#[test]
+fn a_receipt_delete_settles_only_when_the_target_reads_gone() {
+    // DELETE -> 303, receipt 409: uncertain, so the push reads the
+    // target back — still present, so the Delete stays queued (no
+    // conflict, no removal). A later push reads 404 and settles.
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "DELETE",
+            path: "/cal/a.ics",
+            status: "303 See Other",
+            body: "",
+            headers: vec![("Location", "/receipt")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/receipt",
+            status: "409 Conflict",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "404 Not Found",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics")).unwrap();
+
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((first.pushed, first.conflicts, first.deferred), (0, 0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap().len(),
+        1,
+        "delete still queued"
+    );
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((second.pushed, second.conflicts), (1, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/a.ics")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_confirmed_split_does_not_resume_over_a_head_with_later_occurrences() {
+    // Truncate confirmed (204) but read-back fails; meanwhile another
+    // client adds a Jan 29 occurrence back to the head. The retry must
+    // not treat Confirmed as proof the head ends at the cut: it
+    // conflicts OCCURRENCE_GONE, keeps the phase, sends no tail.
+    let later_head: &'static str = Box::leak(
+        SERIES
+            .replace(
+                "RRULE:FREQ=WEEKLY;COUNT=6",
+                "RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z",
+            )
+            .replace("SUMMARY:Weekly", "RDATE:20270129T090000Z\r\nSUMMARY:Weekly")
+            .into_boxed_str(),
+    );
+    let (base, _requests, extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: SERIES,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/series.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: later_head,
+            headers: vec![("ETag", "\"2\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((first.pushed, first.deferred), (0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].intent["phase"],
+        "confirmed"
+    );
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((second.pushed, second.conflicts), (0, 1));
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes[0].state,
+        ChangeState::Conflict(pending::OCCURRENCE_GONE.into())
+    );
+    assert_eq!(
+        changes[0].intent["phase"], "confirmed",
+        "phase preserved for the user to resolve"
+    );
+    assert!(
+        extra
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "no tail create over the later occurrence"
+    );
+}
+
+#[test]
+fn an_amend_back_to_the_same_reply_is_not_settled_by_the_old_attempt() {
+    // ACCEPTED is sent; mid-flight the user amends to TENTATIVE and
+    // back to ACCEPTED (payload identical again, revision moved twice).
+    // The old attempt's failure must charge neither backoff nor a
+    // Conflict to the newest revision: payload equality does not prove
+    // the current revision is the one that was sent.
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{Arc, mpsc},
+        thread,
+        time::Duration,
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    let (signal_tx, signal_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let (mut conn, _) = server.accept().unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut buf = [0u8; 4096];
+        let mut raw = Vec::new();
+        loop {
+            match conn.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    raw.extend_from_slice(&buf[..n]);
+                    if String::from_utf8_lossy(&raw).contains("\r\n\r\n") {
+                        break;
+                    }
+                }
+                Err(err) => panic!("fake read failed: {err}"),
+            }
+        }
+        let _ = signal_tx.send(());
+        let _ = release_rx.recv();
+        let _ = conn.write_all(
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    });
+
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), INVITATION.as_bytes())
+        .unwrap();
+    let invite_target = target(cal, "/cal/a.ics");
+    pending::queue_reply(
+        &lock(&store),
+        &invite_target,
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
+
+    let store = Arc::new(store);
+    let thread_store = Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let at = now();
+    let pusher = thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, at));
+
+    signal_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    pending::queue_reply(
+        &lock(&store),
+        &invite_target,
+        "mailto:me@example.com",
+        "TENTATIVE",
+    )
+    .unwrap();
+    let amended = pending::queue_reply(
+        &lock(&store),
+        &invite_target,
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
+    let _ = release_tx.send(());
+
+    let first = pusher.join().unwrap().unwrap();
+    assert_eq!(
+        (first.pushed, first.deferred),
+        (0, 1),
+        "the old attempt deferred"
+    );
+    let current = lock(&store)
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == amended)
+        .unwrap();
+    assert_eq!(current.intent["partstat"], "ACCEPTED");
+    assert_eq!(
+        current.attempts, 0,
+        "payload equality does not resurrect the old charge"
+    );
+    assert_eq!(current.next_attempt_at, None, "still immediately eligible");
+    assert_eq!(current.state, ChangeState::Pending);
 }

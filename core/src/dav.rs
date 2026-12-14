@@ -696,7 +696,7 @@ pub(crate) fn delete(
     url: &Url,
     login: &Login<'_>,
     etag: Option<&str>,
-) -> Result<(), DavError> {
+) -> Result<DeleteOutcome, DavError> {
     let precondition = etag.map(|etag| ("If-Match", etag));
     let sent = exchange(
         client,
@@ -710,12 +710,15 @@ pub(crate) fn delete(
     )?;
     let response = sent.response;
     match response.status() {
-        StatusCode::OK | StatusCode::NO_CONTENT => Ok(()),
+        StatusCode::OK | StatusCode::NO_CONTENT => Ok(DeleteOutcome {
+            confirmed: !sent.receipt,
+        }),
+        // Any other receipt-chain answer (409, 412, …) says nothing
+        // about the target: uncertain, never a rejection verdict. A
+        // direct DELETE keeps its exact mapping below.
+        _ if sent.receipt => Ok(DeleteOutcome { confirmed: false }),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::FORBIDDEN => Err(DavError::Forbidden),
-        // A 404 from the receipt chain says the receipt vanished, not that
-        // the resource did.
-        StatusCode::NOT_FOUND if sent.receipt => Ok(()),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
         StatusCode::PRECONDITION_FAILED => Err(DavError::PreconditionFailed),
         status if status.is_client_error() => Err(DavError::Rejected(status.as_u16())),
@@ -723,6 +726,13 @@ pub(crate) fn delete(
             "the server answered {status}"
         ))),
     }
+}
+
+/// What a DELETE established: a direct 2xx proves the deletion; a
+/// receipt-chain answer leaves it uncertain until the target is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeleteOutcome {
+    pub confirmed: bool,
 }
 
 fn join(base: &Url, href: &str) -> Result<Url, DavError> {
@@ -1211,6 +1221,32 @@ mod tests {
         assert!(seen[0].starts_with("PUT /cal/a.ics"), "{}", seen[0]);
         assert!(seen[1].starts_with("GET /cal/receipt"), "{}", seen[1]);
         assert!(seen[2].starts_with("GET /cal/a.ics"), "{}", seen[2]);
+    }
+
+    #[test]
+    fn a_receipt_conflict_after_delete_is_uncertain_not_rejected() {
+        // DELETE answers 303, the receipt GET answers 409: the receipt
+        // says nothing about the target, so the outcome is Uncertain —
+        // never a permanent Rejected verdict on the Delete.
+        let (url, requests) = serve_queue(
+            vec![
+                ("303 See Other", "", vec![("Location", "/cal/receipt")]),
+                ("409 Conflict", "", vec![]),
+            ],
+            2,
+        );
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        let outcome = delete(&client(), &url, &login, Some("\"1\"")).unwrap();
+        assert!(!outcome.confirmed);
+        let seen = requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].starts_with("DELETE "), "{}", seen[0]);
+        assert!(seen[1].starts_with("GET /cal/receipt"), "{}", seen[1]);
     }
 
     #[test]

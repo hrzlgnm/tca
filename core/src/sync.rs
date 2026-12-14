@@ -77,6 +77,14 @@ pub enum PutConfirmation {
     Uncertain,
 }
 
+/// What a DELETE established: a direct 2xx proves the deletion; a
+/// receipt-chain answer leaves it uncertain until the target is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteConfirmation {
+    Confirmed,
+    Uncertain,
+}
+
 /// What one Calendar's sync did.
 pub struct SyncReport {
     pub calendar: CalendarId,
@@ -304,6 +312,7 @@ impl Sync {
                         {
                             Some(current)
                                 if matches!(current.state, ChangeState::Pending)
+                                    && change.kind == "split"
                                     && same_intent_for_outcome(change, &current) =>
                             {
                                 lock(store).mark_conflict_at_revision(
@@ -339,6 +348,7 @@ impl Sync {
                             .into_iter()
                             .find(|pending| pending.id == change.id)
                             && matches!(current.state, ChangeState::Pending)
+                            && change.kind == "split"
                             && same_intent_for_outcome(change, &current)
                         {
                             lock(store).note_attempt_at_revision(
@@ -462,27 +472,31 @@ impl Sync {
                     (fresh, event)
                 }
                 Fresh::Gone => {
-                    // A delayed 404 landing after a concurrent push
-                    // stored a newer copy is stale news, not a deletion:
-                    // the ETag moved meanwhile, so this attempt stands
-                    // down instead of recording or settling anything.
-                    let current_etag = lock(store)
-                        .server_copy(calendar.id, &change.target.href)?
-                        .and_then(|row| row.etag);
-                    if current_etag != before_etag {
+                    // Settled atomically: only when the row still carries
+                    // the ETag this fetch started from and the change
+                    // still stands at this revision — a delayed 404
+                    // landing after a concurrent push stored a newer
+                    // copy stands down instead of recording anything.
+                    let settled = lock(store).settle_gone(
+                        change.id,
+                        change.revision,
+                        calendar.id,
+                        &change.target.href,
+                        before_etag.as_deref(),
+                        None,
+                        intent.is_reply(),
+                    )?;
+                    if !settled {
                         return Ok(Outcome::Discarded);
                     }
-                    if intent.is_reply() {
+                    return Ok(if intent.is_reply() {
                         // A cancelled or deleted Invitation needs no
-                        // answer: the Reply drops silently — but the
-                        // deletion is recorded first, like every other
-                        // gone Event, so no live copy lingers behind it.
-                        lock(store).record_server_deletion(calendar.id, &change.target.href)?;
-                        lock(store).remove_change_at_revision(change.id, change.revision)?;
-                        return Ok(Outcome::Pushed);
-                    }
-                    lock(store).record_server_deletion(calendar.id, &change.target.href)?;
-                    return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                        // answer: the Reply drops silently, its deletion
+                        // already recorded by the settlement above.
+                        Outcome::Pushed
+                    } else {
+                        Outcome::Conflict(pending::EVENT_GONE.into())
+                    });
                 }
                 Fresh::Unreadable => {
                     return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into()));
@@ -692,7 +706,24 @@ impl Sync {
                 return Ok(Outcome::Conflict(pending::DELETE_RACES_EDIT.into()));
             }
             match self.delete_resource(creds, &url, fresh.etag.as_deref()) {
-                Ok(()) => {
+                Ok(DeleteConfirmation::Uncertain) => {
+                    // A receipt answered, not the target: read the
+                    // target to decide — gone settles the delete,
+                    // still-present keeps the intent for a later sync.
+                    match self.read_resource(creds, &url) {
+                        Ok(None) => {
+                            let _ = lock(store).record_server_deletion_if_server(
+                                calendar.id,
+                                &change.target.href,
+                            )?;
+                            lock(store).remove_change_at_revision(change.id, current_revision)?;
+                            return Ok(Outcome::Pushed);
+                        }
+                        Ok(Some(_)) => return Ok(Outcome::RetryLater),
+                        Err(err) => return classify(err),
+                    }
+                }
+                Ok(DeleteConfirmation::Confirmed) => {
                     lock(store).record_server_deletion(calendar.id, &change.target.href)?;
                     lock(store).remove_change_at_revision(change.id, current_revision)?;
                     return Ok(Outcome::Pushed);
@@ -831,7 +862,7 @@ impl Sync {
                     // client truncating to the same bound looks exactly
                     // the same, RDATEs and all. Unconfirmed stays a
                     // Conflict with the tail preserved locally.
-                    if phase != SplitPhase::Confirmed {
+                    if phase != SplitPhase::Confirmed || !event.ends_before(at).unwrap_or(false) {
                         return Ok(Outcome::Conflict(pending::OCCURRENCE_GONE.into()));
                     }
                     truncate_done = true;
@@ -1398,17 +1429,24 @@ impl Sync {
         Ok(dav::create_then_get(&self.client, url, &login(creds), body)?.into())
     }
 
-    /// Deletes a resource. `etag` is the `If-Match` precondition, but SOGo
-    /// ignores it and deletes anyway, so the replay re-checks the ETag
-    /// through [`Sync::read_resource`] first.
+    /// Deletes a resource and reports what the answer proved: a direct
+    /// 2xx confirms; a receipt-chain answer is uncertain until the
+    /// target is read back. `etag` is the `If-Match` precondition, but
+    /// SOGo ignores it and deletes anyway, so the replay re-checks the
+    /// ETag through [`Sync::read_resource`] first.
     pub fn delete_resource(
         &self,
         creds: &Credentials,
         url: &Url,
         etag: Option<&str>,
-    ) -> Result<(), SyncError> {
+    ) -> Result<DeleteConfirmation, SyncError> {
         check_origin(creds, url)?;
-        Ok(dav::delete(&self.client, url, &login(creds), etag)?)
+        let outcome = dav::delete(&self.client, url, &login(creds), etag)?;
+        Ok(if outcome.confirmed {
+            DeleteConfirmation::Confirmed
+        } else {
+            DeleteConfirmation::Uncertain
+        })
     }
 }
 
