@@ -206,6 +206,11 @@
           autocomplete="username"
         />
       </label>
+      <!-- Toggling changes the server, so the password typed for it goes too. -->
+      <label class="row">
+        <input type="checkbox" bind:checked={showAdvanced} onchange={forgetServer} />
+        Advanced
+      </label>
       {#if showAdvanced}
         <label>
           Advanced: server URL
