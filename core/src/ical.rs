@@ -437,6 +437,31 @@ impl EventResource {
         Ok(tail.to_bytes())
     }
 
+    /// The master's SUMMARY text, if it has one.
+    pub fn summary(&self) -> Option<String> {
+        self.master()
+            .and_then(|master| master.prop::<SUMMARY>())
+            .map(|summary| summary.0.into_owned())
+    }
+
+    /// The PARTSTAT parameter on the named attendee's line, if the
+    /// attendee is present and carries one.
+    pub fn partstat(&self, attendee: &str) -> Option<String> {
+        let master = self.master()?;
+        for item in &master.items {
+            let IcalItem::Prop(line) = item else { continue };
+            if !line.name.get().eq_ignore_ascii_case("ATTENDEE") {
+                continue;
+            }
+            if line.raw_value_str().trim().eq_ignore_ascii_case(attendee) {
+                return line
+                    .param::<PARTSTAT>()
+                    .map(|partstat| partstat.into_owned());
+            }
+        }
+        None
+    }
+
     /// Whether the Event is read-only for editing in v1: it has an
     /// organizer and attendees to tell. That covers Invitations organized
     /// by someone else and Events the user organizes with attendees —

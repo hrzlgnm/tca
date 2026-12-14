@@ -1269,6 +1269,22 @@ impl Store {
                 params![calendar.0, tail_href, uid, tail_raw],
             )?;
         }
+        // A Delete already queued on this tail keeps it hidden: the
+        // recompose must not resurrect it in the occurrence view.
+        let tail_delete_pending: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_changes
+              WHERE calendar_id = ?1 AND href = ?2 AND kind = 'delete'
+                AND state = 'pending')",
+            params![calendar.0, tail_href],
+            |row| row.get(0),
+        )?;
+        if tail_delete_pending {
+            tx.execute(
+                "UPDATE resources SET deleted_at = ?3
+                  WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, tail_href, Timestamp::now().as_second()],
+            )?;
+        }
         tx.commit()?;
         Ok(Some(expected_revision + 1))
     }

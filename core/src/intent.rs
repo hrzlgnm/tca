@@ -209,6 +209,21 @@ impl Intent {
         matches!(self, Self::Edit(Edit::SetPartstat { .. }))
     }
 
+    /// Whether `event` already carries this intent's effect: the
+    /// settlement check for a PUT whose confirmation never arrived
+    /// directly — the read-back either shows the edit or it does not.
+    pub fn holds_in(&self, event: &EventResource) -> bool {
+        match self {
+            Self::Edit(Edit::SetSummary(summary)) => {
+                event.summary().is_some_and(|found| &found == summary)
+            }
+            Self::Edit(Edit::SetPartstat { attendee, partstat }) => event
+                .partstat(attendee)
+                .is_some_and(|found| &found == partstat),
+            _ => true,
+        }
+    }
+
     /// Replays the intent over `event`'s copy, for the local view. An
     /// intent that cannot apply leaves the copy as it was: the view falls
     /// back to what stands underneath it.

@@ -159,6 +159,8 @@ pub struct Resource {
     /// The ETag the PUT that produced this copy answered with, when
     /// directly confirmed — a validator attributable to that write.
     pub put_etag: Option<String>,
+    /// Whether that PUT was directly confirmed (see dav::Fetched).
+    pub confirmed: bool,
 }
 
 impl From<dav::Fetched> for Resource {
@@ -167,6 +169,7 @@ impl From<dav::Fetched> for Resource {
             raw: fetched.raw,
             etag: fetched.etag,
             put_etag: fetched.put_etag,
+            confirmed: fetched.confirmed,
         }
     }
 }
@@ -505,6 +508,15 @@ impl Sync {
                         &stored.raw,
                         None,
                     )?;
+                    // An unconfirmed (receipt-chain) write settles only
+                    // when the read-back actually carries the edit;
+                    // otherwise it may be the pre-write copy and the
+                    // intent stays queued for a later sync.
+                    let settled = stored.confirmed
+                        || parse_fresh(&stored.raw).is_ok_and(|event| intent.holds_in(&event));
+                    if !settled {
+                        return Ok(Outcome::RetryLater);
+                    }
                     lock(store).remove_change_at_revision(change.id, change.revision)?;
                     return Ok(Outcome::Pushed);
                 }
@@ -557,6 +569,15 @@ impl Sync {
         }
         match self.create_resource(creds, &url, &row.raw) {
             Ok(stored) => {
+                // Verify the read-back is still this Event before its
+                // bytes replace the local row or the intent settles:
+                // a foreign UID there is a collision, not a landing.
+                let landed_uid = EventResource::parse(&stored.raw)
+                    .map(|event| event.uid().to_owned())
+                    .unwrap_or_default();
+                if landed_uid != intended_uid || intended_uid.is_empty() {
+                    return Ok(Outcome::Conflict(pending::rejected(412)));
+                }
                 // Attributable only when the PUT's own ETag matches the
                 // read-back's: no intervening write changed it.
                 let verified = match (&stored.put_etag, &stored.etag) {
@@ -974,6 +995,12 @@ impl Sync {
         };
         match self.create_resource(creds, &tail_url, &tail) {
             Ok(stored) => {
+                let landed_uid = EventResource::parse(&stored.raw)
+                    .map(|event| event.uid().to_owned())
+                    .unwrap_or_default();
+                if landed_uid != *uid {
+                    return Ok(Outcome::Conflict(pending::rejected(412)));
+                }
                 let verified = match (&stored.put_etag, &stored.etag) {
                     (Some(put), Some(get)) if put == get => Some(put.as_str()),
                     _ => None,

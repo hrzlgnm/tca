@@ -798,3 +798,47 @@ fn a_claimed_create_cannot_be_discarded_mid_flight() {
     assert!(store.server_copy(cal, href).unwrap().is_some());
     assert_eq!(store.pending_changes().unwrap().len(), 1);
 }
+
+#[test]
+fn saving_a_recomposed_tail_keeps_its_pending_delete_hidden() {
+    let (_dir, mut store, cal) = store_with(SERIES.as_bytes(), SERIES_HREF);
+    let change = pending::queue_split(
+        &mut store,
+        &target(cal, SERIES_HREF),
+        "20270126T090000",
+        "tail@tca",
+        "/dav/calendars/me/work/tail.ics",
+    )
+    .unwrap();
+    pending::queue_delete(&mut store, &target(cal, "/dav/calendars/me/work/tail.ics")).unwrap();
+    let tail_raw = store
+        .server_copy(cal, "/dav/calendars/me/work/tail.ics")
+        .unwrap()
+        .unwrap()
+        .raw
+        .clone();
+
+    let attempted = json!({
+        "v": 1, "at": "20270126T090000", "uid": "tail@tca",
+        "href": "/dav/calendars/me/work/tail.ics", "phase": "attempted"
+    });
+    assert_eq!(
+        store
+            .save_split_tail_attempt(
+                change,
+                "none",
+                0,
+                &attempted,
+                cal,
+                "/dav/calendars/me/work/tail.ics",
+                &tail_raw,
+            )
+            .unwrap(),
+        Some(1)
+    );
+    let tail = store
+        .server_copy(cal, "/dav/calendars/me/work/tail.ics")
+        .unwrap()
+        .unwrap();
+    assert!(tail.deleted, "the queued Delete still hides the tail");
+}

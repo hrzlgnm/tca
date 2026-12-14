@@ -1173,6 +1173,11 @@ fn a_split_retries_its_truncate_after_a_412_and_completes() {
     // client's edit from the re-fetch: recomposed, not replayed stale.
     assert!(seen[3].contains("SUMMARY:Weekly (edited)"), "{}", seen[3]);
     assert!(seen[3].contains("LOCATION:Edited room"), "{}", seen[3]);
+    assert!(
+        seen[3].contains("UNTIL=20270119T090000Z"),
+        "the retried head PUT carries its bound, not the original COUNT: {}",
+        seen[3]
+    );
     assert!(seen[5].contains("SUMMARY:Weekly (edited)"), "{}", seen[5]);
     assert!(seen[5].contains("LOCATION:Edited room"), "{}", seen[5]);
     // Parse the outgoing tail itself: exactly the post-cut partition.
@@ -1349,9 +1354,15 @@ fn a_412_after_a_lost_response_does_not_clear_the_uncertain_attempt() {
             }
             raw
         };
-        let respond = |status: &str, body: &str, etag: &str| {
+        let respond = |method: &str, path: &str, status: &str, body: &str, etag: &str| {
             let (mut conn, _) = server.accept().unwrap();
-            let _ = read_request(&mut conn);
+            let raw = read_request(&mut conn);
+            let text = String::from_utf8_lossy(&raw);
+            assert!(
+                text.starts_with(&format!("{method} {path} ")),
+                "expected {method} {path}, got {}",
+                text.lines().next().unwrap_or("")
+            );
             let _ = conn.write_all(
                 format!(
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
@@ -1362,15 +1373,25 @@ fn a_412_after_a_lost_response_does_not_clear_the_uncertain_attempt() {
             let _ = conn.write_all(body.as_bytes());
         };
         // Push 1: fresh head, then the PUT is read and dropped.
-        respond("200 OK", SERIES, "\"1\"");
+        respond("GET", "/cal/series.ics", "200 OK", SERIES, "\"1\"");
         let (mut conn, _) = server.accept().unwrap();
-        let _ = read_request(&mut conn);
+        let raw = read_request(&mut conn);
+        assert!(
+            String::from_utf8_lossy(&raw).starts_with("PUT /cal/series.ics "),
+            "expected the truncate PUT"
+        );
         drop(conn);
         // Push 2: the head still reads old, the PUT loses its race, and
         // by the next fetch the first PUT has landed (cut gone).
-        respond("200 OK", SERIES, "\"1\"");
-        respond("412 Precondition Failed", "", "\"2\"");
-        respond("200 OK", &truncated_body, "\"3\"");
+        respond("GET", "/cal/series.ics", "200 OK", SERIES, "\"1\"");
+        respond(
+            "PUT",
+            "/cal/series.ics",
+            "412 Precondition Failed",
+            "",
+            "\"2\"",
+        );
+        respond("GET", "/cal/series.ics", "200 OK", &truncated_body, "\"3\"");
     });
 
     let (_dir, store, creds, cal) = fake_store(&base);
@@ -1745,9 +1766,15 @@ fn a_delete_queued_during_the_create_put_reconciles_instead_of_cancelling() {
             }
             raw
         };
-        let respond = |status: &str, body: &str| {
+        let respond = |method: &str, path: &str, status: &str, body: &str| {
             let (mut conn, _) = server.accept().unwrap();
-            let _ = read_request(&mut conn);
+            let raw = read_request(&mut conn);
+            let text = String::from_utf8_lossy(&raw);
+            assert!(
+                text.starts_with(&format!("{method} {path} ")),
+                "expected {method} {path}, got {}",
+                text.lines().next().unwrap_or("")
+            );
             let _ = conn.write_all(
                 format!(
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: \"9\"\r\nConnection: close\r\n\r\n",
@@ -1759,15 +1786,19 @@ fn a_delete_queued_during_the_create_put_reconciles_instead_of_cancelling() {
         };
         // PUT /cal/fresh.ics: signal, hold the response, then answer.
         let (mut conn, _) = server.accept().unwrap();
-        let _ = read_request(&mut conn);
+        let raw = read_request(&mut conn);
+        assert!(
+            String::from_utf8_lossy(&raw).starts_with("PUT /cal/fresh.ics "),
+            "expected the Create PUT first"
+        );
         let _ = signal_tx.send(());
         thread::sleep(Duration::from_millis(400));
         let _ = conn
             .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nETag: \"9\"\r\nConnection: close\r\n\r\n");
         // Create read-back, delete recheck fetch, DELETE.
-        respond("200 OK", &fresh_for_thread);
-        respond("200 OK", &fresh_for_thread);
-        respond("204 No Content", "");
+        respond("GET", "/cal/fresh.ics", "200 OK", &fresh_for_thread);
+        respond("GET", "/cal/fresh.ics", "200 OK", &fresh_for_thread);
+        respond("DELETE", "/cal/fresh.ics", "204 No Content", "");
     });
 
     let (_dir, store, creds, cal) = fake_store(&base);
@@ -1967,9 +1998,15 @@ fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
             }
             raw
         };
-        let respond = |status: &str, body: &str, etag: &str| {
+        let respond = |method: &str, path: &str, status: &str, body: &str, etag: &str| {
             let (mut conn, _) = server.accept().unwrap();
-            let _ = read_request(&mut conn);
+            let raw = read_request(&mut conn);
+            let text = String::from_utf8_lossy(&raw);
+            assert!(
+                text.starts_with(&format!("{method} {path} ")),
+                "expected {method} {path}, got {}",
+                text.lines().next().unwrap_or("")
+            );
             let _ = conn.write_all(
                 format!(
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
@@ -1984,9 +2021,15 @@ fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
         let _ = read_request(&mut conn);
         drop(conn);
         // PUT #2 (retry): collision. Then adoption GET + delete fetch.
-        respond("412 Precondition Failed", "", "\"9\"");
-        respond("200 OK", &edited_body, "\"9\"");
-        respond("200 OK", &edited_body, "\"9\"");
+        respond(
+            "PUT",
+            "/cal/fresh.ics",
+            "412 Precondition Failed",
+            "",
+            "\"9\"",
+        );
+        respond("GET", "/cal/fresh.ics", "200 OK", &edited_body, "\"9\"");
+        respond("GET", "/cal/fresh.ics", "200 OK", &edited_body, "\"9\"");
         // Anything else (a DELETE) is counted, never answered 2xx.
         server.set_nonblocking(true).unwrap();
         let mut deletes = 0u32;
@@ -2240,4 +2283,102 @@ fn an_amended_reply_is_not_charged_for_the_attempt_it_replaced() {
     );
     assert_eq!(current.next_attempt_at, None, "still immediately eligible");
     assert_eq!(current.state, ChangeState::Pending);
+}
+
+#[test]
+fn an_unconfirmed_edit_write_does_not_settle_when_the_edit_is_absent() {
+    // PUT -> 303, receipt 503, target read-back still shows the old
+    // title: nothing proved the edit landed, so the intent stays
+    // queued instead of being settled on an unchanged copy.
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/a.ics",
+            status: "303 See Other",
+            body: "",
+            headers: vec![("Location", "/receipt")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/receipt",
+            status: "503 Service Unavailable",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 1)
+    );
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].state, ChangeState::Pending);
+}
+
+#[test]
+fn a_create_whose_readback_is_a_foreign_event_conflicts_without_overwriting() {
+    // PUT -> 303, receipt 412, target read-back is a different UID:
+    // the local bytes must survive untouched and the intent conflicts
+    // instead of settling onto the foreign event.
+    let foreign: &'static str = Box::leak(
+        String::from_utf8(event("foreign@tca"))
+            .unwrap()
+            .into_boxed_str(),
+    );
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "PUT",
+            path: "/cal/fresh.ics",
+            status: "303 See Other",
+            body: "",
+            headers: vec![("Location", "/receipt")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/receipt",
+            status: "412 Precondition Failed",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/fresh.ics",
+            status: "200 OK",
+            body: foreign,
+            headers: vec![("ETag", "\"9\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let local = event("fresh@tca");
+    pending::queue_create(&mut lock(&store), cal, "/cal/fresh.ics", &local).unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    let row = lock(&store)
+        .server_copy(cal, "/cal/fresh.ics")
+        .unwrap()
+        .unwrap();
+    assert!(row.local, "still the local row");
+    assert_eq!(
+        row.raw, local,
+        "local bytes untouched by the foreign read-back"
+    );
 }

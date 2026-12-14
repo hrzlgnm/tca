@@ -516,6 +516,10 @@ pub(crate) struct Fetched {
     /// directly confirmed: the validator attributable to that write,
     /// as opposed to whatever a later edit may have stored since.
     pub put_etag: Option<String>,
+    /// Whether the PUT that produced this copy was directly confirmed
+    /// (a direct 2xx, not a receipt-chain answer): an unconfirmed
+    /// read-back may simply be the pre-write copy.
+    pub confirmed: bool,
 }
 
 /// GETs a resource; `None` means the server no longer has it.
@@ -539,6 +543,7 @@ pub(crate) fn get(
                 raw: response.bytes()?.to_vec(),
                 etag,
                 put_etag: None,
+                confirmed: true,
             }))
         }
         StatusCode::NOT_FOUND => Ok(None),
@@ -595,6 +600,7 @@ pub(crate) fn put_then_get(
     let mut fetched = get(client, &outcome.url, login)?
         .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))?;
     fetched.put_etag = outcome.etag;
+    fetched.confirmed = outcome.confirmed;
     Ok(fetched)
 }
 
@@ -610,6 +616,7 @@ pub(crate) fn create_then_get(
     let mut fetched = get(client, &outcome.url, login)?
         .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))?;
     fetched.put_etag = outcome.etag;
+    fetched.confirmed = outcome.confirmed;
     Ok(fetched)
 }
 
