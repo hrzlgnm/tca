@@ -3932,7 +3932,16 @@ fn overlapping_runs_on_one_calendar_take_turns() {
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
     let second = run(at);
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    // B holds a handle on the Calendar's lock (map, A, B and this one)
+    // while A holds the lock itself: B is waiting on it, not unscheduled.
+    let waiting = std::time::Instant::now();
+    while std::sync::Arc::strong_count(&lock(&store).calendar_sync_lock(cal)) < 4 {
+        assert!(
+            waiting.elapsed() < std::time::Duration::from_secs(10),
+            "B never reached the Calendar lock"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert!(!second.is_finished(), "B waits while A holds the Calendar");
     assert!(lock(&store).is_in_flight(change), "A still owns the claim");
     let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();

@@ -239,7 +239,7 @@ impl Sync {
             // Push first, then pull (issue #7): the pull's fresh copies are
             // what a replay that lost its race lands on, and a landed push
             // leaves nothing for the pull to fetch back.
-            reports.push(exclusive(store, calendar.id, || {
+            reports.push(exclusive(store, calendar.id, now, |now| {
                 self.push_calendar(store, creds, calendar, now)?;
                 self.sync_calendar(store, creds, &base, calendar, now, force_reconcile)
             })?);
@@ -259,7 +259,7 @@ impl Sync {
         let calendars = lock(store).calendars(creds.account)?;
         let mut total = PushReport::default();
         for calendar in &calendars {
-            let report = exclusive(store, calendar.id, || {
+            let report = exclusive(store, calendar.id, now, |now| {
                 self.push_calendar(store, creds, calendar, now)
             })?;
             total.pushed += report.pushed;
@@ -1760,12 +1760,22 @@ fn affected_hrefs(change: &PendingChange) -> Vec<String> {
 /// Runs `work` holding the Calendar's sync lock: an overlapping run on
 /// the same Calendar (the tray timer against a user-triggered sync)
 /// waits for this one instead of interleaving its fetches and pushes.
-fn exclusive<T>(store: &Mutex<Store>, calendar: CalendarId, work: impl FnOnce() -> T) -> T {
+/// `work` gets `now` moved on by the wait, so a retry that came due
+/// meanwhile is not deferred against the time the run was started.
+fn exclusive<T>(
+    store: &Mutex<Store>,
+    calendar: CalendarId,
+    now: Timestamp,
+    work: impl FnOnce(Timestamp) -> T,
+) -> T {
     let calendar_lock = lock(store).calendar_sync_lock(calendar);
+    let waiting = std::time::Instant::now();
     let _turn = calendar_lock
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    work()
+    let waited =
+        jiff::SignedDuration::try_from(waiting.elapsed()).unwrap_or(jiff::SignedDuration::MAX);
+    work(now.checked_add(waited).unwrap_or(Timestamp::MAX))
 }
 
 fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
