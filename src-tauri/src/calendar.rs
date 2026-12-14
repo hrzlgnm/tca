@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
 use tca_core::{
     contract::{
-        self, ApiError, CalendarChanged, CalendarView, ErrorKind, MutationResult, OccurrenceDetail,
-        OccurrenceId, PendingChangeView, RangeQuery, RangeView, Scope, SyncStatus, events,
+        self, ApiError, CalendarChanged, CalendarView, ErrorKind, EventFields, MutationResult,
+        NewEvent, OccurrenceDetail, OccurrenceId, PendingChangeView, RangeQuery, RangeView, Scope,
+        SyncStatus, events,
     },
     store::Store,
 };
@@ -73,17 +74,33 @@ pub async fn get_occurrence(
 }
 
 #[tauri::command]
-pub async fn set_title(
+pub async fn create_event(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    event: NewEvent,
+    display_zone: String,
+) -> Result<MutationResult, ApiError> {
+    let calendar = event.calendar_id;
+    let result = with_store(&accounts, move |store| {
+        contract::create_event(store, &event, &display_zone)
+    })
+    .await?;
+    announce(&app, vec![calendar]);
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn update_event(
     app: AppHandle,
     accounts: Shared<'_>,
     id: OccurrenceId,
-    title: String,
+    fields: EventFields,
     scope: Scope,
     display_zone: String,
 ) -> Result<MutationResult, ApiError> {
     let calendar = id.calendar_id;
     let result = with_store(&accounts, move |store| {
-        contract::set_title(store, &id, &title, scope, &display_zone)
+        contract::update_event(store, &id, &fields, scope, &display_zone)
     })
     .await?;
     announce(&app, vec![calendar]);

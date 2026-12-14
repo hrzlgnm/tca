@@ -14,7 +14,10 @@ use std::{borrow::Cow, fmt, ops::Range};
 use ical::{
     alarm::IcalAlarms,
     component::{IcalComponent, IcalComponentKind, IcalComponentName},
-    prop::{IcalPropKind, IcalPropName, recurrence_id::RECURRENCE_ID, summary::SUMMARY},
+    prop::{
+        IcalPropKind, IcalPropName, location::LOCATION, recurrence_id::RECURRENCE_ID,
+        summary::SUMMARY,
+    },
     recur::{
         IcalRecurDateTime,
         instant::{IcalRecurInstant, IcalRecurTimeline},
@@ -113,6 +116,9 @@ pub struct Reminder {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
     SetSummary(String),
+    /// The user's edit of an Event's own fields, from the popover or a
+    /// move: each field given replaces what the master writes.
+    Update(Changes),
     /// A Reply: the participation status on the attendee's own line. The
     /// address is the `mailto:` value as the resource writes it.
     /// `recurrence_id` scopes the Reply to one Occurrence's Override
@@ -124,6 +130,17 @@ pub enum Edit {
     },
 }
 
+/// Fields an [`Edit::Update`] replaces; `None` leaves one as written.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub summary: Option<String>,
+    /// Empty removes the location.
+    pub location: Option<String>,
+    /// Start and end as instants (Unix seconds), written back on each
+    /// line's own clock.
+    pub times: Option<(i64, i64)>,
+}
+
 /// Why an [`Edit`] could not be applied. The bytes are then left alone: a
 /// change that cannot apply is the caller's Conflict to raise, never a
 /// half-applied resource.
@@ -131,12 +148,16 @@ pub enum Edit {
 pub enum EditError {
     /// The attendee the Reply answers is no longer in the Event.
     AttendeeGone,
+    /// New times for an Event whose start is a date (All-day) or on a
+    /// clock the resource does not define.
+    NotTimed,
 }
 
 impl fmt::Display for EditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AttendeeGone => f.write_str("the attendee this Reply answers is gone"),
+            Self::NotTimed => f.write_str("the Event's times can't be rewritten"),
         }
     }
 }
@@ -434,10 +455,42 @@ impl EventResource {
 }
 
 impl EventResource {
+    /// A new timed Event, written in UTC: `changes` gives its summary,
+    /// location and times.
+    pub fn compose(uid: &str, stamp: i64, changes: &Changes) -> Result<Vec<u8>, ParseError> {
+        let (start, end) = changes.times.unwrap_or((stamp, stamp));
+        let utc = |at: i64| {
+            let at = IcalRecurDateTime::from_seconds(at);
+            format!(
+                "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+                at.year, at.month, at.day, at.hour, at.minute, at.second
+            )
+        };
+        let skeleton = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tca//EN\r\n\
+             BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:{}\r\nDTSTART:{}\r\nDTEND:{}\r\n\
+             SUMMARY:\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            utc(stamp),
+            utc(start),
+            utc(end),
+        );
+        let mut event = Self::parse(skeleton)?;
+        event
+            .try_apply(&Edit::Update(Changes {
+                times: None,
+                ..changes.clone()
+            }))
+            .expect("text fields always apply");
+        Ok(event.to_bytes())
+    }
+
     /// Applies `edit`, changing only the lines it touches: every other byte
     /// stays as parsed. A change that cannot apply (an [`EditError`]) leaves
     /// the resource exactly as it was.
     pub fn try_apply(&mut self, edit: &Edit) -> Result<(), EditError> {
+        if let Edit::Update(changes) = edit {
+            return self.update(changes);
+        }
         // A scoped Reply edits only its Occurrence's component; every
         // other edit goes to the master, as before.
         let scoped =
@@ -455,15 +508,10 @@ impl EventResource {
         };
         match edit {
             Edit::SetSummary(summary) => {
-                if event.prop::<SUMMARY>().is_none() {
-                    event.push_line(IcalLine::text("SUMMARY", ""));
-                }
-                event
-                    .prop_mut::<SUMMARY>()
-                    .expect("a SUMMARY, found or just added")
-                    .set_text(summary);
+                set_summary(event, summary);
                 Ok(())
             }
+            Edit::Update(_) => unreachable!("applied above"),
             Edit::SetPartstat {
                 attendee, partstat, ..
             } => {
@@ -691,6 +739,121 @@ impl EventResource {
             }
         }
         None
+    }
+
+    /// Applies an [`Edit::Update`] to the master. New times are written
+    /// on each line's own clock (its TZID, UTC or floating form), so the
+    /// Event keeps the zone it was written in; an end given as DURATION,
+    /// or not at all, becomes a DURATION.
+    fn update(&mut self, changes: &Changes) -> Result<(), EditError> {
+        let times = match changes.times {
+            Some((start, end)) => Some(self.times_text(start, end)?),
+            None => None,
+        };
+        let master = self.master_mut();
+        if let Some(summary) = &changes.summary {
+            set_summary(master, summary);
+        }
+        match changes.location.as_deref() {
+            Some("") => remove_prop(master, "LOCATION"),
+            Some(location) => {
+                if master.prop::<LOCATION>().is_none() {
+                    master.push_line(IcalLine::text("LOCATION", ""));
+                }
+                master
+                    .prop_mut::<LOCATION>()
+                    .expect("a LOCATION, found or just added")
+                    .set_text(location);
+            }
+            None => {}
+        }
+        if let Some(((start, drop_start_zone), end)) = times {
+            set_prop(master, "DTSTART", &start);
+            if drop_start_zone {
+                drop_param(master, "DTSTART", "TZID");
+            }
+            match end {
+                End::At(end, drop_end_zone) => {
+                    set_prop(master, "DTEND", &end);
+                    if drop_end_zone {
+                        drop_param(master, "DTEND", "TZID");
+                    }
+                }
+                End::Lasting(duration) => {
+                    remove_prop(master, "DURATION");
+                    master.push_line(IcalLine::text("DURATION", duration));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The master's new DTSTART and end texts for `start`..`end`, each in
+    /// its line's written form.
+    fn times_text(&self, start: i64, end: i64) -> Result<((String, bool), End), EditError> {
+        let year = IcalRecurDateTime::from_seconds(start.max(end)).year;
+        let clock = self
+            .clock_through(Some(year))
+            .map_err(|_| EditError::NotTimed)?;
+        let master = self.master().ok_or(EditError::NotTimed)?;
+        let start_line = prop_line(master, "DTSTART").ok_or(EditError::NotTimed)?;
+        if !start_line.raw_value_str().contains(['T', 't']) {
+            return Err(EditError::NotTimed);
+        }
+        let start_text = format_instant(start, start_line, &clock).ok_or(EditError::NotTimed)?;
+        let end = match prop_line(master, "DTEND") {
+            Some(end_line) => {
+                let (text, drop) =
+                    format_instant(end, end_line, &clock).ok_or(EditError::NotTimed)?;
+                End::At(text, drop)
+            }
+            None => End::Lasting(format!("PT{}S", end.saturating_sub(start).max(0))),
+        };
+        Ok((start_text, end))
+    }
+
+    /// The master's start and end as instants (Unix seconds), read on
+    /// each line's own clock: what an [`Edit::Update`] of times wrote.
+    pub fn times(&self) -> Option<(i64, i64)> {
+        let master = self.master()?;
+        let start_line = prop_line(master, "DTSTART")?;
+        // Through the later of the two years, as times_text wrote them.
+        let year = ["DTSTART", "DTEND"]
+            .iter()
+            .filter_map(|name| civil_of(master, name))
+            .map(|civil| civil.year)
+            .max()?;
+        let clock = self.clock_through(Some(year)).ok()?;
+        let start = instant_of(start_line, &clock)?;
+        let end = match prop_line(master, "DTEND") {
+            Some(end_line) => instant_of(end_line, &clock)?,
+            None => {
+                let duration = prop_line(master, "DURATION")?.raw_value_str();
+                let span: jiff::Span = duration.trim().parse().ok()?;
+                start.saturating_add(span.total(jiff::Unit::Second).ok()? as i64)
+            }
+        };
+        Some((start, end))
+    }
+
+    /// The LOCATION text of the Occurrence `recurrence_id` names (its
+    /// Override's when it has one), or of the master when it is empty.
+    pub fn location(&self, recurrence_id: &str) -> Option<String> {
+        let component = if recurrence_id.is_empty() {
+            None
+        } else {
+            self.vevents().find(|event| {
+                prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
+                    line.raw_value_str()
+                        .trim()
+                        .eq_ignore_ascii_case(recurrence_id.trim())
+                })
+            })
+        };
+        component
+            .or_else(|| self.master())?
+            .prop::<LOCATION>()
+            .map(|location| location.0.into_owned())
     }
 
     /// Whether the Event is read-only for editing in v1: it has an
@@ -1293,6 +1456,24 @@ fn prop_line<'c, 'i>(component: &'c IcalCst<'i>, name: &str) -> Option<&'c IcalL
         IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case(name) => Some(line),
         _ => None,
     })
+}
+
+/// An [`Edit::Update`]'s new end: a DTEND text (and whether its TZID
+/// goes), or a DURATION.
+enum End {
+    At(String, bool),
+    Lasting(String),
+}
+
+/// Sets a component's SUMMARY, adding the line when it has none.
+fn set_summary(component: &mut IcalCst<'_>, summary: &str) {
+    if component.prop::<SUMMARY>().is_none() {
+        component.push_line(IcalLine::text("SUMMARY", ""));
+    }
+    component
+        .prop_mut::<SUMMARY>()
+        .expect("a SUMMARY, found or just added")
+        .set_text(summary);
 }
 
 /// Sets the value of the first property line of `name`, leaving its
