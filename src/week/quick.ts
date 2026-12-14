@@ -1,0 +1,102 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+// Quick create (decision #12): a description typed in the palette, such
+// as `Lunch with Ana fri 13-14 @Café Lotte #personal`, read as a draft
+// Event. Pure, so it is tested without a DOM.
+
+import type { CalendarView } from '../api'
+import { addDays, shiftWall, wallTime, weekday, type IsoDate, type WallTime } from './layout'
+
+export interface QuickDraft {
+  title: string
+  start: WallTime
+  end: WallTime
+  location?: string
+  /** `null` when no `#name` matched a Calendar. */
+  calendarId: number | null
+}
+
+const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+const TIME = String.raw`(\d{1,2})(?::(\d{2}))?\s*(am|pm)?`
+
+/** Hours and minutes as minutes since midnight, or `null` when they
+ * name no time of day. */
+function minutesOf(hours: string, minutes: string | undefined, half: string | undefined) {
+  let hour = +hours
+  const minute = minutes ? +minutes : 0
+  if (half) {
+    if (hour < 1 || hour > 12) return null
+    hour = (hour % 12) + (half.toLowerCase() === 'pm' ? 12 : 0)
+  }
+  return hour > 23 || minute > 59 ? null : hour * 60 + minute
+}
+
+/** Reads `text` as a new Event, relative to `today`. Without a title, or
+ * with neither a day nor a time, it is no Event: the palette's commands
+ * are typed there too. */
+export function parseQuick(
+  text: string,
+  today: IsoDate,
+  calendars: CalendarView[],
+): QuickDraft | null {
+  let rest = ` ${text} `
+  /** Applies `read` to the first match of `pattern` and cuts it out. */
+  const take = (pattern: RegExp, read: (match: RegExpMatchArray) => boolean | void) => {
+    const match = rest.match(pattern)
+    if (!match || read(match) === false) return false
+    rest = rest.replace(match[0], ' ')
+    return true
+  }
+
+  let location: string | undefined
+  take(/\s@(.+?)(?=\s#|\s*$)/, (match) => void (location = match[1].trim()))
+  let calendarId: number | null = null
+  take(/\s#(\S+)/, (match) => {
+    const name = match[1].toLowerCase()
+    const found = calendars.find((calendar) => calendar.name.toLowerCase().startsWith(name))
+    if (!found) return false
+    calendarId = found.id
+  })
+
+  let day = today
+  const dated = take(/\s(today|tomorrow|(mon|tue|wed|thu|fri|sat|sun)[a-z]*)(?=\s)/i, (match) => {
+    const word = match[1].toLowerCase()
+    if (word === 'tomorrow') day = addDays(today, 1)
+    else if (word !== 'today') {
+      day = addDays(today, (WEEKDAYS.indexOf(word.slice(0, 3)) - weekday(today) + 7) % 7)
+    }
+  })
+
+  let start = 9 * 60
+  let end: number | null = null
+  const range = new RegExp(String.raw`\s(?:at\s+)?${TIME}\s*(?:-|–|to)\s*${TIME}(?=\s)`, 'i')
+  let timed = take(range, (match) => {
+    const from = minutesOf(match[1], match[2], match[3] ?? match[6])
+    const to = minutesOf(match[4], match[5], match[6])
+    if (from === null || to === null) return false
+    start = from
+    end = to > from ? to : to + 24 * 60
+  })
+  if (!timed) {
+    timed = take(new RegExp(String.raw`\s(?:at\s+)?${TIME}(?=\s)`, 'i'), (match) => {
+      const from = minutesOf(match[1], match[2], match[3])
+      if (from === null) return false
+      start = from
+    })
+  }
+  take(/\sfor\s+(\d+(?:\.\d+)?)\s*(h|hours?|m|min|minutes?)(?=\s)/i, (match) => {
+    end = start + +match[1] * (match[2].toLowerCase().startsWith('h') ? 60 : 1)
+  })
+
+  const title = rest.replace(/\s+/g, ' ').trim()
+  if (!title || !(dated || timed)) return null
+  const from = wallTime(day, start)
+  return {
+    title,
+    start: from,
+    end: shiftWall(from, (end ?? start + 60) - start),
+    ...(location ? { location } : {}),
+    calendarId,
+  }
+}

@@ -2,7 +2,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 
 <!-- The command palette (Ctrl K or /): every action has a keyboard path
-     through it (ADR 0008). Type to filter, arrows to choose, Enter to run. -->
+     through it (ADR 0008). Type to filter, arrows to choose, Enter to run.
+     Text that reads as a new Event (decision #12) offers to create it
+     first. -->
 <script lang="ts" module>
   export interface Command {
     label: string
@@ -16,13 +18,28 @@
   import { cubicOut } from 'svelte/easing'
   import { fade, fly } from 'svelte/transition'
 
-  let { commands, onclose }: { commands: Command[]; onclose: () => void } = $props()
+  let {
+    commands,
+    create,
+    query = $bindable(''),
+    onclose,
+  }: {
+    commands: Command[]
+    /** What is typed; bound, so the view can preview it. */
+    query?: string
+    /** The command creating what `query` describes, if it reads as one. */
+    create?: (query: string) => Command | null
+    onclose: () => void
+  } = $props()
 
-  let query = $state('')
   let chosen = $state(0)
-  const matches = $derived(
-    commands.filter((command) => command.label.toLowerCase().includes(query.trim().toLowerCase())),
-  )
+  const creating = $derived(create?.(query) ?? null)
+  const matches = $derived([
+    ...(creating ? [creating] : []),
+    ...commands.filter((command) =>
+      command.label.toLowerCase().includes(query.trim().toLowerCase()),
+    ),
+  ])
 
   function run(command: Command) {
     onclose()
@@ -66,7 +83,7 @@
     aria-expanded="true"
     aria-controls="palette-matches"
     aria-activedescendant={matches[chosen] ? `palette-${chosen}` : undefined}
-    placeholder="Type a command…"
+    placeholder="Type a command, or an Event: Lunch fri 13-14 @Café"
     autocomplete="off"
   />
   <ul id="palette-matches" role="listbox" aria-label="Matching commands">

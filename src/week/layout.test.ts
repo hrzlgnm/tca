@@ -3,7 +3,19 @@
 
 import { expect, test } from 'vitest'
 import type { OccurrenceView } from '../api'
-import { cardBox, columns, isoWeek, monthGrid, placeAllDay, placeTimed, weekDays } from './layout'
+import {
+  cardBox,
+  columns,
+  isoWeek,
+  monthGrid,
+  placeAllDay,
+  placeTimed,
+  shiftWall,
+  wallAt,
+  wallTime,
+  weekDays,
+  zonedInstant,
+} from './layout'
 
 const week = weekDays('2026-12-16')
 
@@ -236,4 +248,16 @@ test('across the repeated hour, an Occurrence is drawn as long as it lasts, labe
     Earlier: [2.5, 3.25, 2.25],
     Point: [11, 11, 11],
   })
+})
+
+test('wall times count on across midnight and back to instants in a zone', () => {
+  expect(wallTime('2026-12-31', 23 * 60 + 90)).toBe('2027-01-01T00:30')
+  expect(shiftWall('2026-12-14T00:10', -15)).toBe('2026-12-13T23:55')
+  expect(wallAt('2026-12-14T08:00:00Z', 'Europe/Berlin')).toBe('2026-12-14T09:00')
+  expect(zonedInstant('2026-12-14T09:00', 'Europe/Berlin')).toBe('2026-12-14T08:00:00Z')
+  expect(zonedInstant('2026-07-14T09:00', 'Europe/Berlin')).toBe('2026-07-14T07:00:00Z')
+  // The repeated hour of a fall-back reads as its first pass; the
+  // skipped hour of a spring-forward as after it.
+  expect(zonedInstant('2026-10-25T02:30', 'Europe/Berlin')).toBe('2026-10-25T00:30:00Z')
+  expect(zonedInstant('2026-03-29T02:30', 'Europe/Berlin')).toBe('2026-03-29T01:30:00Z')
 })
