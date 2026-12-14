@@ -176,16 +176,21 @@ impl Sync {
         let login = login(creds);
         let ctag = dav::ctag(&self.client, &url, &login)?;
         let state = lock(store).sync_state(calendar.id)?;
-        let full_due = state
-            .last_reconcile
-            .is_none_or(|last| now.as_second() - last.as_second() >= FULL_RECONCILE_EVERY_SECS);
+        let full_due = state.last_reconcile.is_none_or(|last| {
+            // A checkpoint in the future means the clock moved backward:
+            // reconcile rather than postponing a day past the interval.
+            now < last || now.as_second() - last.as_second() >= FULL_RECONCILE_EVERY_SECS
+        });
 
         let mut fetched = 0;
         let mut removed = 0;
         let mut reconciled = false;
         let (token, ctag) =
             match dav::sync_collection(&self.client, &url, &login, state.sync_token.as_deref()) {
-                Ok(report) => {
+                Ok((url, report)) => {
+                    // The answering URL: after a redirect, relative hrefs
+                    // resolve against the collection that answered, not the
+                    // one that was asked.
                     let deleted = deleted_hrefs(&url, &report.changes);
                     let (f, r) = self.apply(store, &url, &login, calendar.id, &report.changes)?;
                     fetched += f;
@@ -202,7 +207,7 @@ impl Sync {
                     // Only Radicale says so; the others silently return a partial
                     // list. A tokenless report lists everything present, but a
                     // stored href it omits is only confirmed by the reconcile.
-                    let report = dav::sync_collection(&self.client, &url, &login, None)?;
+                    let (url, report) = dav::sync_collection(&self.client, &url, &login, None)?;
                     let deleted = deleted_hrefs(&url, &report.changes);
                     let (f, r) = self.apply(store, &url, &login, calendar.id, &report.changes)?;
                     fetched += f;
@@ -227,18 +232,24 @@ impl Sync {
                 }
                 Err(other) => return Err(other.into()),
             };
-        lock(store).set_sync_state(
-            calendar.id,
-            &SyncState {
-                sync_token: token,
-                ctag,
-                last_reconcile: if reconciled {
-                    Some(now)
-                } else {
-                    state.last_reconcile
+        // Another run may have completed while this one waited on the
+        // server: save only when the checkpoint is still the one this run
+        // started from, so a slower run never rolls back a newer token.
+        // The copies this run fetched stay stored either way.
+        if lock(store).sync_state(calendar.id)? == state {
+            lock(store).set_sync_state(
+                calendar.id,
+                &SyncState {
+                    sync_token: token,
+                    ctag,
+                    last_reconcile: if reconciled {
+                        Some(now)
+                    } else {
+                        state.last_reconcile
+                    },
                 },
-            },
-        )?;
+            )?;
+        }
         Ok(SyncReport {
             calendar: calendar.id,
             fetched,

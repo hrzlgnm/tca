@@ -103,7 +103,7 @@ fn propfind(
     body: &'static str,
     login: Option<&Login<'_>>,
 ) -> Result<(Url, Response), DavError> {
-    exchange(
+    let sent = exchange(
         client,
         Method::from_bytes(b"PROPFIND").expect("a valid method"),
         url,
@@ -112,7 +112,8 @@ fn propfind(
         Some(body.as_bytes().to_vec()),
         &[],
         login,
-    )
+    )?;
+    Ok((sent.answering, sent.response))
 }
 
 const PRINCIPAL: &str = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -141,8 +142,17 @@ fn redirect_to(current: &Url, location: &str, login: Option<&Login<'_>>) -> Resu
     checked_url(next.as_str()).map_err(|_| DavError::BadRedirect(next.to_string()))
 }
 
-/// Sends a request with an optional login, following redirects; returns the
-/// URL that answered. PROPFIND and REPORT always say what they are, because
+/// What a request came back with: the URL that answered, and the URL the
+/// resource lives at. A 303 names a receipt or status resource, not the
+/// mutation's target, so after one the resource stays at the pre-303 URL.
+struct Exchange {
+    answering: Url,
+    resource: Url,
+    response: Response,
+}
+
+/// Sends a request with an optional login, following redirects; returns
+/// what came back. PROPFIND and REPORT always say what they are, because
 /// SOGo answers some headerless requests with allprop.
 #[allow(clippy::too_many_arguments)]
 fn exchange(
@@ -154,8 +164,11 @@ fn exchange(
     body: Option<Vec<u8>>,
     headers: &[(&str, &str)],
     login: Option<&Login<'_>>,
-) -> Result<(Url, Response), DavError> {
+) -> Result<Exchange, DavError> {
     let mut url = url.clone();
+    // Where the resource lives: a 303 names a receipt or status resource
+    // instead, so the resource stays at the URL that answered 303.
+    let mut resource = url.clone();
     let mut method = method;
     let mut content_type = content_type;
     let mut body = body;
@@ -179,7 +192,11 @@ fn exchange(
         }
         let response = request.send()?;
         if !response.status().is_redirection() {
-            return Ok((url, response));
+            return Ok(Exchange {
+                answering: url,
+                resource,
+                response,
+            });
         }
         let location = response
             .headers()
@@ -189,13 +206,17 @@ fn exchange(
         if response.status() == StatusCode::SEE_OTHER {
             // A 303 names a receipt or status resource, not the mutation's
             // target: follow it with a plain GET, never the PUT or DELETE,
-            // its body or its preconditions.
+            // its body or its preconditions. The resource stays where the
+            // 303 answered, so `resource` is left alone below.
             method = Method::GET;
             content_type = None;
             body = None;
             headers = &[];
         }
         url = redirect_to(&url, location, login)?;
+        if response.status() != StatusCode::SEE_OTHER {
+            resource = url.clone();
+        }
     }
     Err(DavError::Unexpected("too many redirects".into()))
 }
@@ -328,7 +349,7 @@ pub(crate) fn sync_collection(
     url: &Url,
     login: &Login<'_>,
     token: Option<&str>,
-) -> Result<SyncDelta, DavError> {
+) -> Result<(Url, SyncDelta), DavError> {
     // RFC 6578 wants the element even for the first sync, when it is
     // empty; some servers answer a missing one with 400, which would look
     // like no sync-collection support and lose the resume token.
@@ -347,7 +368,7 @@ pub(crate) fn sync_collection(
          <d:sync-level>1</d:sync-level>\
          <d:prop><d:getetag/></d:prop></d:sync-collection>",
     );
-    let (url, response) = exchange(
+    let sent = exchange(
         client,
         Method::from_bytes(b"REPORT").expect("a valid method"),
         url,
@@ -357,24 +378,24 @@ pub(crate) fn sync_collection(
         &[],
         Some(login),
     )?;
-    match response.status() {
+    match sent.response.status() {
         StatusCode::MULTI_STATUS => {
-            let mut report = sync_report(&response.text()?)?;
+            let mut report = sync_report(&sent.response.text()?)?;
             // A truncated answer (RFC 6578 3.6) lists the collection itself
             // with 507 as a continuation marker. No v1 server truncates, so
             // paging is out of scope — but the marker must never be fetched
             // as a member either. Compared against the collection that
             // answered, like the ETag listing skip.
-            let here = url.path().trim_end_matches('/');
+            let here = sent.answering.path().trim_end_matches('/');
             report.changes.retain(|change| {
                 let href = match change {
                     SyncChange::Changed { href, .. } | SyncChange::Deleted { href } => {
                         href.as_str()
                     }
                 };
-                path_of(&url, href).trim_end_matches('/') != here
+                path_of(&sent.answering, href).trim_end_matches('/') != here
             });
-            Ok(report)
+            Ok((sent.answering, report))
         }
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::FORBIDDEN => Err(DavError::StaleSyncToken),
@@ -488,7 +509,8 @@ pub(crate) fn get(
     url: &Url,
     login: &Login<'_>,
 ) -> Result<Option<Fetched>, DavError> {
-    let (_, response) = exchange(client, Method::GET, url, None, None, None, &[], Some(login))?;
+    let sent = exchange(client, Method::GET, url, None, None, None, &[], Some(login))?;
+    let response = sent.response;
     match response.status() {
         StatusCode::OK => {
             let etag = response
@@ -554,7 +576,7 @@ fn put(
     let precondition = create
         .then_some(("If-None-Match", "*"))
         .or_else(|| etag.map(|etag| ("If-Match", etag)));
-    let (url, response) = exchange(
+    let sent = exchange(
         client,
         Method::PUT,
         url,
@@ -564,6 +586,9 @@ fn put(
         precondition.as_slice(),
         Some(login),
     )?;
+    // Read back from where the resource lives: a 303 names a receipt or
+    // status resource instead, and its bytes are not the stored copy.
+    let (url, response) = (sent.resource, sent.response);
     match response.status() {
         StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(url),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
@@ -591,7 +616,7 @@ pub(crate) fn delete(
     etag: Option<&str>,
 ) -> Result<(), DavError> {
     let precondition = etag.map(|etag| ("If-Match", etag));
-    let (_, response) = exchange(
+    let sent = exchange(
         client,
         Method::DELETE,
         url,
@@ -601,6 +626,7 @@ pub(crate) fn delete(
         precondition.as_slice(),
         Some(login),
     )?;
+    let response = sent.response;
     match response.status() {
         StatusCode::OK | StatusCode::NO_CONTENT => Ok(()),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
@@ -806,7 +832,7 @@ mod tests {
             username: "me",
             password: "secret",
         };
-        let report = sync_collection(&client(), &url, &login, Some("tok1")).unwrap();
+        let (_, report) = sync_collection(&client(), &url, &login, Some("tok1")).unwrap();
         let sent = request
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
@@ -837,7 +863,7 @@ mod tests {
             username: "me",
             password: "secret",
         };
-        let report = sync_collection(&client(), &url, &login, None).unwrap();
+        let (_, report) = sync_collection(&client(), &url, &login, None).unwrap();
         let sent = request
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
@@ -998,10 +1024,11 @@ mod tests {
             .unwrap();
         assert_eq!(seen.len(), 3);
         assert!(seen[0].starts_with("PUT /cal/a.ics"), "{}", seen[0]);
-        // The redirect follow-up and the readback both GET the receipt:
-        // neither resends the PUT, its body or its preconditions.
+        // The redirect follow-up GETs the receipt, and the readback GETs
+        // the resource itself: neither resends the PUT, its body or its
+        // preconditions, and the stored copy never comes from the receipt.
         assert!(seen[1].starts_with("GET /cal/receipt"), "{}", seen[1]);
-        assert!(seen[2].starts_with("GET /cal/receipt"), "{}", seen[2]);
+        assert!(seen[2].starts_with("GET /cal/a.ics"), "{}", seen[2]);
         assert!(
             seen[1..]
                 .iter()

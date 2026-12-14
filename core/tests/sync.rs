@@ -1030,13 +1030,8 @@ fn a_redirected_calendar_skips_the_collection_that_answered() {
             body: partial_report(),
             headers: vec![],
         },
-        Exchange {
-            method: "PROPFIND",
-            path: "/alias/",
-            status: "301 Moved Permanently",
-            body: "",
-            headers: vec![("Location", "/cal/")],
-        },
+        // The reconcile lists from the answering URL directly: the stored
+        // /alias/ href only matters for the first contact of each call.
         Exchange {
             method: "PROPFIND",
             path: "/cal/",
@@ -1477,13 +1472,7 @@ fn a_redirected_truncation_marker_is_not_fetched_as_a_member() {
             body,
             headers: vec![("ETag", "\"9\"")],
         },
-        Exchange {
-            method: "PROPFIND",
-            path: "/alias/",
-            status: "301 Moved Permanently",
-            body: "",
-            headers: vec![("Location", "/cal/")],
-        },
+        // The reconcile lists from the answering URL directly.
         Exchange {
             method: "PROPFIND",
             path: "/cal/",
@@ -1514,4 +1503,289 @@ fn a_redirected_truncation_marker_is_not_fetched_as_a_member() {
         seen.iter()
             .all(|request| !request.starts_with("GET /cal/ "))
     );
+}
+
+#[test]
+fn a_checkpoint_from_the_future_still_reconciles() {
+    // The clock moved backward: last_reconcile lies ahead, so the daily
+    // guard must not postpone the reconcile past its interval.
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C1,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: partial_report(),
+            headers: vec![],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: listing_without_a(),
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "404 Not Found",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), &event("a@tca"))
+        .unwrap();
+    lock(&store)
+        .set_sync_state(
+            cal,
+            &SyncState {
+                sync_token: Some("tok1".into()),
+                ctag: Some("\"c1\"".into()),
+                last_reconcile: Some(now() + jiff::SignedDuration::from_hours(1)),
+            },
+        )
+        .unwrap();
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert!(report.reconciled);
+    assert_eq!(report.removed, 1);
+}
+
+#[test]
+fn a_relative_href_resolves_against_the_answering_calendar() {
+    // /alias/ redirects to /cal/; a relative REPORT href must resolve
+    // against /cal/, not the requested /alias/.
+    let body: &'static str = Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let (base, requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/alias/",
+            status: "301 Moved Permanently",
+            body: "",
+            headers: vec![("Location", "/cal/")],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/alias/",
+            status: "301 Moved Permanently",
+            body: "",
+            headers: vec![("Location", "/cal/")],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>a.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"9"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:sync-token>tok2</d:sync-token>
+</d:multistatus>"#,
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"9\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/alias/");
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), &event("a@tca"))
+        .unwrap();
+    // The ctag is current, so only the REPORT runs: the point is what the
+    // relative href resolves against.
+    lock(&store)
+        .set_sync_state(
+            cal,
+            &SyncState {
+                sync_token: Some("tok1".into()),
+                ctag: Some("\"c2\"".into()),
+                last_reconcile: Some(now()),
+            },
+        )
+        .unwrap();
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert_eq!(report.fetched, 1);
+    let stored = lock(&store)
+        .server_copy(cal, "/cal/a.ics")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.etag.as_deref(), Some("\"9\""));
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(
+        seen.iter()
+            .all(|request| !request.starts_with("GET /alias/"))
+    );
+}
+
+#[test]
+fn a_slower_sync_does_not_roll_back_a_newer_checkpoint() {
+    // Run A starts from tok1; while its REPORT is held open, run B lands
+    // and saves tok9. A must still apply what it fetched, but must not
+    // save its older token over B's.
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        sync::mpsc,
+        time::Duration,
+    };
+
+    fn exchange(conn: &mut TcpStream, status: &str, body: &str) {
+        let mut raw = Vec::new();
+        let mut buf = [0; 4096];
+        loop {
+            let n = conn.read(&mut buf).unwrap_or(0);
+            raw.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&raw);
+            let done = text.find("\r\n\r\n").is_some_and(|end| {
+                let length = text[..end]
+                    .lines()
+                    .filter_map(|line| {
+                        line.split_once(':').and_then(|(name, value)| {
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                        })
+                    })
+                    .flatten()
+                    .next()
+                    .unwrap_or(0);
+                raw.len() >= end + 4 + length || n == 0
+            });
+            if done {
+                break;
+            }
+        }
+        let head = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = conn.write_all(head.as_bytes());
+        let _ = conn.write_all(body.as_bytes());
+    }
+
+    let body: &'static str = Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let report_body: &'static str = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"9"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:sync-token>tok2</d:sync-token>
+</d:multistatus>"#;
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    let (report_seen_tx, report_seen_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let (mut conn, _) = server.accept().unwrap();
+        exchange(&mut conn, "207 Multi-Status", CTAG_C1);
+        // Hold the REPORT open until the main thread has landed run B.
+        let (mut conn, _) = server.accept().unwrap();
+        let mut raw = Vec::new();
+        let mut buf = [0; 4096];
+        loop {
+            let n = conn.read(&mut buf).unwrap_or(0);
+            raw.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&raw);
+            let done = text.find("\r\n\r\n").is_some_and(|end| {
+                let length = text[..end]
+                    .lines()
+                    .filter_map(|line| {
+                        line.split_once(':').and_then(|(name, value)| {
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                        })
+                    })
+                    .flatten()
+                    .next()
+                    .unwrap_or(0);
+                raw.len() >= end + 4 + length || n == 0
+            });
+            if done {
+                break;
+            }
+        }
+        report_seen_tx.send(()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let head = format!(
+            "HTTP/1.1 207 Multi-Status\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            report_body.len()
+        );
+        let _ = conn.write_all(head.as_bytes());
+        let _ = conn.write_all(report_body.as_bytes());
+        let (mut conn, _) = server.accept().unwrap();
+        exchange(&mut conn, "200 OK", body);
+    });
+
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), &event("a@tca"))
+        .unwrap();
+    lock(&store)
+        .set_sync_state(
+            cal,
+            &SyncState {
+                sync_token: Some("tok1".into()),
+                ctag: Some("\"c1\"".into()),
+                last_reconcile: Some(now()),
+            },
+        )
+        .unwrap();
+
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| Sync::new().sync_account(&store, &creds, now(), false));
+        // Wait until run A is inside its REPORT, then land run B first.
+        report_seen_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        lock(&store)
+            .set_sync_state(
+                cal,
+                &SyncState {
+                    sync_token: Some("tok9".into()),
+                    ctag: Some("\"c9\"".into()),
+                    last_reconcile: Some(now()),
+                },
+            )
+            .unwrap();
+        release_tx.send(()).unwrap();
+        let report = &worker.join().unwrap().unwrap()[0];
+        assert_eq!(report.fetched, 1, "run A's fetch still applies");
+    });
+
+    // Run A's older token must not roll back run B's checkpoint, while the
+    // fetched copy it recorded stays.
+    let state = lock(&store).sync_state(cal).unwrap();
+    assert_eq!(state.sync_token.as_deref(), Some("tok9"));
+    let stored = lock(&store)
+        .server_copy(cal, "/cal/a.ics")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.raw, event("a@tca"));
 }
