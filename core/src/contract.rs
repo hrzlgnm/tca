@@ -16,7 +16,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ical::{Changes, Edit, EventResource, Party, Placed, When},
+    ical::{Party, Placed, When},
     pending::{self, PendingError},
     store::{CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError, Target},
 };
@@ -243,7 +243,6 @@ pub enum ReplyState {
 pub struct OccurrenceDetail {
     pub occurrence: OccurrenceView,
     pub calendar_name: String,
-    pub location: Option<String>,
     /// The zone the Event was written in; `null` for Floating and All-day.
     pub original_zone: Option<String>,
     pub organizer: Option<PersonView>,
@@ -282,7 +281,7 @@ pub struct CalendarView {
 pub struct PendingChangeView {
     pub change_id: i64,
     pub occurrence_id: Option<OccurrenceId>,
-    /// `create`, `retitle`, `edit`, `reply`, `delete`, `split` or `unknown`.
+    /// `create`, `retitle`, `reply`, `delete`, `split` or `unknown`.
     pub kind: String,
     /// `pending`, `conflict` or `reverted`.
     pub state: &'static str,
@@ -394,10 +393,6 @@ pub fn get_occurrence(
             .get(&local.calendar.raw())
             .cloned()
             .unwrap_or_default(),
-        location: local
-            .event
-            .location(&written)
-            .filter(|location| !location.is_empty()),
         original_zone: one.zone.clone(),
         organizer: people.organizer.as_ref().map(|party| PersonView {
             email: email(&party.address),
@@ -417,175 +412,40 @@ pub fn get_occurrence(
     })
 }
 
-/// The fields the popover (or a move) sets. Times are wall clock in the
-/// Display zone, `YYYY-MM-DDTHH:MM`; `null` leaves a field as it is.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EventFields {
-    pub title: Option<String>,
-    /// Empty removes the location.
-    pub location: Option<String>,
-    pub start: Option<String>,
-    pub end: Option<String>,
-}
-
-/// [`create_event`]'s question: a timed Event in one Calendar.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NewEvent {
-    pub calendar_id: i64,
-    pub title: String,
-    #[serde(default)]
-    pub location: Option<String>,
-    /// Wall clock in the Display zone, `YYYY-MM-DDTHH:MM`.
-    pub start: String,
-    pub end: String,
-}
-
-/// Creates a timed Event, written in UTC, and queues its push.
-pub fn create_event(
-    store: &mut Store,
-    new: &NewEvent,
-    display_zone: &str,
-) -> Result<MutationResult, ApiError> {
-    let display = self::display_zone(display_zone)?;
-    let changes = changes_of(
-        &EventFields {
-            title: Some(new.title.clone()),
-            location: new.location.clone(),
-            start: Some(new.start.clone()),
-            end: Some(new.end.clone()),
-        },
-        &display,
-    )?;
-    let calendar = store
-        .all_calendars()?
-        .into_iter()
-        .find(|calendar| calendar.id.raw() == new.calendar_id)
-        .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
-    let name = fresh_name();
-    let uid = format!("{name}@tca");
-    let href = format!("{}/{name}.ics", calendar.href.trim_end_matches('/'));
-    let raw = EventResource::compose(&uid, Timestamp::now().as_second(), &changes)
-        .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?;
-    let context = Context::of(store)?;
-    let change = pending::queue_create(store, calendar.id, &href, &raw).map_err(pending_error)?;
-    let id = OccurrenceId {
-        calendar_id: new.calendar_id,
-        uid,
-        recurrence_id: None,
-    };
-    Ok(MutationResult {
-        change_id: Some(change.raw()),
-        upserted: upserted(store, &context, &id, &display),
-        removed: vec![],
-    })
-}
-
-/// Changes an Event's title, location or times. Only scope `all` exists
-/// until Series editing lands: a Series' Overrides keep fields changed
-/// individually, and a Series can't be moved yet.
-pub fn update_event(
+/// Retitles an Event. Only scope `all` exists until Series editing lands:
+/// a Series' Overrides keep a title changed individually.
+pub fn set_title(
     store: &mut Store,
     id: &OccurrenceId,
-    fields: &EventFields,
+    title: &str,
     scope: Scope,
     display_zone: &str,
 ) -> Result<MutationResult, ApiError> {
     let display = self::display_zone(display_zone)?;
-    let changes = changes_of(fields, &display)?;
-    let local = editable(store, id, scope)?;
-    if changes.times.is_some() && local.event.is_series() {
-        return Err(ApiError::validation(
-            "moving a Series comes with Series editing",
-        ));
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(ApiError::validation("a title can't be empty"));
     }
-    // Tried on a copy first: an edit that can't apply is refused before
-    // anything is queued.
-    local
-        .event
-        .clone()
-        .try_apply(&Edit::Update(changes.clone()))
-        .map_err(|err| ApiError::validation(err.to_string()))?;
+    let local = editable(store, id, scope)?;
     // Every fallible read before the write: once the intent is queued,
     // the caller must get its change id back.
     let context = Context::of(store)?;
-    let change = pending::queue_edit(store, &whole(&local), changes).map_err(pending_error)?;
+    let change = pending::queue_retitle(store, &whole(&local), title).map_err(pending_error)?;
+    let upserted = match find_event(store, id) {
+        Ok(local) => {
+            let facts = context.facts(&local);
+            find_placed(&local, id, &display)
+                .map(|one| view(&local, &one, &facts, &display))
+                .into_iter()
+                .collect()
+        }
+        Err(_) => vec![],
+    };
     Ok(MutationResult {
         change_id: Some(change.raw()),
-        upserted: upserted(store, &context, id, &display),
+        upserted,
         removed: vec![],
     })
-}
-
-/// The Occurrence `id` names as it now is, if it still shows.
-fn upserted(
-    store: &Store,
-    context: &Context,
-    id: &OccurrenceId,
-    display: &TimeZone,
-) -> Vec<OccurrenceView> {
-    let Ok(local) = find_event(store, id) else {
-        return vec![];
-    };
-    let facts = context.facts(&local);
-    find_placed(&local, id, display)
-        .map(|one| view(&local, &one, &facts, display))
-        .into_iter()
-        .collect()
-}
-
-/// Reads [`EventFields`] into the seam's [`Changes`], validating them.
-fn changes_of(fields: &EventFields, display: &TimeZone) -> Result<Changes, ApiError> {
-    let summary = match fields.title.as_deref().map(str::trim) {
-        Some("") => return Err(ApiError::validation("a title can't be empty")),
-        title => title.map(str::to_owned),
-    };
-    let instant = |text: &str| {
-        text.parse::<jiff::civil::DateTime>()
-            .ok()
-            .and_then(|civil| civil.to_zoned_datetime(display.clone()).ok())
-            .map(|zoned| zoned.timestamp().as_second())
-            .ok_or_else(|| ApiError::validation(format!("{text:?} is not a YYYY-MM-DDTHH:MM time")))
-    };
-    let times = match (fields.start.as_deref(), fields.end.as_deref()) {
-        (None, None) => None,
-        (Some(start), Some(end)) => {
-            let (start, end) = (instant(start)?, instant(end)?);
-            if end <= start {
-                return Err(ApiError::validation("an Event must end after it starts"));
-            }
-            Some((start, end))
-        }
-        _ => {
-            return Err(ApiError::validation(
-                "a start needs an end, and an end a start",
-            ));
-        }
-    };
-    Ok(Changes {
-        summary,
-        location: fields
-            .location
-            .as_deref()
-            .map(|location| location.trim().to_owned()),
-        times,
-    })
-}
-
-/// A name no other Event has: the time and a per-process random key.
-fn fresh_name() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNT: AtomicU64 = AtomicU64::new(0);
-    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-    hasher.write_u64(COUNT.fetch_add(1, Ordering::Relaxed));
-    hasher.write_i128(Timestamp::now().as_nanosecond());
-    format!(
-        "{:x}-{:016x}",
-        Timestamp::now().as_millisecond(),
-        hasher.finish()
-    )
 }
 
 /// Deletes an Event, every Occurrence of it. Only scope `all` exists until
@@ -708,9 +568,7 @@ pub fn list_pending_changes(store: &Store) -> Result<Vec<PendingChangeView>, Api
                 },
             }),
             kind: match change.kind.as_str() {
-                kind @ ("create" | "retitle" | "edit" | "reply" | "delete" | "split") => {
-                    kind.to_owned()
-                }
+                kind @ ("create" | "retitle" | "reply" | "delete" | "split") => kind.to_owned(),
                 _ => "unknown".to_owned(),
             },
             state,

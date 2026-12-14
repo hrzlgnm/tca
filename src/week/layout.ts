@@ -28,30 +28,6 @@ export function weekDays(day: IsoDate): IsoDate[] {
   return Array.from({ length: 7 }, (_, i) => addDays(monday, i))
 }
 
-import type { WallTime } from '../api'
-export type { WallTime }
-
-/** The wall time `minutes` after `day`'s midnight; past 24 hours it runs
- * into the following days. */
-export function wallTime(day: IsoDate, minutes: number): WallTime {
-  const whole = Math.round(minutes)
-  const days = Math.floor(whole / 1440)
-  const rest = whole - days * 1440
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${addDays(day, days)}T${pad(Math.floor(rest / 60))}:${pad(rest % 60)}`
-}
-
-/** A wall time's day and its minutes since that day's midnight. */
-export function splitWall(wall: WallTime): { day: IsoDate; minutes: number } {
-  return { day: wall.slice(0, 10), minutes: +wall.slice(11, 13) * 60 + +wall.slice(14, 16) }
-}
-
-/** `wall` moved by `minutes`, on the wall clock. */
-export function shiftWall(wall: WallTime, minutes: number): WallTime {
-  const { day, minutes: at } = splitWall(wall)
-  return wallTime(day, at + minutes)
-}
-
 /** A column's place across the grid, in percent of its width. */
 export interface Column {
   day: IsoDate
@@ -107,30 +83,6 @@ export function wallClock(instant: string | number | Date, zone: string): WallCl
     day: `${parts.year}-${parts.month}-${parts.day}`,
     hours: +parts.hour + +parts.minute / 60 + +parts.second / 3600,
   }
-}
-
-/** Where an instant falls on a zone's wall clock, to the minute. */
-export function wallAt(instant: string | number, zone: string): WallTime {
-  const { day, hours } = wallClock(instant, zone)
-  return wallTime(day, Math.floor(hours * 60 + 1e-6))
-}
-
-/** The instant (RFC 3339, UTC) a wall time names in `zone`. In a
- * spring-forward's gap it lands after the gap; across a fall-back's
- * repeated hour, on the first pass. */
-export function zonedInstant(wall: WallTime, zone: string): string {
-  const target = Date.parse(`${wall}:00Z`)
-  const offsetAt = (at: number) => {
-    const { day, hours } = wallClock(at, zone)
-    return Date.parse(`${day}T00:00:00Z`) + Math.round(hours * 3_600_000) - at
-  }
-  // The offset of a guess, corrected once more for an offset that
-  // changes between the guess and the answer.
-  let at = target - offsetAt(target)
-  at = target - offsetAt(at)
-  const earlier = target - offsetAt(at - 3_600_000)
-  if (earlier < at && offsetAt(earlier) + earlier === target) at = earlier
-  return new Date(at).toISOString().replace('.000Z', 'Z')
 }
 
 /** One day's piece of a timed Occurrence. `start` and `end` are hours
