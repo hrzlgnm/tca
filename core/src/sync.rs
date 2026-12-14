@@ -14,8 +14,13 @@
 //! The store is locked only to read and write it, never while waiting on the
 //! server. Tombstoned resources are left alone: the Pending changes that keep
 //! them are replayed by their own slice, which re-checks ETags itself.
+//!
+//! Runs that overlap on one Calendar take turns (issue #78): each holds the
+//! Calendar's sync lock while it pushes and pulls it, so a slower run never
+//! stores an older fetched copy over a newer one or sends a change twice.
 
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     fmt,
     sync::{Mutex, MutexGuard},
@@ -32,8 +37,8 @@ use crate::{
     intent::{Intent, SplitPhase},
     pending,
     store::{
-        AccountId, CalendarId, ChangeState, PendingChange, Store, StoreError, StoredCalendar,
-        SyncState,
+        AccountId, CalendarId, ChangeId, ChangeState, PendingChange, PushClaim, Store, StoreError,
+        StoredCalendar, SyncState,
     },
 };
 
@@ -184,6 +189,25 @@ impl From<dav::Fetched> for Resource {
     }
 }
 
+/// A push's claim on one Pending change. Dropped once `settled` (its
+/// outcome recorded, or a 401 before any write proving nothing landed),
+/// it releases the claim. A push that stops without a verdict, maybe
+/// after its write landed, keeps it for the session so undo cannot
+/// treat it as unsent.
+struct InFlight<'a> {
+    store: &'a Mutex<Store>,
+    change: ChangeId,
+    settled: bool,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if self.settled {
+            lock(self.store).end_push(self.change);
+        }
+    }
+}
+
 /// The sync engine: one blocking client per instance, reused across runs.
 pub struct Sync {
     client: Client,
@@ -215,15 +239,10 @@ impl Sync {
             // Push first, then pull (issue #7): the pull's fresh copies are
             // what a replay that lost its race lands on, and a landed push
             // leaves nothing for the pull to fetch back.
-            self.push_calendar(store, creds, calendar, now)?;
-            reports.push(self.sync_calendar(
-                store,
-                creds,
-                &base,
-                calendar,
-                now,
-                force_reconcile,
-            )?);
+            reports.push(exclusive(store, calendar.id, now, |now| {
+                self.push_calendar(store, creds, calendar, now)?;
+                self.sync_calendar(store, creds, &base, calendar, now, force_reconcile)
+            })?);
         }
         Ok(reports)
     }
@@ -240,7 +259,9 @@ impl Sync {
         let calendars = lock(store).calendars(creds.account)?;
         let mut total = PushReport::default();
         for calendar in &calendars {
-            let report = self.push_calendar(store, creds, calendar, now)?;
+            let report = exclusive(store, calendar.id, now, |now| {
+                self.push_calendar(store, creds, calendar, now)
+            })?;
             total.pushed += report.pushed;
             total.conflicts += report.conflicts;
             total.reverted += report.reverted;
@@ -289,7 +310,38 @@ impl Sync {
                 blocked.extend(hrefs);
                 continue;
             }
-            match self.push_one(store, creds, calendar, change) {
+            // Claimed under the lock, so undo refuses it from here until
+            // the outcome is recorded; the guard clears the claim once
+            // the match settles it. The Calendar lock keeps a second
+            // push of this Store out meanwhile; should one still meet a
+            // change another push is sending, it waits behind it like
+            // one backing off: nothing later on its resource may pass.
+            match lock(store).begin_push(change.id)? {
+                PushClaim::Claimed => {}
+                // Undone since the push read it, or settled meanwhile by
+                // another push — as a Conflict, maybe: nothing later on
+                // its resource may pass it this run.
+                PushClaim::Gone => {
+                    blocked.extend(hrefs);
+                    continue;
+                }
+                PushClaim::Busy => {
+                    report.deferred += 1;
+                    blocked.extend(hrefs);
+                    continue;
+                }
+            }
+            let mut claim = InFlight {
+                store,
+                change: change.id,
+                settled: false,
+            };
+            // Whether this push sent a write for the change: a 401 after
+            // one (on its read-back, say) proves nothing about whether
+            // it landed. Per push, so an overlapping push on the same
+            // Sync cannot reset it.
+            let wrote = Cell::new(false);
+            match self.push_one(store, creds, calendar, change, &wrote) {
                 Ok((Outcome::Pushed, _)) => report.pushed += 1,
                 Ok((Outcome::Discarded, _)) => {}
                 Ok((Outcome::Conflict(reason), outcome_rev)) => {
@@ -321,14 +373,32 @@ impl Sync {
                 }
                 Ok((Outcome::ReadOnlyCalendar, _)) => {
                     report.reverted += revert_calendar(store, calendar.id)?;
+                    claim.settled = true;
                     break;
                 }
                 Err(SyncError::Unauthorized) => {
                     let _ = lock(store).set_needs_login(creds.account, true);
+                    if wrote.get() {
+                        // Refused after a write went out (on its
+                        // read-back): the write may have landed.
+                        let _ =
+                            lock(store).note_attempt_at_revision(change.id, change.revision, None);
+                    } else {
+                        // Refused before anything was written.
+                        claim.settled = true;
+                    }
                     return Err(SyncError::Unauthorized);
                 }
-                Err(err) => return Err(err),
+                Err(err) => {
+                    // The push stopped without a verdict, maybe after its
+                    // write landed (a store failure saving the read-back,
+                    // say). The claim stays unsettled, and the attempt is
+                    // recorded so undo refuses after a restart too.
+                    let _ = lock(store).note_attempt_at_revision(change.id, change.revision, None);
+                    return Err(err);
+                }
             }
+            claim.settled = true;
         }
         Ok(report)
     }
@@ -342,6 +412,7 @@ impl Sync {
         creds: &Credentials,
         calendar: &StoredCalendar,
         change: &PendingChange,
+        wrote: &Cell<bool>,
     ) -> Result<(Outcome, u32), SyncError> {
         let intent = match Intent::from_stored(&change.kind, &change.intent) {
             Some(intent) => intent,
@@ -360,21 +431,21 @@ impl Sync {
         // time the caller applies it.
         match intent {
             Intent::Create { uid, .. } => Ok((
-                self.push_create(store, creds, calendar, change, &uid)?,
+                self.push_create(store, creds, calendar, change, &uid, wrote)?,
                 change.revision,
             )),
             Intent::Edit(_) => Ok((
-                self.push_edit(store, creds, calendar, change, &intent)?,
+                self.push_edit(store, creds, calendar, change, &intent, wrote)?,
                 change.revision,
             )),
             Intent::Delete { .. } => Ok((
-                self.push_delete(store, creds, calendar, change, &intent)?,
+                self.push_delete(store, creds, calendar, change, &intent, wrote)?,
                 change.revision,
             )),
             Intent::Split { .. } => {
-                let outcome_rev = std::cell::Cell::new(change.revision);
+                let outcome_rev = Cell::new(change.revision);
                 let outcome =
-                    self.push_split(store, creds, calendar, change, &intent, &outcome_rev)?;
+                    self.push_split(store, creds, calendar, change, &intent, &outcome_rev, wrote)?;
                 Ok((outcome, outcome_rev.get()))
             }
         }
@@ -459,6 +530,7 @@ impl Sync {
         calendar: &StoredCalendar,
         change: &PendingChange,
         intent: &Intent,
+        wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
         let url = resource_url_for(creds, calendar, &change.target.href)?;
         for _ in 0..REPLAYS {
@@ -528,6 +600,7 @@ impl Sync {
                 // overwritten blind. Keep the intent for a later sync.
                 return Ok(Outcome::NoValidator);
             }
+            wrote.set(true);
             match self.write_resource(creds, &url, &event.to_bytes(), fresh.etag.as_deref()) {
                 Ok(stored) => {
                     lock(store).record_server_copy_keeping_delete(
@@ -563,6 +636,7 @@ impl Sync {
         calendar: &StoredCalendar,
         change: &PendingChange,
         intended_uid: &str,
+        wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
         let row = lock(store).server_copy(calendar.id, &change.target.href)?;
         let Some(row) = row else {
@@ -596,6 +670,7 @@ impl Sync {
         if !lock(store).set_intent_checked(change.id, &claimed.to_stored().1)? {
             return Ok(Outcome::Discarded);
         }
+        wrote.set(true);
         match self.create_resource(creds, &url, &row.raw) {
             Ok(stored) => {
                 // Verify the read-back is still this Event before its
@@ -655,6 +730,7 @@ impl Sync {
         calendar: &StoredCalendar,
         change: &PendingChange,
         intent: &Intent,
+        wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
         let Intent::Delete {
             force,
@@ -719,6 +795,7 @@ impl Sync {
             if raced && !force {
                 return Ok(Outcome::Conflict(pending::DELETE_RACES_EDIT.into()));
             }
+            wrote.set(true);
             match self.delete_resource(creds, &url, fresh.etag.as_deref()) {
                 Ok(DeleteConfirmation::Uncertain(effective)) => {
                     // A receipt answered, not the target: read the
@@ -767,6 +844,7 @@ impl Sync {
     /// an Occurrence. A 412 on the truncate sends neither; the create is
     /// retried until confirmed, and a collision there is checked for
     /// whether an earlier attempt already landed it.
+    #[allow(clippy::too_many_arguments)]
     fn push_split(
         &self,
         store: &Mutex<Store>,
@@ -774,7 +852,8 @@ impl Sync {
         calendar: &StoredCalendar,
         change: &PendingChange,
         intent: &Intent,
-        outcome_rev: &std::cell::Cell<u32>,
+        outcome_rev: &Cell<u32>,
+        wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
         let Intent::Split {
             at,
@@ -1022,6 +1101,7 @@ impl Sync {
                 &fresh.raw,
                 None,
             )?;
+            wrote.set(true);
             match self.put_resource(creds, &url, &event.to_bytes(), fresh.etag.as_deref()) {
                 Ok((effective, PutConfirmation::Confirmed)) => {
                     // The PUT answered 2xx directly: confirmed, whatever
@@ -1138,6 +1218,7 @@ impl Sync {
         }) else {
             return Ok(Outcome::RetryLater);
         };
+        wrote.set(true);
         match self.create_resource(creds, &tail_url, &tail) {
             Ok(stored) => {
                 let landed_uid = EventResource::parse(&stored.raw)
@@ -1674,6 +1755,27 @@ fn affected_hrefs(change: &PendingChange) -> Vec<String> {
         hrefs.push(tail.to_owned());
     }
     hrefs
+}
+
+/// Runs `work` holding the Calendar's sync lock: an overlapping run on
+/// the same Calendar (the tray timer against a user-triggered sync)
+/// waits for this one instead of interleaving its fetches and pushes.
+/// `work` gets `now` moved on by the wait, so a retry that came due
+/// meanwhile is not deferred against the time the run was started.
+fn exclusive<T>(
+    store: &Mutex<Store>,
+    calendar: CalendarId,
+    now: Timestamp,
+    work: impl FnOnce(Timestamp) -> T,
+) -> T {
+    let calendar_lock = lock(store).calendar_sync_lock(calendar);
+    let waiting = std::time::Instant::now();
+    let _turn = calendar_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let waited =
+        jiff::SignedDuration::try_from(waiting.elapsed()).unwrap_or(jiff::SignedDuration::MAX);
+    work(now.checked_add(waited).unwrap_or(Timestamp::MAX))
 }
 
 fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {

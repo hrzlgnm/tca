@@ -52,6 +52,8 @@ pub enum PendingError {
     Split(SplitError),
     /// The change is not in the state this action needs.
     WrongState(String),
+    /// A push is sending the change right now; it may land.
+    InFlight,
 }
 
 impl fmt::Display for PendingError {
@@ -61,6 +63,7 @@ impl fmt::Display for PendingError {
             Self::Parse(err) => write!(f, "{err}"),
             Self::Split(err) => write!(f, "{err}"),
             Self::WrongState(why) => write!(f, "{why}"),
+            Self::InFlight => f.write_str("this change is being sent to the server right now"),
         }
     }
 }
@@ -312,6 +315,9 @@ pub fn queue_split(
 /// the server — and a split takes its new Series' row and everything
 /// queued on it after.
 pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), PendingError> {
+    if store.is_in_flight(change) {
+        return Err(PendingError::InFlight);
+    }
     let found = find_change(store, change)?;
     match Intent::from_stored(&found.kind, &found.intent) {
         Some(Intent::Create { claimed, .. }) => {

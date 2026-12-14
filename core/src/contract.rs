@@ -623,7 +623,7 @@ pub fn delete_event(
 }
 
 /// Undoes a change while it is still pending. Once it reached the server,
-/// became a Conflict, or a push tried it (an attempt without a verdict
+/// became a Conflict, or a push is sending or tried it (an attempt without a verdict
 /// may have landed), it is too late. Answers the Calendar whose
 /// Occurrences changed.
 pub fn undo_change(store: &mut Store, change_id: i64) -> Result<i64, ApiError> {
@@ -639,7 +639,9 @@ pub fn undo_change(store: &mut Store, change_id: i64) -> Result<i64, ApiError> {
         return Err(too_late("this change may already have reached the server"));
     }
     pending::discard_change(store, change.id).map_err(|err| match err {
-        PendingError::WrongState(_) => too_late("this change is already being sent"),
+        PendingError::WrongState(_) | PendingError::InFlight => {
+            too_late("this change is already being sent")
+        }
         other => pending_error(other),
     })?;
     Ok(change.target.calendar.raw())
@@ -651,6 +653,11 @@ pub fn discard_pending_change(store: &mut Store, change_id: i64) -> Result<i64, 
     let change = find_change(store, change_id)?
         .ok_or_else(|| ApiError::not_found("no such Pending change"))?;
     if change.state == ChangeState::Reverted {
+        // Another push's revert can mark a change Reverted while this
+        // one is still sending it: its write may yet land.
+        if store.is_in_flight(change.id) {
+            return Err(pending_error(PendingError::InFlight));
+        }
         // A reverted change is a notice, already stood down: dismissing
         // it must not undo what happened to the Event since (a reverted
         // Delete no longer owns the Event's tombstone).
@@ -854,6 +861,7 @@ fn whole(local: &LocalEvent) -> Target {
 fn pending_error(err: PendingError) -> ApiError {
     match err {
         PendingError::WrongState(why) => ApiError::validation(why),
+        PendingError::InFlight => ApiError::new(ErrorKind::AlreadySynced, err.to_string()),
         other => ApiError::new(ErrorKind::Internal, other.to_string()),
     }
 }
