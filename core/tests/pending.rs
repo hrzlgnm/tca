@@ -510,3 +510,34 @@ fn marking_a_discarded_change_reports_no_row() {
             .unwrap()
     );
 }
+
+#[test]
+fn a_split_after_a_retitle_births_its_tail_with_the_new_summary() {
+    let (_dir, mut store, cal) = store_with(SERIES.as_bytes(), SERIES_HREF);
+    let head = target(cal, SERIES_HREF);
+    pending::queue_retitle(&store, &head, "Renamed").unwrap();
+    pending::queue_split(
+        &mut store,
+        &head,
+        "20270126T090000",
+        "tail@tca",
+        "/dav/calendars/me/work/tail.ics",
+    )
+    .unwrap();
+
+    // The tail is composed from the local view, so it already carries
+    // the retitle instead of the stored copy's stale summary.
+    let tail = store
+        .server_copy(cal, "/dav/calendars/me/work/tail.ics")
+        .unwrap()
+        .unwrap();
+    let tail = EventResource::parse(&tail.raw).unwrap();
+    let window = "2027-01-20T00:00:00Z".parse::<Timestamp>().unwrap()
+        .."2027-02-15T00:00:00Z".parse::<Timestamp>().unwrap();
+    let summaries: Vec<_> = tail
+        .occurrences(window, &TimeZone::UTC)
+        .into_iter()
+        .map(|occurrence| occurrence.summary)
+        .collect();
+    assert_eq!(summaries, ["Renamed", "Renamed", "Renamed"]);
+}

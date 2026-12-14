@@ -157,10 +157,13 @@ fn rig_get(url: &str) -> Option<String> {
         .basic_auth(RIG_USER, Some(RIG_PASSWORD))
         .send()
         .unwrap();
-    response
-        .status()
-        .is_success()
-        .then(|| response.text().unwrap())
+    // Gone means 404 specifically: any other failure is a broken test,
+    // never silently read as "the resource is gone".
+    match response.status() {
+        status if status.is_success() => Some(response.text().unwrap()),
+        reqwest::StatusCode::NOT_FOUND => None,
+        other => panic!("GET {url}: {other}"),
+    }
 }
 
 fn rig_delete(url: &str) {

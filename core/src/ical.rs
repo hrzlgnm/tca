@@ -371,8 +371,20 @@ impl EventResource {
         set_prop(tail_master, "UID", uid);
         set_prop(tail_master, "DTSTART", &identity_text(dtstart_id, &clock));
         if let (Some(start), Some(end)) = (civil_of(master, "DTSTART"), civil_of(master, "DTEND")) {
-            let span = end.seconds().saturating_sub(start.seconds());
-            let moved = IcalRecurDateTime::from_seconds(dtstart_id.seconds().saturating_add(span));
+            // Elapsed, not civil: a master crossing a DST jump has a
+            // civil span an hour longer than its true duration, and
+            // later Occurrences take their length from this span as
+            // elapsed seconds.
+            let instant = |civil: IcalRecurDateTime| match &clock.zone {
+                Some(zone) => zone.resolve(civil).literal_instant(civil),
+                None => civil.seconds(),
+            };
+            let span = instant(end).saturating_sub(instant(start));
+            let moved_instant = instant(dtstart_id).saturating_add(span);
+            let moved = match &clock.zone {
+                Some(zone) => zone.local(moved_instant),
+                None => IcalRecurDateTime::from_seconds(moved_instant),
+            };
             set_prop(tail_master, "DTEND", &identity_text(moved, &clock));
         }
         if drop_rule {

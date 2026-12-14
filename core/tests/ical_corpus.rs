@@ -955,3 +955,32 @@ fn counting_a_split_across_a_dst_gap_keeps_every_real_occurrence() {
         .collect();
     assert_eq!(starts, [ts("2027-03-15T06:30Z"), ts("2027-03-16T06:30Z")]);
 }
+
+#[test]
+fn a_split_tail_keeps_the_elapsed_duration_across_a_dst_jump() {
+    // The master starts at midnight on spring-forward day in New York
+    // and ends at 04:00 wall clock: civilly 4h, elapsed 3h. Later
+    // Occurrences last the elapsed 3h (the crate applies a DTEND span
+    // as exact seconds), so the tail's DTEND must reproduce 3 elapsed
+    // hours at its own start, not the 4h civil span.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:dstspan@tca\r\nDTSTAMP:20270301T000000Z\r\n\
+         DTSTART;TZID=America/New_York:20270314T000000\r\nDTEND;TZID=America/New_York:20270314T040000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:DST span\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270321T000000", "dstspan-tail@tca")
+        .unwrap();
+    let tail = EventResource::parse(&tail).unwrap();
+    let window = ts("2027-03-20T00:00Z")..ts("2027-03-23T00:00Z");
+    let found = tail.occurrences(window, &zone("America/New_York"));
+    assert_eq!(found.len(), 1);
+    match found[0].when {
+        When::Timed { start, end } => {
+            assert_eq!(start, ts("2027-03-21T04:00Z"));
+            assert_eq!(end, ts("2027-03-21T07:00Z"), "3 elapsed hours, not 4 civil");
+        }
+        When::AllDay { .. } => panic!("a timed Occurrence, surely"),
+    }
+}

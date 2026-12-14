@@ -13,7 +13,7 @@ use std::fmt;
 use crate::{
     ical::{EventResource, ParseError, SplitError},
     intent::Intent,
-    store::{CalendarId, ChangeId, Store, StoreError, Target},
+    store::{CalendarId, ChangeId, ChangeState, Store, StoreError, Target},
 };
 
 /// A Conflict's machine-readable reason, stored beside the row and mapped
@@ -186,7 +186,19 @@ pub fn queue_split(
         .ok_or_else(|| {
             PendingError::WrongState(format!("no stored copy to split at {}", target.href))
         })?;
-    let series = EventResource::parse(&row.raw)?;
+    let mut series = EventResource::parse(&row.raw)?;
+    // Compose from the local view: intents already queued on the head
+    // (a retitle, say) replay over the stored copy first, so the tail
+    // is born with what the user already sees. The push recomposes
+    // from the server copy at push time regardless.
+    for change in store.pending_changes()? {
+        if change.target != *target || matches!(change.state, ChangeState::Reverted) {
+            continue;
+        }
+        if let Some(intent) = Intent::from_stored(&change.kind, &change.intent) {
+            let _ = intent.replay_over(&mut series);
+        }
+    }
     let tail = series.split_tail(at, uid)?;
     let intent = Intent::Split {
         at: at.into(),
