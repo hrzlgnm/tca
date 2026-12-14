@@ -411,6 +411,8 @@
     position: relative;
   }
   .month {
+    flex: none;
+    white-space: nowrap;
     font-size: 30px;
     font-weight: 650;
     letter-spacing: -0.035em;
@@ -491,14 +493,23 @@
     color: #fff;
     font-weight: 600;
   }
+  /* A narrow window shortens Calendar names rather than wrapping them. */
   .legend {
     display: flex;
+    min-width: 0;
+    overflow: hidden;
     gap: 14px;
     font-size: 12px;
     color: var(--muted);
     list-style: none;
     margin: 0;
     padding: 0;
+  }
+  .legend li {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .legend li::before {
     content: '';
@@ -512,10 +523,13 @@
   }
   .sync {
     margin-left: auto;
+    white-space: nowrap;
     font-size: 12px;
     color: var(--muted);
   }
   .cmd {
+    flex: none;
+    white-space: nowrap;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -581,6 +595,7 @@
     font-variant-numeric: tabular-nums;
   }
   .dn {
+    white-space: nowrap;
     color: var(--muted);
     font-size: 12px;
   }
@@ -594,21 +609,22 @@
   .adrow {
     border-bottom: 1px solid var(--line2);
   }
+  /* Filled like the Event cards, so a bar reads as an Event, not a tab. */
   .ad {
     position: absolute;
     height: 21px;
     padding: 0 9px;
     box-sizing: border-box;
-    display: flex;
-    align-items: center;
+    line-height: 19px;
     font-size: 11.5px;
-    font-weight: 550;
+    font-weight: 600;
     border-radius: 99px;
-    background: color-mix(in srgb, var(--c) 16%, transparent);
-    color: color-mix(in srgb, var(--c) 75%, var(--fg));
-    border: 1px solid color-mix(in srgb, var(--c) 28%, transparent);
+    background: color-mix(in srgb, var(--c) 26%, var(--surface));
+    color: color-mix(in srgb, var(--c) 30%, var(--fg));
+    border: 1px solid color-mix(in srgb, var(--c) 50%, transparent);
     white-space: nowrap;
     overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .scroll {
@@ -719,6 +735,9 @@
     color: color-mix(in srgb, var(--c) 30%, var(--fg));
   }
   .m {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-size: 11px;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
