@@ -80,3 +80,8 @@ test('a range that is no range makes no Event', () => {
   expect(parseQuick('Lunch 13 - 99', today, calendars)).toBeNull()
   expect(parseQuick('Lunch today 13-14', today, calendars)?.title).toBe('Lunch')
 })
+
+test('an "at" that names no time makes no Event', () => {
+  expect(parseQuick('Lunch tomorrow at 25', today, calendars)).toBeNull()
+  expect(parseQuick('Gate 25 tomorrow', today, calendars)?.title).toBe('Gate 25')
+})

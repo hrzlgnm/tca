@@ -326,7 +326,7 @@
     color: var(--muted);
   }
   .error {
-    color: #d33;
+    color: var(--danger);
   }
   .actions {
     display: flex;

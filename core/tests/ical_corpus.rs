@@ -13,6 +13,7 @@ use std::{fs, path::PathBuf};
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use tca_core::ical::{Changes, Edit, EditError, EventResource, Occurrence, Reminder, When};
+use tca_core::intent::Intent;
 
 fn corpus_dirs() -> [PathBuf; 2] {
     let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests");
@@ -1554,4 +1555,22 @@ DTEND:20261216T110000Z\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         }))
         .unwrap();
     assert_eq!(event.location("").as_deref(), Some("Room 3"));
+}
+
+#[test]
+fn a_retitled_resource_holding_only_an_override_shows_its_new_title() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:only@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261216T090000Z\r\nDTSTART:20261216T100000Z\r\n\
+DTEND:20261216T110000Z\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let edit = Edit::Update(Changes {
+        summary: Some("Renamed".into()),
+        ..Changes::default()
+    });
+    let mut event = EventResource::parse(raw).unwrap();
+    event.try_apply(&edit).unwrap();
+    assert_eq!(event.summary().as_deref(), Some("Renamed"));
+    // A read-back of the PUT settles it rather than sending it again.
+    let read_back = EventResource::parse(std::str::from_utf8(&event.to_bytes()).unwrap()).unwrap();
+    assert!(Intent::Edit(edit).holds_in(&read_back));
 }

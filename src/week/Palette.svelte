@@ -17,6 +17,7 @@
 <script lang="ts">
   import { cubicOut } from 'svelte/easing'
   import { fade, fly } from 'svelte/transition'
+  import { motion } from './motion'
 
   let {
     commands,
@@ -71,12 +72,17 @@
   const focus = (input: HTMLInputElement) => input.focus()
 </script>
 
-<div class="scrim" transition:fade={{ duration: 120 }} onclick={onclose} role="presentation"></div>
+<div
+  class="scrim"
+  transition:fade={{ duration: motion(120) }}
+  onclick={onclose}
+  role="presentation"
+></div>
 <div
   class="palette"
   role="dialog"
   aria-label="Commands"
-  transition:fly={{ y: -8, duration: 160, easing: cubicOut }}
+  transition:fly={{ y: -8, duration: motion(160), easing: cubicOut }}
 >
   <input
     {@attach focus}

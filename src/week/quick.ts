@@ -106,6 +106,8 @@ export function parseQuick(
       start = from
     })
   }
+  // An explicit `at` must name a time: `at 25` is a mistake, not a title.
+  if (!timed && new RegExp(String.raw`\sat\s+\d`, 'i').test(` ${rest} `)) return null
   if (lasting !== null && end === null) end = start + lasting
 
   const title = rest.replace(/\s+/g, ' ').trim()
