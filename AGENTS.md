@@ -52,8 +52,6 @@ instead of basing a PR on another branch by hand.
   force-push the layers one by one. A warning that local `main` could not be
   updated is expected, because `main` is checked out in the primary
   checkout; sync rebases onto `origin/main` instead.
-* **Merge** bottom-up. GitHub moves the next PR onto `main` by itself, with
-  no retargeting step.
 
 ## Spelling
 
