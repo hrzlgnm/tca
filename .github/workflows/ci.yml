@@ -12,9 +12,14 @@ permissions:
   contents: read
 
 concurrency:
-  # On main, we want all builds to complete even if merging happens faster to make it easier to discover at which point something broke.
-  group: ${{ github.ref == 'refs/heads/main' && format('ci-main-{0}', github.sha) || format('ci-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # One group per commit, never cancelled. On main, every build completes so
+  # it's easy to find where something broke. On a stacked PR, one push fires
+  # two pull_request events for the same head (its own push and its base
+  # moving); cancelling either left an empty check suite that hid the
+  # required "CI Status" from the stack merge. The cost: a push that
+  # supersedes an earlier one no longer cancels the earlier run.
+  group: ci-${{ github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
 
 jobs:
   spdx:
