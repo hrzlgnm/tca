@@ -7,7 +7,7 @@
 //! copy by the push — the same seam logic both ways, so a 412 means replay
 //! again, not Conflict.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::ical::{Edit, EditError, EventResource, SplitError};
 
@@ -91,6 +91,35 @@ impl Intent {
             },
             _ => return None,
         })
+    }
+
+    /// Writes the store's spelling of an intent: the `kind` text and the
+    /// versioned `v1` JSON payload. The one place both are spelled, so
+    /// queueing and replaying can never drift apart.
+    pub fn to_stored(&self) -> (&'static str, Value) {
+        match self {
+            Self::Create => ("create", json!({"v": 1})),
+            Self::Edit(Edit::SetSummary(summary)) => {
+                ("retitle", json!({"v": 1, "summary": summary}))
+            }
+            Self::Edit(Edit::SetPartstat { attendee, partstat }) => (
+                "reply",
+                json!({"v": 1, "attendee": attendee, "partstat": partstat}),
+            ),
+            Self::Delete { force } => ("delete", json!({"v": 1, "force": force})),
+            Self::Split { at, uid, href } => {
+                ("split", json!({"v": 1, "at": at, "uid": uid, "href": href}))
+            }
+        }
+    }
+
+    /// A Split intent's new Series href, borrowed from the stored payload:
+    /// the one field the read overlay needs without owning the intent.
+    pub fn split_tail_href<'a>(kind: &str, intent: &'a Value) -> Option<&'a str> {
+        if kind != "split" {
+            return None;
+        }
+        intent.get("href").and_then(Value::as_str)
     }
 
     /// Whether this is a Reply — the one intent a gone Invitation drops

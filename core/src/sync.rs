@@ -290,6 +290,54 @@ impl Sync {
         }
     }
 
+    /// Fetches a resource for replay and parses it: what stands there now,
+    /// gone (absent, or a task took its href), or present but unreadable.
+    fn fetch_fresh(&self, creds: &Credentials, url: &Url) -> Result<Fresh, SyncError> {
+        match self.read_resource(creds, url) {
+            Ok(Some(fresh)) => Ok(match parse_fresh(&fresh.raw) {
+                Ok(event) => Fresh::Present(Box::new(FetchedEvent { fresh, event })),
+                Err(()) if is_task_only(&fresh.raw) => Fresh::Gone,
+                Err(()) => Fresh::Unreadable,
+            }),
+            Ok(None) => Ok(Fresh::Gone),
+            // A failed fetch is no verdict on the intent — the server
+            // answered nothing usable — so it backs off like any other
+            // failed push. Only fatal kinds propagate.
+            Err(err) => match classify(err) {
+                Ok(_) => Ok(Fresh::Unavailable),
+                Err(fatal) => Err(fatal),
+            },
+        }
+    }
+
+    /// A create collided at its href: an earlier attempt may have landed
+    /// and lost its answer. What stands there with this UID is this Event,
+    /// so it is adopted; anything else is the user's Conflict to decide.
+    fn adopt_if_landed(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        url: &Url,
+        href: &str,
+        uid: &str,
+        change: &PendingChange,
+    ) -> Result<Outcome, SyncError> {
+        match self.read_resource(creds, url) {
+            Ok(Some(found)) if parse_fresh(&found.raw).is_ok_and(|event| event.uid() == uid) => {
+                lock(store).record_server_copy(
+                    change.target.calendar,
+                    href,
+                    found.etag.as_deref(),
+                    &found.raw,
+                )?;
+                lock(store).remove_change(change.id)?;
+                Ok(Outcome::Pushed)
+            }
+            Ok(_) => Ok(Outcome::Conflict(pending::rejected(412))),
+            Err(err) => classify(err),
+        }
+    }
+
     fn push_edit(
         &self,
         store: &Mutex<Store>,
@@ -300,9 +348,12 @@ impl Sync {
     ) -> Result<Outcome, SyncError> {
         let url = resource_url_for(creds, calendar, &change.target.href)?;
         for _ in 0..REPLAYS {
-            let fresh = match self.read_resource(creds, &url) {
-                Ok(Some(fresh)) => fresh,
-                Ok(None) => {
+            let (fresh, mut event) = match self.fetch_fresh(creds, &url)? {
+                Fresh::Present(fetched) => {
+                    let FetchedEvent { fresh, event } = *fetched;
+                    (fresh, event)
+                }
+                Fresh::Gone => {
                     if intent.is_reply() {
                         // A cancelled or deleted Invitation needs no
                         // answer: the Reply drops silently.
@@ -312,19 +363,10 @@ impl Sync {
                     lock(store).record_server_deletion(calendar.id, &change.target.href)?;
                     return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
                 }
-                Err(err) => return classify(err),
-            };
-            let mut event = match parse_fresh(&fresh.raw) {
-                Ok(event) => event,
-                Err(()) if is_task_only(&fresh.raw) => {
-                    if intent.is_reply() {
-                        lock(store).remove_change(change.id)?;
-                        return Ok(Outcome::Pushed);
-                    }
-                    lock(store).record_server_deletion(calendar.id, &change.target.href)?;
-                    return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                Fresh::Unreadable => {
+                    return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into()));
                 }
-                Err(()) => return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into())),
+                Fresh::Unavailable => return Ok(Outcome::RetryLater),
             };
             // The fresh copy stands in the store whatever happens next:
             // the local view replays this intent over it until it lands.
@@ -389,29 +431,10 @@ impl Sync {
                 Ok(Outcome::Pushed)
             }
             Err(SyncError::AlreadyExists) => {
-                // An earlier attempt may have landed and lost its answer:
-                // what stands there with this UID is this Event.
-                match self.read_resource(creds, &url) {
-                    Ok(Some(found))
-                        if parse_fresh(&found.raw).is_ok_and(|event| {
-                            event.uid()
-                                == EventResource::parse(&row.raw)
-                                    .map(|local| local.uid().to_owned())
-                                    .unwrap_or_default()
-                        }) =>
-                    {
-                        lock(store).record_server_copy(
-                            calendar.id,
-                            &change.target.href,
-                            found.etag.as_deref(),
-                            &found.raw,
-                        )?;
-                        lock(store).remove_change(change.id)?;
-                        Ok(Outcome::Pushed)
-                    }
-                    Ok(_) => Ok(Outcome::Conflict(pending::rejected(412))),
-                    Err(err) => classify(err),
-                }
+                let local_uid = EventResource::parse(&row.raw)
+                    .map(|local| local.uid().to_owned())
+                    .unwrap_or_default();
+                self.adopt_if_landed(store, creds, &url, &change.target.href, &local_uid, change)
             }
             Err(err) => classify(err),
         }
@@ -443,8 +466,12 @@ impl Sync {
             // Deletes never win silently: the ETag is re-checked here
             // because SOGo ignores If-Match on DELETE. A server copy that
             // moved since this delete was queued is a race for the user,
-            // unless they already chose "delete anyway".
-            let raced = known_etag.is_some() && fresh.etag.is_some() && known_etag != fresh.etag;
+            // unless they already chose "delete anyway". An ETag missing
+            // on either side proves nothing either way — Nextcloud drops
+            // it whenever it rewrites a body — so any mismatch beyond
+            // both-missing is a race too: the user decides, the delete
+            // does not win by default.
+            let raced = known_etag != fresh.etag;
             if raced && !force {
                 return Ok(Outcome::Conflict(pending::DELETE_RACES_EDIT.into()));
             }
@@ -493,24 +520,21 @@ impl Sync {
         let url = resource_url_for(creds, calendar, &change.target.href)?;
         let tail_url = resource_url_for(creds, calendar, tail_href)?;
         let mut tail_bytes: Option<Vec<u8>> = None;
-        let mut truncated = false;
         let mut truncate_done = false;
         for _ in 0..REPLAYS {
-            let fresh = match self.read_resource(creds, &url) {
-                Ok(Some(fresh)) => fresh,
-                Ok(None) => {
+            let (fresh, mut event) = match self.fetch_fresh(creds, &url)? {
+                Fresh::Present(fetched) => {
+                    let FetchedEvent { fresh, event } = *fetched;
+                    (fresh, event)
+                }
+                Fresh::Gone => {
                     lock(store).record_server_deletion(calendar.id, &change.target.href)?;
                     return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
                 }
-                Err(err) => return classify(err),
-            };
-            let mut event = match parse_fresh(&fresh.raw) {
-                Ok(event) => event,
-                Err(()) if is_task_only(&fresh.raw) => {
-                    lock(store).record_server_deletion(calendar.id, &change.target.href)?;
-                    return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                Fresh::Unreadable => {
+                    return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into()));
                 }
-                Err(()) => return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into())),
+                Fresh::Unavailable => return Ok(Outcome::RetryLater),
             };
             if event.organizer_with_attendees() {
                 return Ok(Outcome::Conflict(pending::READ_ONLY.into()));
@@ -527,7 +551,6 @@ impl Sync {
                     if !already {
                         return Ok(Outcome::Conflict(pending::OCCURRENCE_GONE.into()));
                     }
-                    truncated = true;
                     truncate_done = true;
                 }
                 Err(SplitError::NotSeries) => {
@@ -546,7 +569,7 @@ impl Sync {
                 fresh.etag.as_deref(),
                 &fresh.raw,
             )?;
-            if truncated {
+            if truncate_done {
                 break;
             }
             if let Err(err) = event.truncate_at(at) {
@@ -575,9 +598,12 @@ impl Sync {
             }
         }
         if !truncate_done {
-            // Every replay lost its race: neither write went out, and the
-            // create must not precede a truncate that never landed.
-            return Ok(Outcome::RetryLater);
+            // Every replay lost its race on the truncate: neither write
+            // went out, and the create must not precede a truncate that
+            // never landed. A 412 here goes through the Conflict path
+            // (issue #7): the Series moved under the cut three times,
+            // and the user decides whether the Split still applies.
+            return Ok(Outcome::Conflict(pending::SPLIT_RACED.into()));
         }
         // The truncate stands (or stood already); the create is what may
         // still owe. Without composed tail bytes there is nothing to land.
@@ -601,22 +627,9 @@ impl Sync {
                 lock(store).remove_change(change.id)?;
                 Ok(Outcome::Pushed)
             }
-            Err(SyncError::AlreadyExists) => match self.read_resource(creds, &tail_url) {
-                Ok(Some(found))
-                    if parse_fresh(&found.raw).is_ok_and(|event| event.uid() == uid) =>
-                {
-                    lock(store).record_server_copy(
-                        calendar.id,
-                        tail_href,
-                        found.etag.as_deref(),
-                        &found.raw,
-                    )?;
-                    lock(store).remove_change(change.id)?;
-                    Ok(Outcome::Pushed)
-                }
-                Ok(_) => Ok(Outcome::Conflict(pending::rejected(412))),
-                Err(err) => classify(err),
-            },
+            Err(SyncError::AlreadyExists) => {
+                self.adopt_if_landed(store, creds, &tail_url, tail_href, uid, change)
+            }
             Err(err) => classify(err),
         }
     }
@@ -938,6 +951,22 @@ impl Sync {
 /// How many times one push re-fetches and replays after a 412 before it
 /// backs off and tries again on a later sync.
 const REPLAYS: usize = 3;
+
+/// One resource fetched for replay. A task that took the href counts as
+/// gone: the Event the intent aimed at is no longer there.
+enum Fresh {
+    Present(Box<FetchedEvent>),
+    Gone,
+    Unreadable,
+    Unavailable,
+}
+
+/// A fetched resource and its parsed Event, boxed inside [`Fresh`] so the
+/// enum stays small next to its unit variants.
+struct FetchedEvent {
+    fresh: Resource,
+    event: EventResource,
+}
 
 /// What replaying one intent came to.
 enum Outcome {

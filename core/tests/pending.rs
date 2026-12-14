@@ -324,3 +324,26 @@ fn a_locally_created_event_is_a_local_row_and_discarding_removes_it() {
         1
     );
 }
+
+#[test]
+fn a_conflicts_bytes_are_the_users_version_for_copy_as_ics() {
+    let (_dir, store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let change = pending::queue_retitle(&store, &target(cal, STANDUP_HREF), "Daily").unwrap();
+    let bytes = pending::change_bytes(&store, change).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains("SUMMARY:Daily"), "{text}");
+    assert!(text.contains("UID:standup@tca"), "{text}");
+}
+
+#[test]
+fn a_local_compose_cannot_overwrite_a_server_confirmed_row() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    // The href already carries the server's copy: composing over it would
+    // overwrite canonical raw (ADR 0006).
+    assert!(matches!(
+        pending::queue_create(&mut store, cal, STANDUP_HREF, STANDUP.as_bytes()),
+        Err(pending::PendingError::Store(
+            tca_core::store::StoreError::NotALocalRow(_)
+        ))
+    ));
+}

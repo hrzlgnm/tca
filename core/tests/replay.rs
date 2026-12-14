@@ -666,3 +666,79 @@ fn a_refused_login_mid_push_marks_needs_login_and_queues_on() {
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].state, ChangeState::Pending);
 }
+
+#[test]
+fn a_split_whose_truncate_keeps_losing_its_race_conflicts_without_writing() {
+    let exchange = |etag: &'static str, status: &'static str| Exchange {
+        method: if status == "412 Precondition Failed" {
+            "PUT"
+        } else {
+            "GET"
+        },
+        path: "/cal/series.ics",
+        status,
+        body: if status == "412 Precondition Failed" {
+            ""
+        } else {
+            SERIES
+        },
+        headers: if status == "412 Precondition Failed" {
+            vec![]
+        } else {
+            vec![("ETag", etag)]
+        },
+    };
+    let base = scripted(vec![
+        exchange("\"1\"", "200 OK"),
+        exchange("", "412 Precondition Failed"),
+        exchange("\"2\"", "200 OK"),
+        exchange("", "412 Precondition Failed"),
+        exchange("\"3\"", "200 OK"),
+        exchange("", "412 Precondition Failed"),
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    // Three lost races on the truncate: neither write went out (the fake
+    // saw no create), and the Split waits for the user as a Conflict.
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].state,
+        ChangeState::Conflict(pending::SPLIT_RACED.into())
+    );
+}
+
+#[test]
+fn a_delete_whose_etag_cannot_be_compared_conflicts_instead_of_winning() {
+    // The stored copy carries ETag "1"; the fresh fetch answers with none
+    // (Nextcloud drops it on rewrite). Nothing proves the copy did not
+    // move, so the delete must not win silently — and no DELETE is sent:
+    // the fake has no second exchange to answer one with.
+    let base = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "200 OK",
+        body: FAKE_EVENT,
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics")).unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].state,
+        ChangeState::Conflict(pending::DELETE_RACES_EDIT.into())
+    );
+}

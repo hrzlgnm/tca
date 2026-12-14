@@ -10,8 +10,6 @@
 
 use std::fmt;
 
-use serde_json::json;
-
 use crate::{
     ical::{EventResource, ParseError, SplitError},
     intent::Intent,
@@ -25,6 +23,7 @@ pub const OCCURRENCE_GONE: &str = "occurrence-gone";
 pub const ATTENDEE_GONE: &str = "attendee-gone";
 pub const READ_ONLY: &str = "read-only";
 pub const DELETE_RACES_EDIT: &str = "delete-races-edit";
+pub const SPLIT_RACED: &str = "split-raced";
 pub const UNREADABLE_INTENT: &str = "unreadable-intent";
 pub const UNREADABLE_COPY: &str = "unreadable-copy";
 
@@ -95,14 +94,15 @@ pub fn queue_create(
     raw: &[u8],
 ) -> Result<ChangeId, PendingError> {
     store.record_local_copy(calendar, href, raw)?;
+    let (kind, payload) = Intent::Create.to_stored();
     Ok(store.queue_change(
         &Target {
             calendar,
             href: href.into(),
             recurrence_id: String::new(),
         },
-        "create",
-        &json!({"v": 1}),
+        kind,
+        &payload,
     )?)
 }
 
@@ -112,7 +112,9 @@ pub fn queue_retitle(
     target: &Target,
     summary: &str,
 ) -> Result<ChangeId, PendingError> {
-    Ok(store.queue_change(target, "retitle", &json!({"v": 1, "summary": summary}))?)
+    let intent = Intent::Edit(crate::ical::Edit::SetSummary(summary.into()));
+    let (kind, payload) = intent.to_stored();
+    Ok(store.queue_change(target, kind, &payload)?)
 }
 
 /// Queues a Reply, amending the pending or conflicted one on the same
@@ -124,11 +126,12 @@ pub fn queue_reply(
     attendee: &str,
     partstat: &str,
 ) -> Result<ChangeId, PendingError> {
-    Ok(store.queue_change_amending(
-        target,
-        "reply",
-        &json!({"v": 1, "attendee": attendee, "partstat": partstat}),
-    )?)
+    let intent = Intent::Edit(crate::ical::Edit::SetPartstat {
+        attendee: attendee.into(),
+        partstat: partstat.into(),
+    });
+    let (kind, payload) = intent.to_stored();
+    Ok(store.queue_change_amending(target, kind, &payload)?)
 }
 
 /// Queues the user's delete of the Event the target names, and applies it
@@ -137,7 +140,8 @@ pub fn queue_reply(
 pub fn queue_delete(store: &mut Store, target: &Target) -> Result<ChangeId, PendingError> {
     // Queue first: the tombstone sweeps rows nothing refers to, and once
     // queued this row has a referrer.
-    let change = store.queue_change(target, "delete", &json!({"v": 1}))?;
+    let (kind, payload) = Intent::Delete { force: false }.to_stored();
+    let change = store.queue_change(target, kind, &payload)?;
     store.tombstone(target.calendar, &target.href)?;
     Ok(change)
 }
@@ -161,11 +165,13 @@ pub fn queue_split(
     let series = EventResource::parse(&row.raw)?;
     let tail = series.split_tail(at, uid)?;
     store.record_local_copy(target.calendar, tail_href, &tail)?;
-    Ok(store.queue_change(
-        target,
-        "split",
-        &json!({"v": 1, "at": at, "uid": uid, "href": tail_href}),
-    )?)
+    let intent = Intent::Split {
+        at: at.into(),
+        uid: uid.into(),
+        href: tail_href.into(),
+    };
+    let (kind, payload) = intent.to_stored();
+    Ok(store.queue_change(target, kind, &payload)?)
 }
 
 /// Drops a change: the user discarded it, or undo while it was still
@@ -173,11 +179,7 @@ pub fn queue_split(
 /// the server — and a split takes its new Series' row and everything
 /// queued on it after.
 pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), PendingError> {
-    let found = store
-        .pending_changes()?
-        .into_iter()
-        .find(|pending| pending.id == change)
-        .ok_or_else(|| PendingError::WrongState("no such Pending change".into()))?;
+    let found = find_change(store, change)?;
     match Intent::from_stored(&found.kind, &found.intent) {
         Some(Intent::Create) => {
             // Cascades the create intent away with the row.
@@ -236,7 +238,8 @@ pub fn resolve_delete_anyway(store: &Store, change: ChangeId) -> Result<(), Pend
             "only a delete can delete anyway".into(),
         ));
     }
-    store.set_intent(change, &json!({"v": 1, "force": true}))?;
+    let (_, payload) = Intent::Delete { force: true }.to_stored();
+    store.set_intent(change, &payload)?;
     store.mark_pending(change)?;
     Ok(())
 }
@@ -270,4 +273,20 @@ pub fn resolve_restore(
     let created = queue_create(store, found.target.calendar, new_href, &event.to_bytes())?;
     store.remove_change(change)?;
     Ok(created)
+}
+
+/// The user's version of a Conflicted change as `.ics` bytes, for "Copy as
+/// .ics": the intent replayed over the last known copy. A rejected write's
+/// bytes are the copy the push stored before it was refused, with the
+/// intent on top — what the user would have sent, in full.
+pub fn change_bytes(store: &Store, change: ChangeId) -> Result<Vec<u8>, PendingError> {
+    let found = find_change(store, change)?;
+    let row = store
+        .server_copy(found.target.calendar, &found.target.href)?
+        .ok_or_else(|| PendingError::WrongState("the last known copy is gone".into()))?;
+    let mut event = EventResource::parse(&row.raw)?;
+    if let Some(intent) = Intent::from_stored(&found.kind, &found.intent) {
+        let _ = intent.replay_over(&mut event);
+    }
+    Ok(event.to_bytes())
 }

@@ -300,8 +300,8 @@ impl EventResource {
         }
         // The cut is the first Occurrence: the old Series is left with
         // nothing at all, which the wire says by ending its rule before it
-        // starts — the convention a client writes when every instance is
-        // gone.
+        // starts — the convention a client writes when every Occurrence
+        // is gone.
         let start = IcalRecurDateTime::from_seconds(self.series_start() - DAY_SECONDS);
         let bound = walk.last.unwrap_or(start);
         let until = until_text(bound, &clock).ok_or(SplitError::BadCut)?;
@@ -350,9 +350,11 @@ impl EventResource {
         Ok(tail.to_bytes())
     }
 
-    /// Whether the Event is one the user cannot edit: someone else
-    /// organizes it and has attendees to tell. Only a Reply (and a
-    /// Reminder) may still be written to such an Event.
+    /// Whether the Event is read-only for editing in v1: it has an
+    /// organizer and attendees to tell. That covers Invitations organized
+    /// by someone else and Events the user organizes with attendees —
+    /// editing those returns with sending Invitations (spec, Out of
+    /// scope). Only a Reply (and a Reminder) may still be written.
     pub fn organizer_with_attendees(&self) -> bool {
         let cal = self.cst.decode();
         events(&cal.components).any(|event| {
@@ -616,55 +618,61 @@ fn until_text(bound: IcalRecurDateTime, clock: &Clock) -> Option<String> {
 /// touches: every other rule part stays byte for byte, and a COUNT —
 /// exclusive with UNTIL — is dropped.
 fn bound_rule(component: &mut IcalCst<'_>, until: &str) {
-    for item in &mut component.items {
-        let IcalItem::Prop(line) = item else { continue };
-        if !line.name.get().eq_ignore_ascii_case("RRULE") {
-            continue;
-        }
-        let bound = format!("UNTIL={until}");
-        let mut parts: Vec<String> = line.raw_value_str().split(';').map(str::to_owned).collect();
-        parts.retain(|part| {
-            part.split_once('=')
-                .is_none_or(|(name, _)| !name.trim().eq_ignore_ascii_case("COUNT"))
-        });
-        match parts.iter_mut().find(|part| {
-            part.split_once('=')
-                .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("UNTIL"))
-        }) {
-            Some(found) => *found = bound,
-            None => parts.push(bound),
-        }
-        set_rule_value(line, &parts);
+    let Some(line) = rrule_line_mut(component) else {
         return;
+    };
+    let bound = format!("UNTIL={until}");
+    let mut parts = rule_parts(line);
+    parts.retain(|part| {
+        part.split_once('=')
+            .is_none_or(|(name, _)| !name.trim().eq_ignore_ascii_case("COUNT"))
+    });
+    match parts.iter_mut().find(|part| {
+        part.split_once('=')
+            .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("UNTIL"))
+    }) {
+        Some(found) => *found = bound,
+        None => parts.push(bound),
     }
+    set_rule_value(line, &parts);
 }
 
 /// Recounts a COUNT that included the `before` Occurrences that stayed
 /// behind, so the new Series ends where the old one would have. A rule
 /// bounded by UNTIL, or open-ended, keeps its end as it is.
 fn recount_rule(component: &mut IcalCst<'_>, before: u32) {
-    for item in &mut component.items {
-        let IcalItem::Prop(line) = item else { continue };
-        if !line.name.get().eq_ignore_ascii_case("RRULE") {
-            continue;
-        }
-        let mut parts: Vec<String> = line.raw_value_str().split(';').map(str::to_owned).collect();
-        let Some(count) = parts.iter().position(|part| {
-            part.split_once('=')
-                .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("COUNT"))
-        }) else {
-            return;
-        };
-        let kept = parts[count]
-            .split_once('=')
-            .and_then(|(_, value)| value.trim().parse::<u32>().ok())
-            .map(|count| count.saturating_sub(before))
-            .unwrap_or(1)
-            .max(1);
-        parts[count] = format!("COUNT={kept}");
-        set_rule_value(line, &parts);
+    let Some(line) = rrule_line_mut(component) else {
         return;
-    }
+    };
+    let mut parts = rule_parts(line);
+    let Some(count) = parts.iter().position(|part| {
+        part.split_once('=')
+            .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("COUNT"))
+    }) else {
+        return;
+    };
+    let kept = parts[count]
+        .split_once('=')
+        .and_then(|(_, value)| value.trim().parse::<u32>().ok())
+        .map(|count| count.saturating_sub(before))
+        .unwrap_or(1)
+        .max(1);
+    parts[count] = format!("COUNT={kept}");
+    set_rule_value(line, &parts);
+}
+
+/// The master's RRULE line, mutable: the one line both rule surgeries
+/// rewrite.
+fn rrule_line_mut<'c, 'i>(component: &'c mut IcalCst<'i>) -> Option<&'c mut IcalLine<'i>> {
+    component.items.iter_mut().find_map(|item| match item {
+        IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case("RRULE") => Some(line),
+        _ => None,
+    })
+}
+
+/// A rule value's `;`-separated parts, as owned text.
+fn rule_parts(line: &IcalLine<'_>) -> Vec<String> {
+    line.raw_value_str().split(';').map(str::to_owned).collect()
 }
 
 /// Writes a rule's value back as its `;`-separated parts, each part its own

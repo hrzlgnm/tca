@@ -116,16 +116,6 @@ pub struct StoredAccount {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CalendarId(i64);
 
-impl CalendarId {
-    pub fn raw(self) -> i64 {
-        self.0
-    }
-
-    pub fn from_raw(raw: i64) -> Self {
-        Self(raw)
-    }
-}
-
 /// A Calendar of an Account, as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredCalendar {
@@ -523,12 +513,39 @@ impl Store {
         raw: &[u8],
     ) -> Result<(), StoreError> {
         let uid = EventResource::parse(raw)?.uid().to_owned();
-        self.conn.execute(
-            "INSERT INTO resources (calendar_id, href, uid, etag, raw) VALUES (?1, ?2, ?3, NULL, ?4)
-             ON CONFLICT (calendar_id, href) DO UPDATE
-             SET uid = excluded.uid, raw = excluded.raw",
-            params![calendar.0, href, uid, raw],
-        )?;
+        // A row the server has confirmed is canonical (ADR 0006): a local
+        // compose may only rewrite a row that is still purely local —
+        // a Split tail being recomposed onto fresher bytes — never one
+        // carrying a server ETag.
+        let confirmed: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT etag FROM resources WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, href],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match confirmed {
+            Some(Some(_)) => {
+                return Err(StoreError::NotALocalRow(format!(
+                    "{href} has a server copy; a local compose cannot overwrite it"
+                )));
+            }
+            Some(None) => {
+                self.conn.execute(
+                    "UPDATE resources SET uid = ?3, raw = ?4, deleted_at = NULL
+                      WHERE calendar_id = ?1 AND href = ?2",
+                    params![calendar.0, href, uid, raw],
+                )?;
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO resources (calendar_id, href, uid, etag, raw)
+                     VALUES (?1, ?2, ?3, NULL, ?4)",
+                    params![calendar.0, href, uid, raw],
+                )?;
+            }
+        }
         Ok(())
     }
 
@@ -620,10 +637,11 @@ impl Store {
         while let Some(row) = rows.next()? {
             let calendar = CalendarId(row.get(0)?);
             let href: String = row.get(1)?;
-            let (pending, conflict, changes) = replayed
-                .get(&(calendar.raw(), href.as_str()))
+            let flags = replayed
+                .get(&(calendar, href.as_str()))
                 .cloned()
                 .unwrap_or_default();
+            let (pending, conflict, changes) = (flags.pending, flags.conflict, flags.changes);
             // Bytes were parsed when stored; if a newer parser rejects
             // them, the other Events must still show. The raw bytes stay.
             let Ok(mut event) = EventResource::parse(row.get_ref(2)?.as_blob()?) else {
@@ -876,44 +894,42 @@ impl Store {
 /// neither, for the server copy stands again.
 fn replayed_by_resource<'a>(
     changes: &'a [PendingChange],
-) -> HashMap<(i64, &'a str), (bool, bool, Vec<&'a PendingChange>)> {
-    let mut by: HashMap<(i64, &'a str), (bool, bool, Vec<&'a PendingChange>)> = HashMap::new();
+) -> HashMap<(CalendarId, &'a str), ReplayFlags<'a>> {
+    let mut by: HashMap<(CalendarId, &'a str), ReplayFlags<'a>> = HashMap::new();
     for change in changes {
         let (pending, conflict) = match &change.state {
             ChangeState::Pending => (true, false),
             ChangeState::Conflict(_) => (false, true),
             ChangeState::Reverted => continue,
         };
-        let tail = if matches!(
-            Intent::from_stored(&change.kind, &change.intent),
-            Some(Intent::Split { .. })
-        ) {
-            change
-                .intent
-                .get("href")
-                .and_then(serde_json::Value::as_str)
-                .map(|href| (change.target.calendar.raw(), href))
-        } else {
-            None
-        };
+        let tail = Intent::split_tail_href(&change.kind, &change.intent)
+            .map(|href| (change.target.calendar, href));
         for key in [
-            Some((change.target.calendar.raw(), change.target.href.as_str())),
+            Some((change.target.calendar, change.target.href.as_str())),
             tail,
         ]
         .into_iter()
         .flatten()
         {
             let entry = by.entry(key).or_default();
-            entry.0 |= pending;
-            entry.1 |= conflict;
+            entry.pending |= pending;
+            entry.conflict |= conflict;
             // The Split replays its truncation over its own row; its tail
             // row's bytes are already its local view.
             if key.1 == change.target.href {
-                entry.2.push(change);
+                entry.changes.push(change);
             }
         }
     }
     by
+}
+
+/// One resource's flags and intents for the read overlay.
+#[derive(Clone, Default)]
+struct ReplayFlags<'a> {
+    pending: bool,
+    conflict: bool,
+    changes: Vec<&'a PendingChange>,
 }
 
 /// Hard-deletes every tombstone nothing refers to any more. Every table
