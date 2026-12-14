@@ -347,7 +347,7 @@ pub(crate) fn sync_collection(
          <d:sync-level>1</d:sync-level>\
          <d:prop><d:getetag/></d:prop></d:sync-collection>",
     );
-    let (_, response) = exchange(
+    let (url, response) = exchange(
         client,
         Method::from_bytes(b"REPORT").expect("a valid method"),
         url,
@@ -363,7 +363,8 @@ pub(crate) fn sync_collection(
             // A truncated answer (RFC 6578 3.6) lists the collection itself
             // with 507 as a continuation marker. No v1 server truncates, so
             // paging is out of scope — but the marker must never be fetched
-            // as a member either.
+            // as a member either. Compared against the collection that
+            // answered, like the ETag listing skip.
             let here = url.path().trim_end_matches('/');
             report.changes.retain(|change| {
                 let href = match change {
@@ -371,7 +372,7 @@ pub(crate) fn sync_collection(
                         href.as_str()
                     }
                 };
-                path_of(url, href).trim_end_matches('/') != here
+                path_of(&url, href).trim_end_matches('/') != here
             });
             Ok(report)
         }

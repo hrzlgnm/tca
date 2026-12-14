@@ -1426,3 +1426,92 @@ fn a_network_path_href_is_refused_before_any_fetch() {
             .all(|request| !request.starts_with("GET "))
     );
 }
+
+#[test]
+fn a_redirected_truncation_marker_is_not_fetched_as_a_member() {
+    // A 507 for the answering collection is a continuation marker even
+    // across a redirect: /alias/ answers from /cal/, whose marker the
+    // tokenless listing would otherwise fetch as an Event.
+    let body: &'static str = Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let (base, requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/alias/",
+            status: "301 Moved Permanently",
+            body: "",
+            headers: vec![("Location", "/cal/")],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/alias/",
+            status: "301 Moved Permanently",
+            body: "",
+            headers: vec![("Location", "/cal/")],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/</d:href>
+   <d:status>HTTP/1.1 507 Insufficient Storage</d:status></d:response>
+  <d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"9"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:sync-token>tok2</d:sync-token>
+</d:multistatus>"#,
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"9\"")],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/alias/",
+            status: "301 Moved Permanently",
+            body: "",
+            headers: vec![("Location", "/cal/")],
+        },
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
+   <d:resourcetype><d:collection/></d:resourcetype></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"9"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#,
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/alias/");
+    state_with_a(&store, cal);
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert_eq!(report.fetched, 1);
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(
+        seen.iter()
+            .all(|request| !request.starts_with("GET /cal/ "))
+    );
+}
