@@ -341,7 +341,9 @@ fn a_delete_that_races_a_server_edit_conflicts_until_told_to_delete_anyway() {
     let id = account(&store);
     let scratch = scratch(&store, id, "race");
     let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
-    let change = pending::queue_delete(&mut lock(&store), &target(scratch.cal, &href)).unwrap();
+    let change = pending::queue_delete(&mut lock(&store), &target(scratch.cal, &href))
+        .unwrap()
+        .unwrap();
 
     rig_edit(&format!("{}{href}", rig_url()), |body| {
         body.replace("SUMMARY:Synced", "SUMMARY:Edited meanwhile")
@@ -456,18 +458,44 @@ fn a_split_truncates_first_then_creates_the_new_series() {
     let window = "2027-01-01T00:00:00Z".parse::<Timestamp>().unwrap()
         .."2027-03-01T00:00:00Z".parse::<Timestamp>().unwrap();
     let starts: Vec<_> = new
-        .occurrences(window, &TimeZone::UTC)
+        .occurrences(window.clone(), &TimeZone::UTC)
         .into_iter()
         .map(|occurrence| match occurrence.when {
             When::Timed { start, .. } => start,
             When::AllDay { .. } => Timestamp::MIN,
         })
         .collect();
-    assert_eq!(starts.len(), 3, "Jan 26, Feb 2 and 9 travel");
+    assert_eq!(
+        starts,
+        [
+            "2027-01-26T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-02T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-09T09:00:00Z".parse::<Timestamp>().unwrap(),
+        ],
+        "Jan 26, Feb 2 and 9 travel — COUNT=6 ends the series at Feb 9"
+    );
     assert!(lock(&store).pending_changes().unwrap().is_empty());
-    // The local view agrees with the server: two Occurrences before the
-    // cut, three in the tail — six generated, one excluded, none invented.
-    assert_eq!(summaries(&store).len(), 5);
+    // The local view agrees with the server, occurrence for occurrence:
+    // the Jan 12 Override at 10:30, then the tail from Jan 26.
+    let local_starts: Vec<_> = lock(&store)
+        .occurrences(window.clone(), &TimeZone::UTC)
+        .unwrap()
+        .into_iter()
+        .map(|stored| match stored.occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(
+        local_starts,
+        [
+            "2027-01-05T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-01-12T10:30:00Z".parse::<Timestamp>().unwrap(),
+            "2027-01-26T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-02T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-09T09:00:00Z".parse::<Timestamp>().unwrap(),
+        ]
+    );
 }
 
 // The answers no rig gives, through a scripted fake.
@@ -480,7 +508,13 @@ struct Exchange {
     headers: Vec<(&'static str, &'static str)>,
 }
 
-fn scripted(exchanges: Vec<Exchange>) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
+fn scripted(
+    exchanges: Vec<Exchange>,
+) -> (
+    String,
+    std::sync::mpsc::Receiver<Vec<String>>,
+    std::sync::mpsc::Receiver<String>,
+) {
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -490,6 +524,7 @@ fn scripted(exchanges: Vec<Exchange>) -> (String, std::sync::mpsc::Receiver<Vec<
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/", server.local_addr().unwrap());
     let (sent_requests, received_requests) = std::sync::mpsc::channel();
+    let (extra_requests, received_extra) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let mut seen = Vec::new();
         for exchange in exchanges {
@@ -544,8 +579,24 @@ fn scripted(exchanges: Vec<Exchange>) -> (String, std::sync::mpsc::Receiver<Vec<
             let _ = conn.write_all(exchange.body.as_bytes());
         }
         let _ = sent_requests.send(seen);
+        // Keep listening after the script runs out: a request the test
+        // did not script (a tail PUT after the final 412, say) is
+        // recorded on the extra channel instead of vanishing into a
+        // closed listener, so the test can fail on it.
+        loop {
+            let Ok((mut conn, _)) = server.accept() else {
+                return;
+            };
+            conn.set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            let mut buf = [0u8; 8192];
+            let n = conn.read(&mut buf).unwrap_or(0);
+            let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let _ = extra_requests.send(text.lines().next().unwrap_or("").to_owned());
+            let _ = conn.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
     });
-    (base, received_requests)
+    (base, received_requests, received_extra)
 }
 
 fn fake_store(base: &str) -> (tempfile::TempDir, Mutex<Store>, Credentials, CalendarId) {
@@ -579,7 +630,7 @@ SUMMARY:Synced\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 #[test]
 fn a_forbidden_write_reverts_the_calendars_pending_changes_with_a_notice() {
     let body: &'static str = Box::leak(FAKE_EVENT.into());
-    let (base, _requests) = scripted(vec![
+    let (base, _requests, _extra) = scripted(vec![
         Exchange {
             method: "GET",
             path: "/cal/a.ics",
@@ -622,7 +673,7 @@ fn a_forbidden_write_reverts_the_calendars_pending_changes_with_a_notice() {
 
 #[test]
 fn a_failed_push_backs_off_and_is_not_retried_before_its_time() {
-    let (base, _requests) = scripted(vec![Exchange {
+    let (base, requests, _extra) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/a.ics",
         status: "500 Internal Server Error",
@@ -644,14 +695,19 @@ fn a_failed_push_backs_off_and_is_not_retried_before_its_time() {
     );
 
     // Before its time the change is deferred without touching the server:
-    // the fake has no second exchange to answer with.
+    // the fake has no second exchange to answer with, and its tracker
+    // proves exactly one request ever arrived.
     let report = Sync::new().push_pending(&store, &creds, at).unwrap();
     assert_eq!((report.pushed, report.deferred), (0, 1));
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the fake served its one exchange");
+    assert_eq!(seen.len(), 1, "{seen:?}");
 }
 
 #[test]
 fn a_refused_login_mid_push_marks_needs_login_and_queues_on() {
-    let (base, _requests) = scripted(vec![Exchange {
+    let (base, _requests, _extra) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/a.ics",
         status: "401 Unauthorized",
@@ -693,7 +749,7 @@ fn a_split_whose_truncate_keeps_losing_its_race_conflicts_without_writing() {
             vec![("ETag", etag)]
         },
     };
-    let (base, requests) = scripted(vec![
+    let (base, requests, extra) = scripted(vec![
         exchange("\"1\"", "200 OK"),
         exchange("", "412 Precondition Failed"),
         exchange("\"2\"", "200 OK"),
@@ -730,6 +786,14 @@ fn a_split_whose_truncate_keeps_losing_its_race_conflicts_without_writing() {
         .expect("the fake served every exchange");
     assert_eq!(seen.len(), 6, "{seen:?}");
     assert!(seen[5].starts_with("PUT /cal/series.ics"), "{seen:?}");
+    // And nothing at all after the final 412: the listener stayed up
+    // past the script, so a tail PUT would have been recorded here.
+    assert!(
+        extra
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "no request followed the final 412"
+    );
 
     // Every PUT was definitively rejected (412): nothing landed, the
     // phase cleared, and discarding the Split is available again — the
@@ -756,7 +820,7 @@ fn a_delete_whose_etag_cannot_be_compared_conflicts_instead_of_winning() {
     // (Nextcloud drops it on rewrite). Nothing proves the copy did not
     // move, so the delete must not win silently — and no DELETE is sent:
     // the fake has no second exchange to answer one with.
-    let (base, _requests) = scripted(vec![Exchange {
+    let (base, _requests, _extra) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/a.ics",
         status: "200 OK",
@@ -764,7 +828,9 @@ fn a_delete_whose_etag_cannot_be_compared_conflicts_instead_of_winning() {
         headers: vec![],
     }]);
     let (_dir, store, creds, cal) = fake_store(&base);
-    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics")).unwrap();
+    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"))
+        .unwrap()
+        .unwrap();
 
     let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
     assert_eq!((report.pushed, report.conflicts), (0, 1));
@@ -779,7 +845,7 @@ fn a_deferred_split_blocks_its_tail_from_later_intents() {
     // Head retitle backs off (500); the following Split defers behind
     // it; a retitle of the Split's not-yet-created tail must defer too,
     // never push against a resource that does not exist yet.
-    let (base, _requests) = scripted(vec![Exchange {
+    let (base, _requests, _extra) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/series.ics",
         status: "500 Internal Server Error",
@@ -818,7 +884,7 @@ fn a_deferred_split_blocks_its_tail_from_later_intents() {
 
 #[test]
 fn a_push_without_a_validator_defers_and_says_so() {
-    let (base, _requests) = scripted(vec![Exchange {
+    let (base, _requests, _extra) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/a.ics",
         status: "200 OK",
@@ -843,7 +909,7 @@ fn a_truncate_whose_answer_was_lost_is_still_recorded_before_the_put() {
     // The truncate PUT lands; its follow-up GET answers 500. The phase
     // was persisted before the PUT went out, so the Split is protected
     // from discard even though no confirmation came back.
-    let (base, _requests) = scripted(vec![
+    let (base, _requests, _extra) = scripted(vec![
         Exchange {
             method: "GET",
             path: "/cal/series.ics",
@@ -910,12 +976,26 @@ fn a_split_retries_its_truncate_after_a_412_and_completes() {
             )
             .into_boxed_str(),
     );
-    let tail_body: &'static str = Box::leak(
-        String::from_utf8(event("tail@tca"))
-            .unwrap()
+    // The second fetch carries another client's edit (renamed, with a
+    // room): the recomposed head and tail must preserve it, which the
+    // recorded PUT bodies prove below.
+    let edited_body: &'static str = Box::leak(
+        SERIES
+            .replacen(
+                "SUMMARY:Weekly",
+                "LOCATION:Edited room\r\nSUMMARY:Weekly (edited)",
+                1,
+            )
             .into_boxed_str(),
     );
-    let (base, requests) = scripted(vec![
+    let tail_body: &'static str = Box::leak(
+        SERIES
+            .replace("series@tca", "tail@tca")
+            .replace("DTSTART:20270105T090000Z", "DTSTART:20270126T090000Z")
+            .replace("DTEND:20270105T093000Z", "DTEND:20270126T093000Z")
+            .into_boxed_str(),
+    );
+    let (base, requests, _extra) = scripted(vec![
         // Fetch, lose the race, re-fetch.
         Exchange {
             method: "GET",
@@ -935,7 +1015,7 @@ fn a_split_retries_its_truncate_after_a_412_and_completes() {
             method: "GET",
             path: "/cal/series.ics",
             status: "200 OK",
-            body: SERIES,
+            body: edited_body,
             headers: vec![("ETag", "\"2\"")],
         },
         // Second attempt lands; read back the truncated head.
@@ -998,8 +1078,116 @@ fn a_split_retries_its_truncate_after_a_412_and_completes() {
         .unwrap()
         .unwrap();
     assert!(!tail.local && tail.etag.as_deref() == Some("\"4\""));
+    let tail_text = String::from_utf8_lossy(&tail.raw);
+    assert!(tail_text.contains("UID:tail@tca"), "{tail_text}");
+    assert!(
+        tail_text.contains("DTSTART:20270126T090000Z"),
+        "{tail_text}"
+    );
     let seen = requests
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("the fake served every exchange");
     assert_eq!(seen.len(), 7, "{seen:?}");
+    // The second head PUT and the tail PUT both carry the other
+    // client's edit from the re-fetch: recomposed, not replayed stale.
+    assert!(seen[3].contains("SUMMARY:Weekly (edited)"), "{}", seen[3]);
+    assert!(seen[3].contains("LOCATION:Edited room"), "{}", seen[3]);
+    assert!(seen[5].contains("SUMMARY:Weekly (edited)"), "{}", seen[5]);
+    // Each truncate PUT carried the ETag its fetch returned.
+    assert!(
+        seen[1].to_lowercase().contains("if-match: \"1\""),
+        "{}",
+        seen[1]
+    );
+    assert!(
+        seen[3].to_lowercase().contains("if-match: \"2\""),
+        "{}",
+        seen[3]
+    );
+}
+
+#[test]
+fn a_truncate_put_whose_response_is_lost_stays_attempted() {
+    // The server reads the truncate PUT and closes without replying:
+    // the write may have landed, so the phase must stay Attempted (the
+    // 204-then-failed-GET case in the sibling test is Confirmed by
+    // contrast — here no answer ever arrived to confirm with).
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    thread::spawn(move || {
+        let read_request = |conn: &mut std::net::TcpStream| {
+            conn.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = conn.read(&mut buf).unwrap_or(0);
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                    let length = text[..end]
+                        .lines()
+                        .filter_map(|line| {
+                            line.split_once(':').and_then(|(name, value)| {
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                            })
+                        })
+                        .flatten()
+                        .next()
+                        .unwrap_or(0);
+                    raw.len() >= end + 4 + length || n == 0
+                });
+                if complete {
+                    break;
+                }
+            }
+            raw
+        };
+        // GET round 1: the fresh head.
+        let (mut conn, _) = server.accept().unwrap();
+        let _ = read_request(&mut conn);
+        let _ = conn.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"1\"\r\nConnection: close\r\n\r\n",
+                SERIES.len()
+            )
+            .as_bytes(),
+        );
+        let _ = conn.write_all(SERIES.as_bytes());
+        // PUT: read it fully, then vanish without answering.
+        let (mut conn, _) = server.accept().unwrap();
+        let _ = read_request(&mut conn);
+        drop(conn);
+    });
+
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    let change = pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 1)
+    );
+    let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
+    assert_eq!(intent["phase"], "attempted", "{intent}");
+    assert!(matches!(
+        pending::discard_change(&mut lock(&store), change),
+        Err(pending::PendingError::WrongState(_))
+    ));
 }

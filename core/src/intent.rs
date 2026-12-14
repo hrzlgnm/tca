@@ -81,15 +81,13 @@ pub enum Intent {
     /// (persisted before the PUT, so an uncertain outcome protects the
     /// tail) vs confirmed (the PUT answered 2xx). Only confirmed proves
     /// a missing cut is this Split's doing; a definitively rejected PUT
-    /// clears the phase back to none. `until` is the bound the attempt
-    /// wrote, the evidence a retry reconciles an uncertain outcome
-    /// against.
+    /// clears the phase back to none, and an attempt is never promoted
+    /// by a matching rule bound alone.
     Split {
         at: String,
         uid: String,
         href: String,
         phase: SplitPhase,
-        until: Option<String>,
     },
 }
 
@@ -136,7 +134,6 @@ impl Intent {
                     }
                     _ => SplitPhase::None,
                 },
-                until: text("until"),
             },
             _ => return None,
         })
@@ -163,16 +160,14 @@ impl Intent {
                 uid,
                 href,
                 phase,
-                until,
             } => (
                 "split",
                 json!({"v": 1, "at": at, "uid": uid, "href": href,
-                       "phase": match phase {
-                           SplitPhase::None => "none",
-                           SplitPhase::Attempted => "attempted",
-                           SplitPhase::Confirmed => "confirmed",
-                       },
-                       "until": until}),
+                "phase": match phase {
+                    SplitPhase::None => "none",
+                    SplitPhase::Attempted => "attempted",
+                    SplitPhase::Confirmed => "confirmed",
+                }}),
             ),
         }
     }

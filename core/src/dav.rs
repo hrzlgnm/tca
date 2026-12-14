@@ -562,8 +562,20 @@ pub(crate) fn put_only(
     login: &Login<'_>,
     body: &[u8],
     etag: Option<&str>,
-) -> Result<(), DavError> {
-    put(client, url, login, body, etag, false).map(|_| ())
+) -> Result<PutOutcome, DavError> {
+    let (url, confirmed) = put(client, url, login, body, etag, false)?;
+    Ok(PutOutcome { url, confirmed })
+}
+
+/// What a PUT-only write established: whether its answer proves the
+/// mutation landed, and the URL that accepted it. A direct 2xx proves
+/// the write; a receipt-chain answer (logged as a tolerated 404, or a
+/// receipt's own 200) proves only that reading the target is permitted
+/// to decide — the mutation itself stays uncertain until read back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PutOutcome {
+    pub url: Url,
+    pub confirmed: bool,
 }
 
 pub(crate) fn put_then_get(
@@ -573,7 +585,7 @@ pub(crate) fn put_then_get(
     body: &[u8],
     etag: Option<&str>,
 ) -> Result<Fetched, DavError> {
-    let url = put(client, url, login, body, etag, false)?;
+    let (url, _) = put(client, url, login, body, etag, false)?;
     get(client, &url, login)?
         .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))
 }
@@ -586,7 +598,7 @@ pub(crate) fn create_then_get(
     login: &Login<'_>,
     body: &[u8],
 ) -> Result<Fetched, DavError> {
-    let url = put(client, url, login, body, None, true)?;
+    let (url, _) = put(client, url, login, body, None, true)?;
     get(client, &url, login)?
         .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))
 }
@@ -598,7 +610,7 @@ fn put(
     body: &[u8],
     etag: Option<&str>,
     create: bool,
-) -> Result<Url, DavError> {
+) -> Result<(Url, bool), DavError> {
     let precondition = create
         .then_some(("If-None-Match", "*"))
         .or_else(|| etag.map(|etag| ("If-Match", etag)));
@@ -616,13 +628,16 @@ fn put(
     // status resource instead, and its bytes are not the stored copy.
     let (url, response) = (sent.resource, sent.response);
     match response.status() {
-        StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(url),
+        // A direct answer confirms the write; a receipt-chain answer
+        // (even a 2xx from the receipt itself) does not establish the
+        // mutation — only reading the target back decides it.
+        StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok((url, !sent.receipt)),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::FORBIDDEN => Err(DavError::Forbidden),
         // A 404 from the receipt chain says the receipt vanished, not that
         // the resource did: read back from the resource and let its answer
         // decide.
-        StatusCode::NOT_FOUND if sent.receipt => Ok(url),
+        StatusCode::NOT_FOUND if sent.receipt => Ok((url, false)),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
         StatusCode::PRECONDITION_FAILED => Err(if create {
             DavError::AlreadyExists

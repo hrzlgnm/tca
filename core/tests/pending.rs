@@ -212,7 +212,9 @@ fn an_offline_reply_amends_the_one_pending_intent() {
 #[test]
 fn a_local_delete_hides_the_event_and_discarding_drops_the_tombstone() {
     let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
-    let change = pending::queue_delete(&mut store, &target(cal, STANDUP_HREF)).unwrap();
+    let change = pending::queue_delete(&mut store, &target(cal, STANDUP_HREF))
+        .unwrap()
+        .unwrap();
 
     assert!(
         store
@@ -293,8 +295,7 @@ fn a_split_shows_both_series_in_the_local_view_before_any_push() {
             "at": "20270126T090000",
             "uid": "tail@tca",
             "href": "/dav/calendars/me/work/tail.ics",
-            "phase": "none",
-            "until": null
+            "phase": "none"
         })
     );
 }
@@ -364,7 +365,6 @@ fn a_split_whose_cut_left_the_series_does_not_truncate_the_local_view() {
         uid: "tail@tca".into(),
         href: "/dav/calendars/me/work/tail.ics".into(),
         phase: tca_core::intent::SplitPhase::None,
-        until: None,
     };
     assert!(intent.replay_over(&mut event).is_err());
     assert_eq!(event.to_bytes(), excluded.as_bytes());
@@ -387,7 +387,7 @@ fn a_truncated_split_cannot_be_discarded_away() {
             change,
             &json!({
                 "v": 1, "at": "20270126T090000", "uid": "tail@tca",
-                "href": "/dav/calendars/me/work/tail.ics", "phase": "confirmed", "until": "20270112T090000Z"
+                "href": "/dav/calendars/me/work/tail.ics", "phase": "confirmed"
             }),
         )
         .unwrap();
@@ -453,4 +453,60 @@ fn a_server_copy_without_an_etag_is_not_a_local_row() {
             tca_core::store::StoreError::NotALocalRow(_)
         ))
     ));
+}
+
+#[test]
+fn deleting_an_unsent_create_cancels_it_and_its_dependents() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let href = "/dav/calendars/me/work/fresh.ics";
+    let fresh = STANDUP.replace("standup@tca", "fresh@tca");
+    pending::queue_create(&mut store, cal, href, fresh.as_bytes()).unwrap();
+    pending::queue_retitle(&store, &target(cal, href), "Renamed").unwrap();
+
+    // Never claimed for push: the delete cancels the create and its
+    // dependent retitle atomically instead of queueing a delete for a
+    // resource the server has never seen.
+    assert_eq!(
+        pending::queue_delete(&mut store, &target(cal, href)).unwrap(),
+        None
+    );
+    assert!(store.server_copy(cal, href).unwrap().is_none());
+    assert!(store.pending_changes().unwrap().is_empty());
+    assert_eq!(
+        store.occurrences(window(), &TimeZone::UTC).unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn a_delete_of_a_claimed_create_still_queues_normally() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let href = "/dav/calendars/me/work/fresh.ics";
+    let fresh = STANDUP.replace("standup@tca", "fresh@tca");
+    pending::queue_create(&mut store, cal, href, fresh.as_bytes()).unwrap();
+    // A push already tried (and failed without a verdict): the create
+    // may have landed, so deleting goes through the queued path.
+    let create = store.pending_changes().unwrap()[0].id;
+    store.note_attempt(create, None).unwrap();
+
+    let delete = pending::queue_delete(&mut store, &target(cal, href)).unwrap();
+    assert!(delete.is_some());
+    assert_eq!(store.pending_changes().unwrap().len(), 2);
+}
+
+#[test]
+fn marking_a_discarded_change_reports_no_row() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let change = pending::queue_retitle(&store, &target(cal, STANDUP_HREF), "Daily").unwrap();
+    assert!(
+        store
+            .set_intent_checked(change, &json!({"v": 1, "summary": "Daily"}))
+            .unwrap()
+    );
+    store.remove_change(change).unwrap();
+    assert!(
+        !store
+            .set_intent_checked(change, &json!({"v": 1, "summary": "Daily"}))
+            .unwrap()
+    );
 }

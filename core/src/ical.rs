@@ -294,7 +294,7 @@ impl EventResource {
     /// Idempotent, so a replay may find the truncate already landed: a
     /// Series already generating nothing at or after the cut is left as is.
     pub fn truncate_at(&mut self, at: &str) -> Result<(), SplitError> {
-        let clock = self.clock()?;
+        let clock = self.clock_for(at)?;
         if clock.unresolved {
             return Err(SplitError::UnresolvedZone);
         }
@@ -316,7 +316,7 @@ impl EventResource {
     /// The push persists this before its PUT, so a retry can recognise
     /// its own truncate by the bound it wrote.
     pub fn truncate_bound(&self, at: &str) -> Result<Option<String>, SplitError> {
-        let clock = self.clock()?;
+        let clock = self.clock_for(at)?;
         if clock.unresolved {
             return Err(SplitError::UnresolvedZone);
         }
@@ -338,25 +338,13 @@ impl EventResource {
         Ok(Some(until_text(bound, &clock).ok_or(SplitError::BadCut)?))
     }
 
-    /// The UNTIL value in the master's rule as written, if it has one.
-    pub fn rule_until(&self) -> Option<String> {
-        let master = self.master()?;
-        let line = prop_line(master, "RRULE")?;
-        line.raw_value_str().split(';').find_map(|part| {
-            let (name, value) = part.split_once('=')?;
-            name.trim()
-                .eq_ignore_ascii_case("UNTIL")
-                .then(|| value.trim().to_owned())
-        })
-    }
-
     /// Composes the new Series a Split at `at` creates under `uid`: the cut
     /// Occurrence and every one after it, same rule and same zone, with the
     /// Overrides and exclusions at or after the cut carried over verbatim.
     /// The returned bytes are the new resource, ready to be created under
     /// a fresh href.
     pub fn split_tail(&self, at: &str, uid: &str) -> Result<Vec<u8>, SplitError> {
-        let clock = self.clock()?;
+        let clock = self.clock_for(at)?;
         if clock.unresolved {
             return Err(SplitError::UnresolvedZone);
         }
@@ -371,14 +359,24 @@ impl EventResource {
         }
         let mut tail = self.cst.clone();
         let tail_master = master_mut(&mut tail).expect("the clone keeps its master");
-        // The new Series starts at the cut Occurrence's rule time; its own
-        // Override, if it has one, travels like any other.
+        // The new Series starts at the first rule Occurrence at or
+        // after the cut, preserving the rule's phase when the cut came
+        // from an RDATE between rule Occurrences (the cut RDATE itself
+        // travels below). With no rule Occurrence left, the tail is
+        // RDATEs only and the rule goes.
+        let (dtstart_id, drop_rule) = match walk.next_rule {
+            Some(next) => (next, false),
+            None => (cut, true),
+        };
         set_prop(tail_master, "UID", uid);
-        set_prop(tail_master, "DTSTART", &identity_text(cut, &clock));
+        set_prop(tail_master, "DTSTART", &identity_text(dtstart_id, &clock));
         if let (Some(start), Some(end)) = (civil_of(master, "DTSTART"), civil_of(master, "DTEND")) {
             let span = end.seconds().saturating_sub(start.seconds());
-            let moved = IcalRecurDateTime::from_seconds(cut.seconds().saturating_add(span));
+            let moved = IcalRecurDateTime::from_seconds(dtstart_id.seconds().saturating_add(span));
             set_prop(tail_master, "DTEND", &identity_text(moved, &clock));
+        }
+        if drop_rule {
+            remove_prop(tail_master, "RRULE");
         }
         // The rule keeps its end; a COUNT that counted the Occurrences
         // before the cut is recounted for the ones that travel.
@@ -412,12 +410,19 @@ impl EventResource {
         })
     }
 
-    /// The Series' clock, from its master's DTSTART.
-    fn clock(&self) -> Result<Clock, SplitError> {
+    /// The Series' clock, from its master's DTSTART, with zone
+    /// definitions loaded through the cut's year: a zone completed
+    /// only to DTSTART + a few years would hold its last offset past
+    /// that horizon and convert distant cuts wrongly.
+    fn clock_for(&self, at: &str) -> Result<Clock, SplitError> {
         let master = self.master().ok_or(SplitError::NotSeries)?;
         let cal = self.cst.decode();
-        let through = civil_of(master, "DTSTART")
-            .map_or(9999, |start| start.year.saturating_add(10).min(9999));
+        let start_year = civil_of(master, "DTSTART").map_or(9999, |start| start.year);
+        let cut_year = at.get(..4).and_then(|digits| digits.parse::<i32>().ok());
+        let through = start_year
+            .max(cut_year.unwrap_or(i32::MIN))
+            .saturating_add(2)
+            .clamp(1970, 9999);
         let zones = tzdb::zones(&cal.components, through);
         clock_of(master, &zones).ok_or(SplitError::NotSeries)
     }
@@ -461,12 +466,20 @@ impl EventResource {
             before: 0,
             cut_is: false,
             at_or_after: false,
+            next_rule: None,
         };
         // A rule's COUNT counts the instances it generates, excluded
         // ones included: recounting the tail from the visible expansion
         // would hand it Occurrences the original rule never yielded
         // (an EXDATE before the cut spending one of the count here).
-        let rule_before = rule_instances_before(&set, cut);
+        let series_zone = match &set.zone {
+            ical::recur::set::IcalRecurZone::Tz(id) => {
+                zones.iter().find(|zone| &zone.id == id).cloned()
+            }
+            _ => None,
+        };
+        let (rule_before, next_rule) = rule_walk(&set, cut, series_zone.as_ref());
+        found.next_rule = next_rule;
         let mut visible_before = 0;
         for occurrence in set.expand() {
             match occurrence.id.cmp(&cut) {
@@ -554,6 +567,10 @@ struct WalkTo {
     cut_is: bool,
     /// Whether anything happens at or after the cut.
     at_or_after: bool,
+    /// The first identity the rules generate at or after the cut, if
+    /// any: the tail's DTSTART, preserving the rule's phase when the
+    /// cut itself came from an RDATE between rule Occurrences.
+    next_rule: Option<IcalRecurDateTime>,
 }
 
 /// How a Series' master writes its DTSTART: which clock its identities are
@@ -670,21 +687,39 @@ fn until_text(bound: IcalRecurDateTime, clock: &Clock) -> Option<String> {
 
 /// How many instances the Series' rules generate before `cut`, exclusions
 /// and additions aside: the count a recount subtracts from COUNT.
-fn rule_instances_before(set: &ical::recur::set::IcalRecurSet, cut: IcalRecurDateTime) -> u32 {
+fn rule_walk(
+    set: &ical::recur::set::IcalRecurSet,
+    cut: IcalRecurDateTime,
+    zone: Option<&IcalTz>,
+) -> (u32, Option<IcalRecurDateTime>) {
     let Some(start) = set.start else {
-        return 0;
+        return (0, None);
     };
     let mut before = 0;
+    let mut next: Option<IcalRecurDateTime> = None;
     for rule in &set.rules {
-        for identity in ical::recur::expand::IcalRecurExpand::new(rule.clone(), start) {
+        let expand = ical::recur::expand::IcalRecurExpand::new(rule.clone(), start);
+        // Zone-aware, like the timeline: a nonexistent local time in a
+        // DST gap is skipped without spending a COUNT slot, while an
+        // EXDATE'd instance still spends one. Counting the raw civil
+        // stream recounts the tail one occurrence short.
+        let expand = match zone {
+            Some(zone) => expand.in_zone(zone.clone()),
+            None => expand,
+        };
+        for identity in expand {
             if identity < cut {
                 before += 1;
             } else {
+                next = Some(match next {
+                    Some(current) if current <= identity => current,
+                    _ => identity,
+                });
                 break;
             }
         }
     }
-    before
+    (before, next)
 }
 
 /// Ends the master's rule at `until`, changing only the parts the bound
@@ -848,6 +883,13 @@ fn set_prop(component: &mut IcalCst<'_>, name: &str, value: &str) {
             return;
         }
     }
+}
+
+/// Removes every property line of `name` from a component.
+fn remove_prop(component: &mut IcalCst<'_>, name: &str) {
+    component.items.retain(
+        |item| !matches!(item, IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case(name)),
+    );
 }
 
 /// The value of the first `name` property, read as the civil date or

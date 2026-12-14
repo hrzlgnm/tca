@@ -868,3 +868,90 @@ fn a_series_on_an_undefined_zone_cannot_be_split() {
         Err(tca_core::ical::SplitError::UnresolvedZone)
     );
 }
+
+#[test]
+fn a_split_on_an_rdate_keeps_the_rules_phase() {
+    // Daily INTERVAL=2 from Jan 5 generates 5, 7, 9. Splitting on the
+    // Jan 6 RDATE must not re-phase the rule to Jan 6, 8: the tail
+    // starts at the next rule Occurrence (Jan 7) and carries Jan 6 as
+    // its RDATE.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:phase@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=DAILY;INTERVAL=2;COUNT=3\r\nRDATE:20270106T090000Z\r\n\
+         SUMMARY:Phased\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270106T090000", "phase-tail@tca")
+        .unwrap();
+    let tail = EventResource::parse(&tail).unwrap();
+    let window = ts("2027-01-01T00:00Z")..ts("2027-01-20T00:00Z");
+    let starts: Vec<_> = tail
+        .occurrences(window, &zone("UTC"))
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            ts("2027-01-06T09:00Z"),
+            ts("2027-01-07T09:00Z"),
+            ts("2027-01-09T09:00Z")
+        ]
+    );
+}
+
+#[test]
+fn a_split_resolves_a_distant_cut_through_the_cut_years_zone() {
+    // The Series started in 2010 in New York with no embedded
+    // VTIMEZONE: the 2027 cut must convert through 2027's transitions,
+    // not through DB rules that stop a decade after DTSTART.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:old@tca\r\nDTSTAMP:20100101T000000Z\r\n\
+         DTSTART;TZID=America/New_York:20100104T090000\r\nDTEND;TZID=America/New_York:20100104T093000\r\n\
+         RRULE:FREQ=WEEKLY;UNTIL=20280101T000000Z\r\nSUMMARY:Old\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    // 13:00Z is 09:00 EDT on July 5, 2027: the same cut as civil 09:00.
+    let by_z = series
+        .split_tail("20270705T130000Z", "old-tail@tca")
+        .unwrap();
+    let text = String::from_utf8(by_z).unwrap();
+    assert!(
+        text.contains("DTSTART;TZID=America/New_York:20270705T090000\r\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn counting_a_split_across_a_dst_gap_keeps_every_real_occurrence() {
+    // Daily 02:30 New York, COUNT=4, from Mar 12 2027: Mar 14's 02:30
+    // does not exist (spring forward) and spends no COUNT slot, so the
+    // rule yields Mar 12, 13, 15, 16. Splitting on Mar 15 must leave
+    // the tail Mar 15 and 16 — recounting the raw civil stream would
+    // spend a slot on the fictional Mar 14 and drop Mar 16.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:dst@tca\r\nDTSTAMP:20270301T000000Z\r\n\
+         DTSTART;TZID=America/New_York:20270312T023000\r\nDTEND;TZID=America/New_York:20270312T033000\r\n\
+         RRULE:FREQ=DAILY;COUNT=4\r\nSUMMARY:DST\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270315T023000", "dst-tail@tca")
+        .unwrap();
+    let tail = EventResource::parse(&tail).unwrap();
+    let window = ts("2027-03-14T00:00Z")..ts("2027-03-18T00:00Z");
+    let starts: Vec<_> = tail
+        .occurrences(window, &zone("America/New_York"))
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(starts, [ts("2027-03-15T06:30Z"), ts("2027-03-16T06:30Z")]);
+}

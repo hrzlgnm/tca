@@ -134,20 +134,40 @@ pub fn queue_reply(
 /// Queues the user's delete of the Event the target names, and applies it
 /// locally at once: the row is tombstoned, so the view stops showing it,
 /// and the delete intent is what carries the delete to the server.
-pub fn queue_delete(store: &mut Store, target: &Target) -> Result<ChangeId, PendingError> {
+///
+/// Deleting a not-yet-claimed local Create cancels it instead: the row
+/// and every change queued on it go away atomically, nothing ever
+/// reached the server, and `None` comes back (there is no change left
+/// to undo). A Create a push already tried may have landed, so it is
+/// reconciled by the normal path: the queued delete carries its
+/// queue-time baseline like any other.
+pub fn queue_delete(store: &mut Store, target: &Target) -> Result<Option<ChangeId>, PendingError> {
+    let row = store.server_copy(target.calendar, &target.href)?;
+    if row.as_ref().is_some_and(|row| row.local) {
+        let unclaimed_create = store.pending_changes()?.into_iter().any(|change| {
+            change.target == *target
+                && matches!(
+                    Intent::from_stored(&change.kind, &change.intent),
+                    Some(Intent::Create { .. })
+                )
+                && change.attempts == 0
+        });
+        if unclaimed_create {
+            store.remove_resource(target.calendar, &target.href)?;
+            return Ok(None);
+        }
+    }
     // Queue first: the tombstone sweeps rows nothing refers to, and once
-    // queued this row has a referrer.
-    // The baseline is the copy's ETag now, at queue time — persisted in
-    // the intent so later replays of earlier changes cannot move it.
-    let base_etag = store
-        .server_copy(target.calendar, &target.href)?
-        .and_then(|row| row.etag);
+    // queued this row has a referrer. The baseline is the copy's ETag
+    // now, at queue time — persisted in the intent so later replays of
+    // earlier changes cannot move it.
+    let base_etag = row.and_then(|row| row.etag);
     let intent = Intent::Delete {
         force: false,
         base_etag,
     };
     let (kind, payload) = intent.to_stored();
-    Ok(store.queue_delete_local(target, kind, &payload)?)
+    Ok(Some(store.queue_delete_local(target, kind, &payload)?))
 }
 
 /// Queues a Split of the target Series at `at`, and applies it locally at
@@ -173,7 +193,6 @@ pub fn queue_split(
         uid: uid.into(),
         href: tail_href.into(),
         phase: crate::intent::SplitPhase::None,
-        until: None,
     };
     let (kind, payload) = intent.to_stored();
     Ok(store.queue_local_row(target.calendar, tail_href, &tail, target, kind, &payload)?)

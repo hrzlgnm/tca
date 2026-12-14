@@ -952,7 +952,7 @@ impl Store {
     }
 
     /// Marks a Conflict — only for the revision that was sent; an
-    /// amended intentiz stays pending for its own push. Whether it marked.
+    /// amended intent stays pending for its own push. Whether it marked.
     pub fn mark_conflict_at_revision(
         &self,
         change: ChangeId,
@@ -1037,11 +1037,23 @@ impl Store {
         change: ChangeId,
         intent: &serde_json::Value,
     ) -> Result<(), StoreError> {
-        self.conn.execute(
+        self.set_intent_checked(change, intent).map(|_| ())
+    }
+
+    /// Like `set_intent`, but reports whether a row was actually
+    /// updated: a change discarded while its push was in flight has no
+    /// row left to mark, and the push must stop instead of sending a
+    /// write for an intent the user already dropped.
+    pub fn set_intent_checked(
+        &self,
+        change: ChangeId,
+        intent: &serde_json::Value,
+    ) -> Result<bool, StoreError> {
+        let updated = self.conn.execute(
             "UPDATE pending_changes SET intent = ?2 WHERE seq = ?1",
             params![change.0, intent.to_string()],
         )?;
-        Ok(())
+        Ok(updated == 1)
     }
 
     pub fn mark_conflict(&self, change: ChangeId, reason: &str) -> Result<(), StoreError> {
