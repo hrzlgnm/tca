@@ -77,6 +77,11 @@ CREATE TABLE calendar_sync (
     last_reconcile INTEGER
 ) STRICT;
 "#,
+    r#"
+ALTER TABLE resources ADD COLUMN origin TEXT NOT NULL DEFAULT 'server'
+    CHECK (origin IN ('server', 'local'));
+ALTER TABLE pending_changes ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -141,6 +146,10 @@ pub struct ServerCopy {
     pub raw: Vec<u8>,
     /// The server no longer has it; kept only while something refers to it.
     pub deleted: bool,
+    /// Composed locally and never confirmed by the server — tracked as
+    /// provenance of its own, never inferred from a missing ETag: a
+    /// server copy may carry none (Nextcloud drops it on rewrite).
+    pub local: bool,
 }
 
 /// What a Pending change edits: one resource, and within it one Occurrence
@@ -179,6 +188,10 @@ pub struct PendingChange {
     pub attempts: u32,
     /// When the next push may try again; `None` for "as soon as possible".
     pub next_attempt_at: Option<Timestamp>,
+    /// Bumped by every amendment (an offline Reply changing its mind).
+    /// A push that lands the previous revision must not settle the new
+    /// one: outcomes apply only to the revision that was sent.
+    pub revision: u32,
 }
 
 /// How many of an Account's changes are in each state. Reverted ones count
@@ -453,24 +466,29 @@ impl Store {
     ) -> Result<(), StoreError> {
         let uid = EventResource::parse(raw)?.uid().to_owned();
         self.conn.execute(
-            "INSERT INTO resources (calendar_id, href, uid, etag, raw) VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'server')
              ON CONFLICT (calendar_id, href) DO UPDATE
-             SET uid = excluded.uid, etag = excluded.etag, raw = excluded.raw, deleted_at = NULL",
+             SET uid = excluded.uid, etag = excluded.etag, raw = excluded.raw,
+                 deleted_at = NULL, origin = 'server'",
             params![calendar.0, href, uid, etag, raw],
         )?;
         Ok(())
     }
 
-    /// Every live resource's href and ETag in one Calendar, for the sync's
-    /// ETag reconcile. Tombstoned resources stay out: the Pending changes
-    /// that keep them own their fate until they reach the server.
+    /// Every live server resource's href and ETag in one Calendar, for
+    /// the sync's ETag reconcile. Tombstoned resources stay out: the
+    /// Pending changes that keep them own their fate until they reach
+    /// the server. Locally composed rows stay out too: a 404 for a
+    /// resource the server has never seen is expected, not a deletion.
     pub fn resource_etags(
         &self,
         calendar: CalendarId,
     ) -> Result<Vec<(String, Option<String>)>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT href, etag FROM resources
-             WHERE calendar_id = ?1 AND deleted_at IS NULL ORDER BY href",
+             WHERE calendar_id = ?1 AND deleted_at IS NULL AND origin = 'server'
+             ORDER BY href",
         )?;
         let rows = stmt.query_map([calendar.0], |row| {
             let href: String = row.get(0)?;
@@ -489,14 +507,15 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT etag, raw, deleted_at IS NOT NULL FROM resources
-                 WHERE calendar_id = ?1 AND href = ?2",
+                "SELECT etag, raw, deleted_at IS NOT NULL, origin = 'local'
+                 FROM resources WHERE calendar_id = ?1 AND href = ?2",
                 params![calendar.0, href],
                 |row| {
                     Ok(ServerCopy {
                         etag: row.get(0)?,
                         raw: row.get(1)?,
                         deleted: row.get(2)?,
+                        local: row.get(3)?,
                     })
                 },
             )
@@ -515,23 +534,15 @@ impl Store {
         let uid = EventResource::parse(raw)?.uid().to_owned();
         // A row the server has confirmed is canonical (ADR 0006): a local
         // compose may only rewrite a row that is still purely local —
-        // a Split tail being recomposed onto fresher bytes — never one
-        // carrying a server ETag.
-        let confirmed: Option<Option<String>> = self
-            .conn
-            .query_row(
-                "SELECT etag FROM resources WHERE calendar_id = ?1 AND href = ?2",
-                params![calendar.0, href],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match confirmed {
-            Some(Some(_)) => {
+        // a Split tail being recomposed onto fresher bytes — never a
+        // server-origin row, ETag or no ETag.
+        match self.origin_of(calendar, href)? {
+            Some(true) => {
                 return Err(StoreError::NotALocalRow(format!(
                     "{href} has a server copy; a local compose cannot overwrite it"
                 )));
             }
-            Some(None) => {
+            Some(false) => {
                 self.conn.execute(
                     "UPDATE resources SET uid = ?3, raw = ?4, deleted_at = NULL
                       WHERE calendar_id = ?1 AND href = ?2",
@@ -540,13 +551,110 @@ impl Store {
             }
             None => {
                 self.conn.execute(
-                    "INSERT INTO resources (calendar_id, href, uid, etag, raw)
-                     VALUES (?1, ?2, ?3, NULL, ?4)",
+                    "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
+                     VALUES (?1, ?2, ?3, NULL, ?4, 'local')",
                     params![calendar.0, href, uid, raw],
                 )?;
             }
         }
         Ok(())
+    }
+
+    /// Whether a row is locally composed (`Some(false)`), server-origin
+    /// (`Some(true)`), or absent (`None`).
+    fn origin_of(&self, calendar: CalendarId, href: &str) -> Result<Option<bool>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT origin = 'server' FROM resources
+                  WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, href],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?)
+    }
+
+    /// Composes a local row and queues its change in one transaction: a
+    /// crash must never leave a visible local Event with no intent to
+    /// push it, nor an intent whose row never landed.
+    pub fn queue_local_row(
+        &mut self,
+        calendar: CalendarId,
+        href: &str,
+        raw: &[u8],
+        target: &Target,
+        kind: &str,
+        intent: &serde_json::Value,
+    ) -> Result<ChangeId, StoreError> {
+        let uid = EventResource::parse(raw)?.uid().to_owned();
+        let tx = self.conn.transaction()?;
+        let server_origin: Option<bool> = tx
+            .query_row(
+                "SELECT origin = 'server' FROM resources
+                  WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, href],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?;
+        if server_origin == Some(true) {
+            return Err(StoreError::NotALocalRow(format!(
+                "{href} has a server copy; a local compose cannot overwrite it"
+            )));
+        }
+        tx.execute(
+            "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
+             VALUES (?1, ?2, ?3, NULL, ?4, 'local')
+             ON CONFLICT (calendar_id, href) DO UPDATE
+             SET uid = excluded.uid, raw = excluded.raw, deleted_at = NULL",
+            params![calendar.0, href, uid, raw],
+        )?;
+        tx.execute(
+            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                target.calendar.0,
+                target.href,
+                target.recurrence_id,
+                kind,
+                intent.to_string()
+            ],
+        )?;
+        let id = ChangeId(tx.last_insert_rowid());
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Queues a delete and tombstones its row in one transaction: a crash
+    /// must never leave a runnable delete intent with the Event still
+    /// showing, nor a hidden Event with nothing to delete it server-side.
+    /// The intent is inserted first so the tombstone's sweep sees the
+    /// reference that keeps the row.
+    pub fn queue_delete_local(
+        &mut self,
+        target: &Target,
+        kind: &str,
+        intent: &serde_json::Value,
+    ) -> Result<ChangeId, StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                target.calendar.0,
+                target.href,
+                target.recurrence_id,
+                kind,
+                intent.to_string()
+            ],
+        )?;
+        let id = ChangeId(tx.last_insert_rowid());
+        tx.execute(
+            "UPDATE resources SET deleted_at = ?3 WHERE calendar_id = ?1 AND href = ?2",
+            params![target.calendar.0, target.href, Timestamp::now().as_second()],
+        )?;
+        purge_unreferenced_tombstones(&tx)?;
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Marks a resource deleted locally — the user's own delete — keeping
@@ -578,15 +686,7 @@ impl Store {
     /// with it. A row the server has confirmed is refused: its copy is
     /// the server's to delete, through a queued delete.
     pub fn remove_resource(&mut self, calendar: CalendarId, href: &str) -> Result<(), StoreError> {
-        let confirmed = self
-            .conn
-            .query_row(
-                "SELECT etag IS NOT NULL FROM resources WHERE calendar_id = ?1 AND href = ?2",
-                params![calendar.0, href],
-                |row| row.get::<_, bool>(0),
-            )
-            .optional()?;
-        match confirmed {
+        match self.origin_of(calendar, href)? {
             Some(false) => {}
             _ => {
                 return Err(StoreError::NotALocalRow(format!(
@@ -711,7 +811,8 @@ impl Store {
                 self.conn.execute(
                     "UPDATE pending_changes
                       SET intent = ?5, state = 'pending', conflict_reason = NULL,
-                          attempts = 0, next_attempt_at = NULL
+                          attempts = 0, next_attempt_at = NULL,
+                          revision = revision + 1
                       WHERE seq = ?4",
                     params![
                         target.calendar.0,
@@ -733,7 +834,7 @@ impl Store {
     pub fn pending_changes(&self) -> Result<Vec<PendingChange>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT seq, calendar_id, href, recurrence_id, kind, intent, state,
-                    conflict_reason, attempts, next_attempt_at
+                    conflict_reason, attempts, next_attempt_at, revision
              FROM pending_changes ORDER BY seq",
         )?;
         let mut rows = stmt.query([])?;
@@ -756,6 +857,7 @@ impl Store {
                 intent: serde_json::from_str(row.get_ref(5)?.as_str()?)?,
                 state,
                 attempts: u32::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
+                revision: u32::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
                 next_attempt_at: next_attempt_at
                     .map(Timestamp::from_second)
                     .transpose()
@@ -798,10 +900,16 @@ impl Store {
     /// Drops every reverted change of a Calendar: the user dismissed the
     /// notice that its read-only state reverted them. How many went.
     pub fn dismiss_reverted(&mut self, calendar: CalendarId) -> Result<u32, StoreError> {
-        let gone = self.conn.execute(
+        // The notice rows are often the last reference keeping a hidden
+        // local row (a reverted Create, say): purge in the same
+        // transaction, as remove_change does.
+        let tx = self.conn.transaction()?;
+        let gone = tx.execute(
             "DELETE FROM pending_changes WHERE calendar_id = ?1 AND state = 'reverted'",
             [calendar.0],
         )?;
+        purge_unreferenced_tombstones(&tx)?;
+        tx.commit()?;
         Ok(u32::try_from(gone).unwrap_or(u32::MAX))
     }
 
@@ -818,6 +926,94 @@ impl Store {
               WHERE seq = ?1",
             params![change.0, next_attempt_at.map(|at| at.as_second())],
         )?;
+        Ok(())
+    }
+
+    /// Counts one more failed push — only when the change is still the
+    /// revision that was sent: an amendment meanwhile owns the intent.
+    /// Whether the attempt was noted.
+    pub fn note_attempt_at_revision(
+        &self,
+        change: ChangeId,
+        revision: u32,
+        next_attempt_at: Option<Timestamp>,
+    ) -> Result<bool, StoreError> {
+        let gone = self.conn.execute(
+            "UPDATE pending_changes
+              SET attempts = attempts + 1, next_attempt_at = ?3
+              WHERE seq = ?1 AND revision = ?2",
+            params![
+                change.0,
+                i64::from(revision),
+                next_attempt_at.map(|at| at.as_second())
+            ],
+        )?;
+        Ok(gone == 1)
+    }
+
+    /// Marks a Conflict — only for the revision that was sent; an
+    /// amended intentiz stays pending for its own push. Whether it marked.
+    pub fn mark_conflict_at_revision(
+        &self,
+        change: ChangeId,
+        revision: u32,
+        reason: &str,
+    ) -> Result<bool, StoreError> {
+        let gone = self.conn.execute(
+            "UPDATE pending_changes
+              SET state = 'conflict', conflict_reason = ?3
+              WHERE seq = ?1 AND revision = ?2",
+            params![change.0, i64::from(revision), reason],
+        )?;
+        Ok(gone == 1)
+    }
+
+    /// Drops a change — only the revision that was sent. An amendment
+    /// made while its push was in flight keeps its intent queued for the
+    /// next push. Whether the row went.
+    pub fn remove_change_at_revision(
+        &mut self,
+        change: ChangeId,
+        revision: u32,
+    ) -> Result<bool, StoreError> {
+        let tx = self.conn.transaction()?;
+        let gone = tx.execute(
+            "DELETE FROM pending_changes WHERE seq = ?1 AND revision = ?2",
+            params![change.0, i64::from(revision)],
+        )?;
+        purge_unreferenced_tombstones(&tx)?;
+        tx.commit()?;
+        Ok(gone == 1)
+    }
+
+    /// Drops a pending Split and its still-local tail row in one
+    /// transaction. A tail the server already confirms (the create
+    /// landed, its bookkeeping did not) is left standing: only the
+    /// intent goes.
+    pub fn remove_split_tail(
+        &mut self,
+        change: ChangeId,
+        calendar: CalendarId,
+        tail_href: &str,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        let local_tail: Option<bool> = tx
+            .query_row(
+                "SELECT origin = 'local' FROM resources
+                  WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, tail_href],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?;
+        if local_tail == Some(true) {
+            tx.execute(
+                "DELETE FROM resources WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, tail_href],
+            )?;
+        }
+        tx.execute("DELETE FROM pending_changes WHERE seq = ?1", [change.0])?;
+        purge_unreferenced_tombstones(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1257,8 +1453,16 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
             })
             .unwrap();
         let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        // Raw insert, not record_server_copy: this helper also builds
+        // pre-origin databases, where that column does not exist yet
+        // (the DEFAULT covers it where it does).
         store
-            .record_server_copy(cal, "/cal/a.ics", None, EVENT)
+            .conn
+            .execute(
+                "INSERT INTO resources (calendar_id, href, uid, etag, raw)
+                 VALUES (?1, '/cal/a.ics', 'a@tca', NULL, ?2)",
+                params![cal.0, EVENT],
+            )
             .unwrap();
         let target = Target {
             calendar: cal,
@@ -1286,7 +1490,11 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
             INSERT INTO resources_new SELECT * FROM resources;
             DROP TABLE resources;
             ALTER TABLE resources_new RENAME TO resources;";
-        let store = Store::open_with(&path, &[MIGRATIONS[0], rebuild]).unwrap();
+        let store = Store::open_with(
+            &path,
+            &[MIGRATIONS[0], rebuild, MIGRATIONS[2], MIGRATIONS[3]],
+        )
+        .unwrap();
         assert_eq!(store.pending_changes().unwrap().len(), 1);
     }
 

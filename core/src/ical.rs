@@ -25,6 +25,7 @@ use ical::{
         line::IcalLine,
         param::{lens::IcalParamLens, partstat::PARTSTAT, tzid::TZID},
     },
+    tz::IcalTz,
     tzdb,
     value::IcalValue,
 };
@@ -307,7 +308,8 @@ impl EventResource {
         let until = until_text(bound, &clock).ok_or(SplitError::BadCut)?;
         let master = self.master_mut();
         bound_rule(master, &until);
-        filter_exdates(master, &clock, |id| id < cut);
+        filter_datelist(master, "EXDATE", &clock, |id| id < cut);
+        filter_datelist(master, "RDATE", &clock, |id| id < cut);
         drop_overrides(&mut self.cst, &clock, |id| id < cut);
         Ok(())
     }
@@ -342,7 +344,8 @@ impl EventResource {
         // The rule keeps its end; a COUNT that counted the Occurrences
         // before the cut is recounted for the ones that travel.
         recount_rule(tail_master, walk.before);
-        filter_exdates(tail_master, &clock, |id| id >= cut);
+        filter_datelist(tail_master, "EXDATE", &clock, |id| id >= cut);
+        filter_datelist(tail_master, "RDATE", &clock, |id| id >= cut);
         drop_overrides(&mut tail, &clock, |id| id >= cut);
         // One UID per resource: the Overrides that traveled take the new
         // Series' name too.
@@ -358,18 +361,26 @@ impl EventResource {
     pub fn organizer_with_attendees(&self) -> bool {
         let cal = self.cst.decode();
         events(&cal.components).any(|event| {
-            text(event, IcalPropKind::Organizer).is_some()
-                && event
+            // Presence, not decoded text: ORGANIZER decodes as a calendar
+            // address, never as the text value `text()` reads.
+            let has = |kind: IcalPropKind| {
+                event
                     .props
                     .iter()
-                    .any(|prop| matches!(prop.name, IcalPropName::Kind(IcalPropKind::Attendee)))
+                    .any(|prop| matches!(&prop.name, IcalPropName::Kind(k) if *k == kind))
+            };
+            has(IcalPropKind::Organizer) && has(IcalPropKind::Attendee)
         })
     }
 
     /// The Series' clock, from its master's DTSTART.
     fn clock(&self) -> Result<Clock, SplitError> {
         let master = self.master().ok_or(SplitError::NotSeries)?;
-        clock_of(master).ok_or(SplitError::NotSeries)
+        let cal = self.cst.decode();
+        let through = civil_of(master, "DTSTART")
+            .map_or(9999, |start| start.year.saturating_add(10).min(9999));
+        let zones = tzdb::zones(&cal.components, through);
+        clock_of(master, &zones).ok_or(SplitError::NotSeries)
     }
 
     /// The master VEVENT, the one without a RECURRENCE-ID; a resource
@@ -412,11 +423,17 @@ impl EventResource {
             cut_is: false,
             at_or_after: false,
         };
+        // A rule's COUNT counts the instances it generates, excluded
+        // ones included: recounting the tail from the visible expansion
+        // would hand it Occurrences the original rule never yielded
+        // (an EXDATE before the cut spending one of the count here).
+        let rule_before = rule_instances_before(&set, cut);
+        let mut visible_before = 0;
         for occurrence in set.expand() {
             match occurrence.id.cmp(&cut) {
                 std::cmp::Ordering::Less => {
                     found.last = Some(occurrence.id);
-                    found.before += 1;
+                    visible_before += 1;
                 }
                 std::cmp::Ordering::Equal => {
                     found.cut_is = true;
@@ -429,6 +446,11 @@ impl EventResource {
                 }
             }
         }
+        found.before = if set.rules.is_empty() {
+            visible_before
+        } else {
+            rule_before
+        };
         Ok(found)
     }
 
@@ -498,8 +520,13 @@ struct WalkTo {
 /// How a Series' master writes its DTSTART: which clock its identities are
 /// told on, and whether they are dates.
 struct Clock {
-    /// The DTSTART's TZID, resolved; `None` for UTC-form and floating.
-    zone: Option<TimeZone>,
+    /// The DTSTART's zone as the resource defines it — embedded
+    /// VTIMEZONE or database — so partitioning converts exactly as
+    /// expansion does, custom TZIDs included. `None` for UTC-form and
+    /// floating starts.
+    zone: Option<IcalTz>,
+    /// Every zone the resource names, for telling other values' TZIDs.
+    zones: Vec<IcalTz>,
     /// The DTSTART ends in `Z`: identities are the UTC wall clock.
     utc: bool,
     /// An All-day Series: identities are dates.
@@ -507,82 +534,58 @@ struct Clock {
 }
 
 /// The Series' clock, from its master's DTSTART line.
-fn clock_of(component: &IcalCst<'_>) -> Option<Clock> {
+fn clock_of(component: &IcalCst<'_>, zones: &[IcalTz]) -> Option<Clock> {
     let line = prop_line(component, "DTSTART")?;
     let text = line.raw_value_str();
+    let zone = line
+        .param::<TZID>()
+        .and_then(|tzid| zones.iter().find(|zone| zone.id == tzid.as_ref()).cloned());
     Some(Clock {
-        zone: line
-            .param::<TZID>()
-            .and_then(|tzid| TimeZone::get(tzid.as_ref()).ok()),
+        zone,
+        zones: zones.to_vec(),
         utc: text.contains(['T', 't']) && text.ends_with(['Z', 'z']),
         date: !text.contains(['T', 't']),
     })
 }
 
 /// The cut Occurrence's identity: `at` is its text, told on the Series'
-/// clock. A value written with a `Z` is placed and re-told.
+/// clock. A value written with a `Z` is placed and re-told; on a UTC or
+/// floating Series the written value already is the identity.
 fn cut_identity(at: &str, clock: &Clock) -> Option<IcalRecurDateTime> {
     let utc_written = at.ends_with(['Z', 'z']);
     let base = IcalRecurDateTime::parse(at.trim_end_matches(['Z', 'z']).trim()).ok()?;
     if !utc_written {
         return Some(base);
     }
-    let at = wall_at(&TimeZone::UTC, base)?;
-    civil_at(clock.zone.as_ref()?, at)
+    Some(match &clock.zone {
+        Some(zone) => zone.local(base.seconds()),
+        None => base,
+    })
 }
 
 /// The identity a date or date-time text names, on the Series' clock: a
 /// value written on that clock is read as is; one written with a `Z`, or
-/// under its own TZID, is placed and re-told.
+/// under its own TZID, is placed and re-told through the same zones
+/// expansion uses. A TZID no zone defines reads as written, as the
+/// crate reads it.
 fn identity_of(text: &str, tzid: Option<&str>, clock: &Clock) -> Option<IcalRecurDateTime> {
     let utc_written = text.ends_with(['Z', 'z']);
     let base = IcalRecurDateTime::parse(text.trim_end_matches(['Z', 'z']).trim()).ok()?;
-    let zone = if utc_written {
-        Some(TimeZone::UTC)
+    let instant = if utc_written {
+        base.seconds()
+    } else if let Some(name) = tzid {
+        match clock.zones.iter().find(|zone| zone.id == name) {
+            Some(zone) => zone.resolve(base).literal_instant(base),
+            None => return Some(base),
+        }
     } else {
-        tzid.and_then(|name| TimeZone::get(name).ok())
-    };
-    let Some(zone) = zone else {
         return Some(base);
     };
-    let at = wall_at(&zone, base)?;
     Some(match &clock.zone {
-        Some(series) => civil_at(series, at)?,
+        Some(series) => series.local(instant),
         // A floating or UTC Series reads its identities as if on UTC, as
         // the crate does.
-        None => IcalRecurDateTime::from_seconds(at.as_second()),
-    })
-}
-
-/// The instant a wall clock reading names in `zone`.
-fn wall_at(zone: &TimeZone, at: IcalRecurDateTime) -> Option<Timestamp> {
-    let civil = jiff::civil::date(
-        i16::try_from(at.year).ok()?,
-        i8::try_from(at.month).ok()?,
-        i8::try_from(at.day).ok()?,
-    )
-    .at(
-        i8::try_from(at.hour).ok()?,
-        i8::try_from(at.minute).ok()?,
-        i8::try_from(at.second.min(59)).ok()?,
-        0,
-    );
-    zone.to_ambiguous_zoned_datetime(civil)
-        .compatible()
-        .ok()
-        .map(|zoned| zoned.timestamp())
-}
-
-/// The identity `at` names in `zone`, as a wall clock reading.
-fn civil_at(zone: &TimeZone, at: Timestamp) -> Option<IcalRecurDateTime> {
-    let dt = zone.to_datetime(at);
-    Some(IcalRecurDateTime {
-        year: i32::from(dt.year()),
-        month: u8::try_from(dt.month()).ok()?,
-        day: u8::try_from(dt.day()).ok()?,
-        hour: u8::try_from(dt.hour()).ok()?,
-        minute: u8::try_from(dt.minute()).ok()?,
-        second: u8::try_from(dt.second()).ok()?,
+        None => IcalRecurDateTime::from_seconds(instant),
     })
 }
 
@@ -609,9 +612,34 @@ fn until_text(bound: IcalRecurDateTime, clock: &Clock) -> Option<String> {
         ));
     }
     match &clock.zone {
-        Some(zone) => Some(wall_at(zone, bound)?.strftime("%Y%m%dT%H%M%SZ").to_string()),
+        Some(zone) => {
+            let utc = IcalRecurDateTime::from_seconds(zone.resolve(bound).literal_instant(bound));
+            Some(format!(
+                "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+                utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second
+            ))
+        }
         None => Some(identity_text(bound, clock)),
     }
+}
+
+/// How many instances the Series' rules generate before `cut`, exclusions
+/// and additions aside: the count a recount subtracts from COUNT.
+fn rule_instances_before(set: &ical::recur::set::IcalRecurSet, cut: IcalRecurDateTime) -> u32 {
+    let Some(start) = set.start else {
+        return 0;
+    };
+    let mut before = 0;
+    for rule in &set.rules {
+        for identity in ical::recur::expand::IcalRecurExpand::new(rule.clone(), start) {
+            if identity < cut {
+                before += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    before
 }
 
 /// Ends the master's rule at `until`, changing only the parts the bound
@@ -717,17 +745,20 @@ fn drop_overrides(root: &mut IcalCst<'_>, clock: &Clock, keep: impl Fn(IcalRecur
     });
 }
 
-/// Drops the EXDATE values `keep` does not keep, whole lines when nothing
-/// in them stays. The values keep their own spelling and parameters.
-fn filter_exdates(
+/// Drops the `name` date-list values (EXDATE, RDATE) `keep` does not
+/// keep, whole lines when nothing in them stays: a Split partitions
+/// both by the cut, since UNTIL ends only the rule, never an RDATE.
+/// The values keep their own spelling and parameters.
+fn filter_datelist(
     component: &mut IcalCst<'_>,
+    name: &str,
     clock: &Clock,
     keep: impl Fn(IcalRecurDateTime) -> bool,
 ) {
     let mut drop: Vec<usize> = Vec::new();
     for (index, item) in component.items.iter_mut().enumerate() {
         let IcalItem::Prop(line) = item else { continue };
-        if !line.name.get().eq_ignore_ascii_case("EXDATE") {
+        if !line.name.get().eq_ignore_ascii_case(name) {
             continue;
         }
         let tzid = line.param::<TZID>();
@@ -736,7 +767,11 @@ fn filter_exdates(
             .value
             .decode_list()
             .iter()
-            .filter(|value| identity_of(value, tzid, clock).is_none_or(&keep))
+            .filter(|value| {
+                // An RDATE period names its start: `start/end`.
+                let named = value.split('/').next().unwrap_or(value);
+                identity_of(named, tzid, clock).is_none_or(&keep)
+            })
             .map(|value| value.to_string())
             .collect();
         if kept.is_empty() {

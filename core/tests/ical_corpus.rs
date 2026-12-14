@@ -741,3 +741,104 @@ fn renaming_a_nextcloud_event_keeps_its_missing_final_line_ending() {
     );
     assert!(after.ends_with(b"END:VCALENDAR"));
 }
+
+#[test]
+fn an_invitation_with_a_mailto_organizer_reads_as_read_only() {
+    // ORGANIZER decodes as a calendar address, not text: presence by
+    // property kind is what the read-only guard must see.
+    let invitation = fixture("invitation.ics");
+    assert!(invitation.organizer_with_attendees());
+    let own = EventResource::parse(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//inline//EN\r\n\
+         BEGIN:VEVENT\r\nUID:solo@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270104T080000Z\r\nSUMMARY:Solo\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    )
+    .unwrap();
+    assert!(!own.organizer_with_attendees());
+}
+
+#[test]
+fn a_split_accepts_a_utc_cut_on_a_utc_series() {
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:utc@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=6\r\nSUMMARY:UTC weekly\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.truncate_at("20270126T090000Z").unwrap();
+    let head = String::from_utf8(series.to_bytes()).unwrap();
+    assert!(head.contains("UNTIL=20270119T090000Z"), "{head}");
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270126T090000Z", "utc-tail@tca")
+        .unwrap();
+    let tail = EventResource::parse(&tail).unwrap();
+    let window = ts("2027-01-20T00:00Z")..ts("2027-03-01T00:00Z");
+    assert_eq!(tail.occurrences(window, &zone("UTC")).len(), 3);
+}
+
+#[test]
+fn a_split_partitions_rdate_values_at_the_cut() {
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:dated@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=DAILY;COUNT=20\r\nRDATE:20270107T090000Z,20270120T090000Z\r\n\
+         SUMMARY:Dated\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.truncate_at("20270110T090000").unwrap();
+    let head = String::from_utf8(series.to_bytes()).unwrap();
+    assert!(
+        head.contains("RDATE:20270107T090000Z"),
+        "before stays: {head}"
+    );
+    assert!(!head.contains("20270120"), "after travels: {head}");
+
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270110T090000", "dated-tail@tca")
+        .unwrap();
+    let tail = String::from_utf8(tail).unwrap();
+    assert!(
+        tail.contains("RDATE:20270120T090000Z"),
+        "after travels: {tail}"
+    );
+    assert!(!tail.contains("20270107"), "before stays: {tail}");
+}
+
+#[test]
+fn a_split_partitions_by_an_embedded_custom_zone() {
+    // The zone exists only as this resource's VTIMEZONE: the 10:00 cut on
+    // the Series' clock is 08:00Z, and the Override naming 08:00Z belongs
+    // to the tail.
+    let raw = calendar(
+        "BEGIN:VTIMEZONE\r\nTZID:Custom/Plus2\r\n\
+         BEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0200\r\nTZNAME:X\r\n\
+         DTSTART:19700101T000000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n\
+         BEGIN:VEVENT\r\nUID:custom@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART;TZID=Custom/Plus2:20270105T100000\r\nDTEND;TZID=Custom/Plus2:20270105T103000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=6\r\nSUMMARY:Custom\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:custom@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         RECURRENCE-ID:20270112T080000Z\r\nDTSTART;TZID=Custom/Plus2:20270112T120000\r\n\
+         DTEND;TZID=Custom/Plus2:20270112T123000\r\nSUMMARY:Custom\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.truncate_at("20270112T100000").unwrap();
+    let head = String::from_utf8(series.to_bytes()).unwrap();
+    assert!(
+        !head.contains("RECURRENCE-ID"),
+        "the Override moved to the tail: {head}"
+    );
+    assert!(head.contains("UNTIL=20270105T080000Z"), "{head}");
+
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270112T100000", "custom-tail@tca")
+        .unwrap();
+    let tail = String::from_utf8(tail).unwrap();
+    assert!(tail.contains("RECURRENCE-ID:20270112T080000Z"), "{tail}");
+    assert!(
+        tail.contains("DTSTART;TZID=Custom/Plus2:20270112T100000\r\n"),
+        "{tail}"
+    );
+}

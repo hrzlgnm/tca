@@ -46,19 +46,33 @@ impl From<SplitError> for ReplayError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     /// A locally created Event: its row's bytes, waiting for their first
-    /// PUT. The intent is the marker that they still owe the server one.
-    Create,
+    /// PUT. The intent is the marker that they still owe the server one,
+    /// and carries the intended UID — the one proof a later collision at
+    /// the href can be checked against, whatever a pull stored there.
+    Create { uid: String },
     /// An edit replayed onto a copy: a retitle, or a Reply's PARTSTAT.
     Edit(Edit),
     /// The user's delete of the Event the target row holds. `force` is the
     /// user's "delete anyway" after a Conflict with a server-side change.
-    Delete { force: bool },
+    /// `base_etag` is the server copy's ETag when the delete was queued:
+    /// the baseline the race check compares against, immune to whatever
+    /// earlier intents replayed onto the row meanwhile. `None` when the
+    /// copy carried no ETag then — an unverifiable baseline, never a
+    /// silent match.
+    Delete {
+        force: bool,
+        base_etag: Option<String>,
+    },
     /// A Split: the old Series truncated at `at`'s Occurrence, and a new
     /// one under `uid` at `href`, its bytes already the local row's.
+    /// `truncated` records that this Split's own truncate landed on the
+    /// server: the evidence that distinguishes "already truncated by us,
+    /// create still owes" from "another client ended the Series".
     Split {
         at: String,
         uid: String,
         href: String,
+        truncated: bool,
     },
 }
 
@@ -72,7 +86,9 @@ impl Intent {
         }
         let text = |name: &str| intent.get(name).and_then(Value::as_str).map(str::to_owned);
         Some(match kind {
-            "create" => Self::Create,
+            "create" => Self::Create {
+                uid: text("uid").unwrap_or_default(),
+            },
             "retitle" => Self::Edit(Edit::SetSummary(text("summary")?)),
             "reply" => Self::Edit(Edit::SetPartstat {
                 attendee: text("attendee")?,
@@ -83,11 +99,16 @@ impl Intent {
                     .get("force")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                base_etag: text("etag"),
             },
             "split" => Self::Split {
                 at: text("at")?,
                 uid: text("uid")?,
                 href: text("href")?,
+                truncated: intent
+                    .get("truncated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             },
             _ => return None,
         })
@@ -98,7 +119,7 @@ impl Intent {
     /// queueing and replaying can never drift apart.
     pub fn to_stored(&self) -> (&'static str, Value) {
         match self {
-            Self::Create => ("create", json!({"v": 1})),
+            Self::Create { uid } => ("create", json!({"v": 1, "uid": uid})),
             Self::Edit(Edit::SetSummary(summary)) => {
                 ("retitle", json!({"v": 1, "summary": summary}))
             }
@@ -106,17 +127,28 @@ impl Intent {
                 "reply",
                 json!({"v": 1, "attendee": attendee, "partstat": partstat}),
             ),
-            Self::Delete { force } => ("delete", json!({"v": 1, "force": force})),
-            Self::Split { at, uid, href } => {
-                ("split", json!({"v": 1, "at": at, "uid": uid, "href": href}))
+            Self::Delete { force, base_etag } => {
+                ("delete", json!({"v": 1, "force": force, "etag": base_etag}))
             }
+            Self::Split {
+                at,
+                uid,
+                href,
+                truncated,
+            } => (
+                "split",
+                json!({"v": 1, "at": at, "uid": uid, "href": href, "truncated": truncated}),
+            ),
         }
     }
 
     /// A Split intent's new Series href, borrowed from the stored payload:
     /// the one field the read overlay needs without owning the intent.
     pub fn split_tail_href<'a>(kind: &str, intent: &'a Value) -> Option<&'a str> {
-        if kind != "split" {
+        // Only a readable Split links its tail: an invalid payload
+        // (wrong version, missing fields) leaves the change discoverable
+        // on its actual target instead of flagging an unrelated row.
+        if !matches!(Self::from_stored(kind, intent), Some(Self::Split { .. })) {
             return None;
         }
         intent.get("href").and_then(Value::as_str)
@@ -136,9 +168,26 @@ impl Intent {
         match self {
             // The row's own bytes are the local view of a created Event;
             // a delete is the row's tombstone. Nothing to replay.
-            Self::Create | Self::Delete { .. } => Ok(()),
+            Self::Create { .. } | Self::Delete { .. } => Ok(()),
             Self::Edit(edit) => event.try_apply(edit).map_err(ReplayError::Edit),
-            Self::Split { at, .. } => event.truncate_at(at).map_err(ReplayError::Split),
+            Self::Split { at, uid, .. } => {
+                // A cut the copy no longer generates must not truncate
+                // what stands after it in the local view: validate by
+                // composing the tail first, and only truncate for a cut
+                // that exists (or one already truncated, which reads
+                // back unchanged).
+                match event.split_tail(at, uid) {
+                    Ok(_) => event.truncate_at(at).map_err(ReplayError::Split),
+                    Err(SplitError::CutGone) => {
+                        let mut probe = event.clone();
+                        match probe.truncate_at(at) {
+                            Ok(()) if probe.to_bytes() == event.to_bytes() => Ok(()),
+                            _ => Err(ReplayError::Split(SplitError::CutGone)),
+                        }
+                    }
+                    Err(err) => Err(ReplayError::Split(err)),
+                }
+            }
         }
     }
 }

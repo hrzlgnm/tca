@@ -93,17 +93,14 @@ pub fn queue_create(
     href: &str,
     raw: &[u8],
 ) -> Result<ChangeId, PendingError> {
-    store.record_local_copy(calendar, href, raw)?;
-    let (kind, payload) = Intent::Create.to_stored();
-    Ok(store.queue_change(
-        &Target {
-            calendar,
-            href: href.into(),
-            recurrence_id: String::new(),
-        },
-        kind,
-        &payload,
-    )?)
+    let uid = EventResource::parse(raw)?.uid().to_owned();
+    let (kind, payload) = Intent::Create { uid }.to_stored();
+    let target = Target {
+        calendar,
+        href: href.into(),
+        recurrence_id: String::new(),
+    };
+    Ok(store.queue_local_row(calendar, href, raw, &target, kind, &payload)?)
 }
 
 /// Queues a retitle of the Event the target names.
@@ -140,10 +137,17 @@ pub fn queue_reply(
 pub fn queue_delete(store: &mut Store, target: &Target) -> Result<ChangeId, PendingError> {
     // Queue first: the tombstone sweeps rows nothing refers to, and once
     // queued this row has a referrer.
-    let (kind, payload) = Intent::Delete { force: false }.to_stored();
-    let change = store.queue_change(target, kind, &payload)?;
-    store.tombstone(target.calendar, &target.href)?;
-    Ok(change)
+    // The baseline is the copy's ETag now, at queue time — persisted in
+    // the intent so later replays of earlier changes cannot move it.
+    let base_etag = store
+        .server_copy(target.calendar, &target.href)?
+        .and_then(|row| row.etag);
+    let intent = Intent::Delete {
+        force: false,
+        base_etag,
+    };
+    let (kind, payload) = intent.to_stored();
+    Ok(store.queue_delete_local(target, kind, &payload)?)
 }
 
 /// Queues a Split of the target Series at `at`, and applies it locally at
@@ -164,14 +168,14 @@ pub fn queue_split(
         })?;
     let series = EventResource::parse(&row.raw)?;
     let tail = series.split_tail(at, uid)?;
-    store.record_local_copy(target.calendar, tail_href, &tail)?;
     let intent = Intent::Split {
         at: at.into(),
         uid: uid.into(),
         href: tail_href.into(),
+        truncated: false,
     };
     let (kind, payload) = intent.to_stored();
-    Ok(store.queue_change(target, kind, &payload)?)
+    Ok(store.queue_local_row(target.calendar, tail_href, &tail, target, kind, &payload)?)
 }
 
 /// Drops a change: the user discarded it, or undo while it was still
@@ -181,16 +185,26 @@ pub fn queue_split(
 pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), PendingError> {
     let found = find_change(store, change)?;
     match Intent::from_stored(&found.kind, &found.intent) {
-        Some(Intent::Create) => {
+        Some(Intent::Create { .. }) => {
             // Cascades the create intent away with the row.
             store.remove_resource(found.target.calendar, &found.target.href)?;
         }
-        Some(Intent::Split { href, .. }) => {
-            store.remove_change(change)?;
-            // The tail row is still locally composed (a landed split has
-            // no Pending change left to discard); its later changes ride
-            // along, cascaded by the row's foreign key.
-            let _ = store.remove_resource(found.target.calendar, &href);
+        Some(Intent::Split {
+            href, truncated, ..
+        }) => {
+            if truncated {
+                // The head is already truncated on the server: dropping
+                // the tail now would discard Occurrences only it still
+                // holds. Complete the Split (retry) instead of
+                // discarding it.
+                return Err(PendingError::WrongState(
+                    "this Split already truncated the Series on the server; retry it to finish"
+                        .into(),
+                ));
+            }
+            // Intent and still-local tail go in one transaction; a tail
+            // the server already confirms is left standing.
+            store.remove_split_tail(change, found.target.calendar, &href)?;
         }
         Some(Intent::Delete { .. }) => {
             // The user's delete is undone: the server copy stands again.
@@ -238,7 +252,15 @@ pub fn resolve_delete_anyway(store: &Store, change: ChangeId) -> Result<(), Pend
             "only a delete can delete anyway".into(),
         ));
     }
-    let (_, payload) = Intent::Delete { force: true }.to_stored();
+    let base_etag = match Intent::from_stored(&found.kind, &found.intent) {
+        Some(Intent::Delete { base_etag, .. }) => base_etag,
+        _ => None,
+    };
+    let (_, payload) = Intent::Delete {
+        force: true,
+        base_etag,
+    }
+    .to_stored();
     store.set_intent(change, &payload)?;
     store.mark_pending(change)?;
     Ok(())
@@ -261,6 +283,13 @@ pub fn resolve_restore(
     if intent.is_reply() {
         return Err(PendingError::WrongState(
             "a Reply to a deleted Invitation needs no restoring".into(),
+        ));
+    }
+    if !matches!(intent, Intent::Edit(_)) {
+        // Restoring is an edit's resolution: a Split restored this way
+        // would queue only its truncated head and strand the tail.
+        return Err(PendingError::WrongState(
+            "only an edit can be restored with your change".into(),
         ));
     }
     let row = store
@@ -286,7 +315,9 @@ pub fn change_bytes(store: &Store, change: ChangeId) -> Result<Vec<u8>, PendingE
         .ok_or_else(|| PendingError::WrongState("the last known copy is gone".into()))?;
     let mut event = EventResource::parse(&row.raw)?;
     if let Some(intent) = Intent::from_stored(&found.kind, &found.intent) {
-        let _ = intent.replay_over(&mut event);
+        intent.replay_over(&mut event).map_err(|err| {
+            PendingError::WrongState(format!("the change no longer applies: {err}"))
+        })?;
     }
     Ok(event.to_bytes())
 }

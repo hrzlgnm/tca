@@ -463,10 +463,11 @@ fn a_split_truncates_first_then_creates_the_new_series() {
             When::AllDay { .. } => Timestamp::MIN,
         })
         .collect();
-    assert_eq!(starts.len(), 4, "Jan 26, Feb 2, 9 and 16 travel");
+    assert_eq!(starts.len(), 3, "Jan 26, Feb 2 and 9 travel");
     assert!(lock(&store).pending_changes().unwrap().is_empty());
-    // The local view agrees with the server: two Occurrences before the cut.
-    assert_eq!(summaries(&store).len(), 6);
+    // The local view agrees with the server: two Occurrences before the
+    // cut, three in the tail — six generated, one excluded, none invented.
+    assert_eq!(summaries(&store).len(), 5);
 }
 
 // The answers no rig gives, through a scripted fake.
@@ -479,7 +480,7 @@ struct Exchange {
     headers: Vec<(&'static str, &'static str)>,
 }
 
-fn scripted(exchanges: Vec<Exchange>) -> String {
+fn scripted(exchanges: Vec<Exchange>) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -488,7 +489,9 @@ fn scripted(exchanges: Vec<Exchange>) -> String {
     };
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/", server.local_addr().unwrap());
+    let (sent_requests, received_requests) = std::sync::mpsc::channel();
     thread::spawn(move || {
+        let mut seen = Vec::new();
         for exchange in exchanges {
             let Ok((mut conn, _)) = server.accept() else {
                 return;
@@ -520,6 +523,7 @@ fn scripted(exchanges: Vec<Exchange>) -> String {
                 }
             }
             let text = String::from_utf8_lossy(&raw).into_owned();
+            seen.push(text.clone());
             assert!(
                 text.starts_with(&format!("{} {} ", exchange.method, exchange.path)),
                 "expected {} {}, got {}",
@@ -539,8 +543,9 @@ fn scripted(exchanges: Vec<Exchange>) -> String {
             let _ = conn.write_all(head.as_bytes());
             let _ = conn.write_all(exchange.body.as_bytes());
         }
+        let _ = sent_requests.send(seen);
     });
-    base
+    (base, received_requests)
 }
 
 fn fake_store(base: &str) -> (tempfile::TempDir, Mutex<Store>, Credentials, CalendarId) {
@@ -574,7 +579,7 @@ SUMMARY:Synced\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 #[test]
 fn a_forbidden_write_reverts_the_calendars_pending_changes_with_a_notice() {
     let body: &'static str = Box::leak(FAKE_EVENT.into());
-    let base = scripted(vec![
+    let (base, _requests) = scripted(vec![
         Exchange {
             method: "GET",
             path: "/cal/a.ics",
@@ -617,7 +622,7 @@ fn a_forbidden_write_reverts_the_calendars_pending_changes_with_a_notice() {
 
 #[test]
 fn a_failed_push_backs_off_and_is_not_retried_before_its_time() {
-    let base = scripted(vec![Exchange {
+    let (base, _requests) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/a.ics",
         status: "500 Internal Server Error",
@@ -646,7 +651,7 @@ fn a_failed_push_backs_off_and_is_not_retried_before_its_time() {
 
 #[test]
 fn a_refused_login_mid_push_marks_needs_login_and_queues_on() {
-    let base = scripted(vec![Exchange {
+    let (base, _requests) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/a.ics",
         status: "401 Unauthorized",
@@ -688,7 +693,7 @@ fn a_split_whose_truncate_keeps_losing_its_race_conflicts_without_writing() {
             vec![("ETag", etag)]
         },
     };
-    let base = scripted(vec![
+    let (base, requests) = scripted(vec![
         exchange("\"1\"", "200 OK"),
         exchange("", "412 Precondition Failed"),
         exchange("\"2\"", "200 OK"),
@@ -717,6 +722,14 @@ fn a_split_whose_truncate_keeps_losing_its_race_conflicts_without_writing() {
         lock(&store).pending_changes().unwrap()[0].state,
         ChangeState::Conflict(pending::SPLIT_RACED.into())
     );
+    // Every scripted exchange was consumed: three full fetch-replay
+    // rounds happened (not a Conflict after the first 412), and the
+    // sixth request is the third PUT — no create ever went out.
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the fake served every exchange");
+    assert_eq!(seen.len(), 6, "{seen:?}");
+    assert!(seen[5].starts_with("PUT /cal/series.ics"), "{seen:?}");
 }
 
 #[test]
@@ -725,7 +738,7 @@ fn a_delete_whose_etag_cannot_be_compared_conflicts_instead_of_winning() {
     // (Nextcloud drops it on rewrite). Nothing proves the copy did not
     // move, so the delete must not win silently — and no DELETE is sent:
     // the fake has no second exchange to answer one with.
-    let base = scripted(vec![Exchange {
+    let (base, _requests) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/a.ics",
         status: "200 OK",

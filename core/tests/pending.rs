@@ -269,7 +269,6 @@ fn a_split_shows_both_series_in_the_local_view_before_any_push() {
             "Weekly @ 01-26 09:00 [true, false]",
             "Weekly @ 02-02 09:00 [true, false]",
             "Weekly @ 02-09 09:00 [true, false]",
-            "Weekly @ 02-16 09:00 [true, false]",
         ]
     );
     let tail = store
@@ -293,7 +292,8 @@ fn a_split_shows_both_series_in_the_local_view_before_any_push() {
             "v": 1,
             "at": "20270126T090000",
             "uid": "tail@tca",
-            "href": "/dav/calendars/me/work/tail.ics"
+            "href": "/dav/calendars/me/work/tail.ics",
+            "truncated": false
         })
     );
 }
@@ -340,6 +340,111 @@ fn a_local_compose_cannot_overwrite_a_server_confirmed_row() {
     let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
     // The href already carries the server's copy: composing over it would
     // overwrite canonical raw (ADR 0006).
+    assert!(matches!(
+        pending::queue_create(&mut store, cal, STANDUP_HREF, STANDUP.as_bytes()),
+        Err(pending::PendingError::Store(
+            tca_core::store::StoreError::NotALocalRow(_)
+        ))
+    ));
+}
+
+#[test]
+fn a_split_whose_cut_left_the_series_does_not_truncate_the_local_view() {
+    // The server excluded the cut Occurrence but later ones stand: the
+    // Split cannot apply, and the view must keep showing them instead of
+    // silently truncating everything from the missing cut on.
+    let excluded = SERIES.replace(
+        "EXDATE:20270119T090000Z",
+        "EXDATE:20270119T090000Z,20270126T090000Z",
+    );
+    let mut event = EventResource::parse(excluded.as_bytes()).unwrap();
+    let intent = tca_core::intent::Intent::Split {
+        at: "20270126T090000".into(),
+        uid: "tail@tca".into(),
+        href: "/dav/calendars/me/work/tail.ics".into(),
+        truncated: false,
+    };
+    assert!(intent.replay_over(&mut event).is_err());
+    assert_eq!(event.to_bytes(), excluded.as_bytes());
+}
+
+#[test]
+fn a_truncated_split_cannot_be_discarded_away() {
+    let (_dir, mut store, cal) = store_with(SERIES.as_bytes(), SERIES_HREF);
+    let change = pending::queue_split(
+        &mut store,
+        &target(cal, SERIES_HREF),
+        "20270126T090000",
+        "tail@tca",
+        "/dav/calendars/me/work/tail.ics",
+    )
+    .unwrap();
+    // The truncate landed on the server; only the tail create still owes.
+    store
+        .set_intent(
+            change,
+            &json!({
+                "v": 1, "at": "20270126T090000", "uid": "tail@tca",
+                "href": "/dav/calendars/me/work/tail.ics", "truncated": true
+            }),
+        )
+        .unwrap();
+    assert!(matches!(
+        pending::discard_change(&mut store, change),
+        Err(pending::PendingError::WrongState(_))
+    ));
+    assert_eq!(
+        store.pending_changes().unwrap().len(),
+        1,
+        "still there to finish"
+    );
+}
+
+#[test]
+fn a_split_cannot_be_restored_as_only_its_head() {
+    let (_dir, mut store, cal) = store_with(SERIES.as_bytes(), SERIES_HREF);
+    let change = pending::queue_split(
+        &mut store,
+        &target(cal, SERIES_HREF),
+        "20270126T090000",
+        "tail@tca",
+        "/dav/calendars/me/work/tail.ics",
+    )
+    .unwrap();
+    store.mark_conflict(change, pending::EVENT_GONE).unwrap();
+    assert!(pending::resolve_restore(&mut store, change, "/dav/calendars/me/work/x.ics").is_err());
+}
+
+#[test]
+fn an_amended_intent_is_not_settled_by_the_revision_that_was_sent() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let target = target(cal, STANDUP_HREF);
+    let change =
+        pending::queue_reply(&store, &target, "mailto:me@example.com", "ACCEPTED").unwrap();
+    let sent = store.pending_changes().unwrap()[0].revision;
+
+    // The user amends ACCEPTED to TENTATIVE while the ACCEPTED push is in
+    // flight: the landed PUT settles only the revision it sent.
+    pending::queue_reply(&store, &target, "mailto:me@example.com", "TENTATIVE").unwrap();
+    assert!(!store.remove_change_at_revision(change, sent).unwrap());
+    assert_eq!(
+        store.pending_changes().unwrap().len(),
+        1,
+        "the amendment remains"
+    );
+    let current = store.pending_changes().unwrap()[0].revision;
+    assert!(store.remove_change_at_revision(change, current).unwrap());
+    assert!(store.pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_server_copy_without_an_etag_is_not_a_local_row() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    // STANDUP was recorded with ETag "1" by the helper; re-record without
+    // one, as Nextcloud's dropped ETag arrives: still server-origin.
+    store
+        .record_server_copy(cal, STANDUP_HREF, None, STANDUP.as_bytes())
+        .unwrap();
     assert!(matches!(
         pending::queue_create(&mut store, cal, STANDUP_HREF, STANDUP.as_bytes()),
         Err(pending::PendingError::Store(
