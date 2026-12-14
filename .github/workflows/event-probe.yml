@@ -1,0 +1,32 @@
+# Copyright 2026 hrzlgnm
+# SPDX-License-Identifier: MIT
+
+# Throwaway: logs which pull_request events a stacked PR receives. Never merge.
+name: Event probe
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions: {}
+
+jobs:
+  log:
+    name: Log event
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log the triggering event
+        env:
+          ACTION: ${{ github.event.action }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CHANGES: ${{ toJSON(github.event.changes) }}
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          printf 'action=%s\nbefore=%s\nafter=%s\nref=%s\nsha=%s\nhead=%s\nbase=%s@%s\nsender=%s\nchanges=%s\n' \
+            "$ACTION" "$BEFORE" "$AFTER" "$REF" "$SHA" "$HEAD_SHA" "$BASE_REF" "$BASE_SHA" "$SENDER" "$CHANGES"
