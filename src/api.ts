@@ -238,6 +238,8 @@ export interface NewEvent {
   location?: string
   start: WallTime
   end: WallTime
+  /** Only to redo an undone create under its old UID. */
+  uid?: string
 }
 
 export const createEvent = (event: NewEvent, zone = displayZone()) =>

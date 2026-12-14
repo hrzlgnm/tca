@@ -133,10 +133,17 @@
     // Keys typed here are the form's, never the week view's.
     event.stopPropagation()
     if (event.key === 'Escape') onclose()
-    else if (event.key === 'Enter' && !readOnly) save()
+    // Enter on a button or the Calendar select keeps its own meaning.
+    else if (event.key === 'Enter' && !readOnly && !ownsEnter(event.target)) save()
     else return
     event.preventDefault()
   }
+
+  const ownsEnter = (target: EventTarget | null) =>
+    target instanceof HTMLButtonElement || target instanceof HTMLSelectElement
+  const focus = (element: HTMLElement) => element.focus()
+  // Series times move with Series editing (#37); title and location save.
+  const timesLocked = $derived(occurrence?.isSeries ?? false)
 
   const focusTitle = (input: HTMLInputElement) => {
     input.focus()
@@ -171,7 +178,7 @@
     />
   {:else if readOnly}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div class="details" role="document" {onkeydown}>
+    <div class="details" role="document" tabindex="-1" {onkeydown} {@attach focus}>
       <h2>{occurrence?.title}</h2>
       <p>
         {dayText(draft.start)}{#if !allDay}, {time(draft.start)}–{time(draft.end)}{/if}
@@ -214,11 +221,28 @@
         <p class="muted">All day, {dayText(draft.start)}</p>
       {:else}
         <div class="when">
-          <input type="date" aria-label="Day" bind:value={day} required />
-          <input type="time" aria-label="Start" bind:value={from} step="300" required />
+          <input type="date" aria-label="Day" bind:value={day} required disabled={timesLocked} />
+          <input
+            type="time"
+            aria-label="Start"
+            bind:value={from}
+            step="300"
+            required
+            disabled={timesLocked}
+          />
           <span aria-hidden="true">–</span>
-          <input type="time" aria-label="End" bind:value={to} step="300" required />
+          <input
+            type="time"
+            aria-label="End"
+            bind:value={to}
+            step="300"
+            required
+            disabled={timesLocked}
+          />
         </div>
+        {#if timesLocked}
+          <p class="muted">A Series' times change with Series editing.</p>
+        {/if}
         {#if occurrence?.foreignZone && detail?.originalZone}
           <p class="muted">Written in {detail.originalZone}</p>
         {/if}

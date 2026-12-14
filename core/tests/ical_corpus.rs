@@ -1539,3 +1539,19 @@ fn a_composed_event_is_written_in_utc_with_its_text_escaped() {
     let event = EventResource::parse(&raw).unwrap();
     assert_eq!(event.summary().as_deref(), Some("Lunch, with Ana"));
 }
+
+#[test]
+fn a_resource_holding_only_an_override_reads_the_location_it_was_given() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:only@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261216T090000Z\r\nDTSTART:20261216T100000Z\r\n\
+DTEND:20261216T110000Z\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let mut event = EventResource::parse(raw).unwrap();
+    event
+        .try_apply(&Edit::Update(Changes {
+            location: Some("Room 3".into()),
+            ..Changes::default()
+        }))
+        .unwrap();
+    assert_eq!(event.location("").as_deref(), Some("Room 3"));
+}

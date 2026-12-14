@@ -1049,6 +1049,7 @@ fn create_event_queues_a_new_event_that_shows_at_once() {
         location: Some("Café Lotte".into()),
         start: "2026-12-18T13:00".into(),
         end: "2026-12-18T14:00".into(),
+        uid: None,
     };
     let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
     assert!(result["changeId"].is_i64());
@@ -1079,6 +1080,7 @@ fn create_event_validates_before_queueing_anything() {
         location: None,
         start: start.into(),
         end: end.into(),
+        uid: None,
     };
     let cal = f.cal.raw();
     for (bad, kind) in [
@@ -1224,4 +1226,78 @@ fn an_update_that_changes_nothing_is_refused() {
     .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Validation);
     assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
+
+/// 02:30 CET on 2026-10-25 in Berlin: the second pass of the repeated
+/// hour, written in UTC.
+const SECOND_PASS: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:night@tca\r\n\
+DTSTAMP:20261001T000000Z\r\n\
+DTSTART:20261025T013000Z\r\n\
+DTEND:20261025T023000Z\r\n\
+SUMMARY:Night\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+#[test]
+fn resizing_only_the_end_keeps_a_start_in_the_repeated_hour() {
+    let mut f = fixture();
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/night.ics",
+            Some("\"1\""),
+            SECOND_PASS.as_bytes(),
+        )
+        .unwrap();
+    let night = id(f.cal, "night@tca", None);
+    let times = Some(("2026-10-25T02:30", "2026-10-25T03:45"));
+    let result = json_of(
+        contract::update_event(
+            &mut f.store,
+            &night,
+            &fields(None, None, times),
+            Scope::All,
+            "Europe/Berlin",
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        result["upserted"][0]["start"]["instantUtc"],
+        "2026-10-25T01:30:00Z"
+    );
+    assert_eq!(
+        result["upserted"][0]["end"]["instantUtc"],
+        "2026-10-25T02:45:00Z"
+    );
+}
+
+#[test]
+fn a_create_redone_under_its_old_uid_is_found_again() {
+    let mut f = fixture();
+    let new = |uid: Option<&str>| NewEvent {
+        calendar_id: f.cal.raw(),
+        title: "Lunch".into(),
+        location: None,
+        start: "2026-12-18T13:00".into(),
+        end: "2026-12-18T14:00".into(),
+        uid: uid.map(Into::into),
+    };
+    let first = json_of(contract::create_event(&mut f.store, &new(None), "UTC").unwrap());
+    let uid = first["upserted"][0]["id"]["uid"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // While it exists, its UID can't be taken again.
+    let err = contract::create_event(&mut f.store, &new(Some(&uid)), "UTC").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    contract::undo_change(&mut f.store, first["changeId"].as_i64().unwrap()).unwrap();
+    let again = json_of(contract::create_event(&mut f.store, &new(Some(&uid)), "UTC").unwrap());
+    assert_eq!(again["upserted"][0]["id"]["uid"], uid.as_str());
+    // A UID tca didn't make is refused: it would name the resource.
+    let err = contract::create_event(&mut f.store, &new(Some("../x@tca")), "UTC").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
 }

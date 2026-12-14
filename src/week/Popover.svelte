@@ -30,12 +30,14 @@
   const follow = () => moved++
   const place = $derived.by(() => {
     void moved
+    // Its own height, capped to the window by CSS, keeps it on screen.
+    const height = root?.offsetHeight ?? 0
     const box = anchor?.getBoundingClientRect()
     if (!box) return { left: 12, top: 12, origin: 'left top' }
     const right = box.right + GAP + width < innerWidth
     return {
       left: right ? box.right + GAP : Math.max(12, box.left - GAP - width),
-      top: Math.max(12, Math.min(box.top - 8, innerHeight - 400)),
+      top: Math.max(12, Math.min(box.top - 8, innerHeight - height - 12)),
       origin: right ? 'left top' : 'right top',
     }
   })
@@ -72,5 +74,7 @@
     background: var(--surface);
     border: 1px solid var(--line2);
     box-shadow: 0 24px 60px rgb(0 0 0 / 0.28);
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
   }
 </style>

@@ -128,12 +128,13 @@ export function zonedInstant(wall: WallTime, zone: string): string {
     const { day, hours } = wallClock(at, zone)
     return Date.parse(`${day}T00:00:00Z`) + Math.round(hours * 3_600_000) - at
   }
-  // The offset of a guess, corrected once more for an offset that
-  // changes between the guess and the answer.
-  let at = target - offsetAt(target)
-  at = target - offsetAt(at)
-  const earlier = target - offsetAt(at - 3_600_000)
-  if (earlier < at && offsetAt(earlier) + earlier === target) at = earlier
+  // The answer on each side's offset (zones change at most once a day).
+  const DAY = 86_400_000
+  const candidates = [target - offsetAt(target - DAY), target - offsetAt(target + DAY)]
+  const fits = candidates.filter((at) => at + offsetAt(at) === target)
+  // Both fit across a fall-back's repeated hour: the first pass. None fit
+  // in a spring-forward's gap: the later one, which reads after it.
+  const at = fits.length ? Math.min(...fits) : Math.max(...candidates)
   return new Date(at).toISOString().replace('.000Z', 'Z')
 }
 

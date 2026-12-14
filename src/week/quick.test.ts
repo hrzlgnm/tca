@@ -60,3 +60,18 @@ test('an end without am/pm takes the half of the day that follows the start', ()
   expect(at('Talk fri 11am-1')).toEqual(['2026-12-18T11:00', '2026-12-18T13:00'])
   expect(at('Review fri 9-17')).toEqual(['2026-12-18T09:00', '2026-12-18T17:00'])
 })
+
+test('only weekday names name a day, and a duration is no start time', () => {
+  expect(parseQuick('Sunset walk', today, calendars)).toBeNull()
+  expect(parseQuick('Monitor server 13-14', today, calendars)?.title).toBe('Monitor server')
+  expect(parseQuick('Run sun 8', today, calendars)?.start.slice(11)).toBe('08:00')
+  const call = parseQuick('Call tomorrow for 2 hours', today, calendars)
+  expect(call && [call.title, call.start, call.end]).toEqual([
+    'Call',
+    '2026-12-17T09:00',
+    '2026-12-17T11:00',
+  ])
+  const standup = parseQuick('Standup tomorrow at 9 for 30m', today, calendars)
+  expect(standup?.end).toBe('2026-12-17T09:30')
+  expect(parseQuick('Call tomorrow at 9 for 10000000000h', today, calendars)).toBeNull()
+})

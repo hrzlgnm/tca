@@ -260,4 +260,8 @@ test('wall times count on across midnight and back to instants in a zone', () =>
   // skipped hour of a spring-forward as after it.
   expect(zonedInstant('2026-10-25T02:30', 'Europe/Berlin')).toBe('2026-10-25T00:30:00Z')
   expect(zonedInstant('2026-03-29T02:30', 'Europe/Berlin')).toBe('2026-03-29T01:30:00Z')
+  // West of UTC too: 02:30 in New York's gap reads 03:30, and its
+  // repeated 01:30 the first (daylight) pass.
+  expect(zonedInstant('2026-03-08T02:30', 'America/New_York')).toBe('2026-03-08T07:30:00Z')
+  expect(zonedInstant('2026-11-01T01:30', 'America/New_York')).toBe('2026-11-01T05:30:00Z')
 })

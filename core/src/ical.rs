@@ -822,7 +822,7 @@ impl EventResource {
     /// Whether the master starts in Floating time: a date-time with
     /// neither a TZID nor UTC's `Z`.
     pub fn is_floating(&self) -> bool {
-        self.master()
+        self.edited()
             .and_then(|master| prop_line(master, "DTSTART"))
             .is_some_and(|line| {
                 let text = line.raw_value_str();
@@ -835,7 +835,7 @@ impl EventResource {
     /// The master's start and end as instants (Unix seconds), read on
     /// each line's own clock: what an [`Edit::Update`] of times wrote.
     pub fn times(&self) -> Option<(i64, i64)> {
-        let master = self.master()?;
+        let master = self.edited()?;
         let start_line = prop_line(master, "DTSTART")?;
         // Through the later of the two years, as times_text wrote them.
         let year = ["DTSTART", "DTEND"]
@@ -871,7 +871,7 @@ impl EventResource {
             })
         };
         component
-            .or_else(|| self.master())?
+            .or_else(|| self.edited())?
             .prop::<LOCATION>()
             .map(|location| location.0.into_owned())
     }
@@ -930,6 +930,12 @@ impl EventResource {
         } else {
             Some(first)
         }
+    }
+
+    /// The component an [`Edit::Update`] writes: the master, or the first
+    /// Override of a resource holding only Overrides (as `master_mut`).
+    fn edited(&self) -> Option<&IcalCst<'static>> {
+        self.master().or_else(|| self.vevents().next())
     }
 
     /// The master's DTSTART, civil as written.

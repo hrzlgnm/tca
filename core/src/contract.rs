@@ -440,6 +440,10 @@ pub struct NewEvent {
     /// Wall clock in the Display zone, `YYYY-MM-DDTHH:MM`.
     pub start: String,
     pub end: String,
+    /// The UID to create it under: only to redo a create that was undone,
+    /// so later changes made to it still find it. A fresh one otherwise.
+    #[serde(default)]
+    pub uid: Option<String>,
 }
 
 /// Creates a timed Event, written in UTC, and queues its push.
@@ -463,7 +467,24 @@ pub fn create_event(
         .into_iter()
         .find(|calendar| calendar.id.raw() == new.calendar_id)
         .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
-    let name = fresh_name();
+    let name = match new.uid.as_deref() {
+        None => fresh_name(),
+        // Only a UID tca made, so it doubles as the resource's name.
+        Some(uid) => {
+            let name = uid
+                .strip_suffix("@tca")
+                .filter(|name| {
+                    !name.is_empty() && name.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+                })
+                .ok_or_else(|| ApiError::validation(format!("{uid:?} is not a UID tca made")))?;
+            if store.live_resources_with_uid(calendar.id, uid)? > 0 {
+                return Err(ApiError::validation(
+                    "an Event with that UID already exists",
+                ));
+            }
+            name.to_owned()
+        }
+    };
     let uid = format!("{name}@tca");
     let href = format!("{}/{name}.ics", calendar.href.trim_end_matches('/'));
     let raw = EventResource::compose(&uid, Timestamp::now().as_second(), &changes)
@@ -505,7 +526,35 @@ pub fn update_event(
     } else {
         display.clone()
     };
-    let changes = changes_of(fields, &clock)?;
+    let mut changes = changes_of(fields, &clock)?;
+    // A time sent back as it shows keeps the instant it has: in a
+    // fall-back's repeated hour the wall clock alone names the first pass,
+    // and resizing only the end must not move the start.
+    if let (Some((start, end)), Some((was_start, was_end))) = (changes.times, local.event.times()) {
+        let unchanged = |told: &Option<String>, was: i64| {
+            let shown = Timestamp::from_second(was).ok().map(|at| {
+                at.to_zoned_datetime(clock.clone())
+                    .strftime("%Y-%m-%dT%H:%M")
+                    .to_string()
+            });
+            told.as_deref()
+                .is_some_and(|told| Some(told) == shown.as_deref())
+        };
+        let start = if unchanged(&fields.start, was_start) {
+            was_start
+        } else {
+            start
+        };
+        let end = if unchanged(&fields.end, was_end) {
+            was_end
+        } else {
+            end
+        };
+        if end <= start {
+            return Err(ApiError::validation("an Event must end after it starts"));
+        }
+        changes.times = Some((start, end));
+    }
     // Tried on a copy first: an edit that can't apply is refused before
     // anything is queued.
     local

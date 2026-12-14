@@ -43,7 +43,8 @@ function timed(
   }
 }
 
-const standup = () => timed('Standup', '2026-12-16T09:00:00Z', '2026-12-16T09:15:00Z')
+const standup = (more: Partial<OccurrenceView> = {}) =>
+  timed('Standup', '2026-12-16T09:00:00Z', '2026-12-16T09:15:00Z', more)
 
 function detailOf(occurrence: OccurrenceView, more: Partial<OccurrenceDetail> = {}) {
   return {
@@ -159,7 +160,15 @@ test('a click opens the popover, Enter saves what changed, and the toast undoes 
 
 test('Tab selects in time order, and Alt+arrows move a one-off on each nudge', async () => {
   const later = timed('Review', '2026-12-16T14:00:00Z', '2026-12-16T15:00:00Z')
-  const sent = serve([standup(), later])
+  const week = [standup(), later]
+  // The core moves the Event: the answer and the next pull both show it.
+  const sent = serve(week, {
+    update_event: (args) => {
+      const { start, end } = args.fields as { start: string; end: string }
+      week[0] = timed('Standup', `${start}:00Z`, `${end}:00Z`)
+      return result(7, [week[0]])
+    },
+  })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
 
@@ -175,7 +184,7 @@ test('Tab selects in time order, and Alt+arrows move a one-off on each nudge', a
   await waitFor(() => expect(sent).toHaveLength(2))
   expect(sent.map(([, args]) => args.fields)).toEqual([
     { start: '2026-12-16T09:15', end: '2026-12-16T09:30' },
-    { start: '2026-12-16T09:00', end: '2026-12-16T09:30' },
+    { start: '2026-12-16T09:15', end: '2026-12-16T09:45' },
   ])
 
   await fireEvent.keyDown(window, { key: 'Escape' })
@@ -467,4 +476,127 @@ test('saving with an emptied day says what is missing', async () => {
   await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
   expect(within(popover).getByRole('alert').textContent).toContain('Give it a day and times')
   expect(sent).toEqual([])
+})
+
+/** Selects the first Event and opens its popover. */
+async function openFirst(name: string) {
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  return screen.findByRole('dialog', { name })
+}
+
+test('Enter on the Delete button deletes rather than saving', async () => {
+  const sent = serve([standup()], { delete_event: () => result(8) })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const remove = within(popover).getByRole('button', { name: /Delete/ })
+  // A real Enter on a focused button clicks it unless something prevents it.
+  const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  remove.dispatchEvent(enter)
+  expect(enter.defaultPrevented).toBe(false)
+  await fireEvent.click(remove)
+  await waitFor(() => expect(sent.map(([cmd]) => cmd)).toEqual(['delete_event']))
+})
+
+test('a read-only popover takes focus, and Escape closes it', async () => {
+  serve([standup({ readOnly: true, isInvitation: true })])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const details = within(popover).getByRole('document')
+  expect(document.activeElement).toBe(details)
+  await fireEvent.keyDown(details, { key: 'Escape' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('a Series popover keeps its times fixed until Series editing', async () => {
+  serve([
+    standup({
+      isSeries: true,
+      id: { calendarId: 1, uid: 'Standup', recurrenceId: '20261216T090000Z' },
+    }),
+  ])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  for (const name of ['Day', 'Start', 'End']) {
+    expect((within(popover).getByLabelText(name) as HTMLInputElement).disabled).toBe(true)
+  }
+  expect(
+    (within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement).disabled,
+  ).toBe(false)
+})
+
+test('two quick redos replay a create once, under its first UID', async () => {
+  let made = 0
+  const sent = serve([], {
+    create_event: (args) => {
+      const event = args.event as { uid?: string; title: string }
+      const uid = event.uid ?? `new-${++made}@tca`
+      return result(9, [
+        timed(event.title, '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+          id: { calendarId: 1, uid, recurrenceId: null },
+        }),
+      ])
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await fireEvent.keyDown(window, { key: '/' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'Lunch today 13-14' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(sent.map(([cmd]) => cmd)).toEqual(['create_event']))
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+  await waitFor(() => expect(sent.map(([cmd]) => cmd)).toContain('undo_change'))
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true })
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const creates = sent.filter(([cmd]) => cmd === 'create_event').map(([, args]) => args.event)
+  expect(creates).toHaveLength(2)
+  expect((creates[1] as { uid?: string }).uid).toBe('new-1@tca')
+})
+
+test('reopening an Event drops an older opening that fails later', async () => {
+  let failFirst: (err: unknown) => void = () => {}
+  let calls = 0
+  serve([standup()], {
+    get_occurrence: () =>
+      ++calls === 1 ? new Promise((_, reject) => (failFirst = reject)) : undefined,
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const first = await openFirst('Standup')
+  await fireEvent.keyDown(within(first).getByRole('textbox', { name: 'Title' }), { key: 'Escape' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  await screen.findByRole('dialog', { name: 'Standup' })
+  failFirst({ kind: 'network', message: 'offline' })
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.getByRole('dialog', { name: 'Standup' })).toBeTruthy()
+})
+
+test('a card released off the grid goes back to where it was', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Standup/ })
+  const grid = sizeGrid()
+  card.getBoundingClientRect = () => new DOMRect(0, 9 * HOUR, 50, 15)
+  await fireEvent.pointerDown(card, { ...point(2, 9.1), button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { ...point(2, 11), pointerId: 1 })
+  expect(screen.getByRole('article', { name: /Standup, 11:/ })).toBeTruthy()
+  await fireEvent.pointerUp(grid, { clientX: WIDTH + 50, clientY: 11 * HOUR, pointerId: 1 })
+  expect(screen.getByRole('article', { name: 'Standup, 09:00–09:15' })).toBeTruthy()
+  expect(sent).toEqual([])
+})
+
+test('a command typed out in full runs instead of creating an Event', async () => {
+  serve([timed('Weekly Friday planning', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z')])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly Friday planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: '/' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'Edit “Weekly Friday planning”' } })
+  expect(screen.getAllByRole('option')[0].textContent).toContain('Edit “Weekly Friday planning”')
 })

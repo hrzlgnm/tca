@@ -33,7 +33,12 @@
   } = $props()
 
   let chosen = $state(0)
-  const creating = $derived(create?.(query) ?? null)
+  // A command typed out in full runs, even when it also reads as an
+  // Event ("Edit “Friday planning”" names a day).
+  const exact = $derived(
+    commands.some((command) => command.label.toLowerCase() === query.trim().toLowerCase()),
+  )
+  const creating = $derived(exact ? null : (create?.(query) ?? null))
   const matches = $derived([
     ...(creating ? [creating] : []),
     ...commands.filter((command) =>

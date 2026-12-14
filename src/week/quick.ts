@@ -18,6 +18,11 @@ export interface QuickDraft {
 }
 
 const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+/** A weekday's name or its usual short forms: `Sunset` is no Sunday. */
+const WEEKDAY =
+  'mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?'
+/** The longest Event quick create makes, in minutes. */
+const MAX_MINUTES = 366 * 24 * 60
 const TIME = String.raw`(\d{1,2})(?::(\d{2}))?\s*(am|pm)?`
 
 /** Hours and minutes as minutes since midnight, or `null` when they
@@ -60,13 +65,20 @@ export function parseQuick(
   })
 
   let day = today
-  const dated = take(/\s(today|tomorrow|(mon|tue|wed|thu|fri|sat|sun)[a-z]*)(?=\s)/i, (match) => {
+  const dated = take(new RegExp(String.raw`\s(today|tomorrow|${WEEKDAY})(?=\s)`, 'i'), (match) => {
     const word = match[1].toLowerCase()
     if (word === 'tomorrow') day = addDays(today, 1)
     else if (word !== 'today') {
       day = addDays(today, (WEEKDAYS.indexOf(word.slice(0, 3)) - weekday(today) + 7) % 7)
     }
   })
+
+  // The duration first: its number (`for 2 hours`) is no start time.
+  let lasting: number | null = null
+  take(/\sfor\s+(\d+(?:\.\d+)?)\s*(h|hours?|m|min|minutes?)(?=\s)/i, (match) => {
+    lasting = +match[1] * (match[2].toLowerCase().startsWith('h') ? 60 : 1)
+  })
+  if (lasting !== null && !(lasting > 0 && lasting <= MAX_MINUTES)) return null
 
   let start = 9 * 60
   let end: number | null = null
@@ -90,9 +102,7 @@ export function parseQuick(
       start = from
     })
   }
-  take(/\sfor\s+(\d+(?:\.\d+)?)\s*(h|hours?|m|min|minutes?)(?=\s)/i, (match) => {
-    end = start + +match[1] * (match[2].toLowerCase().startsWith('h') ? 60 : 1)
-  })
+  if (lasting !== null && end === null) end = start + lasting
 
   const title = rest.replace(/\s+/g, ' ').trim()
   if (!title || !(dated || timed)) return null

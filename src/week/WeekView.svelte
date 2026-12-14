@@ -30,6 +30,7 @@
     type CalendarView,
     type EventFields,
     type MutationResult,
+    type NewEvent,
     type OccurrenceDetail,
     type OccurrenceId,
     type OccurrenceView,
@@ -331,8 +332,13 @@
     }
   }
 
+  // One history step at a time: two quick redos must not both replay
+  // the same entry.
+  let stepping = false
+
   async function undo(entry = done.at(-1)) {
-    if (!entry || entry.changeId === null) return
+    if (!entry || entry.changeId === null || stepping) return
+    stepping = true
     try {
       await undoChange(entry.changeId)
       done = done.filter((other) => other !== entry)
@@ -341,12 +347,15 @@
       load()
     } catch (err) {
       fail(err)
+    } finally {
+      stepping = false
     }
   }
 
   async function redo() {
     const entry = undone.at(-1)
-    if (!entry) return
+    if (!entry || stepping) return
+    stepping = true
     try {
       const result = await entry.apply()
       // Off the redo list only once it is done again: a refused redo
@@ -358,7 +367,20 @@
       say(entry.label, again)
     } catch (err) {
       fail(err)
+    } finally {
+      stepping = false
     }
+  }
+
+  /** Creates an Event. A redo after its Undo makes it again under the
+   * same UID, so later changes in the history still find it. */
+  function create(label: string, event: NewEvent) {
+    let uid: string | undefined
+    return change(label, async () => {
+      const result = await createEvent(uid ? { ...event, uid } : event, zone)
+      uid ??= result.upserted[0]?.id.uid
+      return result
+    })
   }
 
   // The popover: an existing Occurrence's, or a new Event's.
@@ -371,10 +393,12 @@
   const cardElement = (occurrence: OccurrenceView | null) =>
     document.querySelector(`[data-key="${CSS.escape(occurrence ? key(occurrence) : 'ghost')}"]`)
 
-  const stillOpen = (occurrence: OccurrenceView) =>
-    !!editing?.occurrence && key(editing.occurrence) === key(occurrence)
+  // Each opening (and close) is a new generation: a detail request
+  // answering an older one, even of the same Event, is dropped.
+  let opening = 0
 
   async function openPopover(occurrence: OccurrenceView) {
+    const mine = ++opening
     select(occurrence)
     const times = span(occurrence) ?? {
       start: `${occurrence.start}T00:00`,
@@ -390,11 +414,11 @@
     editing = { occurrence, detail: null, draft }
     try {
       const detail = await getOccurrence(occurrence.id)
-      if (!stillOpen(occurrence)) return
+      if (mine !== opening) return
       editing = { occurrence, detail, draft: { ...draft, location: detail.location ?? '' } }
     } catch (err) {
       // An older request failing must not close a newer popover.
-      if (!stillOpen(occurrence)) return
+      if (mine !== opening) return
       editing = null
       fail(err)
     }
@@ -407,6 +431,7 @@
       return say('Add an Account first')
     }
     ghost = { title, start, end }
+    opening++
     select(null)
     editing = {
       occurrence: null,
@@ -425,6 +450,7 @@
   }
 
   function closePopover() {
+    opening++
     editing = null
     ghost = null
   }
@@ -442,7 +468,7 @@
         end,
         ...(location ? { location } : {}),
       }
-      const result = await change(`Created “${title}”`, () => createEvent(event, zone))
+      const result = await create(`Created “${title}”`, event)
       if (result?.upserted[0]) select(result.upserted[0])
       return
     }
@@ -500,9 +526,10 @@
     }
     getOccurrence(occurrence.id)
       .then((detail) =>
-        change(`Duplicated “${occurrence.title}” to tomorrow`, () =>
-          createEvent({ ...event, location: detail.location ?? undefined }, zone),
-        ),
+        create(`Duplicated “${occurrence.title}” to tomorrow`, {
+          ...event,
+          ...(detail.location ? { location: detail.location } : {}),
+        }),
       )
       .catch(fail)
   }
@@ -619,7 +646,9 @@
       return
     }
     const occurrence = was.occurrence
-    if (!occurrence || !point) return
+    if (!occurrence) return
+    // Released off the grid: no drop, and no preview left behind.
+    if (!point) return unmove(occurrence)
     const times = span(moved.get(key(occurrence)) ?? occurrence)
     select(occurrence)
     if (!times || (times.start === was.origin.start && times.end === was.origin.end)) {
@@ -659,7 +688,7 @@
         ghost = null
         if (calendarId === undefined) return say('Add an Account first')
         const event = { ...draft, calendarId }
-        change(`Created “${draft.title}”`, () => createEvent(event, zone)).then(
+        create(`Created “${draft.title}”`, event).then(
           (result) => result?.upserted[0] && select(result.upserted[0]),
         )
       },
