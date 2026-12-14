@@ -14,6 +14,10 @@
 //! The store is locked only to read and write it, never while waiting on the
 //! server. Tombstoned resources are left alone: the Pending changes that keep
 //! them are replayed by their own slice, which re-checks ETags itself.
+//!
+//! Runs that overlap on one Calendar take turns (issue #78): each holds the
+//! Calendar's sync lock while it pushes and pulls it, so a slower run never
+//! stores an older fetched copy over a newer one or sends a change twice.
 
 use std::{
     cell::Cell,
@@ -235,15 +239,10 @@ impl Sync {
             // Push first, then pull (issue #7): the pull's fresh copies are
             // what a replay that lost its race lands on, and a landed push
             // leaves nothing for the pull to fetch back.
-            self.push_calendar(store, creds, calendar, now)?;
-            reports.push(self.sync_calendar(
-                store,
-                creds,
-                &base,
-                calendar,
-                now,
-                force_reconcile,
-            )?);
+            reports.push(exclusive(store, calendar.id, || {
+                self.push_calendar(store, creds, calendar, now)?;
+                self.sync_calendar(store, creds, &base, calendar, now, force_reconcile)
+            })?);
         }
         Ok(reports)
     }
@@ -260,7 +259,9 @@ impl Sync {
         let calendars = lock(store).calendars(creds.account)?;
         let mut total = PushReport::default();
         for calendar in &calendars {
-            let report = self.push_calendar(store, creds, calendar, now)?;
+            let report = exclusive(store, calendar.id, || {
+                self.push_calendar(store, creds, calendar, now)
+            })?;
             total.pushed += report.pushed;
             total.conflicts += report.conflicts;
             total.reverted += report.reverted;
@@ -311,9 +312,10 @@ impl Sync {
             }
             // Claimed under the lock, so undo refuses it from here until
             // the outcome is recorded; the guard clears the claim once
-            // the match settles it. A change another push is sending waits behind
-            // it like one backing off: nothing later on its resource
-            // may pass it.
+            // the match settles it. The Calendar lock keeps a second
+            // push of this Store out meanwhile; should one still meet a
+            // change another push is sending, it waits behind it like
+            // one backing off: nothing later on its resource may pass.
             match lock(store).begin_push(change.id)? {
                 PushClaim::Claimed => {}
                 // Undone since the push read it, or settled meanwhile by
@@ -1753,6 +1755,17 @@ fn affected_hrefs(change: &PendingChange) -> Vec<String> {
         hrefs.push(tail.to_owned());
     }
     hrefs
+}
+
+/// Runs `work` holding the Calendar's sync lock: an overlapping run on
+/// the same Calendar (the tray timer against a user-triggered sync)
+/// waits for this one instead of interleaving its fetches and pushes.
+fn exclusive<T>(store: &Mutex<Store>, calendar: CalendarId, work: impl FnOnce() -> T) -> T {
+    let calendar_lock = lock(store).calendar_sync_lock(calendar);
+    let _turn = calendar_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    work()
 }
 
 fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {

@@ -13,6 +13,7 @@ use std::{
     fmt, fs, io,
     ops::Range,
     path::Path,
+    sync::{Arc, Mutex},
 };
 
 use jiff::{Timestamp, tz::TimeZone};
@@ -271,6 +272,10 @@ pub struct Store {
     /// write may be on the wire. Kept in memory only, so a crash
     /// mid-push leaves no stale marker behind.
     in_flight: RefCell<HashSet<ChangeId>>,
+    /// One lock per Calendar that sync runs hold while they push and pull
+    /// it (issue #78), so overlapping runs take turns instead of storing
+    /// an older fetched copy over a newer one.
+    calendar_sync: RefCell<HashMap<CalendarId, Arc<Mutex<()>>>>,
 }
 
 impl Store {
@@ -307,6 +312,7 @@ impl Store {
         Ok(Self {
             conn,
             in_flight: RefCell::default(),
+            calendar_sync: RefCell::default(),
         })
     }
 
@@ -1254,6 +1260,13 @@ impl Store {
         purge_unreferenced_tombstones(&tx)?;
         tx.commit()?;
         Ok(u32::try_from(gone).unwrap_or(u32::MAX))
+    }
+
+    /// The lock a sync run holds on a Calendar while it pushes and pulls
+    /// it. Take it with the store unlocked: the run waits on it, and the
+    /// run holding it needs the store meanwhile.
+    pub fn calendar_sync_lock(&self, calendar: CalendarId) -> Arc<Mutex<()>> {
+        Arc::clone(self.calendar_sync.borrow_mut().entry(calendar).or_default())
     }
 
     /// Marks a change as being sent, if it is still a Pending change no

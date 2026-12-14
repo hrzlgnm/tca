@@ -827,9 +827,10 @@ fn threaded_fake(
 }
 
 /// A second handle on the store's file, the way another process would
-/// open it. Push claims live in one Store, so a push through this handle
-/// can still overlap one through the first: the case the
-/// revision-scoped outcomes keep defending against.
+/// open it. Push claims and the per-Calendar sync lock (issue #78) live
+/// in one Store, so a push through this handle can still overlap one
+/// through the first: the case the revision-scoped outcomes keep
+/// defending against.
 fn other_process(dir: &tempfile::TempDir) -> Mutex<Store> {
     Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap())
 }
@@ -3876,48 +3877,6 @@ fn undo_and_discard_refuse_a_change_while_its_push_is_in_flight() {
 }
 
 #[test]
-fn a_second_push_leaves_a_change_another_push_is_sending_alone() {
-    // Run A's GET is held. Run B picks up the same retitle: it must not
-    // send it again or take over A's claim, so when B returns the change
-    // is still marked and undo still refuses. One attempt in the end.
-    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
-        expect: "GET /cal/a.ics",
-        status: "500 Internal Server Error",
-        body: String::new(),
-        etag: "",
-        hold: true,
-    }]);
-    let (_dir, store, creds, cal) = fake_store(&base);
-    let store = std::sync::Arc::new(store);
-    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
-    let change = lock(&store).pending_changes().unwrap()[0].id;
-
-    let thread_store = std::sync::Arc::clone(&store);
-    let thread_creds = Credentials {
-        account: creds.account,
-        base_url: creds.base_url.clone(),
-        username: creds.username.clone(),
-        password: creds.password.clone(),
-    };
-    let first =
-        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
-    signal_rx
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .unwrap();
-
-    let second = Sync::new().push_pending(&store, &creds, now()).unwrap();
-    assert_eq!((second.pushed, second.deferred), (0, 1), "B waits behind A");
-    assert!(lock(&store).is_in_flight(change), "A still owns the claim");
-    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::AlreadySynced);
-
-    let _ = release_tx.send(());
-    first.join().unwrap().unwrap();
-    assert!(!lock(&store).is_in_flight(change));
-    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 1);
-}
-
-#[test]
 fn a_refused_login_releases_the_claim() {
     // A 401 proves the write never landed: the claim goes, nothing is
     // counted, and undo works as before.
@@ -3937,6 +3896,56 @@ fn a_refused_login_releases_the_claim() {
     assert!(!lock(&store).is_in_flight(change));
     contract::undo_change(&mut lock(&store), change.raw()).unwrap();
     assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn overlapping_runs_on_one_calendar_take_turns() {
+    // Issue #78: run A's GET is held mid-push. Run B on the same
+    // Calendar waits for A instead of sending the same change again;
+    // once A records its failed attempt, B finds it backing off and
+    // leaves it alone. One attempt, one request.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+        expect: "GET /cal/a.ics",
+        status: "500 Internal Server Error",
+        body: String::new(),
+        etag: "",
+        hold: true,
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    let run = |at: Timestamp| {
+        let store = std::sync::Arc::clone(&store);
+        let creds = Credentials {
+            account: creds.account,
+            base_url: creds.base_url.clone(),
+            username: creds.username.clone(),
+            password: creds.password.clone(),
+        };
+        std::thread::spawn(move || Sync::new().push_pending(&store, &creds, at))
+    };
+
+    let at = now();
+    let first = run(at);
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let second = run(at);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!second.is_finished(), "B waits while A holds the Calendar");
+    assert!(lock(&store).is_in_flight(change), "A still owns the claim");
+    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+
+    let _ = release_tx.send(());
+    let first = first.join().unwrap().unwrap();
+    let second = second.join().unwrap().unwrap();
+    assert_eq!((first.pushed, first.deferred), (0, 1));
+    assert_eq!((second.pushed, second.deferred), (0, 1), "backing off");
+    assert!(!lock(&store).is_in_flight(change));
+    let stored = &lock(&store).pending_changes().unwrap()[0];
+    assert_eq!(stored.attempts, 1, "B never sent it a second time");
 }
 
 #[test]
