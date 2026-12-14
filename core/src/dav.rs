@@ -55,6 +55,10 @@ pub(crate) enum DavError {
     AlreadyExists,
     /// The resource is gone (404).
     NotFound,
+    /// The server refused the write with another client-error status
+    /// (400/409/422…): the status travels with it, for the replay's
+    /// `Rejected by server: ⟨status⟩` Conflict.
+    Rejected(u16),
     /// A redirect led somewhere the TLS rule forbids, or nowhere usable.
     BadRedirect(String),
     Http(reqwest::Error),
@@ -80,6 +84,7 @@ impl fmt::Display for DavError {
                 "the server forbade the write: read-only, or a trashed href refusing its second delete",
             ),
             Self::NotFound => f.write_str("the server no longer has the resource"),
+            Self::Rejected(status) => write!(f, "the server rejected the write ({status})"),
             Self::BadRedirect(to) => write!(f, "redirected to {to}, which is not allowed"),
             Self::Http(err) => write!(f, "{err}"),
             Self::Unexpected(what) => f.write_str(what),
@@ -507,6 +512,14 @@ fn path_of(calendar: &Url, href: &str) -> String {
 pub(crate) struct Fetched {
     pub raw: Vec<u8>,
     pub etag: Option<String>,
+    /// The ETag the PUT itself answered with, when the write was
+    /// directly confirmed: the validator attributable to that write,
+    /// as opposed to whatever a later edit may have stored since.
+    pub put_etag: Option<String>,
+    /// Whether the PUT that produced this copy was directly confirmed
+    /// (a direct 2xx, not a receipt-chain answer): an unconfirmed
+    /// read-back may simply be the pre-write copy.
+    pub confirmed: bool,
 }
 
 /// GETs a resource; `None` means the server no longer has it.
@@ -529,6 +542,8 @@ pub(crate) fn get(
             Ok(Some(Fetched {
                 raw: response.bytes()?.to_vec(),
                 etag,
+                put_etag: None,
+                confirmed: true,
             }))
         }
         StatusCode::NOT_FOUND => Ok(None),
@@ -546,6 +561,34 @@ const CALENDAR_DATA: &str = "text/calendar; charset=utf-8";
 /// Nextcloud drops the ETag whenever it does, so the PUT's answer is never
 /// the stored copy. `etag` is the `If-Match` precondition; `None` overwrites
 /// unconditionally.
+/// PUTs a resource without reading it back: the caller wants the PUT's
+/// own answer separated from the follow-up GET's, because a 2xx PUT
+/// followed by a failed GET is a landed write with an unreadable
+/// confirmation — a state the Split truncate must tell apart from a
+/// rejection that never landed.
+pub(crate) fn put_only(
+    client: &Client,
+    url: &Url,
+    login: &Login<'_>,
+    body: &[u8],
+    etag: Option<&str>,
+) -> Result<PutOutcome, DavError> {
+    put(client, url, login, body, etag, false)
+}
+
+/// What a PUT-only write established: whether its answer proves the
+/// mutation landed, and the URL that accepted it. A direct 2xx proves
+/// the write; a receipt-chain answer (logged as a tolerated 404, or a
+/// receipt's own 200) proves only that reading the target is permitted
+/// to decide — the mutation itself stays uncertain until read back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PutOutcome {
+    pub url: Url,
+    pub confirmed: bool,
+    /// The ETag the PUT response carried, when directly confirmed.
+    pub etag: Option<String>,
+}
+
 pub(crate) fn put_then_get(
     client: &Client,
     url: &Url,
@@ -553,9 +596,12 @@ pub(crate) fn put_then_get(
     body: &[u8],
     etag: Option<&str>,
 ) -> Result<Fetched, DavError> {
-    let url = put(client, url, login, body, etag, false)?;
-    get(client, &url, login)?
-        .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))
+    let outcome = put(client, url, login, body, etag, false)?;
+    let mut fetched = get(client, &outcome.url, login)?
+        .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))?;
+    fetched.put_etag = outcome.etag;
+    fetched.confirmed = outcome.confirmed;
+    Ok(fetched)
 }
 
 /// PUTs a resource that must not exist yet (`If-None-Match: *`) and GETs back
@@ -566,9 +612,12 @@ pub(crate) fn create_then_get(
     login: &Login<'_>,
     body: &[u8],
 ) -> Result<Fetched, DavError> {
-    let url = put(client, url, login, body, None, true)?;
-    get(client, &url, login)?
-        .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))
+    let outcome = put(client, url, login, body, None, true)?;
+    let mut fetched = get(client, &outcome.url, login)?
+        .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))?;
+    fetched.put_etag = outcome.etag;
+    fetched.confirmed = outcome.confirmed;
+    Ok(fetched)
 }
 
 fn put(
@@ -578,7 +627,7 @@ fn put(
     body: &[u8],
     etag: Option<&str>,
     create: bool,
-) -> Result<Url, DavError> {
+) -> Result<PutOutcome, DavError> {
     let precondition = create
         .then_some(("If-None-Match", "*"))
         .or_else(|| etag.map(|etag| ("If-Match", etag)));
@@ -595,14 +644,36 @@ fn put(
     // Read back from where the resource lives: a 303 names a receipt or
     // status resource instead, and its bytes are not the stored copy.
     let (url, response) = (sent.resource, sent.response);
+    let put_etag = response
+        .headers()
+        .get(ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|etag| !etag.is_empty())
+        .map(str::to_owned);
     match response.status() {
-        StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(url),
+        // A direct answer confirms the write; a receipt-chain answer
+        // (even a 2xx from the receipt itself) does not establish the
+        // mutation — only reading the target back decides it.
+        StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(PutOutcome {
+            url,
+            confirmed: !sent.receipt,
+            etag: if sent.receipt { None } else { put_etag },
+        }),
+        // Any other answer from the receipt chain says nothing about
+        // the mutation itself — a receipt 412 did not reject the PUT,
+        // a receipt 401 is not the target refusing. Uncertain: only
+        // reading the target back decides, never an error mapping.
+        _ if sent.receipt => Ok(PutOutcome {
+            url,
+            confirmed: false,
+            etag: None,
+        }),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::FORBIDDEN => Err(DavError::Forbidden),
         // A 404 from the receipt chain says the receipt vanished, not that
         // the resource did: read back from the resource and let its answer
         // decide.
-        StatusCode::NOT_FOUND if sent.receipt => Ok(url),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
         StatusCode::PRECONDITION_FAILED => Err(if create {
             DavError::AlreadyExists
@@ -610,6 +681,7 @@ fn put(
             DavError::PreconditionFailed
         }),
         StatusCode::METHOD_NOT_ALLOWED if create => Err(DavError::AlreadyExists),
+        status if status.is_client_error() => Err(DavError::Rejected(status.as_u16())),
         status => Err(DavError::Unexpected(format!(
             "the server answered {status}"
         ))),
@@ -624,7 +696,7 @@ pub(crate) fn delete(
     url: &Url,
     login: &Login<'_>,
     etag: Option<&str>,
-) -> Result<(), DavError> {
+) -> Result<DeleteOutcome, DavError> {
     let precondition = etag.map(|etag| ("If-Match", etag));
     let sent = exchange(
         client,
@@ -638,18 +710,39 @@ pub(crate) fn delete(
     )?;
     let response = sent.response;
     match response.status() {
-        StatusCode::OK | StatusCode::NO_CONTENT => Ok(()),
+        StatusCode::OK | StatusCode::NO_CONTENT => Ok(DeleteOutcome {
+            confirmed: !sent.receipt,
+            resource: sent.resource,
+        }),
+        // Any other receipt-chain answer (409, 412, …) says nothing
+        // about the target: uncertain, never a rejection verdict. A
+        // direct DELETE keeps its exact mapping below. The effective
+        // target rides along: a redirect may have moved the resource,
+        // and the read-back must ask about the URL that was deleted,
+        // not the original href (nor the receipt's).
+        _ if sent.receipt => Ok(DeleteOutcome {
+            confirmed: false,
+            resource: sent.resource,
+        }),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::FORBIDDEN => Err(DavError::Forbidden),
-        // A 404 from the receipt chain says the receipt vanished, not that
-        // the resource did.
-        StatusCode::NOT_FOUND if sent.receipt => Ok(()),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
         StatusCode::PRECONDITION_FAILED => Err(DavError::PreconditionFailed),
+        status if status.is_client_error() => Err(DavError::Rejected(status.as_u16())),
         status => Err(DavError::Unexpected(format!(
             "the server answered {status}"
         ))),
     }
+}
+
+/// What a DELETE established: a direct 2xx proves the deletion; a
+/// receipt-chain answer leaves it uncertain until the target is read.
+/// `resource` is the effective target after redirects (never the
+/// receipt URL), for that read-back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DeleteOutcome {
+    pub confirmed: bool,
+    pub resource: Url,
 }
 
 fn join(base: &Url, href: &str) -> Result<Url, DavError> {
@@ -1138,6 +1231,73 @@ mod tests {
         assert!(seen[0].starts_with("PUT /cal/a.ics"), "{}", seen[0]);
         assert!(seen[1].starts_with("GET /cal/receipt"), "{}", seen[1]);
         assert!(seen[2].starts_with("GET /cal/a.ics"), "{}", seen[2]);
+    }
+
+    #[test]
+    fn a_redirected_delete_receipt_keeps_the_effective_target() {
+        // DELETE /cal/a.ics 301 -> /canonical.ics (method preserved),
+        // DELETE there 303 -> receipt, receipt 409: Uncertain, and the
+        // outcome's resource is the canonical target — not the receipt
+        // URL, not the original href — for the caller's read-back.
+        let (url, requests) = serve_queue(
+            vec![
+                (
+                    "301 Moved Permanently",
+                    "",
+                    vec![("Location", "/cal/canonical.ics")],
+                ),
+                ("303 See Other", "", vec![("Location", "/cal/receipt")]),
+                ("409 Conflict", "", vec![]),
+            ],
+            3,
+        );
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        let outcome = delete(&client(), &url, &login, Some("\"1\"")).unwrap();
+        assert!(!outcome.confirmed);
+        assert_eq!(
+            outcome.resource.path(),
+            "/cal/canonical.ics",
+            "the effective target, not the receipt or the original href"
+        );
+        let seen = requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(
+            seen[1].starts_with("DELETE /cal/canonical.ics"),
+            "{}",
+            seen[1]
+        );
+        assert!(seen[2].starts_with("GET /cal/receipt"), "{}", seen[2]);
+    }
+
+    #[test]
+    fn a_receipt_conflict_after_delete_is_uncertain_not_rejected() {
+        // DELETE answers 303, the receipt GET answers 409: the receipt
+        // says nothing about the target, so the outcome is Uncertain —
+        // never a permanent Rejected verdict on the Delete.
+        let (url, requests) = serve_queue(
+            vec![
+                ("303 See Other", "", vec![("Location", "/cal/receipt")]),
+                ("409 Conflict", "", vec![]),
+            ],
+            2,
+        );
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        let outcome = delete(&client(), &url, &login, Some("\"1\"")).unwrap();
+        assert!(!outcome.confirmed);
+        let seen = requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].starts_with("DELETE "), "{}", seen[0]);
+        assert!(seen[1].starts_with("GET /cal/receipt"), "{}", seen[1]);
     }
 
     #[test]

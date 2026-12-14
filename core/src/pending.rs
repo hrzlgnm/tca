@@ -1,0 +1,528 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! Pending changes (issue #33, ADR 0005): the local half. Queueing applies
+//! a change to the store at once and writes the user's *intent*; reads
+//! replay the intents over the stored copies in memory (the store's
+//! `occurrences`), and the push (`Sync::push_pending`) replays them onto
+//! the server's freshest copy. Resolutions are the user's answers to a
+//! Conflict, recorded here for the next push to carry out.
+
+use std::fmt;
+
+use crate::{
+    ical::{EventResource, ParseError, SplitError},
+    intent::Intent,
+    store::{CalendarId, ChangeId, ChangeState, Store, StoreError, Target},
+};
+
+/// A Conflict's machine-readable reason, stored beside the row and mapped
+/// to the actions the UI offers: what the user can still decide.
+pub const EVENT_GONE: &str = "event-gone";
+pub const OCCURRENCE_GONE: &str = "occurrence-gone";
+pub const ATTENDEE_GONE: &str = "attendee-gone";
+pub const READ_ONLY: &str = "read-only";
+pub const DELETE_RACES_EDIT: &str = "delete-races-edit";
+pub const SPLIT_RACED: &str = "split-raced";
+pub const UNREADABLE_INTENT: &str = "unreadable-intent";
+pub const UNREADABLE_COPY: &str = "unreadable-copy";
+
+/// A `Rejected by server: ⟨status⟩` Conflict, by the status the server
+/// answered with.
+pub fn rejected(status: u16) -> String {
+    format!("rejected-{status}")
+}
+
+/// A rejected-status Conflict's reason text, if it is one.
+pub fn rejected_status(reason: &str) -> Option<u16> {
+    reason.strip_prefix("rejected-")?.parse().ok()
+}
+
+/// The reason a Calendar's read-only state reverted its changes, kept on
+/// the reverted row: the notice reads it, dismissal drops the rows.
+pub const READ_ONLY_CALENDAR: &str = "read-only-calendar";
+
+/// Why a queueing or resolution failed.
+#[derive(Debug)]
+pub enum PendingError {
+    Store(StoreError),
+    /// The target's bytes are not a readable Event.
+    Parse(ParseError),
+    /// The target cannot be split where the caller asked.
+    Split(SplitError),
+    /// The change is not in the state this action needs.
+    WrongState(String),
+}
+
+impl fmt::Display for PendingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store(err) => write!(f, "{err}"),
+            Self::Parse(err) => write!(f, "{err}"),
+            Self::Split(err) => write!(f, "{err}"),
+            Self::WrongState(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for PendingError {}
+
+impl From<StoreError> for PendingError {
+    fn from(err: StoreError) -> Self {
+        Self::Store(err)
+    }
+}
+
+impl From<ParseError> for PendingError {
+    fn from(err: ParseError) -> Self {
+        Self::Parse(err)
+    }
+}
+
+impl From<SplitError> for PendingError {
+    fn from(err: SplitError) -> Self {
+        Self::Split(err)
+    }
+}
+
+/// Walks the Split tree under `root_href`: each descendant tail is
+/// either preserved as its own Create at the seq of the Split that
+/// composed it (push order preserved), or — when the user also deleted
+/// it and it never reached the server — dropped with its row. Kept
+/// descendants are not walked (their own intents still target them);
+/// dropped ones are, so their kept descendants survive.
+/// Preserved descendant Creates (href, inherited seq, payload) and
+/// descendant rows to drop with a cancellation.
+type SplitDescendants = (Vec<(String, i64, serde_json::Value)>, Vec<String>);
+
+fn split_descendants(
+    store: &Store,
+    calendar: CalendarId,
+    root_href: &str,
+    all: &[crate::store::PendingChange],
+) -> Result<SplitDescendants, PendingError> {
+    let mut creates: Vec<(String, i64, serde_json::Value)> = Vec::new();
+    let mut drops: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = vec![root_href.to_string()];
+    let mut queue: Vec<String> = vec![root_href.to_string()];
+    while let Some(parent) = queue.pop() {
+        for change in all.iter().filter(|change| {
+            change.target.calendar == calendar
+                && change.target.href == parent
+                // A reverted Split is settled history, not a live
+                // descendant: promoting its tail to a pending Create
+                // would resurrect, on a later writable push, a tail
+                // the read-only reversion already stood down.
+                && !matches!(change.state, crate::store::ChangeState::Reverted)
+        }) {
+            let Some(Intent::Split { href: child, .. }) =
+                Intent::from_stored(&change.kind, &change.intent)
+            else {
+                continue;
+            };
+            if seen.contains(&child) {
+                continue;
+            }
+            seen.push(child.clone());
+            let Some(row) = store.server_copy(calendar, &child)? else {
+                continue;
+            };
+            let child_deleted = all.iter().any(|other| {
+                other.target.calendar == calendar
+                    && other.target.href == child
+                    // A reverted Delete was stood down with the
+                    // read-only calendar: it no longer marks the
+                    // child as deleted by the user.
+                    && !matches!(other.state, crate::store::ChangeState::Reverted)
+                    && matches!(
+                        Intent::from_stored(&other.kind, &other.intent),
+                        Some(Intent::Delete { .. })
+                    )
+            });
+            if child_deleted && row.local {
+                drops.push(child.clone());
+                queue.push(child);
+                continue;
+            }
+            if let Ok(event) = EventResource::parse(&row.raw) {
+                let (_, payload) = Intent::Create {
+                    uid: event.uid().to_owned(),
+                    claimed: false,
+                }
+                .to_stored();
+                creates.push((child, change.id.raw(), payload));
+            }
+        }
+    }
+    Ok((creates, drops))
+}
+
+/// Queues a locally created Event: its composed bytes become a local row
+/// under `href`, and the create intent is what pushes them to the server.
+pub fn queue_create(
+    store: &mut Store,
+    calendar: CalendarId,
+    href: &str,
+    raw: &[u8],
+) -> Result<ChangeId, PendingError> {
+    let uid = EventResource::parse(raw)?.uid().to_owned();
+    let (kind, payload) = Intent::Create {
+        uid,
+        claimed: false,
+    }
+    .to_stored();
+    let target = Target {
+        calendar,
+        href: href.into(),
+        recurrence_id: String::new(),
+    };
+    Ok(store.queue_local_row(calendar, href, raw, &target, kind, &payload)?)
+}
+
+/// Queues a retitle of the Event the target names.
+pub fn queue_retitle(
+    store: &Store,
+    target: &Target,
+    summary: &str,
+) -> Result<ChangeId, PendingError> {
+    let intent = Intent::Edit(crate::ical::Edit::SetSummary(summary.into()));
+    let (kind, payload) = intent.to_stored();
+    Ok(store.queue_change(target, kind, &payload)?)
+}
+
+/// Queues a Reply, amending the pending or conflicted one on the same
+/// Invitation: an offline Reply is one intent the user may keep changing
+/// until it reaches the organizer.
+pub fn queue_reply(
+    store: &Store,
+    target: &Target,
+    attendee: &str,
+    partstat: &str,
+) -> Result<ChangeId, PendingError> {
+    let intent = Intent::Edit(crate::ical::Edit::SetPartstat {
+        attendee: attendee.into(),
+        partstat: partstat.into(),
+        recurrence_id: target.recurrence_id.clone(),
+    });
+    let (kind, payload) = intent.to_stored();
+    Ok(store.queue_change_amending(target, kind, &payload)?)
+}
+
+/// Queues the user's delete of the Event the target names, and applies it
+/// locally at once: the row is tombstoned, so the view stops showing it,
+/// and the delete intent is what carries the delete to the server.
+///
+/// Deleting a not-yet-claimed local Create cancels it instead: the row
+/// and every change queued on it go away atomically, nothing ever
+/// reached the server, and `None` comes back (there is no change left
+/// to undo). A Create a push already tried may have landed, so it is
+/// reconciled by the normal path: the queued delete carries its
+/// queue-time baseline like any other.
+pub fn queue_delete(store: &mut Store, target: &Target) -> Result<Option<ChangeId>, PendingError> {
+    let row = store.server_copy(target.calendar, &target.href)?;
+    if row.as_ref().is_some_and(|row| row.local) {
+        let unclaimed_create = store.pending_changes()?.into_iter().any(|change| {
+            change.target == *target
+                && matches!(
+                    Intent::from_stored(&change.kind, &change.intent),
+                    Some(Intent::Create { claimed: false, .. })
+                )
+        });
+        if unclaimed_create {
+            // Preserve surviving Split descendants as Creates at the
+            // seq of the Split that composed each, and drop deleted
+            // ones — all in the cancellation transaction.
+            let all_changes = store.pending_changes()?;
+            let (creates, drops) =
+                split_descendants(store, target.calendar, &target.href, &all_changes)?;
+            let mut delete_rows = drops;
+            delete_rows.push(target.href.clone());
+            store.apply_cancellation(target.calendar, &delete_rows, &creates, None)?;
+            return Ok(None);
+        }
+    }
+    // Queue first: the tombstone sweeps rows nothing refers to, and once
+    // queued this row has a referrer. The baseline is the copy's ETag
+    // now, at queue time — persisted in the intent so later replays of
+    // earlier changes cannot move it.
+    let row_is_local = row.as_ref().is_some_and(|row| row.local);
+    let base_etag = row.and_then(|row| row.etag);
+    let intent = Intent::Delete {
+        force: false,
+        base_etag,
+        await_create: row_is_local,
+    };
+    let (kind, payload) = intent.to_stored();
+    Ok(Some(store.queue_delete_local(target, kind, &payload)?))
+}
+
+/// Queues a Split of the target Series at `at`, and applies it locally at
+/// once: the old Series' view is truncated by the replay, the new Series'
+/// composed bytes become a local row under `tail_href`, and the split
+/// intent carries both writes to the server — the truncate first.
+pub fn queue_split(
+    store: &mut Store,
+    target: &Target,
+    at: &str,
+    uid: &str,
+    tail_href: &str,
+) -> Result<ChangeId, PendingError> {
+    let row = store
+        .server_copy(target.calendar, &target.href)?
+        .ok_or_else(|| {
+            PendingError::WrongState(format!("no stored copy to split at {}", target.href))
+        })?;
+    let mut series = EventResource::parse(&row.raw)?;
+    // Compose from the local view: intents already queued on the head
+    // (a retitle, say) replay over the stored copy first, so the tail
+    // is born with what the user already sees. The push recomposes
+    // from the server copy at push time regardless.
+    for change in store.pending_changes()? {
+        if change.target != *target || matches!(change.state, ChangeState::Reverted) {
+            continue;
+        }
+        if let Some(intent) = Intent::from_stored(&change.kind, &change.intent) {
+            let _ = intent.replay_over(&mut series);
+        }
+    }
+    let tail = series.split_tail(at, uid)?;
+    let intent = Intent::Split {
+        at: at.into(),
+        uid: uid.into(),
+        href: tail_href.into(),
+        phase: crate::intent::SplitPhase::None,
+    };
+    let (kind, payload) = intent.to_stored();
+    Ok(store.queue_local_row(target.calendar, tail_href, &tail, target, kind, &payload)?)
+}
+
+/// Drops a change: the user discarded it, or undo while it was still
+/// pending. A create takes its local row with it — nothing ever reached
+/// the server — and a split takes its new Series' row and everything
+/// queued on it after.
+pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), PendingError> {
+    let found = find_change(store, change)?;
+    match Intent::from_stored(&found.kind, &found.intent) {
+        Some(Intent::Create { claimed, .. }) => {
+            if claimed {
+                // The PUT may already be on the wire or landed: removing
+                // the row here would let the landing response resurrect
+                // it with no intent left. A queued Delete reconciles.
+                return Err(PendingError::WrongState(
+                    "this Create is already being sent; queue a Delete instead".into(),
+                ));
+            }
+            // Cascades the create intent away with the row, preserving
+            // any Split descendants as Creates (at their Split's seq).
+            let all_changes = store.pending_changes()?;
+            let (creates, drops) = split_descendants(
+                store,
+                found.target.calendar,
+                &found.target.href,
+                &all_changes,
+            )?;
+            let mut delete_rows = drops;
+            delete_rows.push(found.target.href.clone());
+            store.apply_cancellation(found.target.calendar, &delete_rows, &creates, None)?;
+        }
+        Some(Intent::Split { href, phase, .. }) => {
+            if phase != crate::intent::SplitPhase::None {
+                // A truncate was attempted (and may have landed): dropping
+                // the tail now could discard Occurrences only it still
+                // holds. Complete the Split (retry) instead — a
+                // definitively rejected attempt clears the phase first,
+                // so an ordinary discard stays available then.
+                return Err(PendingError::WrongState(
+                    "this Split's truncate is in flight on the server; retry it to finish".into(),
+                ));
+            }
+            // Resolve the tail's descendants first, then remove the
+            // tail + this intent in one transaction with their
+            // preservation/drop applied alongside.
+            let all_changes = store.pending_changes()?;
+            let (creates, drops) =
+                split_descendants(store, found.target.calendar, &href, &all_changes)?;
+            let mut delete_rows = drops;
+            delete_rows.push(href.clone());
+            store.apply_cancellation(
+                found.target.calendar,
+                &delete_rows,
+                &creates,
+                Some(change),
+            )?;
+        }
+        Some(Intent::Delete { .. }) => {
+            // The user's delete is undone: the server copy stands again.
+            // A server-side delete noticed meanwhile is the next pull's
+            // to confirm, not this discard's to decide. One transaction:
+            // a crash between untombstoning and removing the intent
+            // would leave the Delete queued over a live row.
+            store.cancel_delete(change, found.target.calendar, &found.target.href)?;
+        }
+        _ => store.remove_change(change)?,
+    }
+    Ok(())
+}
+
+fn find_change(
+    store: &Store,
+    change: ChangeId,
+) -> Result<crate::store::PendingChange, PendingError> {
+    store
+        .pending_changes()?
+        .into_iter()
+        .find(|pending| pending.id == change)
+        .ok_or_else(|| PendingError::WrongState("no such Pending change".into()))
+}
+
+/// Retries a Conflicted change: back to pending, fresh, so the next push
+/// replays it onto the server's current copy. For a delete that raced a
+/// server-side edit this replays the race — the forced form is the
+/// resolution that deletes anyway.
+pub fn retry_change(store: &Store, change: ChangeId) -> Result<(), PendingError> {
+    find_change(store, change)?;
+    store.mark_pending(change)?;
+    Ok(())
+}
+
+/// "Delete anyway": a delete that raced a server-side edit deletes the
+/// fresh copy too. The intent records the user's word, so every later
+/// replay — and every later reader — sees the same race decided.
+pub fn resolve_delete_anyway(store: &Store, change: ChangeId) -> Result<(), PendingError> {
+    let found = find_change(store, change)?;
+    if !matches!(
+        Intent::from_stored(&found.kind, &found.intent),
+        Some(Intent::Delete { .. })
+    ) {
+        return Err(PendingError::WrongState(
+            "only a delete can delete anyway".into(),
+        ));
+    }
+    let (base_etag, await_create) = match Intent::from_stored(&found.kind, &found.intent) {
+        Some(Intent::Delete {
+            base_etag,
+            await_create,
+            ..
+        }) => (base_etag, await_create),
+        _ => (None, false),
+    };
+    let (_, payload) = Intent::Delete {
+        force: true,
+        base_etag,
+        await_create,
+    }
+    .to_stored();
+    store.set_intent(change, &payload)?;
+    store.mark_pending(change)?;
+    Ok(())
+}
+
+/// "Restore with my change": the Event was deleted on the server while an
+/// edit waited, so the deletion stands — and the user's word can stand
+/// with it, as a new row at a fresh href under the same UID. The intent is
+/// replayed over the last known copy to compose that row; the Conflict it
+/// answers is answered.
+pub fn resolve_restore(
+    store: &mut Store,
+    change: ChangeId,
+    new_href: &str,
+) -> Result<ChangeId, PendingError> {
+    let found = find_change(store, change)?;
+    let intent = Intent::from_stored(&found.kind, &found.intent).ok_or_else(|| {
+        PendingError::WrongState("an unreadable intent cannot be restored".into())
+    })?;
+    if intent.is_reply() {
+        return Err(PendingError::WrongState(
+            "a Reply to a deleted Invitation needs no restoring".into(),
+        ));
+    }
+    if !matches!(intent, Intent::Edit(_)) {
+        // Restoring is an edit's resolution: a Split restored this way
+        // would queue only its truncated head and strand the tail.
+        return Err(PendingError::WrongState(
+            "only an edit can be restored with your change".into(),
+        ));
+    }
+    let row = store
+        .server_copy(found.target.calendar, &found.target.href)?
+        .ok_or_else(|| PendingError::WrongState("the last known copy is gone".into()))?;
+    let mut event = EventResource::parse(&row.raw)?;
+    intent
+        .replay_over(&mut event)
+        .map_err(|err| PendingError::WrongState(format!("the change no longer applies: {err}")))?;
+    let created = queue_create(store, found.target.calendar, new_href, &event.to_bytes())?;
+    store.remove_change(change)?;
+    Ok(created)
+}
+
+/// The user's version of a Conflicted change as `.ics` bytes, for "Copy as
+/// .ics": the intent replayed over the last known copy. A rejected write's
+/// bytes are the copy the push stored before it was refused, with the
+/// intent on top — what the user would have sent, in full.
+pub fn change_bytes(store: &Store, change: ChangeId) -> Result<Vec<u8>, PendingError> {
+    let found = find_change(store, change)?;
+    // A Split's user version is its tail: the head copy alone would
+    // export the truncated Series and lose the future it was cut for.
+    if let Some(Intent::Split { href, .. }) = Intent::from_stored(&found.kind, &found.intent)
+        && let Some(tail) = store.server_copy(found.target.calendar, &href)?
+    {
+        return Ok(tail.raw);
+    }
+    // A Split's user version is its tail: the head copy alone would
+    // export the truncated Series and lose the future it was cut for.
+    if let Some(Intent::Split { href, .. }) = Intent::from_stored(&found.kind, &found.intent)
+        && let Some(tail) = store.server_copy(found.target.calendar, &href)?
+    {
+        return Ok(tail.raw);
+    }
+    let row = store
+        .server_copy(found.target.calendar, &found.target.href)?
+        .ok_or_else(|| PendingError::WrongState("the last known copy is gone".into()))?;
+    let mut event = EventResource::parse(&row.raw)?;
+    if let Some(intent) = Intent::from_stored(&found.kind, &found.intent) {
+        intent.replay_over(&mut event).map_err(|err| {
+            PendingError::WrongState(format!("the change no longer applies: {err}"))
+        })?;
+    }
+    Ok(event.to_bytes())
+}
+
+/// "The truncate landed — finish it": the user's explicit confirmation
+/// for a Split stuck in Attempted (its PUT was answered only by a
+/// receipt, or not at all, so no direct response ever confirmed it).
+/// This is an attestation, not an inference: no bound-matching or
+/// unchanged-copy heuristic promotes the attempt. The Split goes back
+/// to pending as Confirmed, and the next push creates the saved tail.
+pub fn resolve_confirm_truncate(store: &Store, change: ChangeId) -> Result<(), PendingError> {
+    let found = find_change(store, change)?;
+    let intent = Intent::from_stored(&found.kind, &found.intent).ok_or_else(|| {
+        PendingError::WrongState("an unreadable intent cannot be confirmed".into())
+    })?;
+    let Intent::Split {
+        at,
+        uid,
+        href,
+        phase,
+    } = intent
+    else {
+        return Err(PendingError::WrongState(
+            "only a Split has a truncate to confirm".into(),
+        ));
+    };
+    if phase == crate::intent::SplitPhase::None {
+        return Err(PendingError::WrongState(
+            "this Split never attempted its truncate".into(),
+        ));
+    }
+    let confirmed = Intent::Split {
+        at,
+        uid,
+        href,
+        phase: crate::intent::SplitPhase::Confirmed,
+    };
+    if !store.set_intent_checked(change, &confirmed.to_stored().1)? {
+        return Err(PendingError::WrongState("no such Pending change".into()));
+    }
+    store.mark_pending(change)?;
+    Ok(())
+}

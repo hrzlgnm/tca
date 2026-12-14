@@ -1,0 +1,265 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! A Pending change's intent (ADR 0005): the user's change in the words
+//! they made it, not the finished body. It is versioned JSON in the store,
+//! replayed over the local copy by reads and over the server's freshest
+//! copy by the push — the same seam logic both ways, so a 412 means replay
+//! again, not Conflict.
+
+use serde_json::{Value, json};
+
+use crate::ical::{Edit, EditError, EventResource, SplitError};
+
+/// Why an intent could not be replayed over a copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplayError {
+    Edit(EditError),
+    Split(SplitError),
+}
+
+impl std::fmt::Display for ReplayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Edit(err) => write!(f, "{err}"),
+            Self::Split(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for ReplayError {}
+
+impl From<EditError> for ReplayError {
+    fn from(err: EditError) -> Self {
+        Self::Edit(err)
+    }
+}
+
+impl From<SplitError> for ReplayError {
+    fn from(err: SplitError) -> Self {
+        Self::Split(err)
+    }
+}
+
+/// How far a Split's truncate has provably got. Persisted before the
+/// PUT goes out (Attempted), confirmed only when the PUT answers 2xx
+/// (Confirmed), and cleared when every attempt was definitively
+/// rejected (None) — an attempt marker alone never proves ownership.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SplitPhase {
+    #[default]
+    None,
+    Attempted,
+    Confirmed,
+}
+
+/// One queued change, as the user made it. The store's `kind` text and the
+/// versioned `v1` JSON payload spell the same thing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Intent {
+    /// A locally created Event: its row's bytes, waiting for their first
+    /// PUT. The intent is the marker that they still owe the server one,
+    /// and carries the intended UID — the one proof a later collision at
+    /// the href can be checked against, whatever a pull stored there.
+    Create { uid: String, claimed: bool },
+    /// An edit replayed onto a copy: a retitle, or a Reply's PARTSTAT.
+    Edit(Edit),
+    /// The user's delete of the Event the target row holds. `force` is the
+    /// user's "delete anyway" after a Conflict with a server-side change.
+    /// `base_etag` is the server copy's ETag when the delete was queued:
+    /// the baseline the race check compares against, immune to whatever
+    /// earlier intents replayed onto the row meanwhile. `None` when the
+    /// copy carried no ETag then — an unverifiable baseline, never a
+    /// silent match. `await_create` marks a delete queued behind a
+    /// claimed local Create: its baseline is the ETag that Create lands
+    /// with, reconciled when the delete's turn comes.
+    Delete {
+        force: bool,
+        base_etag: Option<String>,
+        await_create: bool,
+    },
+    /// A Split: the old Series truncated at `at`'s Occurrence, and a new
+    /// one under `uid` at `href`, its bytes already the local row's.
+    /// `phase` records how far this Split's own truncate got: attempted
+    /// (persisted before the PUT, so an uncertain outcome protects the
+    /// tail) vs confirmed (the PUT answered 2xx). Only confirmed proves
+    /// a missing cut is this Split's doing; a definitively rejected PUT
+    /// clears the phase back to none, and an attempt is never promoted
+    /// by a matching rule bound alone.
+    Split {
+        at: String,
+        uid: String,
+        href: String,
+        phase: SplitPhase,
+    },
+}
+
+impl Intent {
+    /// Reads the store's spelling of an intent: `kind` names the shape,
+    /// the JSON carries the `v1` payload. Unreadable means the change can
+    /// never apply, so it becomes the user's to discard.
+    pub fn from_stored(kind: &str, intent: &Value) -> Option<Self> {
+        if intent.get("v").and_then(Value::as_i64) != Some(1) {
+            return None;
+        }
+        let text = |name: &str| intent.get(name).and_then(Value::as_str).map(str::to_owned);
+        Some(match kind {
+            "create" => Self::Create {
+                uid: text("uid").unwrap_or_default(),
+                claimed: intent
+                    .get("claimed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            },
+            "retitle" => Self::Edit(Edit::SetSummary(text("summary")?)),
+            "reply" => Self::Edit(Edit::SetPartstat {
+                attendee: text("attendee")?,
+                partstat: text("partstat")?,
+                recurrence_id: text("recurrence_id").unwrap_or_default(),
+            }),
+            "delete" => Self::Delete {
+                force: intent
+                    .get("force")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                base_etag: text("etag"),
+                await_create: intent
+                    .get("await_create")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            },
+            "split" => Self::Split {
+                at: text("at")?,
+                uid: text("uid")?,
+                href: text("href")?,
+                phase: match intent.get("phase").and_then(Value::as_str) {
+                    Some("attempted") => SplitPhase::Attempted,
+                    Some("confirmed") => SplitPhase::Confirmed,
+                    // Payloads written before phases existed: the old
+                    // boolean could only mean an attempt was recorded.
+                    _ if intent
+                        .get("truncated")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false) =>
+                    {
+                        SplitPhase::Attempted
+                    }
+                    _ => SplitPhase::None,
+                },
+            },
+            _ => return None,
+        })
+    }
+
+    /// Writes the store's spelling of an intent: the `kind` text and the
+    /// versioned `v1` JSON payload. The one place both are spelled, so
+    /// queueing and replaying can never drift apart.
+    pub fn to_stored(&self) -> (&'static str, Value) {
+        match self {
+            Self::Create { uid, claimed } => {
+                ("create", json!({"v": 1, "uid": uid, "claimed": claimed}))
+            }
+            Self::Edit(Edit::SetSummary(summary)) => {
+                ("retitle", json!({"v": 1, "summary": summary}))
+            }
+            Self::Edit(Edit::SetPartstat {
+                attendee,
+                partstat,
+                recurrence_id,
+            }) => (
+                "reply",
+                json!({"v": 1, "attendee": attendee, "partstat": partstat, "recurrence_id": recurrence_id}),
+            ),
+            Self::Delete {
+                force,
+                base_etag,
+                await_create,
+            } => (
+                "delete",
+                json!({"v": 1, "force": force, "etag": base_etag, "await_create": await_create}),
+            ),
+            Self::Split {
+                at,
+                uid,
+                href,
+                phase,
+            } => (
+                "split",
+                json!({"v": 1, "at": at, "uid": uid, "href": href,
+                "phase": match phase {
+                    SplitPhase::None => "none",
+                    SplitPhase::Attempted => "attempted",
+                    SplitPhase::Confirmed => "confirmed",
+                }}),
+            ),
+        }
+    }
+
+    /// A Split intent's new Series href, borrowed from the stored payload:
+    /// the one field the read overlay needs without owning the intent.
+    pub fn split_tail_href<'a>(kind: &str, intent: &'a Value) -> Option<&'a str> {
+        // Only a readable Split links its tail: an invalid payload
+        // (wrong version, missing fields) leaves the change discoverable
+        // on its actual target instead of flagging an unrelated row.
+        if !matches!(Self::from_stored(kind, intent), Some(Self::Split { .. })) {
+            return None;
+        }
+        intent.get("href").and_then(Value::as_str)
+    }
+
+    /// Whether this is a Reply — the one intent a gone Invitation drops
+    /// silently instead of Conflicting: a cancelled or deleted Invitation
+    /// needs no answer.
+    pub fn is_reply(&self) -> bool {
+        matches!(self, Self::Edit(Edit::SetPartstat { .. }))
+    }
+
+    /// Whether `event` already carries this intent's effect: the
+    /// settlement check for a PUT whose confirmation never arrived
+    /// directly — the read-back either shows the edit or it does not.
+    pub fn holds_in(&self, event: &EventResource) -> bool {
+        match self {
+            Self::Edit(Edit::SetSummary(summary)) => {
+                event.summary().is_some_and(|found| &found == summary)
+            }
+            Self::Edit(Edit::SetPartstat {
+                attendee,
+                partstat,
+                recurrence_id,
+            }) => event
+                .partstat_for(attendee, recurrence_id)
+                .is_some_and(|found| &found == partstat),
+            _ => true,
+        }
+    }
+
+    /// Replays the intent over `event`'s copy, for the local view. An
+    /// intent that cannot apply leaves the copy as it was: the view falls
+    /// back to what stands underneath it.
+    pub fn replay_over(&self, event: &mut EventResource) -> Result<(), ReplayError> {
+        match self {
+            // The row's own bytes are the local view of a created Event;
+            // a delete is the row's tombstone. Nothing to replay.
+            Self::Create { .. } | Self::Delete { .. } => Ok(()),
+            Self::Edit(edit) => event.try_apply(edit).map_err(ReplayError::Edit),
+            Self::Split { at, uid, .. } => {
+                // A cut the copy no longer generates must not truncate
+                // what stands after it in the local view: validate by
+                // composing the tail first, and only truncate for a cut
+                // that exists (or one already truncated, which reads
+                // back unchanged).
+                match event.split_tail(at, uid) {
+                    Ok(_) => event.truncate_at(at).map_err(ReplayError::Split),
+                    Err(SplitError::CutGone) => {
+                        let mut probe = event.clone();
+                        match probe.truncate_at(at) {
+                            Ok(()) if probe.to_bytes() == event.to_bytes() => Ok(()),
+                            _ => Err(ReplayError::Split(SplitError::CutGone)),
+                        }
+                    }
+                    Err(err) => Err(ReplayError::Split(err)),
+                }
+            }
+        }
+    }
+}

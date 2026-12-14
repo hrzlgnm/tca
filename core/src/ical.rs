@@ -9,7 +9,7 @@
 //! derived from them, and an edit yields new bytes that differ from the old
 //! only in the lines it touches.
 
-use std::{fmt, ops::Range};
+use std::{borrow::Cow, fmt, ops::Range};
 
 use ical::{
     alarm::IcalAlarms,
@@ -18,12 +18,14 @@ use ical::{
     recur::{
         IcalRecurDateTime,
         instant::{IcalRecurInstant, IcalRecurTimeline},
-        set::IcalRecurOverride,
+        set::{IcalRecurOverride, IcalRecurSet},
     },
     tree::{
         cst::{IcalCst, IcalItem},
         line::IcalLine,
+        param::{lens::IcalParamLens, partstat::PARTSTAT, tzid::TZID},
     },
+    tz::IcalTz,
     tzdb,
     value::IcalValue,
 };
@@ -64,7 +66,63 @@ pub struct Reminder {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
     SetSummary(String),
+    /// A Reply: the participation status on the attendee's own line. The
+    /// address is the `mailto:` value as the resource writes it.
+    /// `recurrence_id` scopes the Reply to one Occurrence's Override
+    /// (empty = the Series as a whole, the master's line).
+    SetPartstat {
+        attendee: String,
+        partstat: String,
+        recurrence_id: String,
+    },
 }
+
+/// Why an [`Edit`] could not be applied. The bytes are then left alone: a
+/// change that cannot apply is the caller's Conflict to raise, never a
+/// half-applied resource.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditError {
+    /// The attendee the Reply answers is no longer in the Event.
+    AttendeeGone,
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AttendeeGone => f.write_str("the attendee this Reply answers is gone"),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
+
+/// Why a Series cannot be cut in two at an Occurrence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitError {
+    /// The Event has no recurrence rule: a one-off Event cannot be cut.
+    NotSeries,
+    /// The cut text is not a date or date-time.
+    BadCut,
+    /// The cut names no Occurrence the Series generates.
+    CutGone,
+    /// The Series' DTSTART names a time zone no VTIMEZONE defines and
+    /// the database does not know: partitioning by it would mean
+    /// treating it as floating time, which it is not.
+    UnresolvedZone,
+}
+
+impl fmt::Display for SplitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSeries => f.write_str("the Event is not a Series"),
+            Self::BadCut => f.write_str("the cut is not a readable date or date-time"),
+            Self::CutGone => f.write_str("the cut names no Occurrence of the Series"),
+            Self::UnresolvedZone => f.write_str("the Series' time zone is not defined"),
+        }
+    }
+}
+
+impl std::error::Error for SplitError {}
 
 /// When an Occurrence happens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,9 +251,24 @@ impl EventResource {
 
 impl EventResource {
     /// Applies `edit`, changing only the lines it touches: every other byte
-    /// stays as parsed.
-    pub fn apply(&mut self, edit: Edit) {
-        let event = self.master_mut();
+    /// stays as parsed. A change that cannot apply (an [`EditError`]) leaves
+    /// the resource exactly as it was.
+    pub fn try_apply(&mut self, edit: &Edit) -> Result<(), EditError> {
+        // A scoped Reply edits only its Occurrence's component; every
+        // other edit goes to the master, as before.
+        let scoped =
+            matches!(edit, Edit::SetPartstat { recurrence_id, .. } if !recurrence_id.is_empty());
+        let event = if scoped {
+            let Edit::SetPartstat { recurrence_id, .. } = edit else {
+                unreachable!()
+            };
+            match self.occurrence_mut(recurrence_id) {
+                Some(event) => event,
+                None => return Err(EditError::AttendeeGone),
+            }
+        } else {
+            self.master_mut()
+        };
         match edit {
             Edit::SetSummary(summary) => {
                 if event.prop::<SUMMARY>().is_none() {
@@ -205,8 +278,389 @@ impl EventResource {
                     .prop_mut::<SUMMARY>()
                     .expect("a SUMMARY, found or just added")
                     .set_text(summary);
+                Ok(())
+            }
+            Edit::SetPartstat {
+                attendee, partstat, ..
+            } => {
+                for item in &mut event.items {
+                    let IcalItem::Prop(line) = item else { continue };
+                    if !line.name.get().eq_ignore_ascii_case("ATTENDEE") {
+                        continue;
+                    }
+                    if !line.raw_value_str().trim().eq_ignore_ascii_case(attendee) {
+                        continue;
+                    }
+                    let escaper = line.value.escaper;
+                    let partstat = PARTSTAT::encode(&Cow::from(partstat.as_str()), escaper);
+                    if let Some(found) = line.param_mut::<PARTSTAT>() {
+                        *found = partstat;
+                    } else {
+                        line.params.push(partstat);
+                    }
+                    return Ok(());
+                }
+                Err(EditError::AttendeeGone)
             }
         }
+    }
+
+    /// Bounds the Series so nothing happens at or after `at`, the cut
+    /// Occurrence's identity text, civil on the Series' clock: the rule is
+    /// ended at the last Occurrence before it, and the Overrides and
+    /// exclusions at or after it travel to the new Series instead.
+    ///
+    /// Idempotent, so a replay may find the truncate already landed: a
+    /// Series already generating nothing at or after the cut is left as is.
+    pub fn truncate_at(&mut self, at: &str) -> Result<(), SplitError> {
+        let clock = self.clock_for(at)?;
+        if clock.unresolved {
+            return Err(SplitError::UnresolvedZone);
+        }
+        let cut = cut_identity(at, &clock).ok_or(SplitError::BadCut)?;
+        let Some(until) = self.truncate_bound(at)? else {
+            return Ok(());
+        };
+        let exclude_dtstart = prop_line(self.master().expect("checked above"), "RRULE").is_none()
+            && civil_of(self.master().expect("checked above"), "DTSTART")
+                .is_some_and(|start| start >= cut);
+        let master = self.master_mut();
+        bound_rule(master, &until);
+        filter_datelist(master, "EXDATE", &clock, |id| id < cut);
+        filter_datelist(master, "RDATE", &clock, |id| id < cut);
+        if exclude_dtstart {
+            // An RDATE-only master has no rule to end before DTSTART,
+            // and DTSTART always occurs: exclude it explicitly so the
+            // head does not keep the cut Occurrence.
+            if let Some(line) = prop_line(master, "DTSTART") {
+                let mut exdate = line.clone();
+                exdate.name.set("EXDATE");
+                master.push_line(exdate);
+            }
+        }
+        drop_overrides(&mut self.cst, &clock, |id| id < cut);
+        Ok(())
+    }
+
+    /// Whether nothing in this resource happens at or after `at`:
+    /// the standing shape of a completed truncation, including a
+    /// one-off head a Split left behind.
+    pub fn ends_before(&self, at: &str) -> Result<bool, SplitError> {
+        let clock = self.clock_for(at)?;
+        if clock.unresolved {
+            return Err(SplitError::UnresolvedZone);
+        }
+        let cut = cut_identity(at, &clock).ok_or(SplitError::BadCut)?;
+        Ok(!self.walk_to(cut)?.at_or_after)
+    }
+
+    /// The UNTIL value [`truncate_at`](Self::truncate_at) would write for
+    /// a cut at `at`, without writing it: `None` when nothing happens at
+    /// or after the cut (the truncate is already the standing shape).
+    /// The push persists this before its PUT, so a retry can recognise
+    /// its own truncate by the bound it wrote.
+    pub fn truncate_bound(&self, at: &str) -> Result<Option<String>, SplitError> {
+        let clock = self.clock_for(at)?;
+        if clock.unresolved {
+            return Err(SplitError::UnresolvedZone);
+        }
+        let cut = cut_identity(at, &clock).ok_or(SplitError::BadCut)?;
+        let master = self.master().ok_or(SplitError::NotSeries)?;
+        // An already-ended head is recognised before the Series check:
+        // truncating an RDATE-only head at its start removes every
+        // RDATE (and rule) it had, so identity must come from the
+        // occurrence walk — nothing left at or after the cut is the
+        // no-op shape, while a true one-off still occurring there is
+        // not a Series to bound.
+        let walk = self.walk_to(cut)?;
+        if !walk.at_or_after {
+            return Ok(None);
+        }
+        if !is_series(master) {
+            return Err(SplitError::NotSeries);
+        }
+        // The cut is the first Occurrence: the old Series is left with
+        // nothing at all, which the wire says by ending its rule before it
+        // starts — the convention a client writes when every Occurrence
+        // is gone.
+        let start = IcalRecurDateTime::from_seconds(self.series_start() - DAY_SECONDS);
+        // The bound comes from the rule alone: an RDATE after the last
+        // rule Occurrence must not extend a COUNT-bounded rule when
+        // COUNT is dropped for UNTIL (daily-from-Jan-5 COUNT=1 with an
+        // RDATE on Jan 8 would otherwise gain Jan 6 and 7).
+        let bound = walk.last_rule.unwrap_or(start);
+        Ok(Some(until_text(bound, &clock).ok_or(SplitError::BadCut)?))
+    }
+
+    /// Composes the new Series a Split at `at` creates under `uid`: the cut
+    /// Occurrence and every one after it, same rule and same zone, with the
+    /// Overrides and exclusions at or after the cut carried over verbatim.
+    /// The returned bytes are the new resource, ready to be created under
+    /// a fresh href.
+    pub fn split_tail(&self, at: &str, uid: &str) -> Result<Vec<u8>, SplitError> {
+        let clock = self.clock_for(at)?;
+        if clock.unresolved {
+            return Err(SplitError::UnresolvedZone);
+        }
+        let cut = cut_identity(at, &clock).ok_or(SplitError::BadCut)?;
+        let master = self.master().ok_or(SplitError::NotSeries)?;
+        if !is_series(master) {
+            return Err(SplitError::NotSeries);
+        }
+        let walk = self.walk_to(cut)?;
+        if !walk.cut_is {
+            return Err(SplitError::CutGone);
+        }
+        let mut tail = self.cst.clone();
+        let tail_master = master_mut(&mut tail).expect("the clone keeps its master");
+        // The new Series starts at the first rule Occurrence at or
+        // after the cut, preserving the rule's phase when the cut came
+        // from an RDATE between rule Occurrences (the cut RDATE itself
+        // travels below). With no rule Occurrence left, the tail is
+        // RDATEs only and the rule goes.
+        let (dtstart_id, drop_rule) = match walk.next_rule {
+            Some(next) => (next, false),
+            None => (cut, true),
+        };
+        set_prop(tail_master, "UID", uid);
+        set_prop(tail_master, "DTSTART", &identity_text(dtstart_id, &clock));
+        if prop_line(master, "DTEND").is_some() {
+            // Elapsed, not civil, and each endpoint on its own clock:
+            // a master crossing a DST jump has a civil span an hour
+            // longer than its true duration, and a DTEND written in
+            // UTC or another zone must be resolved as written, not as
+            // DTSTART's wall time. The zone horizon covers the tail's
+            // own start year, which can sit far past the cut's. An end
+            // that cannot be resolved or rewritten rejects the Split
+            // outright — queueing a tail with a stale DTEND would
+            // silently corrupt every later Occurrence's end.
+            let clock = self.clock_through(Some(dtstart_id.year))?;
+            let start_line = prop_line(master, "DTSTART").expect("clock came from it");
+            let end_line = prop_line(master, "DTEND").expect("checked above");
+            let start_i = instant_of(start_line, &clock).ok_or(SplitError::UnresolvedZone)?;
+            let end_i = instant_of(end_line, &clock).ok_or(SplitError::UnresolvedZone)?;
+            // dtstart_id is told on DTSTART's clock.
+            let placed = instant_of_civil(dtstart_id, start_line, &clock)
+                .ok_or(SplitError::UnresolvedZone)?;
+            let moved_instant = placed.saturating_add(end_i.saturating_sub(start_i));
+            let (end_text, drop_tzid) = format_instant(moved_instant, end_line, &clock)
+                .ok_or(SplitError::UnresolvedZone)?;
+            set_prop(tail_master, "DTEND", &end_text);
+            if drop_tzid {
+                // The moved end fell in a repeated fall-back hour: its
+                // local spelling would read back an hour early under
+                // TZID, so it was written in UTC and the parameter goes.
+                drop_param(tail_master, "DTEND", "TZID");
+            }
+        }
+        if drop_rule {
+            remove_prop(tail_master, "RRULE");
+        }
+        // The rule keeps its end; a COUNT that counted the Occurrences
+        // before the cut is recounted for the ones that travel.
+        recount_rule(tail_master, walk.before);
+        filter_datelist(tail_master, "EXDATE", &clock, |id| id >= cut);
+        filter_datelist(tail_master, "RDATE", &clock, |id| id >= cut);
+        drop_overrides(&mut tail, &clock, |id| id >= cut);
+        // One UID per resource: the Overrides that traveled take the new
+        // Series' name too.
+        set_uids(&mut tail, uid);
+        Ok(tail.to_bytes())
+    }
+
+    /// The master's SUMMARY text, if it has one.
+    pub fn summary(&self) -> Option<String> {
+        self.master()
+            .and_then(|master| master.prop::<SUMMARY>())
+            .map(|summary| summary.0.into_owned())
+    }
+
+    /// The PARTSTAT parameter on the named attendee's line, if the
+    /// attendee is present and carries one.
+    pub fn partstat(&self, attendee: &str) -> Option<String> {
+        self.partstat_for(attendee, "")
+    }
+
+    /// The PARTSTAT on an attendee's line within one Occurrence's
+    /// component (`recurrence_id` empty = the master's).
+    pub fn partstat_for(&self, attendee: &str, recurrence_id: &str) -> Option<String> {
+        let master = if recurrence_id.is_empty() {
+            self.master()?
+        } else {
+            self.vevents().find(|event| {
+                prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
+                    line.raw_value_str()
+                        .trim()
+                        .eq_ignore_ascii_case(recurrence_id.trim())
+                })
+            })?
+        };
+        for item in &master.items {
+            let IcalItem::Prop(line) = item else { continue };
+            if !line.name.get().eq_ignore_ascii_case("ATTENDEE") {
+                continue;
+            }
+            if line.raw_value_str().trim().eq_ignore_ascii_case(attendee) {
+                return line
+                    .param::<PARTSTAT>()
+                    .map(|partstat| partstat.into_owned());
+            }
+        }
+        None
+    }
+
+    /// Whether the Event is read-only for editing in v1: it has an
+    /// organizer and attendees to tell. That covers Invitations organized
+    /// by someone else and Events the user organizes with attendees —
+    /// editing those returns with sending Invitations (spec, Out of
+    /// scope). Only a Reply (and a Reminder) may still be written.
+    pub fn organizer_with_attendees(&self) -> bool {
+        let cal = self.cst.decode();
+        events(&cal.components).any(|event| {
+            // Presence, not decoded text: ORGANIZER decodes as a calendar
+            // address, never as the text value `text()` reads.
+            let has = |kind: IcalPropKind| {
+                event
+                    .props
+                    .iter()
+                    .any(|prop| matches!(&prop.name, IcalPropName::Kind(k) if *k == kind))
+            };
+            has(IcalPropKind::Organizer) && has(IcalPropKind::Attendee)
+        })
+    }
+
+    /// The Series' clock, from its master's DTSTART, with zone
+    /// definitions loaded through the cut's year: a zone completed
+    /// only to DTSTART + a few years would hold its last offset past
+    /// that horizon and convert distant cuts wrongly.
+    fn clock_for(&self, at: &str) -> Result<Clock, SplitError> {
+        let cut_year = at.get(..4).and_then(|digits| digits.parse::<i32>().ok());
+        self.clock_through(cut_year)
+    }
+
+    /// The Series' clock with zone definitions loaded through `year`
+    /// (plus margin): conversions at that horizon are true transitions,
+    /// not a held last offset.
+    fn clock_through(&self, year: Option<i32>) -> Result<Clock, SplitError> {
+        let master = self.master().ok_or(SplitError::NotSeries)?;
+        let cal = self.cst.decode();
+        let start_year = civil_of(master, "DTSTART").map_or(9999, |start| start.year);
+        let through = start_year
+            .max(year.unwrap_or(i32::MIN))
+            .saturating_add(2)
+            .clamp(1970, 9999);
+        let zones = tzdb::zones(&cal.components, through);
+        clock_of(master, &zones).ok_or(SplitError::NotSeries)
+    }
+
+    /// The master VEVENT, the one without a RECURRENCE-ID; a resource
+    /// holding only Overrides offers its first as the stand-in.
+    fn master(&self) -> Option<&IcalCst<'static>> {
+        let mut vevents = self.vevents();
+        let first = vevents.next()?;
+        if has_recurrence_id(first) {
+            vevents.find(|event| !has_recurrence_id(event))
+        } else {
+            Some(first)
+        }
+    }
+
+    /// The master's DTSTART, civil as written.
+    fn series_start(&self) -> i64 {
+        self.master()
+            .and_then(|master| civil_of(master, "DTSTART"))
+            .map_or(0, |start| start.seconds())
+    }
+
+    fn vevents(&self) -> impl Iterator<Item = &IcalCst<'static>> {
+        self.cst.items.iter().filter_map(|item| match item {
+            IcalItem::Component(child) if is_vevent(child) => Some(&**child),
+            _ => None,
+        })
+    }
+
+    /// Walks the Series' occurrence set in identity order up to `cut`.
+    fn walk_to(&self, cut: IcalRecurDateTime) -> Result<WalkTo, SplitError> {
+        let cal = self.cst.decode();
+        let zones = tzdb::zones(&cal.components, cut.year + 1);
+        let set = IcalRecurSet::of_uid_in(&cal.components, &self.uid, &zones);
+        if set.start.is_none() {
+            return Err(SplitError::NotSeries);
+        }
+        let mut found = WalkTo {
+            last: None,
+            before: 0,
+            cut_is: false,
+            at_or_after: false,
+            next_rule: None,
+            last_rule: None,
+        };
+        // A rule's COUNT counts the instances it generates, excluded
+        // ones included: recounting the tail from the visible expansion
+        // would hand it Occurrences the original rule never yielded
+        // (an EXDATE before the cut spending one of the count here).
+        let series_zone = match &set.zone {
+            ical::recur::set::IcalRecurZone::Tz(id) => {
+                zones.iter().find(|zone| &zone.id == id).cloned()
+            }
+            _ => None,
+        };
+        let (rule_before, next_rule, last_rule) = rule_walk(&set, cut, series_zone.as_ref());
+        found.next_rule = next_rule;
+        found.last_rule = last_rule;
+        let mut visible_before = 0;
+        // Zoned, like the timeline: a nonexistent local time in a DST
+        // gap is not an Occurrence (and spends no COUNT slot), so the
+        // civil walk would exhaust COUNT early and lose later cuts.
+        let visible = match &series_zone {
+            Some(zone) => set.expand_in_zone(zone),
+            None => set.expand(),
+        };
+        for occurrence in visible {
+            match occurrence.id.cmp(&cut) {
+                std::cmp::Ordering::Less => {
+                    found.last = Some(occurrence.id);
+                    visible_before += 1;
+                }
+                std::cmp::Ordering::Equal => {
+                    found.cut_is = true;
+                    found.at_or_after = true;
+                    break;
+                }
+                std::cmp::Ordering::Greater => {
+                    found.at_or_after = true;
+                    break;
+                }
+            }
+        }
+        found.before = if set.rules.is_empty() {
+            visible_before
+        } else {
+            rule_before
+        };
+        Ok(found)
+    }
+
+    /// The Override component naming `recurrence_id`, if the resource
+    /// has one: a scoped Reply's target component.
+    fn occurrence_mut(&mut self, recurrence_id: &str) -> Option<&mut IcalCst<'static>> {
+        let mut vevents: Vec<&mut IcalCst<'static>> = self
+            .cst
+            .items
+            .iter_mut()
+            .filter_map(|item| match item {
+                IcalItem::Component(child) if is_vevent(child) => Some(&mut **child),
+                _ => None,
+            })
+            .collect();
+        let at = vevents.iter().position(|event| {
+            prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
+                line.raw_value_str()
+                    .trim()
+                    .eq_ignore_ascii_case(recurrence_id.trim())
+            })
+        })?;
+        Some(vevents.swap_remove(at))
     }
 
     /// The VEVENT an edit goes to: the one-off Event's or the Series' (the
@@ -255,6 +709,478 @@ pub fn is_task_only(raw: &[u8]) -> bool {
     };
     has_kind(|kind| matches!(kind, IcalComponentKind::VTodo))
         && !has_kind(|kind| matches!(kind, IcalComponentKind::VEvent))
+}
+
+/// One day, in civil seconds: the day before a start is a start minus one.
+const DAY_SECONDS: i64 = 86_400;
+
+/// What a walk up to a cut found.
+struct WalkTo {
+    /// The identity of the last Occurrence before the cut.
+    last: Option<IcalRecurDateTime>,
+    /// How many Occurrences precede the cut.
+    before: u32,
+    /// Whether the cut itself is one the Series generates.
+    cut_is: bool,
+    /// Whether anything happens at or after the cut.
+    at_or_after: bool,
+    /// The last identity the rules generate before the cut, if any:
+    /// the head's bound comes from the rule alone, never from an
+    /// RDATE the merged set happens to place last.
+    last_rule: Option<IcalRecurDateTime>,
+    /// The first identity the rules generate at or after the cut, if
+    /// any: the tail's DTSTART, preserving the rule's phase when the
+    /// cut itself came from an RDATE between rule Occurrences.
+    next_rule: Option<IcalRecurDateTime>,
+}
+
+/// How a Series' master writes its DTSTART: which clock its identities are
+/// told on, and whether they are dates.
+struct Clock {
+    /// The DTSTART's zone as the resource defines it — embedded
+    /// VTIMEZONE or database — so partitioning converts exactly as
+    /// expansion does, custom TZIDs included. `None` for UTC-form and
+    /// floating starts.
+    zone: Option<IcalTz>,
+    /// Every zone the resource names, for telling other values' TZIDs.
+    zones: Vec<IcalTz>,
+    /// The DTSTART ends in `Z`: identities are the UTC wall clock.
+    utc: bool,
+    /// An All-day Series: identities are dates.
+    date: bool,
+    /// DTSTART carries a TZID no zone in the resource (or the database)
+    /// defines. Such a Series cannot be partitioned safely: its clock
+    /// is neither the zone it names nor floating time.
+    unresolved: bool,
+}
+
+/// The Series' clock, from its master's DTSTART line.
+fn clock_of(component: &IcalCst<'_>, zones: &[IcalTz]) -> Option<Clock> {
+    let line = prop_line(component, "DTSTART")?;
+    let text = line.raw_value_str();
+    let tzid = line.param::<TZID>();
+    let zone = tzid
+        .as_ref()
+        .and_then(|tzid| zones.iter().find(|zone| zone.id == tzid.as_ref()).cloned());
+    Some(Clock {
+        unresolved: tzid.is_some() && zone.is_none(),
+        zone,
+        zones: zones.to_vec(),
+        utc: text.contains(['T', 't']) && text.ends_with(['Z', 'z']),
+        date: !text.contains(['T', 't']),
+    })
+}
+
+/// The cut Occurrence's identity: `at` is its text, told on the Series'
+/// clock. A value written with a `Z` is placed and re-told; on a UTC or
+/// floating Series the written value already is the identity.
+fn cut_identity(at: &str, clock: &Clock) -> Option<IcalRecurDateTime> {
+    let utc_written = at.ends_with(['Z', 'z']);
+    let base = IcalRecurDateTime::parse(at.trim_end_matches(['Z', 'z']).trim()).ok()?;
+    if !utc_written {
+        return Some(base);
+    }
+    match &clock.zone {
+        Some(zone) => Some(zone.local(base.seconds())),
+        None if clock.unresolved => None,
+        None => Some(base),
+    }
+}
+
+/// The identity a date or date-time text names, on the Series' clock: a
+/// value written on that clock is read as is; one written with a `Z`, or
+/// under its own TZID, is placed and re-told through the same zones
+/// expansion uses. A TZID no zone defines is unreadable here.
+fn identity_of(text: &str, tzid: Option<&str>, clock: &Clock) -> Option<IcalRecurDateTime> {
+    let utc_written = text.ends_with(['Z', 'z']);
+    let base = IcalRecurDateTime::parse(text.trim_end_matches(['Z', 'z']).trim()).ok()?;
+    let instant = if utc_written {
+        base.seconds()
+    } else if let Some(name) = tzid {
+        // A TZID nothing defines cannot be told on the Series' clock:
+        // unreadable, never read as floating.
+        let zone = clock.zones.iter().find(|zone| zone.id == name)?;
+        zone.resolve(base).literal_instant(base)
+    } else {
+        return Some(base);
+    };
+    Some(match &clock.zone {
+        Some(series) => series.local(instant),
+        // A floating or UTC Series reads its identities as if on UTC, as
+        // the crate does.
+        None => IcalRecurDateTime::from_seconds(instant),
+    })
+}
+
+/// The instant a property line names, resolved on its own written form:
+/// UTC for a `Z` value, its own TZID's zone for a zoned one, the civil
+/// reading itself for floating and date values.
+fn instant_of(line: &IcalLine<'_>, clock: &Clock) -> Option<i64> {
+    let text = line.raw_value_str();
+    let base = IcalRecurDateTime::parse(text.trim_end_matches(['Z', 'z']).trim()).ok()?;
+    instant_of_civil(base, line, clock)
+}
+
+/// The instant a civil reading names when told on `like`'s clock.
+fn instant_of_civil(civil: IcalRecurDateTime, like: &IcalLine<'_>, clock: &Clock) -> Option<i64> {
+    let text = like.raw_value_str();
+    if text.ends_with(['Z', 'z']) || !text.contains(['T', 't']) {
+        return Some(civil.seconds());
+    }
+    match like.param::<TZID>() {
+        Some(tzid) => clock
+            .zones
+            .iter()
+            .find(|zone| zone.id == tzid.as_ref())
+            .map(|zone| zone.resolve(civil).literal_instant(civil)),
+        None => Some(civil.seconds()),
+    }
+}
+
+/// Formats an instant in a property line's own written form, so a moved
+/// DTEND keeps the parameters and shape it was written with. The flag
+/// reports a TZID that must go: when the instant lands in the second
+/// pass of a repeated fall-back hour, its local spelling resolves back
+/// to the first pass (RFC 5545 reading), an hour early — so the end is
+/// written in UTC instead, which denotes the instant itself.
+fn format_instant(instant: i64, like: &IcalLine<'_>, clock: &Clock) -> Option<(String, bool)> {
+    let text = like.raw_value_str();
+    let civil = |at: IcalRecurDateTime| {
+        format!(
+            "{:04}{:02}{:02}T{:02}{:02}{:02}",
+            at.year, at.month, at.day, at.hour, at.minute, at.second
+        )
+    };
+    if !text.contains(['T', 't']) {
+        let at = IcalRecurDateTime::from_seconds(instant);
+        return Some((format!("{:04}{:02}{:02}", at.year, at.month, at.day), false));
+    }
+    if text.ends_with(['Z', 'z']) {
+        return Some((
+            format!("{}Z", civil(IcalRecurDateTime::from_seconds(instant))),
+            false,
+        ));
+    }
+    match like.param::<TZID>() {
+        Some(tzid) => clock
+            .zones
+            .iter()
+            .find(|zone| zone.id == tzid.as_ref())
+            .map(|zone| {
+                let local = zone.local(instant);
+                if zone.resolve(local).literal_instant(local) == instant {
+                    (civil(local), false)
+                } else {
+                    (
+                        format!("{}Z", civil(IcalRecurDateTime::from_seconds(instant))),
+                        true,
+                    )
+                }
+            }),
+        None => Some((civil(IcalRecurDateTime::from_seconds(instant)), false)),
+    }
+}
+
+/// An identity as the Series' DTSTART would write it.
+fn identity_text(at: IcalRecurDateTime, clock: &Clock) -> String {
+    if clock.date {
+        return format!("{:04}{:02}{:02}", at.year, at.month, at.day);
+    }
+    let z = if clock.utc { "Z" } else { "" };
+    format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}{z}",
+        at.year, at.month, at.day, at.hour, at.minute, at.second
+    )
+}
+
+/// The UNTIL value that ends a Series at `bound`, in the form its DTSTART
+/// speaks: UTC for a zoned or UTC Series (RFC 5545 3.3.10), a date for an
+/// All-day one, the clock itself for a floating one.
+fn until_text(bound: IcalRecurDateTime, clock: &Clock) -> Option<String> {
+    if clock.date {
+        return Some(format!(
+            "{:04}{:02}{:02}",
+            bound.year, bound.month, bound.day
+        ));
+    }
+    match &clock.zone {
+        Some(zone) => {
+            let utc = IcalRecurDateTime::from_seconds(zone.resolve(bound).literal_instant(bound));
+            Some(format!(
+                "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+                utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second
+            ))
+        }
+        None => Some(identity_text(bound, clock)),
+    }
+}
+
+/// How many instances the Series' rules generate before `cut`, exclusions
+/// and additions aside: the count a recount subtracts from COUNT.
+fn rule_walk(
+    set: &ical::recur::set::IcalRecurSet,
+    cut: IcalRecurDateTime,
+    zone: Option<&IcalTz>,
+) -> (u32, Option<IcalRecurDateTime>, Option<IcalRecurDateTime>) {
+    let Some(start) = set.start else {
+        return (0, None, None);
+    };
+    let mut before = 0;
+    let mut next: Option<IcalRecurDateTime> = None;
+    let mut last = None;
+    for rule in &set.rules {
+        let expand = ical::recur::expand::IcalRecurExpand::new(rule.clone(), start);
+        // Zone-aware, like the timeline: a nonexistent local time in a
+        // DST gap is skipped without spending a COUNT slot, while an
+        // EXDATE'd instance still spends one. Counting the raw civil
+        // stream recounts the tail one occurrence short.
+        let expand = match zone {
+            Some(zone) => expand.in_zone(zone.clone()),
+            None => expand,
+        };
+        for identity in expand {
+            if identity < cut {
+                before += 1;
+                last = Some(identity);
+            } else {
+                next = Some(match next {
+                    Some(current) if current <= identity => current,
+                    _ => identity,
+                });
+                break;
+            }
+        }
+    }
+    (before, next, last)
+}
+
+/// Ends the master's rule at `until`, changing only the parts the bound
+/// touches: every other rule part stays byte for byte, and a COUNT —
+/// exclusive with UNTIL — is dropped.
+fn bound_rule(component: &mut IcalCst<'_>, until: &str) {
+    let Some(line) = rrule_line_mut(component) else {
+        return;
+    };
+    let bound = format!("UNTIL={until}");
+    let mut parts = rule_parts(line);
+    parts.retain(|part| {
+        part.split_once('=')
+            .is_none_or(|(name, _)| !name.trim().eq_ignore_ascii_case("COUNT"))
+    });
+    match parts.iter_mut().find(|part| {
+        part.split_once('=')
+            .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("UNTIL"))
+    }) {
+        Some(found) => *found = bound,
+        None => parts.push(bound),
+    }
+    set_rule_value(line, &parts);
+}
+
+/// Recounts a COUNT that included the `before` Occurrences that stayed
+/// behind, so the new Series ends where the old one would have. A rule
+/// bounded by UNTIL, or open-ended, keeps its end as it is.
+fn recount_rule(component: &mut IcalCst<'_>, before: u32) {
+    let Some(line) = rrule_line_mut(component) else {
+        return;
+    };
+    let mut parts = rule_parts(line);
+    let Some(count) = parts.iter().position(|part| {
+        part.split_once('=')
+            .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("COUNT"))
+    }) else {
+        return;
+    };
+    let kept = parts[count]
+        .split_once('=')
+        .and_then(|(_, value)| value.trim().parse::<u32>().ok())
+        .map(|count| count.saturating_sub(before))
+        .unwrap_or(1)
+        .max(1);
+    parts[count] = format!("COUNT={kept}");
+    set_rule_value(line, &parts);
+}
+
+/// The master's RRULE line, mutable: the one line both rule surgeries
+/// rewrite.
+fn rrule_line_mut<'c, 'i>(component: &'c mut IcalCst<'i>) -> Option<&'c mut IcalLine<'i>> {
+    component.items.iter_mut().find_map(|item| match item {
+        IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case("RRULE") => Some(line),
+        _ => None,
+    })
+}
+
+/// A rule value's `;`-separated parts, as owned text.
+fn rule_parts(line: &IcalLine<'_>) -> Vec<String> {
+    line.raw_value_str().split(';').map(str::to_owned).collect()
+}
+
+/// Writes a rule's value back as its `;`-separated parts, each part its own
+/// component of `,`-separated values, so no separator is escaped into the
+/// text. The first part replaces the whole value; the rest replace their
+/// components one by one.
+fn set_rule_value(line: &mut IcalLine<'_>, parts: &[String]) {
+    let mut values: Vec<String> = parts[0].split(',').map(str::to_owned).collect();
+    line.value.set(&values);
+    for (i, part) in parts.iter().enumerate().skip(1) {
+        values = part.split(',').map(str::to_owned).collect();
+        line.value.set_component(i, &values);
+    }
+}
+
+/// Gives every VEVENT in the resource the same new UID, the one a Split
+/// renames its Series to: a resource holds one Event (RFC 4791 4.1).
+fn set_uids(root: &mut IcalCst<'_>, uid: &str) {
+    for item in &mut root.items {
+        let IcalItem::Component(child) = item else {
+            continue;
+        };
+        if is_vevent(child) {
+            set_prop(child, "UID", uid);
+        }
+    }
+}
+
+/// Drops the Override VEVENTs `keep` does not keep, by the identity each
+/// one's RECURRENCE-ID names. An Override whose identity cannot be read is
+/// kept: dropping bytes over a failed read would be silent data loss.
+fn drop_overrides(root: &mut IcalCst<'_>, clock: &Clock, keep: impl Fn(IcalRecurDateTime) -> bool) {
+    root.items.retain(|item| match item {
+        IcalItem::Component(child) if is_vevent(child) => match prop_line(child, "RECURRENCE-ID") {
+            Some(line) => {
+                let tzid = line.param::<TZID>();
+                identity_of(&line.raw_value_str(), tzid.as_deref(), clock).is_none_or(&keep)
+            }
+            None => true,
+        },
+        _ => true,
+    });
+}
+
+/// Drops the `name` date-list values (EXDATE, RDATE) `keep` does not
+/// keep, whole lines when nothing in them stays: a Split partitions
+/// both by the cut, since UNTIL ends only the rule, never an RDATE.
+/// The values keep their own spelling and parameters.
+fn filter_datelist(
+    component: &mut IcalCst<'_>,
+    name: &str,
+    clock: &Clock,
+    keep: impl Fn(IcalRecurDateTime) -> bool,
+) {
+    let mut drop: Vec<usize> = Vec::new();
+    for (index, item) in component.items.iter_mut().enumerate() {
+        let IcalItem::Prop(line) = item else { continue };
+        if !line.name.get().eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let tzid = line.param::<TZID>();
+        let tzid = tzid.as_deref();
+        let kept: Vec<String> = line
+            .value
+            .decode_list()
+            .iter()
+            .filter(|value| {
+                // An RDATE period names its start: `start/end`.
+                let named = value.split('/').next().unwrap_or(value);
+                identity_of(named, tzid, clock).is_none_or(&keep)
+            })
+            .map(|value| value.to_string())
+            .collect();
+        if kept.is_empty() {
+            drop.push(index);
+        } else {
+            line.value.set(&kept);
+        }
+    }
+    for index in drop.iter().rev() {
+        component.items.remove(*index);
+    }
+}
+
+/// Whether a master is a Series at all: a recurrence rule, or RDATEs
+/// alone (a tail an earlier Split left rule-less can be split again).
+fn is_series(component: &IcalCst<'_>) -> bool {
+    prop_line(component, "RRULE").is_some() || prop_line(component, "RDATE").is_some()
+}
+
+/// The first property line of `name` in a component.
+fn prop_line<'c, 'i>(component: &'c IcalCst<'i>, name: &str) -> Option<&'c IcalLine<'i>> {
+    component.items.iter().find_map(|item| match item {
+        IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case(name) => Some(line),
+        _ => None,
+    })
+}
+
+/// Sets the value of the first property line of `name`, leaving its
+/// parameters and every other byte alone.
+fn set_prop(component: &mut IcalCst<'_>, name: &str, value: &str) {
+    for item in &mut component.items {
+        let IcalItem::Prop(line) = item else { continue };
+        if line.name.get().eq_ignore_ascii_case(name) {
+            line.value.set(&[value]);
+            return;
+        }
+    }
+}
+
+/// Drops every `param` parameter from the first property line of `name`.
+fn drop_param(component: &mut IcalCst<'_>, name: &str, param: &str) {
+    for item in &mut component.items {
+        let IcalItem::Prop(line) = item else { continue };
+        if line.name.get().eq_ignore_ascii_case(name) {
+            line.params
+                .retain(|candidate| !candidate.name.get().eq_ignore_ascii_case(param));
+            return;
+        }
+    }
+}
+
+/// Removes every property line of `name` from a component.
+fn remove_prop(component: &mut IcalCst<'_>, name: &str) {
+    component.items.retain(
+        |item| !matches!(item, IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case(name)),
+    );
+}
+
+/// The value of the first `name` property, read as the civil date or
+/// date-time as written.
+fn civil_of(component: &IcalCst<'_>, name: &str) -> Option<IcalRecurDateTime> {
+    let line = prop_line(component, name)?;
+    IcalRecurDateTime::parse(line.raw_value_str().trim_end_matches(['Z', 'z']).trim()).ok()
+}
+
+/// The master VEVENT of a raw calendar, mutable: the one without a
+/// RECURRENCE-ID, else the first VEVENT.
+fn master_mut<'r, 'c>(root: &'r mut IcalCst<'c>) -> Option<&'r mut IcalCst<'c>> {
+    let mut vevents: Vec<&mut IcalCst<'c>> = root
+        .items
+        .iter_mut()
+        .filter_map(|item| match item {
+            IcalItem::Component(child) if is_vevent(child) => Some(&mut **child),
+            _ => None,
+        })
+        .collect();
+    if vevents.is_empty() {
+        return None;
+    }
+    let at = vevents
+        .iter()
+        .position(|event| !has_recurrence_id(event))
+        .unwrap_or(0);
+    Some(vevents.swap_remove(at))
+}
+
+/// Whether a raw component is a VEVENT.
+fn is_vevent(component: &IcalCst<'_>) -> bool {
+    component
+        .begin
+        .as_ref()
+        .is_some_and(|begin| begin.raw_value_str().eq_ignore_ascii_case("VEVENT"))
+}
+
+/// Whether a raw component carries a RECURRENCE-ID.
+fn has_recurrence_id(component: &IcalCst<'_>) -> bool {
+    prop_line(component, "RECURRENCE-ID").is_some()
 }
 
 /// The summaries of a Series and its Overrides, by Override identity.

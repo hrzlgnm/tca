@@ -1,0 +1,3806 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! Pending-change replay + Conflicts (issue #33, ADR 0005), through the
+//! public API only: the hermetic Radicale rig for the real
+//! fetch-replay-PUT paths, scripted fakes for the answers no rig gives
+//! (a read-only 403, a 401 mid-push, a server that only fails).
+
+use std::sync::Mutex;
+
+use jiff::{Timestamp, tz::TimeZone};
+use tca_core::{
+    ical::{EventResource, When},
+    pending,
+    store::{AccountId, CalendarId, ChangeState, NewAccount, Store, Target},
+    sync::{Credentials, Sync, SyncError},
+};
+
+fn rig_url() -> String {
+    std::env::var("TCA_TEST_RADICALE_URL").unwrap_or_else(|_| "http://127.0.0.1:5233".into())
+}
+
+const RIG_USER: &str = "sync";
+const RIG_PASSWORD: &str = "sync";
+
+fn rig() -> (tempfile::TempDir, Mutex<Store>) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    (dir, Mutex::new(store))
+}
+
+fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
+    store
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn account(store: &Mutex<Store>) -> AccountId {
+    lock(store)
+        .add_account(&NewAccount {
+            base_url: format!("{}/", rig_url()),
+            username: RIG_USER.into(),
+            label: "Rig".into(),
+        })
+        .unwrap()
+}
+
+fn creds(account: AccountId) -> Credentials {
+    Credentials {
+        account,
+        base_url: format!("{}/", rig_url()),
+        username: RIG_USER.into(),
+        password: RIG_PASSWORD.into(),
+    }
+}
+
+fn now() -> Timestamp {
+    Timestamp::now()
+}
+
+fn event(uid: &str) -> Vec<u8> {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+         BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\n\
+         SUMMARY:Synced\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    .into_bytes()
+}
+
+const SERIES: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:series@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20270105T090000Z\r\n\
+DTEND:20270105T093000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=6\r\n\
+EXDATE:20270119T090000Z\r\n\
+SUMMARY:Weekly\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:series@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20270112T090000Z\r\n\
+DTSTART:20270112T103000Z\r\n\
+DTEND:20270112T110000Z\r\n\
+SUMMARY:Weekly\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+const INVITATION: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:invite@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T090000Z\r\n\
+DTEND:20261214T091500Z\r\n\
+SUMMARY:Invitation\r\n\
+ORGANIZER:mailto:boss@example.org\r\n\
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@example.com\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+fn rig_put(url: &str, body: &[u8]) {
+    let response = reqwest::blocking::Client::new()
+        .put(url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .header("Content-Type", "text/calendar; charset=utf-8")
+        .body(body.to_vec())
+        .send()
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "PUT {url}: {}",
+        response.status()
+    );
+}
+
+/// A server-side edit, the way another client makes one: read the current
+/// ETag, then PUT with If-Match.
+fn rig_edit(url: &str, edit: impl Fn(&str) -> String) {
+    let client = reqwest::blocking::Client::new();
+    let got = client
+        .get(url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .send()
+        .unwrap();
+    assert!(got.status().is_success(), "GET {url}: {}", got.status());
+    let etag = got
+        .headers()
+        .get("ETag")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let body = got.text().unwrap();
+    let response = client
+        .put(url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .header("Content-Type", "text/calendar; charset=utf-8")
+        .header("If-Match", &etag)
+        .body(edit(&body))
+        .send()
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "PUT {url}: {}",
+        response.status()
+    );
+}
+
+fn rig_get(url: &str) -> Option<String> {
+    let response = reqwest::blocking::Client::new()
+        .get(url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .send()
+        .unwrap();
+    // Gone means 404 specifically: any other failure is a broken test,
+    // never silently read as "the resource is gone".
+    match response.status() {
+        status if status.is_success() => Some(response.text().unwrap()),
+        reqwest::StatusCode::NOT_FOUND => None,
+        other => panic!("GET {url}: {other}"),
+    }
+}
+
+fn rig_delete(url: &str) {
+    let response = reqwest::blocking::Client::new()
+        .delete(url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .send()
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "DELETE {url}: {}",
+        response.status()
+    );
+}
+
+fn mkcalendar(url: &str) {
+    let body = r#"<?xml version="1.0" encoding="utf-8"?>
+<mkcalendar xmlns="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop><d:displayname>Replay test</d:displayname></d:prop></d:set></mkcalendar>"#;
+    let response = reqwest::blocking::Client::new()
+        .request(reqwest::Method::from_bytes(b"MKCALENDAR").unwrap(), url)
+        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+        .header("Content-Type", "application/xml; charset=utf-8")
+        .body(body)
+        .send()
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "MKCALENDAR {url}: {}",
+        response.status()
+    );
+}
+
+struct Scratch {
+    cal: CalendarId,
+    href: String,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let url = format!("{}{}", rig_url(), self.href);
+        let _ = reqwest::blocking::Client::new()
+            .delete(&url)
+            .basic_auth(RIG_USER, Some(RIG_PASSWORD))
+            .send();
+    }
+}
+
+fn scratch(store: &Mutex<Store>, account: AccountId, tag: &str) -> Scratch {
+    let href = format!("/sync/replay-{tag}-{}/", now().as_nanosecond());
+    mkcalendar(&format!("{}{}", rig_url(), href));
+    let cal = lock(store)
+        .add_calendar(account, &href, "Replay test")
+        .unwrap();
+    Scratch { cal, href }
+}
+
+/// Puts one Event on the rig and pulls it into the store.
+fn seeded(
+    store: &Mutex<Store>,
+    account: AccountId,
+    cal_href: &str,
+    name: &str,
+    raw: &[u8],
+) -> String {
+    rig_put(&format!("{}{cal_href}{name}", rig_url()), raw);
+    Sync::new()
+        .sync_account(store, &creds(account), now(), false)
+        .unwrap();
+    format!("{cal_href}{name}")
+}
+
+fn target(cal: CalendarId, href: &str) -> Target {
+    Target {
+        calendar: cal,
+        href: href.into(),
+        recurrence_id: String::new(),
+    }
+}
+
+fn summaries(store: &Mutex<Store>) -> Vec<String> {
+    let window = "2026-12-01T00:00:00Z".parse::<Timestamp>().unwrap()
+        .."2027-03-01T00:00:00Z".parse::<Timestamp>().unwrap();
+    lock(store)
+        .occurrences(window, &TimeZone::UTC)
+        .unwrap()
+        .into_iter()
+        .map(|stored| stored.occurrence.summary)
+        .collect()
+}
+
+#[test]
+fn a_retitle_pushes_and_stores_what_the_server_answers() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "retitle");
+    let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
+    let target = target(scratch.cal, &href);
+
+    pending::queue_retitle(&lock(&store), &target, "Daily").unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!(report.pushed, 1);
+    assert_eq!(report.conflicts, 0);
+
+    let on_server = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(on_server.contains("SUMMARY:Daily"), "{on_server}");
+    let stored = lock(&store)
+        .server_copy(scratch.cal, &href)
+        .unwrap()
+        .unwrap();
+    assert!(stored.etag.is_some(), "the server copy carries its ETag");
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    assert_eq!(summaries(&store), ["Daily"]);
+}
+
+#[test]
+fn a_retitle_replays_onto_a_concurrent_server_edit() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "concurrent");
+    let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
+    let target = target(scratch.cal, &href);
+    pending::queue_retitle(&lock(&store), &target, "Mine").unwrap();
+
+    // Another client renames it and adds a room meanwhile: the replay
+    // lands on their copy, keeps their room, and its own summary wins —
+    // no Conflict, because the intent still applies.
+    rig_edit(&format!("{}{href}", rig_url()), |body| {
+        body.replace("SUMMARY:Synced", "SUMMARY:Theirs")
+            .replace("END:VEVENT", "LOCATION:Theirs room\r\nEND:VEVENT")
+    });
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let on_server = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(on_server.contains("SUMMARY:Mine"), "{on_server}");
+    assert!(on_server.contains("LOCATION:Theirs room"), "{on_server}");
+}
+
+#[test]
+fn an_edit_to_a_server_deleted_event_conflicts_and_can_be_restored() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "gone");
+    let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
+    let target = target(scratch.cal, &href);
+    let change = pending::queue_retitle(&lock(&store), &target, "Mine").unwrap();
+
+    rig_delete(&format!("{}{href}", rig_url()));
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].id, change);
+    assert_eq!(
+        changes[0].state,
+        ChangeState::Conflict(pending::EVENT_GONE.into())
+    );
+    assert!(
+        summaries(&store).is_empty(),
+        "the deletion stands in the view"
+    );
+
+    // "Restore with my change": a new row, same UID, at a fresh href.
+    let restored_href = format!("{}restored.ics", scratch.href);
+    let created = pending::resolve_restore(&mut lock(&store), change, &restored_href).unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let on_server = rig_get(&format!("{}{restored_href}", rig_url())).unwrap();
+    assert!(on_server.contains("SUMMARY:Mine"), "{on_server}");
+    assert!(on_server.contains("UID:a@tca"), "{on_server}");
+    assert_eq!(summaries(&store), ["Mine"]);
+    let _ = created;
+}
+
+#[test]
+fn a_delete_that_races_a_server_edit_conflicts_until_told_to_delete_anyway() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "race");
+    let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
+    let change = pending::queue_delete(&mut lock(&store), &target(scratch.cal, &href))
+        .unwrap()
+        .unwrap();
+
+    rig_edit(&format!("{}{href}", rig_url()), |body| {
+        body.replace("SUMMARY:Synced", "SUMMARY:Edited meanwhile")
+    });
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].state,
+        ChangeState::Conflict(pending::DELETE_RACES_EDIT.into())
+    );
+    assert!(
+        rig_get(&format!("{}{href}", rig_url())).is_some(),
+        "still there"
+    );
+
+    pending::resolve_delete_anyway(&lock(&store), change).unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    assert!(
+        rig_get(&format!("{}{href}", rig_url())).is_none(),
+        "deleted anyway"
+    );
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    assert!(summaries(&store).is_empty());
+}
+
+#[test]
+fn a_created_event_pushes_its_local_row() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "create");
+    Sync::new()
+        .sync_account(&store, &creds(id), now(), false)
+        .unwrap();
+    let href = format!("{}fresh.ics", scratch.href);
+    pending::queue_create(&mut lock(&store), scratch.cal, &href, &event("fresh@tca")).unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!(report.pushed, 1);
+    let on_server = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(on_server.contains("UID:fresh@tca"), "{on_server}");
+    let stored = lock(&store)
+        .server_copy(scratch.cal, &href)
+        .unwrap()
+        .unwrap();
+    assert!(stored.etag.is_some());
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_reply_pushes_its_partstat_and_a_gone_invitation_drops_it_silently() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "reply");
+    let href = seeded(
+        &store,
+        id,
+        &scratch.href,
+        "invite.ics",
+        INVITATION.as_bytes(),
+    );
+    let target = target(scratch.cal, &href);
+    pending::queue_reply(&lock(&store), &target, "mailto:me@example.com", "ACCEPTED").unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let on_server = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(
+        on_server.contains("PARTSTAT=ACCEPTED"),
+        "the Reply landed: {on_server}"
+    );
+
+    // The Invitation is cancelled on the server while a newer Reply waits:
+    // no answer is owed any more, so the intent drops with no Conflict.
+    pending::queue_reply(&lock(&store), &target, "mailto:me@example.com", "DECLINED").unwrap();
+    rig_delete(&format!("{}{href}", rig_url()));
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_split_truncates_first_then_creates_the_new_series() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "split");
+    let href = seeded(&store, id, &scratch.href, "series.ics", SERIES.as_bytes());
+    let tail_href = format!("{}tail.ics", scratch.href);
+    pending::queue_split(
+        &mut lock(&store),
+        &target(scratch.cal, &href),
+        "20270126T090000",
+        "tail@tca",
+        &tail_href,
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+
+    let old = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(
+        old.contains("UNTIL=20270119T090000Z"),
+        "truncate landed: {old}"
+    );
+    let tail = rig_get(&format!("{}{tail_href}", rig_url())).unwrap();
+    assert!(
+        tail.contains("UID:tail@tca"),
+        "the new Series landed: {tail}"
+    );
+    let new = EventResource::parse(tail.as_bytes()).unwrap();
+    let window = "2027-01-01T00:00:00Z".parse::<Timestamp>().unwrap()
+        .."2027-03-01T00:00:00Z".parse::<Timestamp>().unwrap();
+    let starts: Vec<_> = new
+        .occurrences(window.clone(), &TimeZone::UTC)
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            "2027-01-26T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-02T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-09T09:00:00Z".parse::<Timestamp>().unwrap(),
+        ],
+        "Jan 26, Feb 2 and 9 travel — COUNT=6 ends the series at Feb 9"
+    );
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    // The local view agrees with the server, occurrence for occurrence:
+    // the Jan 12 Override at 10:30, then the tail from Jan 26.
+    let local_starts: Vec<_> = lock(&store)
+        .occurrences(window.clone(), &TimeZone::UTC)
+        .unwrap()
+        .into_iter()
+        .map(|stored| match stored.occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(
+        local_starts,
+        [
+            "2027-01-05T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-01-12T10:30:00Z".parse::<Timestamp>().unwrap(),
+            "2027-01-26T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-02T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-09T09:00:00Z".parse::<Timestamp>().unwrap(),
+        ]
+    );
+}
+
+// The answers no rig gives, through a scripted fake.
+
+struct Exchange {
+    method: &'static str,
+    path: &'static str,
+    status: &'static str,
+    body: &'static str,
+    headers: Vec<(&'static str, &'static str)>,
+}
+
+fn scripted(
+    exchanges: Vec<Exchange>,
+) -> (
+    String,
+    std::sync::mpsc::Receiver<Vec<String>>,
+    std::sync::mpsc::Receiver<String>,
+    ScriptedGuard,
+) {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+        time::Duration,
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let addr = server.local_addr().unwrap().to_string();
+    let base = format!("http://{addr}/");
+    let (sent_requests, received_requests) = std::sync::mpsc::channel();
+    let (extra_requests, received_extra) = std::sync::mpsc::channel();
+    let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
+    let handle = thread::spawn(move || {
+        // Nonblocking accept, polling shutdown: dropping the guard
+        // wakes and joins this worker instead of leaking it.
+        let accept = |server: &TcpListener| -> Option<std::net::TcpStream> {
+            loop {
+                if shutdown_rx.try_recv().is_ok() {
+                    return None;
+                }
+                match server.accept() {
+                    Ok((conn, _)) => return Some(conn),
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => return None,
+                }
+            }
+        };
+        let mut seen = Vec::new();
+        for exchange in exchanges {
+            let Some(mut conn) = accept(&server) else {
+                return;
+            };
+            conn.set_nonblocking(false).unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let n = match conn.read(&mut buf) {
+                    Ok(0) => return,
+                    Ok(n) => n,
+                    // A timeout or reset before a complete request fails
+                    // the exchange instead of spinning on 0-byte reads.
+                    Err(_) => return,
+                };
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                    let headers = &text[..end];
+                    let length = headers
+                        .lines()
+                        .filter_map(|line| {
+                            line.split_once(':').and_then(|(name, value)| {
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                            })
+                        })
+                        .flatten()
+                        .next()
+                        .unwrap_or(0);
+                    raw.len() >= end + 4 + length
+                });
+                if complete {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            seen.push(text.clone());
+            assert!(
+                text.starts_with(&format!("{} {} ", exchange.method, exchange.path)),
+                "expected {} {}, got {}",
+                exchange.method,
+                exchange.path,
+                text.lines().next().unwrap_or("")
+            );
+            let mut head = format!(
+                "HTTP/1.1 {}\r\nContent-Length: {}\r\n",
+                exchange.status,
+                exchange.body.len()
+            );
+            for (name, value) in &exchange.headers {
+                head.push_str(&format!("{name}: {value}\r\n"));
+            }
+            head.push_str("Connection: close\r\n\r\n");
+            let _ = conn.write_all(head.as_bytes());
+            let _ = conn.write_all(exchange.body.as_bytes());
+        }
+        let _ = sent_requests.send(seen);
+        // Keep listening after the script runs out: a request the test
+        // did not script (a tail PUT after the final 412, say) is
+        // recorded on the extra channel instead of vanishing into a
+        // closed listener, so the test can fail on it.
+        while let Some(mut conn) = accept(&server) {
+            conn.set_nonblocking(false).unwrap();
+            conn.set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            let mut buf = [0u8; 8192];
+            let n = match conn.read(&mut buf) {
+                Ok(0) => continue,
+                Ok(n) => n,
+                Err(err) => panic!("fake read failed: {err}"),
+            };
+            let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let _ = extra_requests.send(text.lines().next().unwrap_or("").to_owned());
+            let _ = conn.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let guard = ScriptedGuard {
+        shutdown: shutdown_tx,
+        addr: addr.clone(),
+        handle: Some(handle),
+    };
+    (base, received_requests, received_extra, guard)
+}
+
+/// Owns a scripted fake's worker thread: dropping it signals shutdown,
+/// wakes the listener with a self-connect, and joins the worker, so no
+/// test leaks a listener past its own end.
+struct ScriptedGuard {
+    shutdown: std::sync::mpsc::Sender<()>,
+    addr: String,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ScriptedGuard {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(());
+        let _ = std::net::TcpStream::connect(&self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// One step of a threaded fake: assert the request line starts with
+/// `expect`, optionally hold the response until the test releases it
+/// (signalling on the way), then answer `status` with `body`.
+struct HeldStep {
+    expect: &'static str,
+    status: &'static str,
+    body: String,
+    etag: &'static str,
+    hold: bool,
+}
+
+fn held_step(
+    expect: &'static str,
+    status: &'static str,
+    body: &str,
+    etag: &'static str,
+) -> HeldStep {
+    HeldStep {
+        expect,
+        status,
+        body: body.to_owned(),
+        etag,
+        hold: false,
+    }
+}
+
+/// Owns a threaded fake's accept loop: dropping it stops and joins the
+/// worker, and closing the release channel lets a held handler finish.
+struct ThreadedGuard {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    addr: String,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ThreadedGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(&self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// A fake server for overlapping-push tests: requests are served in
+/// order from `steps`, each on its own thread, so a held step can let
+/// a second push run to completion while the first is mid-flight.
+/// Returns the base URL, a channel signalled when a held request
+/// arrives, the release channel for held responses, and the guard.
+fn threaded_fake(
+    steps: Vec<HeldStep>,
+) -> (
+    String,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+    ThreadedGuard,
+) {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        thread,
+        time::Duration,
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = server.local_addr().unwrap().to_string();
+    let base = format!("http://{addr}/");
+    let (signal_tx, signal_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let next = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let steps = Arc::new(steps);
+    let handle = {
+        let next = Arc::clone(&next);
+        let stop = Arc::clone(&stop);
+        let signal_tx = Arc::new(signal_tx);
+        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+        thread::spawn(move || {
+            server.set_nonblocking(true).unwrap();
+            while !stop.load(Ordering::SeqCst) {
+                let (mut conn, _) = match server.accept() {
+                    Ok(pair) => pair,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                conn.set_nonblocking(false).unwrap();
+                let idx = next.fetch_add(1, Ordering::SeqCst);
+                let steps = Arc::clone(&steps);
+                let signal_tx = Arc::clone(&signal_tx);
+                let release_rx = Arc::clone(&release_rx);
+                thread::spawn(move || {
+                    conn.set_read_timeout(Some(Duration::from_secs(10)))
+                        .unwrap();
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        match conn.read(&mut buf) {
+                            // EOF before a complete request is a failed
+                            // exchange, never a partial one to process.
+                            Ok(0) => panic!("fake read failed: EOF before a complete request"),
+                            Ok(n) => {
+                                raw.extend_from_slice(&buf[..n]);
+                                let text = String::from_utf8_lossy(&raw);
+                                let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                                    let length = text[..end]
+                                        .lines()
+                                        .filter_map(|line| {
+                                            line.split_once(':').and_then(|(name, value)| {
+                                                name.eq_ignore_ascii_case("content-length")
+                                                    .then(|| value.trim().parse::<usize>().ok())
+                                            })
+                                        })
+                                        .flatten()
+                                        .next()
+                                        .unwrap_or(0);
+                                    raw.len() >= end + 4 + length
+                                });
+                                if complete {
+                                    break;
+                                }
+                            }
+                            Err(err) => panic!("fake read failed: {err}"),
+                        }
+                    }
+                    let first_line = String::from_utf8_lossy(&raw)
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_owned();
+                    let step = steps
+                        .get(idx)
+                        .unwrap_or_else(|| panic!("unexpected request {idx}: {first_line}"));
+                    assert!(
+                        first_line.starts_with(step.expect),
+                        "step {idx}: expected {}, got {first_line}",
+                        step.expect
+                    );
+                    if step.hold {
+                        let _ = signal_tx.send(());
+                        let _ = release_rx.lock().unwrap().recv();
+                    }
+                    let _ = conn.write_all(
+                        format!(
+                            "HTTP/1.1 {}\r\nContent-Length: {}\r\nETag: {}\r\nConnection: close\r\n\r\n",
+                            step.status,
+                            step.body.len(),
+                            step.etag
+                        )
+                        .as_bytes(),
+                    );
+                    let _ = conn.write_all(step.body.as_bytes());
+                });
+            }
+        })
+    };
+    let guard = ThreadedGuard {
+        stop: Arc::clone(&stop),
+        addr,
+        handle: Some(handle),
+    };
+    (base, signal_rx, release_tx, guard)
+}
+
+fn fake_store(base: &str) -> (tempfile::TempDir, Mutex<Store>, Credentials, CalendarId) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let account_id = store
+        .add_account(&NewAccount {
+            base_url: base.into(),
+            username: "me".into(),
+            label: "Fake".into(),
+        })
+        .unwrap();
+    let cal = store.add_calendar(account_id, "/cal/", "Fake").unwrap();
+    store
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), &event("a@tca"))
+        .unwrap();
+    let creds = Credentials {
+        account: account_id,
+        base_url: base.into(),
+        username: "me".into(),
+        password: "secret".into(),
+    };
+    (dir, Mutex::new(store), creds, cal)
+}
+
+const FAKE_EVENT: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:a@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\n\
+SUMMARY:Synced\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+#[test]
+fn a_forbidden_write_reverts_the_calendars_pending_changes_with_a_notice() {
+    let body: &'static str = Box::leak(FAKE_EVENT.into());
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/a.ics",
+            status: "403 Forbidden",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let change = pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.reverted), (0, 1));
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].id, change);
+    assert_eq!(changes[0].state, ChangeState::Reverted);
+    // The reverted change stands as the server copy again...
+    let window = "2026-12-01T00:00:00Z".parse::<Timestamp>().unwrap()
+        .."2027-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
+    let found = lock(&store).occurrences(window, &TimeZone::UTC).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].occurrence.summary, "Synced");
+    assert!(!found[0].pending && !found[0].conflict);
+    // ...and its row is the count notice, until dismissed.
+    assert_eq!(
+        lock(&store).change_counts(creds.account).unwrap().reverted,
+        1
+    );
+    assert_eq!(lock(&store).dismiss_reverted(cal).unwrap(), 1);
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_failed_push_backs_off_and_is_not_retried_before_its_time() {
+    let (base, requests, extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "500 Internal Server Error",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    let at = now();
+    let report = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((report.pushed, report.deferred), (0, 1));
+    let change = &lock(&store).pending_changes().unwrap()[0];
+    assert_eq!(change.attempts, 1);
+    assert_eq!(
+        change.next_attempt_at.unwrap().as_second() - at.as_second(),
+        30,
+        "the first backoff is 30 s"
+    );
+
+    // Before its time the change is deferred without touching the server:
+    // the fake has no second exchange to answer with, and its tracker
+    // proves exactly one request ever arrived.
+    let report = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((report.pushed, report.deferred), (0, 1));
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the fake served its one exchange");
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    // The seen channel only carries scripted exchanges; a retry would
+    // land on the extra channel instead — it must stay empty.
+    assert!(
+        extra
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "no request reached the fake after the script ran out"
+    );
+}
+
+#[test]
+fn a_refused_login_mid_push_marks_needs_login_and_queues_on() {
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "401 Unauthorized",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    assert!(matches!(
+        Sync::new().push_pending(&store, &creds, now()),
+        Err(SyncError::Unauthorized)
+    ));
+    assert!(lock(&store).accounts().unwrap()[0].needs_login);
+    // The intent stays queued for after the next login.
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].state, ChangeState::Pending);
+}
+
+#[test]
+fn a_split_whose_truncate_keeps_losing_its_race_conflicts_without_writing() {
+    let exchange = |etag: &'static str, status: &'static str| Exchange {
+        method: if status == "412 Precondition Failed" {
+            "PUT"
+        } else {
+            "GET"
+        },
+        path: "/cal/series.ics",
+        status,
+        body: if status == "412 Precondition Failed" {
+            ""
+        } else {
+            SERIES
+        },
+        headers: if status == "412 Precondition Failed" {
+            vec![]
+        } else {
+            vec![("ETag", etag)]
+        },
+    };
+    let (base, requests, extra, _guard) = scripted(vec![
+        exchange("\"1\"", "200 OK"),
+        exchange("", "412 Precondition Failed"),
+        exchange("\"2\"", "200 OK"),
+        exchange("", "412 Precondition Failed"),
+        exchange("\"3\"", "200 OK"),
+        exchange("", "412 Precondition Failed"),
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    let change = pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    // Three lost races on the truncate: neither write went out (the fake
+    // saw no create), and the Split waits for the user as a Conflict.
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].state,
+        ChangeState::Conflict(pending::SPLIT_RACED.into())
+    );
+    // Every scripted exchange was consumed: three full fetch-replay
+    // rounds happened (not a Conflict after the first 412), and the
+    // sixth request is the third PUT — no create ever went out.
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the fake served every exchange");
+    assert_eq!(seen.len(), 6, "{seen:?}");
+    assert!(seen[5].starts_with("PUT /cal/series.ics"), "{seen:?}");
+    // And nothing at all after the final 412: the listener stayed up
+    // past the script, so a tail PUT would have been recorded here.
+    assert!(
+        extra
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "no request followed the final 412"
+    );
+
+    // Every PUT was definitively rejected (412): nothing landed, the
+    // phase cleared, and discarding the Split is available again — the
+    // tail row goes with the intent, the head copy stands untouched.
+    pending::discard_change(&mut lock(&store), change).unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/tail.ics")
+            .unwrap()
+            .is_none()
+    );
+    let head = lock(&store)
+        .server_copy(cal, "/cal/series.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!head.deleted);
+    assert_eq!(head.raw, SERIES.as_bytes());
+}
+
+#[test]
+fn a_delete_whose_etag_cannot_be_compared_conflicts_instead_of_winning() {
+    // The stored copy carries ETag "1"; the fresh fetch answers with none
+    // (Nextcloud drops it on rewrite). Nothing proves the copy did not
+    // move, so the delete must not win silently — and no DELETE is sent:
+    // the fake has no second exchange to answer one with.
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "200 OK",
+        body: FAKE_EVENT,
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"))
+        .unwrap()
+        .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].state,
+        ChangeState::Conflict(pending::DELETE_RACES_EDIT.into())
+    );
+}
+
+#[test]
+fn a_deferred_split_blocks_its_tail_from_later_intents() {
+    // Head retitle backs off (500); the following Split defers behind
+    // it; a retitle of the Split's not-yet-created tail must defer too,
+    // never push against a resource that does not exist yet.
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/series.ics",
+        status: "500 Internal Server Error",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    let head = target(cal, "/cal/series.ics");
+    pending::queue_retitle(&lock(&store), &head, "First").unwrap();
+    pending::queue_split(
+        &mut lock(&store),
+        &head,
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+    let tail_change =
+        pending::queue_retitle(&lock(&store), &target(cal, "/cal/tail.ics"), "Tail edit").unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 3)
+    );
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 3);
+    assert!(changes.iter().all(|c| c.state == ChangeState::Pending));
+    assert_eq!(changes[0].attempts, 1, "the head retitle was tried");
+    let tail = changes.iter().find(|c| c.id == tail_change).unwrap();
+    assert_eq!(tail.attempts, 0, "the tail edit was never attempted");
+}
+
+#[test]
+fn a_push_without_a_validator_defers_and_says_so() {
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "200 OK",
+        body: FAKE_EVENT,
+        headers: vec![], // no ETag: no safe If-Match write exists
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 0));
+    assert_eq!(report.deferred, 1);
+    assert_eq!(
+        report.no_validator, 1,
+        "the reason is reported, not just deferred"
+    );
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 1);
+}
+
+#[test]
+fn a_truncate_whose_answer_was_lost_is_still_recorded_before_the_put() {
+    // The truncate PUT lands; its follow-up GET answers 500. The phase
+    // was persisted before the PUT went out, so the Split is protected
+    // from discard even though no confirmation came back.
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: SERIES,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/series.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    let change = pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 1)
+    );
+    let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
+    assert_eq!(
+        intent["phase"], "confirmed",
+        "the uncertain phase was recorded first: {intent}"
+    );
+    assert!(matches!(
+        pending::discard_change(&mut lock(&store), change),
+        Err(pending::PendingError::WrongState(_))
+    ));
+}
+
+#[test]
+fn a_split_retries_its_truncate_after_a_412_and_completes() {
+    // First truncate PUT loses its race (412); the replay re-fetches,
+    // recomposes, and the second attempt lands — then the tail creates.
+    // The attempt marker from the lost race must not confuse recovery:
+    // the cut still exists on the second fetch, so the Split simply
+    // truncates again, confirmed by the 2xx.
+    let truncated_body: &'static str = Box::leak(
+        SERIES
+            .replacen(
+                "SUMMARY:Weekly",
+                "LOCATION:Edited room\r\nSUMMARY:Weekly (edited)",
+                1,
+            )
+            .replace(
+                "RRULE:FREQ=WEEKLY;COUNT=6",
+                "RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z",
+            )
+            .into_boxed_str(),
+    );
+    // The second fetch carries another client's edit (renamed, with a
+    // room): the recomposed head and tail must preserve it, which the
+    // recorded PUT bodies prove below.
+    let edited_body: &'static str = Box::leak(
+        SERIES
+            .replacen(
+                "SUMMARY:Weekly",
+                "LOCATION:Edited room\r\nSUMMARY:Weekly (edited)",
+                1,
+            )
+            .into_boxed_str(),
+    );
+    // The tail read-back represents the accepted partition itself:
+    // edited master only — no pre-cut EXDATE, no Jan 12 Override,
+    // COUNT recounted to the three Occurrences that travel.
+    let tail_body: &'static str = Box::leak({
+        let edited = SERIES.replacen(
+            "SUMMARY:Weekly",
+            "LOCATION:Edited room\r\nSUMMARY:Weekly (edited)",
+            1,
+        );
+        let master_end = edited.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
+        let cal_end = edited.rfind("END:VCALENDAR").unwrap();
+        format!("{}{}", &edited[..master_end], &edited[cal_end..])
+            .replace("series@tca", "tail@tca")
+            .replace("DTSTART:20270105T090000Z", "DTSTART:20270126T090000Z")
+            .replace("DTEND:20270105T093000Z", "DTEND:20270126T093000Z")
+            .replace("RRULE:FREQ=WEEKLY;COUNT=6", "RRULE:FREQ=WEEKLY;COUNT=3")
+            .replace("EXDATE:20270119T090000Z\r\n", "")
+            .into_boxed_str()
+    });
+    let (base, requests, _extra, _guard) = scripted(vec![
+        // Fetch, lose the race, re-fetch.
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: SERIES,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/series.ics",
+            status: "412 Precondition Failed",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: edited_body,
+            headers: vec![("ETag", "\"2\"")],
+        },
+        // Second attempt lands; read back the truncated head.
+        Exchange {
+            method: "PUT",
+            path: "/cal/series.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: truncated_body,
+            headers: vec![("ETag", "\"3\"")],
+        },
+        // Tail create + its read-back.
+        Exchange {
+            method: "PUT",
+            path: "/cal/tail.ics",
+            status: "201 Created",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/tail.ics",
+            status: "200 OK",
+            body: tail_body,
+            headers: vec![("ETag", "\"4\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let head = lock(&store)
+        .server_copy(cal, "/cal/series.ics")
+        .unwrap()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&head.raw).contains("UNTIL=20270119T090000Z"),
+        "the truncate landed on retry"
+    );
+    let tail = lock(&store)
+        .server_copy(cal, "/cal/tail.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!tail.local && tail.etag.as_deref() == Some("\"4\""));
+    let tail_text = String::from_utf8_lossy(&tail.raw);
+    assert!(tail_text.contains("UID:tail@tca"), "{tail_text}");
+    assert!(tail_text.contains("SUMMARY:Weekly (edited)"), "{tail_text}");
+    assert!(tail_text.contains("LOCATION:Edited room"), "{tail_text}");
+    assert!(
+        tail_text.contains("DTSTART:20270126T090000Z"),
+        "{tail_text}"
+    );
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the fake served every exchange");
+    assert_eq!(seen.len(), 7, "{seen:?}");
+    // The second head PUT and the tail PUT both carry the other
+    // client's edit from the re-fetch: recomposed, not replayed stale.
+    assert!(seen[3].contains("SUMMARY:Weekly (edited)"), "{}", seen[3]);
+    assert!(seen[3].contains("LOCATION:Edited room"), "{}", seen[3]);
+    assert!(
+        seen[3].contains("UNTIL=20270119T090000Z"),
+        "the retried head PUT carries its bound, not the original COUNT: {}",
+        seen[3]
+    );
+    assert!(seen[5].contains("SUMMARY:Weekly (edited)"), "{}", seen[5]);
+    assert!(seen[5].contains("LOCATION:Edited room"), "{}", seen[5]);
+    // Parse the outgoing tail itself: exactly the post-cut partition.
+    let sent_tail_body = seen[5].split("\r\n\r\n").nth(1).expect("a PUT body");
+    let sent_tail = EventResource::parse(sent_tail_body).unwrap();
+    let window = "2027-01-01T00:00:00Z".parse::<Timestamp>().unwrap()
+        .."2027-03-01T00:00:00Z".parse::<Timestamp>().unwrap();
+    let sent_starts: Vec<_> = sent_tail
+        .occurrences(window, &TimeZone::UTC)
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(
+        sent_starts,
+        [
+            "2027-01-26T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-02T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-09T09:00:00Z".parse::<Timestamp>().unwrap(),
+        ]
+    );
+    // Each truncate PUT carried the ETag its fetch returned.
+    assert!(
+        seen[1].to_lowercase().contains("if-match: \"1\""),
+        "{}",
+        seen[1]
+    );
+    assert!(
+        seen[3].to_lowercase().contains("if-match: \"2\""),
+        "{}",
+        seen[3]
+    );
+}
+
+#[test]
+fn a_truncate_put_whose_response_is_lost_stays_attempted() {
+    // The server reads the truncate PUT and closes without replying:
+    // the write may have landed, so the phase must stay Attempted (the
+    // 204-then-failed-GET case in the sibling test is Confirmed by
+    // contrast — here no answer ever arrived to confirm with).
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    thread::spawn(move || {
+        let read_request = |conn: &mut std::net::TcpStream| {
+            conn.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = match conn.read(&mut buf) {
+                    Ok(0) => panic!("fake read failed: EOF before a complete request"),
+                    Ok(n) => n,
+                    Err(err) => panic!("fake read failed: {err}"),
+                };
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                    let length = text[..end]
+                        .lines()
+                        .filter_map(|line| {
+                            line.split_once(':').and_then(|(name, value)| {
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                            })
+                        })
+                        .flatten()
+                        .next()
+                        .unwrap_or(0);
+                    raw.len() >= end + 4 + length
+                });
+                if complete {
+                    break;
+                }
+            }
+            raw
+        };
+        // GET round 1: the fresh head.
+        let (mut conn, _) = server.accept().unwrap();
+        let _ = read_request(&mut conn);
+        let _ = conn.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"1\"\r\nConnection: close\r\n\r\n",
+                SERIES.len()
+            )
+            .as_bytes(),
+        );
+        let _ = conn.write_all(SERIES.as_bytes());
+        // PUT: read it fully, then vanish without answering.
+        let (mut conn, _) = server.accept().unwrap();
+        let _ = read_request(&mut conn);
+        drop(conn);
+    });
+
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    let change = pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 1)
+    );
+    let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
+    assert_eq!(intent["phase"], "attempted", "{intent}");
+    assert!(matches!(
+        pending::discard_change(&mut lock(&store), change),
+        Err(pending::PendingError::WrongState(_))
+    ));
+}
+
+#[test]
+fn a_412_after_a_lost_response_does_not_clear_the_uncertain_attempt() {
+    // Attempt 1's response is lost (the PUT may have landed). On retry
+    // the head still reads old, the new PUT loses its race (412) — that
+    // rejection proves only this attempt landed nothing, so the earlier
+    // uncertainty survives: when the cut then reads gone, the Split
+    // conflicts with its tail preserved and discard still refused.
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+    let truncated_body: String = SERIES.replace(
+        "RRULE:FREQ=WEEKLY;COUNT=6",
+        "RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z",
+    );
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    thread::spawn(move || {
+        let read_request = |conn: &mut std::net::TcpStream| {
+            conn.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = match conn.read(&mut buf) {
+                    Ok(0) => panic!("fake read failed: EOF before a complete request"),
+                    Ok(n) => n,
+                    Err(err) => panic!("fake read failed: {err}"),
+                };
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                    let length = text[..end]
+                        .lines()
+                        .filter_map(|line| {
+                            line.split_once(':').and_then(|(name, value)| {
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                            })
+                        })
+                        .flatten()
+                        .next()
+                        .unwrap_or(0);
+                    raw.len() >= end + 4 + length
+                });
+                if complete {
+                    break;
+                }
+            }
+            raw
+        };
+        let respond = |method: &str, path: &str, status: &str, body: &str, etag: &str| {
+            let (mut conn, _) = server.accept().unwrap();
+            let raw = read_request(&mut conn);
+            let text = String::from_utf8_lossy(&raw);
+            assert!(
+                text.starts_with(&format!("{method} {path} ")),
+                "expected {method} {path}, got {}",
+                text.lines().next().unwrap_or("")
+            );
+            let _ = conn.write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            let _ = conn.write_all(body.as_bytes());
+        };
+        // Push 1: fresh head, then the PUT is read and dropped.
+        respond("GET", "/cal/series.ics", "200 OK", SERIES, "\"1\"");
+        let (mut conn, _) = server.accept().unwrap();
+        let raw = read_request(&mut conn);
+        assert!(
+            String::from_utf8_lossy(&raw).starts_with("PUT /cal/series.ics "),
+            "expected the truncate PUT"
+        );
+        drop(conn);
+        // Push 2: the head still reads old, the PUT loses its race, and
+        // by the next fetch the first PUT has landed (cut gone).
+        respond("GET", "/cal/series.ics", "200 OK", SERIES, "\"1\"");
+        respond(
+            "PUT",
+            "/cal/series.ics",
+            "412 Precondition Failed",
+            "",
+            "\"2\"",
+        );
+        respond("GET", "/cal/series.ics", "200 OK", &truncated_body, "\"3\"");
+    });
+
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    let change = pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    // Push 1: the lost response leaves the phase Attempted.
+    let at = now();
+    let report = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 1)
+    );
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].intent["phase"],
+        "attempted"
+    );
+
+    // Push 2 (backoff elapsed): 412, then the cut reads gone. The
+    // earlier uncertainty is preserved — Conflict, tail kept, no
+    // discard, and crucially no tail create from an adoption guess.
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let report = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes[0].state,
+        ChangeState::Conflict(pending::OCCURRENCE_GONE.into())
+    );
+    assert_eq!(
+        changes[0].intent["phase"], "attempted",
+        "the earlier attempt stands"
+    );
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/tail.ics")
+            .unwrap()
+            .is_some()
+    );
+    assert!(matches!(
+        pending::discard_change(&mut lock(&store), change),
+        Err(pending::PendingError::WrongState(_))
+    ));
+}
+
+#[test]
+fn a_cut_removed_by_another_client_after_412s_is_not_adopted() {
+    // Three definitively rejected truncates clear the phase; when the
+    // cut then reads gone at the same bound another client wrote, the
+    // retry conflicts instead of adopting that truncate — and the
+    // phase being None again, discard works.
+    let truncated_body: &'static str = Box::leak(
+        SERIES
+            .replace(
+                "RRULE:FREQ=WEEKLY;COUNT=6",
+                "RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z",
+            )
+            .into_boxed_str(),
+    );
+    let round = |etag: &'static str| {
+        vec![
+            Exchange {
+                method: "GET",
+                path: "/cal/series.ics",
+                status: "200 OK",
+                body: SERIES,
+                headers: vec![("ETag", etag)],
+            },
+            Exchange {
+                method: "PUT",
+                path: "/cal/series.ics",
+                status: "412 Precondition Failed",
+                body: "",
+                headers: vec![],
+            },
+        ]
+    };
+    let mut exchanges = round("\"1\"");
+    exchanges.extend(round("\"2\""));
+    exchanges.extend(round("\"3\""));
+    exchanges.push(Exchange {
+        method: "GET",
+        path: "/cal/series.ics",
+        status: "200 OK",
+        body: truncated_body,
+        headers: vec![("ETag", "\"4\"")],
+    });
+    let (base, _requests, extra, _guard) = scripted(exchanges);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    let change = pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(report.conflicts, 1);
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].intent["phase"],
+        "none",
+        "definitive rejections cleared the attempt"
+    );
+
+    pending::retry_change(&lock(&store), change).unwrap();
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].state,
+        ChangeState::Conflict(pending::OCCURRENCE_GONE.into())
+    );
+    assert!(
+        extra
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "no tail create was sent from the adopted bound"
+    );
+    pending::discard_change(&mut lock(&store), change).unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_claimed_create_reconciles_before_its_delete_without_a_spurious_conflict() {
+    // Push 1 claims the Create and fails (500): the claim is persisted
+    // before the PUT, so the later delete queues instead of cancelling.
+    // Push 2 lands the Create, then the delete reconciles against the
+    // ETag it landed with — no DELETE_RACES_EDIT, no server edit raced.
+    let fresh_body: &'static str = Box::leak(
+        String::from_utf8(event("fresh@tca"))
+            .unwrap()
+            .into_boxed_str(),
+    );
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "PUT",
+            path: "/cal/fresh.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/fresh.ics",
+            status: "201 Created",
+            body: "",
+            headers: vec![("ETag", "\"9\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/fresh.ics",
+            status: "200 OK",
+            body: fresh_body,
+            headers: vec![("ETag", "\"9\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/fresh.ics",
+            status: "200 OK",
+            body: fresh_body,
+            headers: vec![("ETag", "\"9\"")],
+        },
+        Exchange {
+            method: "DELETE",
+            path: "/cal/fresh.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_create(
+        &mut lock(&store),
+        cal,
+        "/cal/fresh.ics",
+        &event("fresh@tca"),
+    )
+    .unwrap();
+
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((first.pushed, first.deferred), (0, 1));
+    assert!(
+        lock(&store).pending_changes().unwrap()[0].attempts > 0,
+        "the claim was persisted before the PUT went out"
+    );
+
+    let delete = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics"))
+        .unwrap()
+        .expect("a claimed create reconciles through the queued delete");
+    let _ = delete;
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((second.pushed, second.conflicts), (2, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_receipt_confirmed_truncate_recovers_via_user_confirmation() {
+    // The truncate PUT is answered 303 + receipt 200: landed maybe,
+    // proven never. Push 1 stays Attempted; push 2 reads the truncated
+    // head and conflicts (no inference); the user's confirmation
+    // ("the truncate landed — finish it") is the recovery, and push 3
+    // creates the saved tail.
+    let truncated_body: &'static str = Box::leak(
+        SERIES
+            .replace(
+                "RRULE:FREQ=WEEKLY;COUNT=6",
+                "RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z",
+            )
+            .into_boxed_str(),
+    );
+    let tail_body: &'static str = Box::leak({
+        let master_end = SERIES.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
+        let cal_end = SERIES.rfind("END:VCALENDAR").unwrap();
+        format!("{}{}", &SERIES[..master_end], &SERIES[cal_end..])
+            .replace("series@tca", "tail@tca")
+            .replace("DTSTART:20270105T090000Z", "DTSTART:20270126T090000Z")
+            .replace("DTEND:20270105T093000Z", "DTEND:20270126T093000Z")
+            .replace("RRULE:FREQ=WEEKLY;COUNT=6", "RRULE:FREQ=WEEKLY;COUNT=3")
+            .replace("EXDATE:20270119T090000Z\r\n", "")
+            .into_boxed_str()
+    });
+    let (base, requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: SERIES,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/series.ics",
+            status: "303 See Other",
+            body: "",
+            headers: vec![("Location", "/receipt")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/receipt",
+            status: "200 OK",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: truncated_body,
+            headers: vec![("ETag", "\"2\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: truncated_body,
+            headers: vec![("ETag", "\"2\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/tail.ics",
+            status: "201 Created",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/tail.ics",
+            status: "200 OK",
+            body: tail_body,
+            headers: vec![("ETag", "\"3\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    let change = pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let first_at = now();
+    let first = Sync::new().push_pending(&store, &creds, first_at).unwrap();
+    assert_eq!((first.pushed, first.conflicts, first.deferred), (0, 0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].intent["phase"],
+        "attempted"
+    );
+
+    let later = first_at
+        .checked_add(jiff::SignedDuration::from_secs(31))
+        .unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((second.pushed, second.conflicts), (0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].state,
+        ChangeState::Conflict(pending::OCCURRENCE_GONE.into())
+    );
+
+    pending::resolve_confirm_truncate(&lock(&store), change).unwrap();
+    let third = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((third.pushed, third.conflicts), (1, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let tail = lock(&store)
+        .server_copy(cal, "/cal/tail.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!tail.local);
+    // The recovered tail is the saved Series partition, verified in both
+    // the outgoing PUT body and the stored resource.
+    let recovered = EventResource::parse(&tail.raw).unwrap();
+    assert_eq!(recovered.uid(), "tail@tca");
+    let window = "2027-01-01T00:00:00Z".parse::<Timestamp>().unwrap()
+        .."2027-03-01T00:00:00Z".parse::<Timestamp>().unwrap();
+    let starts: Vec<_> = recovered
+        .occurrences(window, &TimeZone::UTC)
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            "2027-01-26T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-02T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-09T09:00:00Z".parse::<Timestamp>().unwrap(),
+        ]
+    );
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the fake served every exchange");
+    assert_eq!(seen.len(), 7, "{seen:?}");
+    let sent_tail_body = seen[5].split("\r\n\r\n").nth(1).expect("a PUT body");
+    let sent_tail = EventResource::parse(sent_tail_body).unwrap();
+    assert_eq!(sent_tail.uid(), "tail@tca");
+    let sent_starts: Vec<_> = sent_tail
+        .occurrences(
+            "2027-01-01T00:00:00Z".parse::<Timestamp>().unwrap()
+                .."2027-03-01T00:00:00Z".parse::<Timestamp>().unwrap(),
+            &TimeZone::UTC,
+        )
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(
+        sent_starts,
+        [
+            "2027-01-26T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-02T09:00:00Z".parse::<Timestamp>().unwrap(),
+            "2027-02-09T09:00:00Z".parse::<Timestamp>().unwrap(),
+        ],
+        "the outgoing PUT itself carries the recovered partition"
+    );
+}
+
+#[test]
+fn a_delete_queued_during_the_create_put_reconciles_instead_of_cancelling() {
+    // The fake holds the Create PUT's response until the test has
+    // queued the Delete: the claim persisted before the PUT went out
+    // is what the delete sees, so it queues (and later reconciles)
+    // instead of cancelling a row whose PUT is already on the wire.
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{Arc, mpsc},
+        thread,
+        time::Duration,
+    };
+    let fresh_body = String::from_utf8(event("fresh@tca")).unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    let (signal_tx, signal_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let fresh_for_thread = fresh_body.clone();
+    thread::spawn(move || {
+        let read_request = |conn: &mut std::net::TcpStream| {
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = match conn.read(&mut buf) {
+                    Ok(0) => panic!("fake read failed: EOF before a complete request"),
+                    Ok(n) => n,
+                    Err(err) => panic!("fake read failed: {err}"),
+                };
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                    let length = text[..end]
+                        .lines()
+                        .filter_map(|line| {
+                            line.split_once(':').and_then(|(name, value)| {
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                            })
+                        })
+                        .flatten()
+                        .next()
+                        .unwrap_or(0);
+                    raw.len() >= end + 4 + length
+                });
+                if complete {
+                    break;
+                }
+            }
+            raw
+        };
+        let respond = |method: &str, path: &str, status: &str, body: &str| {
+            let (mut conn, _) = server.accept().unwrap();
+            let raw = read_request(&mut conn);
+            let text = String::from_utf8_lossy(&raw);
+            assert!(
+                text.starts_with(&format!("{method} {path} ")),
+                "expected {method} {path}, got {}",
+                text.lines().next().unwrap_or("")
+            );
+            let _ = conn.write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: \"9\"\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            let _ = conn.write_all(body.as_bytes());
+        };
+        // PUT /cal/fresh.ics: signal, hold the response, then answer.
+        let (mut conn, _) = server.accept().unwrap();
+        let raw = read_request(&mut conn);
+        assert!(
+            String::from_utf8_lossy(&raw).starts_with("PUT /cal/fresh.ics "),
+            "expected the Create PUT first"
+        );
+        let _ = signal_tx.send(());
+        // Held until the test has queued its Delete: synchronization by
+        // channel, not by a fixed sleep a slow runner can outlast.
+        let _ = release_rx.recv();
+        let _ = conn
+            .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nETag: \"9\"\r\nConnection: close\r\n\r\n");
+        // Create read-back, delete recheck fetch, DELETE.
+        respond("GET", "/cal/fresh.ics", "200 OK", &fresh_for_thread);
+        respond("GET", "/cal/fresh.ics", "200 OK", &fresh_for_thread);
+        respond("DELETE", "/cal/fresh.ics", "204 No Content", "");
+    });
+
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = Arc::new(store);
+    pending::queue_create(
+        &mut lock(&store),
+        cal,
+        "/cal/fresh.ics",
+        &event("fresh@tca"),
+    )
+    .unwrap();
+
+    let thread_store = Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let at = now();
+    let pusher = thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, at));
+
+    // The PUT is on the wire (its response is being held): the delete
+    // must queue behind the claimed Create, never cancel it.
+    signal_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let delete = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics")).unwrap();
+    assert!(
+        delete.is_some(),
+        "a claimed create is deleted, not cancelled"
+    );
+    let _ = release_tx.send(());
+
+    let first = pusher.join().unwrap().unwrap();
+    assert_eq!((first.pushed, first.conflicts), (1, 0), "the create landed");
+
+    let second = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (second.pushed, second.conflicts),
+        (1, 0),
+        "the delete reconciled clean"
+    );
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    // And locally the event is gone: only the fake store's own a.ics shows.
+    assert_eq!(summaries(&store).len(), 1);
+}
+
+#[test]
+fn a_create_baseline_from_the_put_response_survives_later_pulls() {
+    // Create lands with ETag 9 (attributable: PUT and read-back agree),
+    // the waiting Delete persists 9 as its baseline, its first fetch
+    // fails (503), a pull then stores ETag 10 — the next attempt must
+    // still compare against 9 and conflict, never adopt 10 silently.
+    let fresh_body: &'static str = Box::leak(
+        String::from_utf8(event("fresh@tca"))
+            .unwrap()
+            .into_boxed_str(),
+    );
+    let (base, _requests, extra, _guard) = scripted(vec![
+        Exchange {
+            method: "PUT",
+            path: "/cal/fresh.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/fresh.ics",
+            status: "201 Created",
+            body: "",
+            headers: vec![("ETag", "\"9\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/fresh.ics",
+            status: "200 OK",
+            body: fresh_body,
+            headers: vec![("ETag", "\"9\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/fresh.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/fresh.ics",
+            status: "200 OK",
+            body: fresh_body,
+            headers: vec![("ETag", "\"10\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_create(
+        &mut lock(&store),
+        cal,
+        "/cal/fresh.ics",
+        &event("fresh@tca"),
+    )
+    .unwrap();
+    let at = now();
+    Sync::new().push_pending(&store, &creds, at).unwrap(); // claim + 500
+    let delete = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics"))
+        .unwrap()
+        .expect("claimed");
+    let _ = delete;
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let landed = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!(
+        (landed.pushed, landed.conflicts, landed.deferred),
+        (1, 0, 1)
+    );
+    let delete_intent = lock(&store)
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.kind == "delete")
+        .unwrap()
+        .intent;
+    assert_eq!(
+        delete_intent["etag"], "\"9\"",
+        "persisted at landing: {delete_intent}"
+    );
+    assert_eq!(delete_intent["await_create"], false);
+
+    // A pull then stores a newer ETag on the row.
+    lock(&store)
+        .record_server_copy(cal, "/cal/fresh.ics", Some("\"10\""), fresh_body.as_bytes())
+        .unwrap();
+    let again_at = later
+        .checked_add(jiff::SignedDuration::from_secs(31))
+        .unwrap();
+    let again = Sync::new().push_pending(&store, &creds, again_at).unwrap();
+    assert_eq!((again.pushed, again.conflicts), (0, 1));
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes[0].state,
+        ChangeState::Conflict(pending::DELETE_RACES_EDIT.into())
+    );
+    assert!(
+        extra
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "no DELETE was sent against the adopted ETag"
+    );
+}
+
+#[test]
+fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
+    // Create PUT lands but its response is lost; another client edits
+    // the Event; the retry adopts by UID at the edited ETag — that ETag
+    // is not attributable to our Create, so the waiting Delete must
+    // conflict (DELETE_RACES_EDIT) and send no DELETE.
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+        thread,
+        time::Duration,
+    };
+    let fresh_body = String::from_utf8(event("fresh@tca")).unwrap();
+    let edited_body = fresh_body.replace("SUMMARY:Synced", "SUMMARY:Edited by someone else");
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    let (count_tx, count_rx) = mpsc::channel::<u32>();
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let read_request = |conn: &mut std::net::TcpStream| {
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = match conn.read(&mut buf) {
+                    Ok(0) => panic!("fake read failed: EOF before a complete request"),
+                    Ok(n) => n,
+                    Err(err) => panic!("fake read failed: {err}"),
+                };
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                    let length = text[..end]
+                        .lines()
+                        .filter_map(|line| {
+                            line.split_once(':').and_then(|(name, value)| {
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                            })
+                        })
+                        .flatten()
+                        .next()
+                        .unwrap_or(0);
+                    raw.len() >= end + 4 + length
+                });
+                if complete {
+                    break;
+                }
+            }
+            raw
+        };
+        let respond = |method: &str, path: &str, status: &str, body: &str, etag: &str| {
+            let (mut conn, _) = server.accept().unwrap();
+            let raw = read_request(&mut conn);
+            let text = String::from_utf8_lossy(&raw);
+            assert!(
+                text.starts_with(&format!("{method} {path} ")),
+                "expected {method} {path}, got {}",
+                text.lines().next().unwrap_or("")
+            );
+            let _ = conn.write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            let _ = conn.write_all(body.as_bytes());
+        };
+        // PUT #1: read and vanish (response lost, write landed).
+        let (mut conn, _) = server.accept().unwrap();
+        let raw = read_request(&mut conn);
+        assert!(
+            String::from_utf8_lossy(&raw).starts_with("PUT /cal/fresh.ics "),
+            "expected the Create PUT first, got {}",
+            String::from_utf8_lossy(&raw).lines().next().unwrap_or("")
+        );
+        drop(conn);
+        // PUT #2 (retry): collision. Then adoption GET + delete fetch.
+        respond(
+            "PUT",
+            "/cal/fresh.ics",
+            "412 Precondition Failed",
+            "",
+            "\"9\"",
+        );
+        respond("GET", "/cal/fresh.ics", "200 OK", &edited_body, "\"9\"");
+        respond("GET", "/cal/fresh.ics", "200 OK", &edited_body, "\"9\"");
+        // Anything else (a DELETE) is counted, never answered 2xx. The
+        // listener stays up until the test signals stop — after
+        // push_pending has returned, so no late DELETE can slip past
+        // a fixed deadline.
+        server.set_nonblocking(true).unwrap();
+        let mut deletes = 0u32;
+        while matches!(
+            stop_rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ) {
+            match server.accept() {
+                Ok((mut conn, _)) => {
+                    conn.set_nonblocking(false).unwrap();
+                    let _ = read_request(&mut conn);
+                    deletes += 1;
+                    let _ = conn.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+                Err(_) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        let _ = count_tx.send(deletes);
+    });
+
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_create(
+        &mut lock(&store),
+        cal,
+        "/cal/fresh.ics",
+        &event("fresh@tca"),
+    )
+    .unwrap();
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!(
+        (first.pushed, first.deferred),
+        (0, 1),
+        "lost response backs off"
+    );
+
+    let delete = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics"))
+        .unwrap()
+        .expect("claimed");
+    let _ = delete;
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!(
+        (second.pushed, second.conflicts),
+        (1, 1),
+        "adopted create lands, delete conflicts"
+    );
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        changes[0].state,
+        ChangeState::Conflict(pending::DELETE_RACES_EDIT.into())
+    );
+    let _ = stop_tx.send(());
+    assert_eq!(
+        count_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        0,
+        "no DELETE sent"
+    );
+}
+
+#[test]
+fn a_confirmed_split_resumes_past_a_one_off_head() {
+    // DTSTART Jan 8 + one RDATE Jan 10, split at Jan 10: truncation
+    // leaves a one-off head (no rule, no RDATEs left). The read-back
+    // after the confirmed PUT fails, so the next push must recognise
+    // the one-off head as the completed truncation — not EVENT_GONE.
+    let head_only: &'static str = Box::leak(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+         BEGIN:VEVENT\r\nUID:oneoff@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20270108T090000Z\r\nDTEND:20270108T093000Z\r\n\
+         SUMMARY:One off\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            .into(),
+    );
+    let full: &'static str = Box::leak(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+         BEGIN:VEVENT\r\nUID:oneoff@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20270108T090000Z\r\nDTEND:20270108T093000Z\r\n\
+         RDATE:20270110T090000Z\r\nSUMMARY:One off\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            .into(),
+    );
+    let tail_body: &'static str = Box::leak(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+         BEGIN:VEVENT\r\nUID:oneoff-tail@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20270110T090000Z\r\nDTEND:20270110T093000Z\r\n\
+         SUMMARY:One off\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            .into(),
+    );
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/oneoff.ics",
+            status: "200 OK",
+            body: full,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/oneoff.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/oneoff.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/oneoff.ics",
+            status: "200 OK",
+            body: head_only,
+            headers: vec![("ETag", "\"2\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/tail.ics",
+            status: "201 Created",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/tail.ics",
+            status: "200 OK",
+            body: tail_body,
+            headers: vec![("ETag", "\"3\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/oneoff.ics", Some("\"1\""), full.as_bytes())
+        .unwrap();
+    pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/oneoff.ics"),
+        "20270110T090000",
+        "oneoff-tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((first.pushed, first.conflicts, first.deferred), (0, 0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].intent["phase"],
+        "confirmed"
+    );
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!(
+        (second.pushed, second.conflicts),
+        (1, 0),
+        "the saved tail is created"
+    );
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn an_amended_reply_is_not_charged_for_the_attempt_it_replaced() {
+    // The Reply GET is held, the user amends ACCEPTED -> TENTATIVE, then
+    // the GET fails (500): the old attempt's backoff must not land on
+    // the amendment — it stays immediately eligible with a clean count.
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{Arc, mpsc},
+        thread,
+        time::Duration,
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    let (signal_tx, signal_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let (mut conn, _) = server.accept().unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut buf = [0u8; 4096];
+        let mut raw = Vec::new();
+        loop {
+            match conn.read(&mut buf) {
+                Ok(0) => panic!("fake read failed: EOF before a complete request"),
+                Ok(n) => {
+                    raw.extend_from_slice(&buf[..n]);
+                    if String::from_utf8_lossy(&raw).contains("\r\n\r\n") {
+                        break;
+                    }
+                }
+                Err(err) => panic!("fake read failed: {err}"),
+            }
+        }
+        let _ = signal_tx.send(());
+        let _ = release_rx.recv();
+        let _ = conn.write_all(
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    });
+
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), INVITATION.as_bytes())
+        .unwrap();
+    let invite_target = target(cal, "/cal/a.ics");
+    pending::queue_reply(
+        &lock(&store),
+        &invite_target,
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
+
+    let store = Arc::new(store);
+    let thread_store = Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let at = now();
+    let pusher = thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, at));
+
+    // Amend while the first attempt's GET is in flight.
+    signal_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let amended = pending::queue_reply(
+        &lock(&store),
+        &invite_target,
+        "mailto:me@example.com",
+        "TENTATIVE",
+    )
+    .unwrap();
+    let _ = release_tx.send(());
+
+    let first = pusher.join().unwrap().unwrap();
+    assert_eq!(
+        (first.pushed, first.deferred),
+        (0, 1),
+        "the old attempt deferred"
+    );
+    let current = lock(&store)
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == amended)
+        .unwrap();
+    assert_eq!(current.intent["partstat"], "TENTATIVE");
+    assert_eq!(
+        current.attempts, 0,
+        "the amendment was not charged for the old attempt"
+    );
+    assert_eq!(current.next_attempt_at, None, "still immediately eligible");
+    assert_eq!(current.state, ChangeState::Pending);
+}
+
+#[test]
+fn an_unconfirmed_edit_write_does_not_settle_when_the_edit_is_absent() {
+    // PUT -> 303, receipt 503, target read-back still shows the old
+    // title: nothing proved the edit landed, so the intent stays
+    // queued instead of being settled on an unchanged copy.
+    let (base, requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/a.ics",
+            status: "303 See Other",
+            body: "",
+            headers: vec![("Location", "/receipt")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/receipt",
+            status: "503 Service Unavailable",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 1)
+    );
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].state, ChangeState::Pending);
+    // The full script was consumed — fetch, PUT, receipt, and the target
+    // read-back that proved the edit absent (skipping it would leave
+    // the seen count short and mask a misclassified receipt error).
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the fake served every exchange");
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    assert!(seen[3].starts_with("GET /cal/a.ics"), "{}", seen[3]);
+}
+
+#[test]
+fn a_create_whose_readback_is_a_foreign_event_conflicts_without_overwriting() {
+    // PUT -> 303, receipt 200 (the success path, not a 412 collision):
+    // the target read-back is a different UID, so the normal Create
+    // read-back check must reject it — the local bytes survive
+    // untouched and the intent conflicts instead of settling onto the
+    // foreign event.
+    let foreign: &'static str = Box::leak(
+        String::from_utf8(event("foreign@tca"))
+            .unwrap()
+            .into_boxed_str(),
+    );
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "PUT",
+            path: "/cal/fresh.ics",
+            status: "303 See Other",
+            body: "",
+            headers: vec![("Location", "/receipt")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/receipt",
+            status: "200 OK",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/fresh.ics",
+            status: "200 OK",
+            body: foreign,
+            headers: vec![("ETag", "\"9\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let local = event("fresh@tca");
+    pending::queue_create(&mut lock(&store), cal, "/cal/fresh.ics", &local).unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    let row = lock(&store)
+        .server_copy(cal, "/cal/fresh.ics")
+        .unwrap()
+        .unwrap();
+    assert!(row.local, "still the local row");
+    assert_eq!(
+        row.raw, local,
+        "local bytes untouched by the foreign read-back"
+    );
+    // The foreign read-back proved our PUT never landed, so the
+    // claim was released with the Conflict: the unsent local Create
+    // can now be discarded outright (a claimed Create would refuse,
+    // and queuing a Delete at this href would delete the foreign
+    // Event instead).
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    pending::discard_change(&mut lock(&store), change).unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/fresh.ics")
+            .unwrap()
+            .is_none(),
+        "the local row is gone with its intent"
+    );
+}
+
+#[test]
+fn a_delayed_404_landing_after_a_concurrent_confirm_clears_nothing() {
+    // Push A fetches the head; its 404 response is held. Push B (main
+    // thread) truncates, confirms, and creates the tail meanwhile.
+    // When A's stale 404 finally lands, it must stand down: the
+    // Confirmed phase (and B's removal of the change) and the freshly
+    // stored truncated head all survive untouched.
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        thread,
+        time::Duration,
+    };
+    let truncated_body: String = SERIES.replace(
+        "RRULE:FREQ=WEEKLY;COUNT=6",
+        "RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z",
+    );
+    let tail_body: String = {
+        let master_end = SERIES.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
+        let cal_end = SERIES.rfind("END:VCALENDAR").unwrap();
+        format!("{}{}", &SERIES[..master_end], &SERIES[cal_end..])
+            .replace("series@tca", "tail@tca")
+            .replace("DTSTART:20270105T090000Z", "DTSTART:20270126T090000Z")
+            .replace("DTEND:20270105T093000Z", "DTEND:20270126T093000Z")
+            .replace("RRULE:FREQ=WEEKLY;COUNT=6", "RRULE:FREQ=WEEKLY;COUNT=3")
+            .replace("EXDATE:20270119T090000Z\r\n", "")
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    let (signal_tx, signal_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let next = Arc::new(AtomicUsize::new(0));
+    // Shutdown guard: signals the accept loop, wakes it with a
+    // self-connect, and joins it — dropping the test's release sender
+    // afterwards lets any held handler finish on its own.
+    struct ConcurrentGuard {
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        addr: String,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+    impl Drop for ConcurrentGuard {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(&self.addr);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_addr = server.local_addr().unwrap().to_string();
+    let server_thread = {
+        let next = Arc::clone(&next);
+        let stop = Arc::clone(&stop);
+        let signal_tx = Arc::new(signal_tx);
+        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+        thread::spawn(move || {
+            server.set_nonblocking(true).unwrap();
+            while !stop.load(Ordering::SeqCst) {
+                let (mut conn, _) = match server.accept() {
+                    Ok(pair) => pair,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                conn.set_nonblocking(false).unwrap();
+                let idx = next.fetch_add(1, Ordering::SeqCst);
+                let signal_tx = Arc::clone(&signal_tx);
+                let release_rx = Arc::clone(&release_rx);
+                let truncated_body = truncated_body.clone();
+                let tail_body = tail_body.clone();
+                thread::spawn(move || {
+                    conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        match conn.read(&mut buf) {
+                            Ok(0) => panic!("fake read failed: EOF before a complete request"),
+                            Ok(n) => {
+                                raw.extend_from_slice(&buf[..n]);
+                                let text = String::from_utf8_lossy(&raw);
+                                let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                                    let length = text[..end]
+                                        .lines()
+                                        .filter_map(|line| {
+                                            line.split_once(':').and_then(|(name, value)| {
+                                                name.eq_ignore_ascii_case("content-length")
+                                                    .then(|| value.trim().parse::<usize>().ok())
+                                            })
+                                        })
+                                        .flatten()
+                                        .next()
+                                        .unwrap_or(0);
+                                    raw.len() >= end + 4 + length
+                                });
+                                if complete {
+                                    break;
+                                }
+                            }
+                            Err(err) => panic!("fake read failed: {err}"),
+                        }
+                    }
+                    let first_line = String::from_utf8_lossy(&raw)
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_owned();
+                    let respond =
+                        |status: &str, body: &str, etag: &str, conn: &mut std::net::TcpStream| {
+                            let _ = conn.write_all(
+                            format!(
+                                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        );
+                            let _ = conn.write_all(body.as_bytes());
+                        };
+                    match idx {
+                        0 => {
+                            assert!(
+                                first_line.starts_with("GET /cal/series.ics"),
+                                "{first_line}"
+                            );
+                            let _ = signal_tx.send(());
+                            let _ = release_rx.lock().unwrap().recv();
+                            respond("404 Not Found", "", "\"1\"", &mut conn);
+                        }
+                        1 => {
+                            assert!(
+                                first_line.starts_with("GET /cal/series.ics"),
+                                "{first_line}"
+                            );
+                            respond("200 OK", SERIES, "\"1\"", &mut conn);
+                        }
+                        2 => {
+                            assert!(
+                                first_line.starts_with("PUT /cal/series.ics"),
+                                "{first_line}"
+                            );
+                            respond("204 No Content", "", "\"2\"", &mut conn);
+                        }
+                        3 => {
+                            assert!(
+                                first_line.starts_with("GET /cal/series.ics"),
+                                "{first_line}"
+                            );
+                            respond("200 OK", &truncated_body, "\"2\"", &mut conn);
+                        }
+                        4 => {
+                            assert!(first_line.starts_with("PUT /cal/tail.ics"), "{first_line}");
+                            respond("201 Created", "", "\"3\"", &mut conn);
+                        }
+                        _ => {
+                            assert!(first_line.starts_with("GET /cal/tail.ics"), "{first_line}");
+                            respond("200 OK", &tail_body, "\"3\"", &mut conn);
+                        }
+                    }
+                });
+            }
+        })
+    };
+    let _guard = ConcurrentGuard {
+        stop: Arc::clone(&stop),
+        addr: server_addr,
+        handle: Some(server_thread),
+    };
+
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = Arc::new(store);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let thread_store = Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let at = now();
+    let stale = thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, at));
+
+    // A's fetch is in flight (its 404 is being held): B completes the
+    // whole Split meanwhile.
+    signal_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mine = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (mine.pushed, mine.conflicts),
+        (1, 0),
+        "B completed the Split"
+    );
+
+    // Release A's delayed 404: it must stand down, not clear or hide.
+    let _ = release_tx.send(());
+    let stale_report = stale.join().unwrap().unwrap();
+    assert_eq!((stale_report.pushed, stale_report.conflicts), (0, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let head = lock(&store)
+        .server_copy(cal, "/cal/series.ics")
+        .unwrap()
+        .unwrap();
+    assert!(
+        !head.deleted && !head.local,
+        "B's truncated head stands live"
+    );
+    assert!(String::from_utf8_lossy(&head.raw).contains("UNTIL=20270119T090000Z"));
+    let tail = lock(&store)
+        .server_copy(cal, "/cal/tail.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!tail.local && !tail.deleted);
+}
+
+#[test]
+fn a_receipt_delete_settles_only_when_the_target_reads_gone() {
+    // DELETE -> 303, receipt 409: uncertain, so the push reads the
+    // target back — still present, so the Delete stays queued (no
+    // conflict, no removal). A later push reads 404 and settles.
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "DELETE",
+            path: "/cal/a.ics",
+            status: "303 See Other",
+            body: "",
+            headers: vec![("Location", "/receipt")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/receipt",
+            status: "409 Conflict",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "404 Not Found",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics")).unwrap();
+
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((first.pushed, first.conflicts, first.deferred), (0, 0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap().len(),
+        1,
+        "delete still queued"
+    );
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((second.pushed, second.conflicts), (1, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/a.ics")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_confirmed_split_does_not_resume_over_a_head_with_later_occurrences() {
+    // Truncate confirmed (204) but read-back fails; meanwhile another
+    // client adds a Jan 29 occurrence back to the head. The retry must
+    // not treat Confirmed as proof the head ends at the cut: it
+    // conflicts OCCURRENCE_GONE, keeps the phase, sends no tail.
+    let later_head: &'static str = Box::leak(
+        SERIES
+            .replace(
+                "RRULE:FREQ=WEEKLY;COUNT=6",
+                "RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z",
+            )
+            .replace("SUMMARY:Weekly", "RDATE:20270129T090000Z\r\nSUMMARY:Weekly")
+            .into_boxed_str(),
+    );
+    let (base, _requests, extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: SERIES,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/series.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: later_head,
+            headers: vec![("ETag", "\"2\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    pending::queue_split(
+        &mut lock(&store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((first.pushed, first.deferred), (0, 1));
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].intent["phase"],
+        "confirmed"
+    );
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((second.pushed, second.conflicts), (0, 1));
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes[0].state,
+        ChangeState::Conflict(pending::OCCURRENCE_GONE.into())
+    );
+    assert_eq!(
+        changes[0].intent["phase"], "confirmed",
+        "phase preserved for the user to resolve"
+    );
+    assert!(
+        extra
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "no tail create over the later occurrence"
+    );
+}
+
+#[test]
+fn an_amend_back_to_the_same_reply_is_not_settled_by_the_old_attempt() {
+    // ACCEPTED is sent; mid-flight the user amends to TENTATIVE and
+    // back to ACCEPTED (payload identical again, revision moved twice).
+    // The old attempt's failure must charge neither backoff nor a
+    // Conflict to the newest revision: payload equality does not prove
+    // the current revision is the one that was sent.
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{Arc, mpsc},
+        thread,
+        time::Duration,
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", server.local_addr().unwrap());
+    let (signal_tx, signal_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let (mut conn, _) = server.accept().unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut buf = [0u8; 4096];
+        let mut raw = Vec::new();
+        loop {
+            match conn.read(&mut buf) {
+                Ok(0) => panic!("fake read failed: EOF before a complete request"),
+                Ok(n) => {
+                    raw.extend_from_slice(&buf[..n]);
+                    if String::from_utf8_lossy(&raw).contains("\r\n\r\n") {
+                        break;
+                    }
+                }
+                Err(err) => panic!("fake read failed: {err}"),
+            }
+        }
+        let _ = signal_tx.send(());
+        let _ = release_rx.recv();
+        let _ = conn.write_all(
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    });
+
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), INVITATION.as_bytes())
+        .unwrap();
+    let invite_target = target(cal, "/cal/a.ics");
+    pending::queue_reply(
+        &lock(&store),
+        &invite_target,
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
+
+    let store = Arc::new(store);
+    let thread_store = Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let at = now();
+    let pusher = thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, at));
+
+    signal_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    pending::queue_reply(
+        &lock(&store),
+        &invite_target,
+        "mailto:me@example.com",
+        "TENTATIVE",
+    )
+    .unwrap();
+    let amended = pending::queue_reply(
+        &lock(&store),
+        &invite_target,
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
+    let _ = release_tx.send(());
+
+    let first = pusher.join().unwrap().unwrap();
+    assert_eq!(
+        (first.pushed, first.deferred),
+        (0, 1),
+        "the old attempt deferred"
+    );
+    let current = lock(&store)
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == amended)
+        .unwrap();
+    assert_eq!(current.intent["partstat"], "ACCEPTED");
+    assert_eq!(
+        current.attempts, 0,
+        "payload equality does not resurrect the old charge"
+    );
+    assert_eq!(current.next_attempt_at, None, "still immediately eligible");
+    assert_eq!(current.state, ChangeState::Pending);
+}
+
+fn truncated_series_body() -> String {
+    SERIES.replace(
+        "RRULE:FREQ=WEEKLY;COUNT=6",
+        "RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z",
+    )
+}
+
+fn tail_series_body() -> String {
+    let master_end = SERIES.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
+    let cal_end = SERIES.rfind("END:VCALENDAR").unwrap();
+    format!("{}{}", &SERIES[..master_end], &SERIES[cal_end..])
+        .replace("series@tca", "tail@tca")
+        .replace("DTSTART:20270105T090000Z", "DTSTART:20270126T090000Z")
+        .replace("DTEND:20270105T093000Z", "DTEND:20270126T093000Z")
+        .replace("RRULE:FREQ=WEEKLY;COUNT=6", "RRULE:FREQ=WEEKLY;COUNT=3")
+        .replace("EXDATE:20270119T090000Z\r\n", "")
+}
+
+fn setup_series_split(store: &Mutex<Store>, cal: CalendarId) {
+    lock(store)
+        .record_server_copy(cal, "/cal/series.ics", Some("\"1\""), SERIES.as_bytes())
+        .unwrap();
+    pending::queue_split(
+        &mut lock(store),
+        &target(cal, "/cal/series.ics"),
+        "20270126T090000",
+        "tail@tca",
+        "/cal/tail.ics",
+    )
+    .unwrap();
+}
+
+fn split_phase(store: &Mutex<Store>) -> String {
+    lock(store).pending_changes().unwrap()[0].intent["phase"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned()
+}
+
+#[test]
+fn a_404_while_a_truncate_put_is_outstanding_preserves_the_attempt() {
+    // Push A saves Attempted and its truncate PUT is held on the wire.
+    // Push B (main thread) starts at that Attempted revision and its
+    // GET answers 404: the 404 proves nothing about the PUT still in
+    // flight, so B must defer — phase, saved tail, and the live head
+    // all survive — never clearing the phase a discard could then use
+    // to strand the tail. Releasing A lets it confirm and finish.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+        held_step("GET /cal/series.ics", "200 OK", SERIES, "\"1\""),
+        HeldStep {
+            expect: "PUT /cal/series.ics",
+            status: "204 No Content",
+            body: String::new(),
+            etag: "\"2\"",
+            hold: true,
+        },
+        held_step("GET /cal/series.ics", "404 Not Found", "", "\"1\""),
+        held_step(
+            "GET /cal/series.ics",
+            "200 OK",
+            &truncated_series_body(),
+            "\"2\"",
+        ),
+        held_step("PUT /cal/tail.ics", "201 Created", "", "\"3\""),
+        held_step("GET /cal/tail.ics", "200 OK", &tail_series_body(), "\"3\""),
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    setup_series_split(&store, cal);
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let straddling =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+
+    // A's PUT is on the wire (Attempted saved); B reads a 404.
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let mine = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (mine.pushed, mine.conflicts, mine.deferred),
+        (0, 0, 1),
+        "B defers behind the outstanding PUT"
+    );
+    assert_eq!(split_phase(&store), "attempted", "phase preserved");
+    let head = lock(&store)
+        .server_copy(cal, "/cal/series.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!head.deleted, "the head is not tombstoned by the 404");
+    let tail = lock(&store)
+        .server_copy(cal, "/cal/tail.ics")
+        .unwrap()
+        .expect("the saved tail row survives");
+    assert!(tail.local && !tail.deleted, "the tail stays protected");
+
+    let _ = release_tx.send(());
+    let first = straddling.join().unwrap().unwrap();
+    assert_eq!(
+        (first.pushed, first.conflicts),
+        (1, 0),
+        "A finished the Split"
+    );
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_delayed_404_after_a_confirmed_truncate_with_failed_readback_tombstones_nothing() {
+    // Push A fetches the head; its 404 response is held. Push B
+    // truncates and confirms (direct 204), but its read-back fails
+    // (500), so the stored head still carries the pre-truncate ETag —
+    // only the revision moved. When A's stale 404 lands, the atomic
+    // settlement must stand down on the revision check: B's Confirmed
+    // phase, the live head, and the saved tail all survive.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+        HeldStep {
+            expect: "GET /cal/series.ics",
+            status: "404 Not Found",
+            body: String::new(),
+            etag: "\"1\"",
+            hold: true,
+        },
+        held_step("GET /cal/series.ics", "200 OK", SERIES, "\"1\""),
+        held_step("PUT /cal/series.ics", "204 No Content", "", "\"2\""),
+        held_step(
+            "GET /cal/series.ics",
+            "500 Internal Server Error",
+            "",
+            "\"2\"",
+        ),
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    setup_series_split(&store, cal);
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let stale =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let mine = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(
+        (mine.pushed, mine.conflicts, mine.deferred),
+        (0, 0, 1),
+        "the failed read-back defers B at Confirmed"
+    );
+    assert_eq!(split_phase(&store), "confirmed");
+
+    let _ = release_tx.send(());
+    let stale_report = stale.join().unwrap().unwrap();
+    assert_eq!(
+        (stale_report.pushed, stale_report.conflicts),
+        (0, 0),
+        "A stands down instead of settling"
+    );
+    assert_eq!(split_phase(&store), "confirmed", "phase not cleared");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes[0].state, ChangeState::Pending);
+    let head = lock(&store)
+        .server_copy(cal, "/cal/series.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!head.deleted, "the newer head is not tombstoned");
+    let tail = lock(&store)
+        .server_copy(cal, "/cal/tail.ics")
+        .unwrap()
+        .expect("the saved tail row survives");
+    assert!(tail.local && !tail.deleted, "the tail stays protected");
+}
+
+#[test]
+fn an_overlapping_pushs_conflict_does_not_land_on_a_newer_split_revision() {
+    // Push A starts at revision 0; its GET is held. Push B advances
+    // the Split (Attempted, then Confirmed at revision 2) and defers
+    // on a failed read-back. A's held GET now answers with the
+    // truncated head: A's cut is gone, but that Conflict was produced
+    // at revision 0 and must not be applied to B's newer revision —
+    // no fallback to whatever revision is current when A finishes.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+        HeldStep {
+            expect: "GET /cal/series.ics",
+            status: "200 OK",
+            body: truncated_series_body(),
+            etag: "\"2\"",
+            hold: true,
+        },
+        held_step("GET /cal/series.ics", "200 OK", SERIES, "\"1\""),
+        held_step("PUT /cal/series.ics", "204 No Content", "", "\"2\""),
+        held_step(
+            "GET /cal/series.ics",
+            "500 Internal Server Error",
+            "",
+            "\"2\"",
+        ),
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    setup_series_split(&store, cal);
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let stale =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let mine = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((mine.pushed, mine.conflicts, mine.deferred), (0, 0, 1));
+
+    let _ = release_tx.send(());
+    let stale_report = stale.join().unwrap().unwrap();
+    assert_eq!(
+        (stale_report.pushed, stale_report.conflicts),
+        (0, 0),
+        "A's stale Conflict is not counted against the newer revision"
+    );
+    let current = lock(&store).pending_changes().unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(
+        current[0].state,
+        ChangeState::Pending,
+        "B's revision stays pending at Confirmed, not conflicted by A"
+    );
+    assert_eq!(current[0].intent["phase"], "confirmed");
+    assert_eq!(current[0].attempts, 1, "only B's own deferral was charged");
+}
+
+#[test]
+fn a_404_after_a_recorded_attempt_settles_the_split_atomically() {
+    // A first push's truncate PUT is answered only by a receipt
+    // (uncertain): Attempted stands with a recorded attempt. A later
+    // push reads 404: no PUT is outstanding for that revision any
+    // more, so the settlement clears the phase and tombstones the
+    // head in one transaction, and the EVENT_GONE Conflict lands at
+    // the cleared revision — discardable like any other.
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: SERIES,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/series.ics",
+            status: "303 See Other",
+            body: "",
+            headers: vec![("Location", "/receipt")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/receipt",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "404 Not Found",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    setup_series_split(&store, cal);
+
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((first.pushed, first.deferred), (0, 1));
+    assert_eq!(split_phase(&store), "attempted");
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((second.pushed, second.conflicts), (0, 1));
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(
+        changes[0].state,
+        ChangeState::Conflict(pending::EVENT_GONE.into())
+    );
+    assert_eq!(
+        changes[0].intent["phase"], "none",
+        "the phase cleared with it"
+    );
+    let head = lock(&store)
+        .server_copy(cal, "/cal/series.ics")
+        .unwrap()
+        .unwrap();
+    assert!(head.deleted, "the gone head is tombstoned");
+}
+
+#[test]
+fn a_confirmed_split_whose_head_is_gone_finishes_from_the_saved_tail() {
+    // The truncate confirmed (direct 204) but its read-back failed;
+    // by the next push the head itself is gone (404). The confirmation
+    // stands — the Split finishes by creating the saved tail instead
+    // of clearing the phase and stranding its Occurrences.
+    let tail_body: &'static str = Box::leak(tail_series_body().into_boxed_str());
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "200 OK",
+            body: SERIES,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/series.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/series.ics",
+            status: "404 Not Found",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/tail.ics",
+            status: "201 Created",
+            body: "",
+            headers: vec![("ETag", "\"3\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/tail.ics",
+            status: "200 OK",
+            body: tail_body,
+            headers: vec![("ETag", "\"3\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    setup_series_split(&store, cal);
+
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!((first.pushed, first.deferred), (0, 1));
+    assert_eq!(split_phase(&store), "confirmed");
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((second.pushed, second.conflicts), (1, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    let tail = lock(&store)
+        .server_copy(cal, "/cal/tail.ics")
+        .unwrap()
+        .unwrap();
+    assert!(
+        !tail.local && !tail.deleted,
+        "the tail landed on the server"
+    );
+    // The missing head's deletion was recorded: tombstoned while the
+    // Split stood, then purged once nothing referenced it — either
+    // way it stays hidden instead of resurrecting from cached bytes.
+    match lock(&store).server_copy(cal, "/cal/series.ics").unwrap() {
+        None => {}
+        Some(head) => assert!(head.deleted, "the head row is tombstoned"),
+    }
+}
+
+#[test]
+fn a_delete_receipt_reads_back_the_effective_redirected_target() {
+    // DELETE /cal/a.ics redirects (301) to /cal/canonical.ics, which
+    // answers 303 to a receipt that answers 409: uncertain. The
+    // read-back must ask the effective target /cal/canonical.ics —
+    // still present there — so the Delete stays queued; a 404 at the
+    // original href proves nothing about it. A direct 204 on the
+    // next push then settles.
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "DELETE",
+            path: "/cal/a.ics",
+            status: "301 Moved Permanently",
+            body: "",
+            headers: vec![("Location", "/cal/canonical.ics")],
+        },
+        Exchange {
+            method: "DELETE",
+            path: "/cal/canonical.ics",
+            status: "303 See Other",
+            body: "",
+            headers: vec![("Location", "/receipt")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/receipt",
+            status: "409 Conflict",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/canonical.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "DELETE",
+            path: "/cal/a.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics")).unwrap();
+
+    let at = now();
+    let first = Sync::new().push_pending(&store, &creds, at).unwrap();
+    assert_eq!(
+        (first.pushed, first.conflicts, first.deferred),
+        (0, 0, 1),
+        "still present at the effective target: deferred, not settled"
+    );
+    assert_eq!(lock(&store).pending_changes().unwrap().len(), 1);
+
+    let later = at.checked_add(jiff::SignedDuration::from_secs(31)).unwrap();
+    let second = Sync::new().push_pending(&store, &creds, later).unwrap();
+    assert_eq!((second.pushed, second.conflicts), (1, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_delayed_404_with_no_etags_does_not_hide_a_replaced_copy() {
+    // The server supplies no ETags. Push A's GET is held; meanwhile a
+    // concurrent pull stores a different copy (still no ETag) at the
+    // same href. A's delayed 404 must not settle on `None == None`:
+    // the bytes moved, so the new copy and the retitle survive.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+        expect: "GET /cal/a.ics",
+        status: "404 Not Found",
+        body: String::new(),
+        etag: "",
+        hold: true,
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", None, FAKE_EVENT.as_bytes())
+        .unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let stale =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+
+    let replacement = String::from_utf8(event("a@tca"))
+        .unwrap()
+        .replace("SUMMARY:Synced", "SUMMARY:Theirs");
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", None, replacement.as_bytes())
+        .unwrap();
+
+    let _ = release_tx.send(());
+    let report = stale.join().unwrap().unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 0),
+        "the stale 404 stands down"
+    );
+    let current = lock(&store).pending_changes().unwrap();
+    assert_eq!(current.len(), 1, "the retitle is still queued");
+    assert_eq!(current[0].state, ChangeState::Pending);
+    let row = lock(&store)
+        .server_copy(cal, "/cal/a.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!row.deleted, "the replacement copy stays live");
+    assert_eq!(row.raw, replacement.as_bytes());
+}
+
+#[test]
+fn a_current_404_settles_even_when_the_server_supplies_no_etag() {
+    // No concurrent replacement: the cached bytes are the ones the
+    // fetch started from, so a current 404 settles (Conflict +
+    // tombstone) despite both validators being absent.
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "404 Not Found",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", None, FAKE_EVENT.as_bytes())
+        .unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    let row = lock(&store)
+        .server_copy(cal, "/cal/a.ics")
+        .unwrap()
+        .unwrap();
+    assert!(row.deleted, "the gone copy is tombstoned");
+}
+
+#[test]
+fn a_delayed_404_stands_down_when_the_same_bytes_were_stored_again() {
+    // The server supplies no ETags and the resource is recreated with
+    // byte-identical content: a concurrent pull stores that copy
+    // again before push A's delayed 404 is processed. ETag and bytes
+    // both match A's snapshot — only the row's local version moved,
+    // and that alone must make the settlement stand down: the live
+    // copy and the retitle survive.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+        expect: "GET /cal/a.ics",
+        status: "404 Not Found",
+        body: String::new(),
+        etag: "",
+        hold: true,
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", None, FAKE_EVENT.as_bytes())
+        .unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let stale =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+
+    // The concurrent pull stores the identical bytes again: ETag
+    // (none) and content both unchanged, the row version advanced.
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", None, FAKE_EVENT.as_bytes())
+        .unwrap();
+
+    let _ = release_tx.send(());
+    let report = stale.join().unwrap().unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 0),
+        "the stale 404 stands down on the version check alone"
+    );
+    let current = lock(&store).pending_changes().unwrap();
+    assert_eq!(current.len(), 1, "the retitle is still queued");
+    assert_eq!(current[0].state, ChangeState::Pending);
+    let row = lock(&store)
+        .server_copy(cal, "/cal/a.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!row.deleted, "the recreated copy stays live");
+}
+
+#[test]
+fn a_create_colliding_with_a_foreign_event_releases_its_claim() {
+    // PUT answers 412 (AlreadyExists) and the adoption read-back is a
+    // foreign UID: the PUT definitively never landed, so the claim
+    // is released with the Conflict and the local Create can be
+    // discarded — never resolved by deleting the foreign Event.
+    let foreign: &'static str = Box::leak(
+        String::from_utf8(event("foreign@tca"))
+            .unwrap()
+            .into_boxed_str(),
+    );
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "PUT",
+            path: "/cal/fresh.ics",
+            status: "412 Precondition Failed",
+            body: "",
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/fresh.ics",
+            status: "200 OK",
+            body: foreign,
+            headers: vec![("ETag", "\"9\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_create(
+        &mut lock(&store),
+        cal,
+        "/cal/fresh.ics",
+        &event("fresh@tca"),
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    pending::discard_change(&mut lock(&store), change).unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/fresh.ics")
+            .unwrap()
+            .is_none()
+    );
+}

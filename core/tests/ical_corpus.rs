@@ -277,7 +277,9 @@ fn changed_lines(before: &[u8], after: &[u8]) -> (Vec<String>, Vec<String>) {
 fn renaming_a_series_changes_only_its_summary_line() {
     let raw = fs::read(corpus_dirs()[1].join("weekly-timed-series.ics")).unwrap();
     let mut series = EventResource::parse(&raw).unwrap();
-    series.apply(Edit::SetSummary("Team sync, weekly".into()));
+    series
+        .try_apply(&Edit::SetSummary("Team sync, weekly".into()))
+        .unwrap();
     // The Override carries the same summary and keeps it: only the Series'
     // own line changes.
     assert_eq!(
@@ -302,7 +304,7 @@ fn a_long_summary_replaces_a_folded_one_and_is_folded_again() {
     let mut event = EventResource::parse(&raw).unwrap();
     let long = "A much longer summary that will certainly not fit on one line of \
                 seventy-five octets, so it must be folded again";
-    event.apply(Edit::SetSummary(long.into()));
+    event.try_apply(&Edit::SetSummary(long.into())).unwrap();
     let after = event.to_bytes();
 
     let (removed, added) = changed_lines(&raw, &after);
@@ -332,11 +334,216 @@ fn a_summary_is_added_where_there_was_none() {
                BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n\
                END:VEVENT\r\nEND:VCALENDAR\r\n";
     let mut event = EventResource::parse(raw).unwrap();
-    event.apply(Edit::SetSummary("Named".into()));
+    event.try_apply(&Edit::SetSummary("Named".into())).unwrap();
     // Properties come before subcomponents (RFC 5545 3.6).
     assert_eq!(
         String::from_utf8(event.to_bytes()).unwrap(),
         raw.replace("BEGIN:VALARM", "SUMMARY:Named\r\nBEGIN:VALARM")
+    );
+}
+
+#[test]
+fn a_reply_changes_only_that_attendees_partstat() {
+    let raw = fs::read(corpus_dirs()[1].join("invitation.ics")).unwrap();
+    let mut invitation = EventResource::parse(&raw).unwrap();
+    invitation
+        .try_apply(&Edit::SetPartstat {
+            attendee: "mailto:tca@example.com".into(),
+            partstat: "ACCEPTED".into(),
+            recurrence_id: String::new(),
+        })
+        .unwrap();
+    // The organizer's line and every other byte stay as the server sent them.
+    // The rewritten line is long, so it folds again — unfolded it is whole.
+    let (removed, added) = changed_lines(&raw, &invitation.to_bytes());
+    assert_eq!(
+        removed,
+        ["ATTENDEE;CN=tca;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:tca@example.com\r\n".to_owned()]
+    );
+    assert_eq!(
+        added.concat().replace("\r\n ", ""),
+        "ATTENDEE;CN=tca;PARTSTAT=ACCEPTED;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:tca@example.com\r\n"
+    );
+}
+
+#[test]
+fn a_reply_without_a_partstat_parameter_adds_one_to_the_line() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//inline//EN\r\n\
+                BEGIN:VEVENT\r\nUID:asked@tca.test\r\nDTSTAMP:20270101T000000Z\r\n\
+                DTSTART:20270104T080000Z\r\n\
+                ORGANIZER:mailto:boss@example.org\r\n\
+                ATTENDEE;RSVP=TRUE:mailto:me@example.com\r\n\
+                END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let mut invitation = EventResource::parse(raw).unwrap();
+    invitation
+        .try_apply(&Edit::SetPartstat {
+            attendee: "mailto:me@example.com".into(),
+            partstat: "TENTATIVE".into(),
+            recurrence_id: String::new(),
+        })
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(invitation.to_bytes()).unwrap(),
+        raw.replace(
+            "ATTENDEE;RSVP=TRUE:",
+            "ATTENDEE;RSVP=TRUE;PARTSTAT=TENTATIVE:"
+        )
+    );
+}
+
+#[test]
+fn a_reply_to_an_attendee_who_left_the_event_cannot_apply() {
+    let raw = fs::read(corpus_dirs()[1].join("invitation.ics")).unwrap();
+    let mut invitation = EventResource::parse(&raw).unwrap();
+    assert_eq!(
+        invitation.try_apply(&Edit::SetPartstat {
+            attendee: "mailto:gone@example.com".into(),
+            partstat: "ACCEPTED".into(),
+            recurrence_id: String::new(),
+        }),
+        Err(tca_core::ical::EditError::AttendeeGone)
+    );
+    // A change that cannot apply leaves every byte alone.
+    assert_eq!(invitation.to_bytes(), raw);
+}
+
+#[test]
+fn a_split_truncates_the_old_series_at_the_cut() {
+    let raw = fs::read(corpus_dirs()[1].join("weekly-timed-series.ics")).unwrap();
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.truncate_at("20270126T100000").unwrap();
+    // The cut Occurrence's identity is 10:00 Berlin; the last kept one
+    // before it is the Jan 12 Override (09:00 UTC), so that is the bound.
+    // The Override and the EXDATE before the cut stay where they were.
+    assert_eq!(
+        changed_lines(&raw, &series.to_bytes()),
+        (
+            vec!["RRULE:FREQ=WEEKLY;UNTIL=20270427T080000Z\r\n".into()],
+            vec!["RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z\r\n".into()],
+        )
+    );
+    let window = ts("2027-01-01T00:00Z")..ts("2027-03-01T00:00Z");
+    let s = "Weekly timed series";
+    assert_eq!(
+        series.occurrences(window, &zone("Europe/Berlin")),
+        vec![
+            timed("2027-01-05T09:00Z", "2027-01-05T09:30Z", s, false),
+            timed("2027-01-12T10:30Z", "2027-01-12T11:00Z", s, true),
+        ]
+    );
+    // Truncating again changes nothing: the replay after a crash may find
+    // the truncate already landed.
+    let once = series.to_bytes();
+    series.truncate_at("20270126T100000").unwrap();
+    assert_eq!(series.to_bytes(), once);
+}
+
+#[test]
+fn a_split_before_an_override_moves_it_and_its_exclusion_along() {
+    let raw = fs::read(corpus_dirs()[1].join("weekly-timed-series.ics")).unwrap();
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.truncate_at("20270112T100000").unwrap();
+    let (removed, added) = changed_lines(&raw, &series.to_bytes());
+    // The Jan 12 Override and the Jan 19 EXDATE belong to the new Series.
+    assert!(removed.contains(&"EXDATE:20270119T090000Z\r\n".to_owned()));
+    assert!(
+        removed.contains(&"RECURRENCE-ID:20270112T090000Z\r\n".to_owned()),
+        "the Override travels, the {removed:?}"
+    );
+    assert_eq!(
+        added,
+        ["RRULE:FREQ=WEEKLY;UNTIL=20270105T090000Z\r\n".to_owned()]
+    );
+    let window = ts("2027-01-01T00:00Z")..ts("2027-03-01T00:00Z");
+    assert_eq!(
+        series.occurrences(window, &zone("Europe/Berlin")),
+        vec![timed(
+            "2027-01-05T09:00Z",
+            "2027-01-05T09:30Z",
+            "Weekly timed series",
+            false
+        )]
+    );
+}
+
+#[test]
+fn a_split_composes_a_new_series_under_a_new_uid() {
+    let series = fixture("weekly-timed-series.ics");
+    let tail = series
+        .split_tail("20270126T100000", "split-tail@tca")
+        .unwrap();
+    let new = EventResource::parse(&tail).unwrap();
+    assert_eq!(new.uid(), "split-tail@tca");
+    let text = String::from_utf8(tail.clone()).unwrap();
+    assert!(text.contains("BEGIN:VTIMEZONE"), "the zone travels");
+    assert!(text.contains("DTSTART;TZID=Europe/Berlin:20270126T100000\r\n"));
+    assert!(text.contains("DTEND;TZID=Europe/Berlin:20270126T103000\r\n"));
+    // The old end stands: the tail runs to the same UNTIL, and the old
+    // Series' EXDATE and Override, both before the cut, do not travel.
+    assert!(text.contains("RRULE:FREQ=WEEKLY;UNTIL=20270427T080000Z\r\n"));
+    assert!(!text.contains("EXDATE"));
+    assert!(!text.contains("RECURRENCE-ID"));
+    let window = ts("2027-01-20T00:00Z")..ts("2027-02-15T00:00Z");
+    let s = "Weekly timed series";
+    assert_eq!(
+        new.occurrences(window, &zone("Europe/Berlin")),
+        vec![
+            timed("2027-01-26T09:00Z", "2027-01-26T09:30Z", s, false),
+            timed("2027-02-02T09:00Z", "2027-02-02T09:30Z", s, false),
+            timed("2027-02-09T09:00Z", "2027-02-09T09:30Z", s, false),
+        ]
+    );
+}
+
+#[test]
+fn a_split_at_an_overridden_occurrence_keeps_the_override_in_the_tail() {
+    let series = fixture("weekly-timed-series.ics");
+    let tail = series
+        .split_tail("20270112T100000", "split-tail@tca")
+        .unwrap();
+    let new = EventResource::parse(&tail).unwrap();
+    let text = String::from_utf8(tail).unwrap();
+    // The new Series' master starts at the cut Occurrence's rule time; its
+    // Override and the EXDATE after the cut travel verbatim.
+    assert!(text.contains("DTSTART;TZID=Europe/Berlin:20270112T100000\r\n"));
+    assert!(text.contains("RECURRENCE-ID:20270112T090000Z\r\n"));
+    assert!(text.contains("EXDATE:20270119T090000Z\r\n"));
+    let window = ts("2027-01-10T00:00Z")..ts("2027-02-01T00:00Z");
+    let s = "Weekly timed series";
+    assert_eq!(
+        new.occurrences(window, &zone("Europe/Berlin")),
+        vec![
+            timed("2027-01-12T10:30Z", "2027-01-12T11:00Z", s, true),
+            timed("2027-01-26T09:00Z", "2027-01-26T09:30Z", s, false),
+        ]
+    );
+}
+
+#[test]
+fn a_one_off_event_or_a_bad_cut_cannot_be_split() {
+    let mut event = fixture("invitation.ics");
+    assert_eq!(
+        event.truncate_at("20270113T130000"),
+        Err(tca_core::ical::SplitError::NotSeries)
+    );
+    assert_eq!(
+        event.split_tail("20270113T130000", "tail@tca"),
+        Err(tca_core::ical::SplitError::NotSeries)
+    );
+
+    let mut series = fixture("weekly-timed-series.ics");
+    assert_eq!(
+        series.truncate_at("not a date"),
+        Err(tca_core::ical::SplitError::BadCut)
+    );
+    assert_eq!(
+        series.split_tail("20270132T100000", "tail@tca"),
+        Err(tca_core::ical::SplitError::BadCut)
+    );
+    // A date the rule never generates is not an Occurrence to cut at.
+    assert_eq!(
+        series.split_tail("20270127T100000", "tail@tca"),
+        Err(tca_core::ical::SplitError::CutGone)
     );
 }
 
@@ -368,7 +575,9 @@ fn a_resource_holding_only_an_override_can_be_read_and_renamed() {
          END:VEVENT\r\n",
     );
     let mut event = EventResource::parse(&raw).unwrap();
-    event.apply(Edit::SetSummary("Renamed".into()));
+    event
+        .try_apply(&Edit::SetSummary("Renamed".into()))
+        .unwrap();
     assert_eq!(
         String::from_utf8(event.to_bytes()).unwrap(),
         raw.replace("SUMMARY:One instance", "SUMMARY:Renamed")
@@ -522,7 +731,9 @@ fn renaming_a_nextcloud_event_keeps_its_missing_final_line_ending() {
     let raw = fs::read(corpus_dirs()[0].join("nextcloud-two-day-allday.ics")).unwrap();
     assert!(raw.ends_with(b"END:VCALENDAR"), "Nextcloud's own quirk");
     let mut event = EventResource::parse(&raw).unwrap();
-    event.apply(Edit::SetSummary("Two days".into()));
+    event
+        .try_apply(&Edit::SetSummary("Two days".into()))
+        .unwrap();
     let after = event.to_bytes();
     assert_eq!(
         changed_lines(&raw, &after),
@@ -532,4 +743,537 @@ fn renaming_a_nextcloud_event_keeps_its_missing_final_line_ending() {
         )
     );
     assert!(after.ends_with(b"END:VCALENDAR"));
+}
+
+#[test]
+fn an_invitation_with_a_mailto_organizer_reads_as_read_only() {
+    // ORGANIZER decodes as a calendar address, not text: presence by
+    // property kind is what the read-only guard must see.
+    let invitation = fixture("invitation.ics");
+    assert!(invitation.organizer_with_attendees());
+    let own = EventResource::parse(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//inline//EN\r\n\
+         BEGIN:VEVENT\r\nUID:solo@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270104T080000Z\r\nSUMMARY:Solo\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    )
+    .unwrap();
+    assert!(!own.organizer_with_attendees());
+}
+
+#[test]
+fn a_split_accepts_a_utc_cut_on_a_utc_series() {
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:utc@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=6\r\nSUMMARY:UTC weekly\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.truncate_at("20270126T090000Z").unwrap();
+    let head = String::from_utf8(series.to_bytes()).unwrap();
+    assert!(head.contains("UNTIL=20270119T090000Z"), "{head}");
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270126T090000Z", "utc-tail@tca")
+        .unwrap();
+    let tail = EventResource::parse(&tail).unwrap();
+    let window = ts("2027-01-20T00:00Z")..ts("2027-03-01T00:00Z");
+    assert_eq!(tail.occurrences(window, &zone("UTC")).len(), 3);
+}
+
+#[test]
+fn a_split_partitions_rdate_values_at_the_cut() {
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:dated@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=DAILY;COUNT=20\r\nRDATE:20270107T090000Z,20270120T090000Z\r\n\
+         SUMMARY:Dated\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.truncate_at("20270110T090000").unwrap();
+    let head = String::from_utf8(series.to_bytes()).unwrap();
+    assert!(
+        head.contains("RDATE:20270107T090000Z"),
+        "before stays: {head}"
+    );
+    assert!(!head.contains("20270120"), "after travels: {head}");
+
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270110T090000", "dated-tail@tca")
+        .unwrap();
+    let tail = String::from_utf8(tail).unwrap();
+    assert!(
+        tail.contains("RDATE:20270120T090000Z"),
+        "after travels: {tail}"
+    );
+    assert!(!tail.contains("20270107"), "before stays: {tail}");
+}
+
+#[test]
+fn a_split_partitions_by_an_embedded_custom_zone() {
+    // The zone exists only as this resource's VTIMEZONE: the 10:00 cut on
+    // the Series' clock is 08:00Z, and the Override naming 08:00Z belongs
+    // to the tail.
+    let raw = calendar(
+        "BEGIN:VTIMEZONE\r\nTZID:Custom/Plus2\r\n\
+         BEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0200\r\nTZNAME:X\r\n\
+         DTSTART:19700101T000000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n\
+         BEGIN:VEVENT\r\nUID:custom@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART;TZID=Custom/Plus2:20270105T100000\r\nDTEND;TZID=Custom/Plus2:20270105T103000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=6\r\nSUMMARY:Custom\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:custom@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         RECURRENCE-ID:20270112T080000Z\r\nDTSTART;TZID=Custom/Plus2:20270112T120000\r\n\
+         DTEND;TZID=Custom/Plus2:20270112T123000\r\nSUMMARY:Custom\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.truncate_at("20270112T100000").unwrap();
+    let head = String::from_utf8(series.to_bytes()).unwrap();
+    assert!(
+        !head.contains("RECURRENCE-ID"),
+        "the Override moved to the tail: {head}"
+    );
+    assert!(head.contains("UNTIL=20270105T080000Z"), "{head}");
+
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270112T100000", "custom-tail@tca")
+        .unwrap();
+    let tail = String::from_utf8(tail).unwrap();
+    assert!(tail.contains("RECURRENCE-ID:20270112T080000Z"), "{tail}");
+    assert!(
+        tail.contains("DTSTART;TZID=Custom/Plus2:20270112T100000\r\n"),
+        "{tail}"
+    );
+}
+
+#[test]
+fn a_series_on_an_undefined_zone_cannot_be_split() {
+    // No VTIMEZONE defines Nowhere/Zone and the database does not know
+    // it: partitioning must refuse instead of treating the Series as
+    // floating time.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:nowhere@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART;TZID=Nowhere/Zone:20270105T100000\r\nDTEND;TZID=Nowhere/Zone:20270105T103000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=6\r\nSUMMARY:Nowhere\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    assert_eq!(
+        series.truncate_at("20270112T100000"),
+        Err(tca_core::ical::SplitError::UnresolvedZone)
+    );
+    assert_eq!(
+        series.split_tail("20270112T100000", "nowhere-tail@tca"),
+        Err(tca_core::ical::SplitError::UnresolvedZone)
+    );
+    // And a UTC-form cut does not sneak past either.
+    assert_eq!(
+        series.truncate_at("20270112T080000Z"),
+        Err(tca_core::ical::SplitError::UnresolvedZone)
+    );
+}
+
+#[test]
+fn a_split_on_an_rdate_keeps_the_rules_phase() {
+    // Daily INTERVAL=2 from Jan 5 generates 5, 7, 9. Splitting on the
+    // Jan 6 RDATE must not re-phase the rule to Jan 6, 8: the tail
+    // starts at the next rule Occurrence (Jan 7) and carries Jan 6 as
+    // its RDATE.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:phase@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=DAILY;INTERVAL=2;COUNT=3\r\nRDATE:20270106T090000Z\r\n\
+         SUMMARY:Phased\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270106T090000", "phase-tail@tca")
+        .unwrap();
+    let tail = EventResource::parse(&tail).unwrap();
+    let window = ts("2027-01-01T00:00Z")..ts("2027-01-20T00:00Z");
+    let starts: Vec<_> = tail
+        .occurrences(window, &zone("UTC"))
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            ts("2027-01-06T09:00Z"),
+            ts("2027-01-07T09:00Z"),
+            ts("2027-01-09T09:00Z")
+        ]
+    );
+}
+
+#[test]
+fn a_split_resolves_a_distant_cut_through_the_cut_years_zone() {
+    // The Series started in 2010 in New York with no embedded
+    // VTIMEZONE: the 2027 cut must convert through 2027's transitions,
+    // not through DB rules that stop a decade after DTSTART.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:old@tca\r\nDTSTAMP:20100101T000000Z\r\n\
+         DTSTART;TZID=America/New_York:20100104T090000\r\nDTEND;TZID=America/New_York:20100104T093000\r\n\
+         RRULE:FREQ=WEEKLY;UNTIL=20280101T000000Z\r\nSUMMARY:Old\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    // 13:00Z is 09:00 EDT on July 5, 2027: the same cut as civil 09:00.
+    let by_z = series
+        .split_tail("20270705T130000Z", "old-tail@tca")
+        .unwrap();
+    let text = String::from_utf8(by_z).unwrap();
+    assert!(
+        text.contains("DTSTART;TZID=America/New_York:20270705T090000\r\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn counting_a_split_across_a_dst_gap_keeps_every_real_occurrence() {
+    // Daily 02:30 New York, COUNT=4, from Mar 12 2027: Mar 14's 02:30
+    // does not exist (spring forward) and spends no COUNT slot, so the
+    // rule yields Mar 12, 13, 15, 16. Splitting on Mar 15 must leave
+    // the tail Mar 15 and 16 — recounting the raw civil stream would
+    // spend a slot on the fictional Mar 14 and drop Mar 16.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:dst@tca\r\nDTSTAMP:20270301T000000Z\r\n\
+         DTSTART;TZID=America/New_York:20270312T023000\r\nDTEND;TZID=America/New_York:20270312T033000\r\n\
+         RRULE:FREQ=DAILY;COUNT=4\r\nSUMMARY:DST\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270315T023000", "dst-tail@tca")
+        .unwrap();
+    let tail = EventResource::parse(&tail).unwrap();
+    let window = ts("2027-03-14T00:00Z")..ts("2027-03-18T00:00Z");
+    let starts: Vec<_> = tail
+        .occurrences(window, &zone("America/New_York"))
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(starts, [ts("2027-03-15T06:30Z"), ts("2027-03-16T06:30Z")]);
+}
+
+#[test]
+fn a_split_tail_keeps_the_elapsed_duration_across_a_dst_jump() {
+    // The master starts at midnight on spring-forward day in New York
+    // and ends at 04:00 wall clock: civilly 4h, elapsed 3h. Later
+    // Occurrences last the elapsed 3h (the crate applies a DTEND span
+    // as exact seconds), so the tail's DTEND must reproduce 3 elapsed
+    // hours at its own start, not the 4h civil span.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:dstspan@tca\r\nDTSTAMP:20270301T000000Z\r\n\
+         DTSTART;TZID=America/New_York:20270314T000000\r\nDTEND;TZID=America/New_York:20270314T040000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:DST span\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270321T000000", "dstspan-tail@tca")
+        .unwrap();
+    let tail = EventResource::parse(&tail).unwrap();
+    let window = ts("2027-03-20T00:00Z")..ts("2027-03-23T00:00Z");
+    let found = tail.occurrences(window, &zone("America/New_York"));
+    assert_eq!(found.len(), 1);
+    match found[0].when {
+        When::Timed { start, end } => {
+            assert_eq!(start, ts("2027-03-21T04:00Z"));
+            assert_eq!(end, ts("2027-03-21T07:00Z"), "3 elapsed hours, not 4 civil");
+        }
+        When::AllDay { .. } => panic!("a timed Occurrence, surely"),
+    }
+}
+
+#[test]
+fn a_split_tail_end_in_the_repeated_hour_is_written_in_utc() {
+    // Weekly 00:30-02:30 New York (2 elapsed hours) from Oct 31 2027,
+    // split at the Nov 7 occurrence (fall-back day): the tail starts
+    // 00:30 EDT (04:30Z) and its end is 06:30Z — 01:30 EST, the second
+    // pass through the repeated hour. Written bare under TZID it would
+    // read back as 01:30 EDT (05:30Z), shortening the event an hour;
+    // the end must be written in UTC with no TZID, while an end that
+    // round-trips keeps its zone (see the DST tests).
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:ambiguous@tca\r\nDTSTAMP:20271001T000000Z\r\n\
+         DTSTART;TZID=America/New_York:20271031T003000\r\nDTEND;TZID=America/New_York:20271031T023000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Ambiguous\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20271107T003000", "ambiguous-tail@tca")
+        .unwrap();
+    let text = String::from_utf8(tail.clone()).unwrap();
+    assert!(text.contains("DTEND:20271107T063000Z\r\n"), "{text}");
+    assert!(!text.contains("DTEND;TZID"), "{text}");
+    let tail = EventResource::parse(&tail).unwrap();
+    let window = ts("2027-11-07T00:00Z")..ts("2027-11-08T00:00Z");
+    let found = tail.occurrences(window, &zone("America/New_York"));
+    assert_eq!(found.len(), 1);
+    match found[0].when {
+        When::Timed { start, end } => {
+            assert_eq!(
+                (start, end),
+                (ts("2027-11-07T04:30Z"), ts("2027-11-07T06:30Z")),
+                "two elapsed hours across the repeated hour"
+            );
+        }
+        When::AllDay { .. } => panic!("a timed Occurrence, surely"),
+    }
+}
+
+#[test]
+fn truncating_uses_the_rules_own_last_occurrence_as_bound() {
+    // COUNT=1 daily from Jan 5 plus RDATEs on Jan 8 and 10: cutting on
+    // Jan 10 must bound the rule at Jan 5 (its only generated
+    // Occurrence), not at Jan 8 (the last *visible* one) — UNTIL=Jan 8
+    // with COUNT dropped would let the daily rule invent Jan 6 and 7.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:bound@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=DAILY;COUNT=1\r\nRDATE:20270108T090000Z,20270110T090000Z\r\n\
+         SUMMARY:Bound\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.truncate_at("20270110T090000").unwrap();
+    let window = ts("2027-01-01T00:00Z")..ts("2027-01-20T00:00Z");
+    let starts: Vec<_> = series
+        .occurrences(window, &zone("UTC"))
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [ts("2027-01-05T09:00Z"), ts("2027-01-08T09:00Z")],
+        "Jan 5 (rule) and Jan 8 (RDATE) stay; nothing invented, Jan 10 travels"
+    );
+}
+
+#[test]
+fn a_split_moves_dtend_on_its_own_clock() {
+    // DTSTART is New York wall time; DTEND is UTC. The event lasts 3
+    // elapsed hours (00:00 EST = 05:00Z to 08:00Z). The tail's end must
+    // be written in DTEND's own UTC form: Mar 21 00:00 EDT = 04:00Z,
+    // +3h = 07:00Z — not DTSTART's wall time +7h.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:endclock@tca\r\nDTSTAMP:20270301T000000Z\r\n\
+         DTSTART;TZID=America/New_York:20270314T000000\r\nDTEND:20270314T080000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:End clock\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270321T000000", "endclock-tail@tca")
+        .unwrap();
+    let text = String::from_utf8(tail.clone()).unwrap();
+    assert!(text.contains("DTEND:20270321T070000Z\r\n"), "{text}");
+    let tail = EventResource::parse(&tail).unwrap();
+    let window = ts("2027-03-20T00:00Z")..ts("2027-03-23T00:00Z");
+    let found = tail.occurrences(window, &zone("America/New_York"));
+    assert_eq!(found.len(), 1);
+    match found[0].when {
+        When::Timed { start, end } => {
+            assert_eq!(
+                (start, end),
+                (ts("2027-03-21T04:00Z"), ts("2027-03-21T07:00Z"))
+            );
+        }
+        When::AllDay { .. } => panic!("a timed Occurrence, surely"),
+    }
+}
+
+#[test]
+fn an_rdate_only_tail_can_be_split_again() {
+    // COUNT=1 plus two RDATEs: splitting on Jan 8 leaves a rule-less
+    // tail (both RDATEs). That tail is still a Series for Split
+    // purposes — its Jan 10 Occurrence can be cut again.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:twice@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=DAILY;COUNT=1\r\nRDATE:20270108T090000Z,20270110T090000Z\r\n\
+         SUMMARY:Twice\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    let tail_bytes = series
+        .split_tail("20270108T090000", "twice-tail@tca")
+        .unwrap();
+    let mut tail = EventResource::parse(&tail_bytes).unwrap();
+    tail.truncate_at("20270110T090000").unwrap();
+    let window = ts("2027-01-01T00:00Z")..ts("2027-01-20T00:00Z");
+    let starts: Vec<_> = tail
+        .occurrences(window.clone(), &zone("UTC"))
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(starts, [ts("2027-01-08T09:00Z")]);
+
+    let tail = EventResource::parse(&tail_bytes).unwrap();
+    let tail2 = tail
+        .split_tail("20270110T090000", "twice-tail2@tca")
+        .unwrap();
+    let tail2 = EventResource::parse(&tail2).unwrap();
+    let starts2: Vec<_> = tail2
+        .occurrences(window, &zone("UTC"))
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(starts2, [ts("2027-01-10T09:00Z")]);
+}
+
+#[test]
+fn a_split_tail_end_uses_zones_through_its_own_start_year() {
+    // Yearly on the second Sunday of March from 2020, split on a 2027
+    // RDATE: the tail's DTSTART lands in 2040, decades past any horizon
+    // derived from start+cut. Its DTEND must still convert with 2040's
+    // real transitions (04:00 EDT), not a held EST offset (03:00).
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:decades@tca\r\nDTSTAMP:20200101T000000Z\r\n\
+         DTSTART;TZID=America/New_York:20200308T000000\r\nDTEND;TZID=America/New_York:20200308T040000\r\n\
+         RRULE:FREQ=YEARLY;INTERVAL=20;BYMONTH=3;BYDAY=2SU\r\nRDATE;TZID=America/New_York:20270314T000000\r\n\
+         SUMMARY:Decades\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270314T000000", "decades-tail@tca")
+        .unwrap();
+    let text = String::from_utf8(tail).unwrap();
+    assert!(
+        text.contains("DTSTART;TZID=America/New_York:20400311T000000\r\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("DTEND;TZID=America/New_York:20400311T040000\r\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn truncating_an_rdate_only_series_at_its_start_leaves_no_head_occurrence() {
+    // DTSTART always occurs, rule or no rule: cutting where it stands
+    // must EXDATE it out of the head, or both sides show January 5.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:headless@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RDATE:20270108T090000Z,20270110T090000Z\r\nSUMMARY:Headless\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series.truncate_at("20270105T090000").unwrap();
+    let window = ts("2027-01-01T00:00Z")..ts("2027-01-20T00:00Z");
+    assert!(series.occurrences(window.clone(), &zone("UTC")).is_empty());
+    // Idempotent: the head no longer carries any RDATE or rule, yet a
+    // second truncate is a no-op success with unchanged bytes — not
+    // NotSeries — while a true one-off at the cut still rejects.
+    let truncated = series.to_bytes();
+    series.truncate_at("20270105T090000").unwrap();
+    assert_eq!(
+        series.to_bytes(),
+        truncated,
+        "second truncate changes nothing"
+    );
+    let one_off = calendar(
+        "BEGIN:VEVENT\r\nUID:oneoff@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\nSUMMARY:One-off\r\nEND:VEVENT\r\n",
+    );
+    let mut one_off = EventResource::parse(&one_off).unwrap();
+    assert_eq!(
+        one_off.truncate_at("20270105T090000"),
+        Err(tca_core::ical::SplitError::NotSeries),
+        "a true one-off still occurring at the cut is not a Series"
+    );
+
+    let series = EventResource::parse(&raw).unwrap();
+    let tail = series
+        .split_tail("20270105T090000", "headless-tail@tca")
+        .unwrap();
+    let tail = EventResource::parse(&tail).unwrap();
+    let starts: Vec<_> = tail
+        .occurrences(window, &zone("UTC"))
+        .into_iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start,
+            When::AllDay { .. } => Timestamp::MIN,
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            ts("2027-01-05T09:00Z"),
+            ts("2027-01-08T09:00Z"),
+            ts("2027-01-10T09:00Z")
+        ]
+    );
+}
+
+#[test]
+fn a_split_rejects_an_end_it_cannot_resolve_on_its_own_clock() {
+    // DTSTART is UTC (resolvable) but DTEND names a zone nothing
+    // defines: queueing a tail with the stale end would corrupt every
+    // later Occurrence, so the Split refuses before any write.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:endzone@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND;TZID=Nowhere/Zone:20270105T100000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:End zone\r\nEND:VEVENT\r\n",
+    );
+    let series = EventResource::parse(&raw).unwrap();
+    assert_eq!(
+        series.split_tail("20270112T090000", "endzone-tail@tca"),
+        Err(tca_core::ical::SplitError::UnresolvedZone)
+    );
+}
+
+#[test]
+fn a_scoped_reply_edits_only_that_occurrences_override() {
+    // The master carries one attendee; an Override carries another.
+    // A Reply scoped to the Override reaches its line — and only its
+    // line — while the same attendee scoped there reports gone when
+    // they are not on that component.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:scoped@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Scoped\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:scoped@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         RECURRENCE-ID:20270112T090000Z\r\nDTSTART:20270112T090000Z\r\nDTEND:20270112T093000Z\r\n\
+         SUMMARY:Scoped\r\nATTENDEE;PARTSTAT=TENTATIVE:mailto:guest@example.com\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series
+        .try_apply(&Edit::SetPartstat {
+            attendee: "mailto:guest@example.com".into(),
+            partstat: "ACCEPTED".into(),
+            recurrence_id: "20270112T090000Z".into(),
+        })
+        .unwrap();
+    let text = String::from_utf8(series.to_bytes()).unwrap();
+    assert!(
+        text.contains("ATTENDEE;PARTSTAT=ACCEPTED:mailto:guest@example.com"),
+        "{text}"
+    );
+    assert!(
+        text.contains("ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com"),
+        "the master's line is untouched: {text}"
+    );
+
+    // The master's attendee does not appear on that Override.
+    let mut series = EventResource::parse(&raw).unwrap();
+    assert_eq!(
+        series.try_apply(&Edit::SetPartstat {
+            attendee: "mailto:me@example.com".into(),
+            partstat: "ACCEPTED".into(),
+            recurrence_id: "20270112T090000Z".into(),
+        }),
+        Err(tca_core::ical::EditError::AttendeeGone)
+    );
+    assert_eq!(series.to_bytes(), raw.as_bytes());
 }

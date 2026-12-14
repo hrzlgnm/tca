@@ -11,3 +11,6 @@ type = owner_only
 
 [storage]
 filesystem_folder = /var/lib/radicale/collections
+# Research R5: reject overwrites without If-Match, so tca's own
+# precondition discipline is checked in CI, not only its results.
+strict_preconditions = true
