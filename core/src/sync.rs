@@ -32,7 +32,7 @@ use crate::{
     intent::{Intent, SplitPhase},
     pending,
     store::{
-        AccountId, CalendarId, ChangeId, ChangeState, PendingChange, Store, StoreError,
+        AccountId, CalendarId, ChangeId, ChangeState, PendingChange, PushClaim, Store, StoreError,
         StoredCalendar, SyncState,
     },
 };
@@ -184,16 +184,21 @@ impl From<dav::Fetched> for Resource {
     }
 }
 
-/// A push's claim on one Pending change, released when dropped: after
-/// its outcome is recorded, or when the push bails out early.
+/// A push's claim on one Pending change. Dropped once `settled` (its
+/// outcome recorded, or a 401 proving nothing landed), it releases the
+/// claim. A push that stops without a verdict, maybe after its write
+/// landed, keeps it for the session so undo cannot treat it as unsent.
 struct InFlight<'a> {
     store: &'a Mutex<Store>,
     change: ChangeId,
+    settled: bool,
 }
 
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        lock(self.store).end_push(self.change);
+        if self.settled {
+            lock(self.store).end_push(self.change);
+        }
     }
 }
 
@@ -303,14 +308,23 @@ impl Sync {
                 continue;
             }
             // Claimed under the lock, so undo refuses it from here until
-            // the outcome is recorded; the guard clears the claim after
-            // the match, on every path out of it.
-            if !lock(store).begin_push(change.id)? {
-                continue;
+            // the outcome is recorded; the guard clears the claim once
+            // the match settles it. A change another push is sending waits behind
+            // it like one backing off: nothing later on its resource
+            // may pass it.
+            match lock(store).begin_push(change.id)? {
+                PushClaim::Claimed => {}
+                PushClaim::Gone => continue,
+                PushClaim::Busy => {
+                    report.deferred += 1;
+                    blocked.extend(hrefs);
+                    continue;
+                }
             }
-            let _in_flight = InFlight {
+            let mut claim = InFlight {
                 store,
                 change: change.id,
+                settled: false,
             };
             match self.push_one(store, creds, calendar, change) {
                 Ok((Outcome::Pushed, _)) => report.pushed += 1,
@@ -344,14 +358,24 @@ impl Sync {
                 }
                 Ok((Outcome::ReadOnlyCalendar, _)) => {
                     report.reverted += revert_calendar(store, calendar.id)?;
+                    claim.settled = true;
                     break;
                 }
                 Err(SyncError::Unauthorized) => {
+                    claim.settled = true;
                     let _ = lock(store).set_needs_login(creds.account, true);
                     return Err(SyncError::Unauthorized);
                 }
-                Err(err) => return Err(err),
+                Err(err) => {
+                    // The push stopped without a verdict, maybe after its
+                    // write landed (a store failure saving the read-back,
+                    // say). The claim stays unsettled, and the attempt is
+                    // recorded so undo refuses after a restart too.
+                    let _ = lock(store).note_attempt_at_revision(change.id, change.revision, None);
+                    return Err(err);
+                }
             }
+            claim.settled = true;
         }
         Ok(report)
     }

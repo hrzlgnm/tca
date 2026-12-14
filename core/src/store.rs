@@ -191,6 +191,17 @@ impl ChangeId {
     }
 }
 
+/// What a push's claim on a Pending change found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushClaim {
+    /// The push now owns the change until it records the outcome.
+    Claimed,
+    /// The change was undone, discarded or settled since the push read it.
+    Gone,
+    /// Another push is sending it right now.
+    Busy,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChangeState {
     Pending,
@@ -1245,20 +1256,23 @@ impl Store {
         Ok(u32::try_from(gone).unwrap_or(u32::MAX))
     }
 
-    /// Marks a change as being sent, if it is still a Pending change:
-    /// one undone or discarded since the push read it is not sent.
-    /// Whether it was marked.
-    pub fn begin_push(&self, change: ChangeId) -> Result<bool, StoreError> {
+    /// Marks a change as being sent, if it is still a Pending change no
+    /// other push is sending: one undone or discarded since the push read
+    /// it is not sent, and neither is one already on the wire.
+    pub fn begin_push(&self, change: ChangeId) -> Result<PushClaim, StoreError> {
         let pending: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pending_changes
               WHERE seq = ?1 AND state = 'pending')",
             params![change.0],
             |row| row.get(0),
         )?;
-        if pending {
-            self.in_flight.borrow_mut().insert(change);
-        }
-        Ok(pending)
+        Ok(if !pending {
+            PushClaim::Gone
+        } else if self.in_flight.borrow_mut().insert(change) {
+            PushClaim::Claimed
+        } else {
+            PushClaim::Busy
+        })
     }
 
     /// Clears the mark once the push recorded the change's outcome.
