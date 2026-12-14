@@ -301,14 +301,17 @@
   }
   .when {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
   }
   .when input[type='date'] {
     flex: 1.4;
+    min-width: 0;
   }
   .when input[type='time'] {
     flex: 1;
+    min-width: 0;
   }
   h2 {
     margin: 0;

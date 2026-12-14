@@ -82,7 +82,7 @@
   class="palette"
   role="dialog"
   aria-label="Commands"
-  transition:fly={{ y: -8, duration: motion(160), easing: cubicOut }}
+  transition:fly={{ x: '-50%', y: -8, duration: motion(160), easing: cubicOut }}
 >
   <input
     {@attach focus}

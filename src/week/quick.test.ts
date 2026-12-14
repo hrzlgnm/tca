@@ -84,4 +84,9 @@ test('a range that is no range makes no Event', () => {
 test('an "at" that names no time makes no Event', () => {
   expect(parseQuick('Lunch tomorrow at 25', today, calendars)).toBeNull()
   expect(parseQuick('Gate 25 tomorrow', today, calendars)?.title).toBe('Gate 25')
+  const dentist = parseQuick('Dentist at 25 Main St tomorrow', today, calendars)
+  expect(dentist && [dentist.title, dentist.start]).toEqual([
+    'Dentist at 25 Main St',
+    '2026-12-17T09:00',
+  ])
 })
