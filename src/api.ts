@@ -260,6 +260,8 @@ export const discardPendingChange = (changeId: number) =>
 export const retryPendingChange = (changeId: number) =>
   invoke<null>('retry_pending_change', { changeId })
 export const getSyncStatus = () => invoke<SyncStatus>('get_sync_status')
+/** Queues a background sync of every Account; outcomes arrive as events. */
+export const syncNow = () => invoke<null>('sync_now')
 
 /** The core's events. Each says only what changed; re-pull after it. */
 export const CoreEvent = {
@@ -274,6 +276,11 @@ export const CoreEvent = {
 } as const
 
 export type CoreEventName = (typeof CoreEvent)[keyof typeof CoreEvent]
+
+/** `syncStatusChanged`'s payload: whether any Account is syncing right now. */
+export interface SyncStatusChanged {
+  active: boolean
+}
 
 export interface CalendarChanged {
   calendarIds: number[]

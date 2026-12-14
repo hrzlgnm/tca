@@ -183,6 +183,30 @@ test('the command palette filters as you type and runs the chosen command', asyn
   expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
 })
 
+test('Sync now in the palette asks the core to sync', async () => {
+  const { calls } = serve(() => [], { sync_now: () => null })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.click(screen.getByRole('option', { name: /Sync now/ }))
+  expect(calls).toContain('sync_now')
+})
+
+test('a syncStatusChanged event shows and clears the syncing note', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  expect(screen.queryByText('Syncing…')).toBeNull()
+
+  await emit('syncStatusChanged', { active: true })
+  expect(await screen.findByText('Syncing…')).toBeTruthy()
+
+  await emit('syncStatusChanged', { active: false })
+  expect(await screen.findByRole('button', { name: /W51/ })).toBeTruthy()
+  expect(screen.queryByText('Syncing…')).toBeNull()
+})
+
 test('a calendarChanged event re-pulls the week', async () => {
   let title = 'Standup'
   const { queries } = serve(() => [timed(title, '2026-12-14T09:00:00Z', '2026-12-14T09:15:00Z')])

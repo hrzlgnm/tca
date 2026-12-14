@@ -587,6 +587,9 @@ fn a_refused_login_surfaces_as_unauthorized() {
         Sync::new().sync_account(&store, &creds, now(), false),
         Err(tca_core::sync::SyncError::Unauthorized)
     ));
+    // The pull path marks needs login itself: the caller must not have to
+    // know whether the refused login came from the push or the pull.
+    assert!(lock(&store).accounts().unwrap()[0].needs_login);
 }
 
 #[test]

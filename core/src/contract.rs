@@ -48,6 +48,13 @@ pub struct CalendarChanged {
     pub calendar_ids: Vec<i64>,
 }
 
+/// `syncStatusChanged`'s payload: whether any Account is syncing right now,
+/// so the UI can show a syncing note while a run is in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct SyncStatusChanged {
+    pub active: bool,
+}
+
 /// What every failed command answers with: a kind to branch on and a
 /// message to show.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

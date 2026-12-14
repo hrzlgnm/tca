@@ -103,7 +103,8 @@ pub struct SyncReport {
 
 #[derive(Debug)]
 pub enum SyncError {
-    /// The server refused the login (401); the caller marks needs login.
+    /// The server refused the login (401). `sync_account` marks the Account
+    /// needs login before returning this, on the push and pull paths alike.
     Unauthorized,
     /// An `If-Match` failed (412): fetch the fresh copy and replay onto it.
     PreconditionFailed,
@@ -239,12 +240,33 @@ impl Sync {
             // Push first, then pull (issue #7): the pull's fresh copies are
             // what a replay that lost its race lands on, and a landed push
             // leaves nothing for the pull to fetch back.
-            reports.push(exclusive(store, calendar.id, now, |now| {
+            let report = exclusive(store, calendar.id, now, |now| {
                 self.push_calendar(store, creds, calendar, now)?;
                 self.sync_calendar(store, creds, &base, calendar, now, force_reconcile)
-            })?);
+            });
+            match report {
+                Ok(report) => reports.push(report),
+                Err(SyncError::Unauthorized) => {
+                    // Marked here, once, whichever path refused the login,
+                    // so callers never retry blindly (issue #104).
+                    lock(store).set_needs_login(creds.account, true)?;
+                    return Err(SyncError::Unauthorized);
+                }
+                Err(err) => return Err(err),
+            }
         }
         Ok(reports)
+    }
+
+    /// [`Sync::sync_account`] at the current time, for app-layer callers
+    /// that only ever sync "now" (issue #104); tests pass `now` explicitly.
+    pub fn sync_account_now(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        force_reconcile: bool,
+    ) -> Result<Vec<SyncReport>, SyncError> {
+        self.sync_account(store, creds, Timestamp::now(), force_reconcile)
     }
 
     /// Pushes every Pending change of the Account, in the order they were

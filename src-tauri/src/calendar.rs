@@ -14,7 +14,7 @@ use tca_core::{
         NewEvent, OccurrenceDetail, OccurrenceId, PendingChangeView, RangeQuery, RangeView, Scope,
         SyncStatus, events,
     },
-    store::Store,
+    store::{CalendarId, Store},
 };
 
 use crate::accounts::Accounts;
@@ -46,7 +46,7 @@ fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
 
 /// Tells every view that a Calendar's Occurrences and the Pending changes
 /// moved. Emitting can only fail once the app is shutting down.
-fn announce(app: &AppHandle, calendar_ids: Vec<i64>) {
+pub(crate) fn announce(app: &AppHandle, calendar_ids: Vec<i64>) {
     let _ = app.emit(events::CALENDAR_CHANGED, CalendarChanged { calendar_ids });
     let _ = app.emit(events::PENDING_CHANGED, ());
 }
@@ -93,6 +93,7 @@ pub async fn create_event(
 pub async fn update_event(
     app: AppHandle,
     accounts: Shared<'_>,
+    background: crate::sync::SharedSync<'_>,
     id: OccurrenceId,
     fields: EventFields,
     scope: Scope,
@@ -104,6 +105,7 @@ pub async fn update_event(
     })
     .await?;
     announce(&app, vec![calendar]);
+    background.queue_calendar(CalendarId::from_raw(calendar));
     Ok(result)
 }
 
@@ -111,6 +113,7 @@ pub async fn update_event(
 pub async fn delete_event(
     app: AppHandle,
     accounts: Shared<'_>,
+    background: crate::sync::SharedSync<'_>,
     id: OccurrenceId,
     scope: Scope,
     display_zone: String,
@@ -121,6 +124,7 @@ pub async fn delete_event(
     })
     .await?;
     announce(&app, vec![calendar]);
+    background.queue_calendar(CalendarId::from_raw(calendar));
     Ok(result)
 }
 
@@ -163,6 +167,7 @@ pub async fn discard_pending_change(
 pub async fn retry_pending_change(
     app: AppHandle,
     accounts: Shared<'_>,
+    background: crate::sync::SharedSync<'_>,
     change_id: i64,
 ) -> Result<(), ApiError> {
     let calendar = with_store(&accounts, move |store| {
@@ -170,6 +175,8 @@ pub async fn retry_pending_change(
     })
     .await?;
     announce(&app, vec![calendar]);
+    // The retry cleared the backoff; push without waiting for the timer.
+    background.queue_calendar(CalendarId::from_raw(calendar));
     Ok(())
 }
 

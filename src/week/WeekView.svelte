@@ -25,6 +25,7 @@
     getRange,
     listCalendars,
     onCoreEvent,
+    syncNow,
     undoChange,
     updateEvent,
     type CalendarView,
@@ -35,6 +36,7 @@
     type OccurrenceId,
     type OccurrenceView,
     type Scope,
+    type SyncStatusChanged,
   } from '../api'
   import {
     addDays,
@@ -100,6 +102,7 @@
   let calendars = $state<CalendarView[]>([])
   let occurrences = $state<OccurrenceView[]>([])
   let error = $state<string | null>(null)
+  let syncing = $state(false)
 
   const colorOf = $derived(
     new Map(calendars.map((calendar, index) => [calendar.id, calendarColor(index)])),
@@ -776,6 +779,12 @@
     { label: 'Previous week', key: 'h', run: () => go(-1) },
     { label: 'Pick a week…', key: 'm', run: togglePicker },
     { label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, key: 'd', run: switchTheme },
+    {
+      label: 'Sync now',
+      // Fire-and-forget (ADR 0007): outcomes arrive as events, and the
+      // syncing note is the feedback.
+      run: () => void syncNow(),
+    },
     ...(onaccounts ? [{ label: 'Accounts…', run: onaccounts }] : []),
     ...(done.at(-1)?.changeId != null
       ? [{ label: `Undo: ${done.at(-1)?.label}`, run: () => undo() }]
@@ -825,12 +834,16 @@
     const system = window.matchMedia?.('(prefers-color-scheme: dark)')
     const followSystem = () => (theme = currentTheme())
     system?.addEventListener?.('change', followSystem)
-    const stop = onCoreEvent(CoreEvent.calendarChanged, () => load())
+    const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, () => load())
+    const stopSync = onCoreEvent<SyncStatusChanged>(CoreEvent.syncStatusChanged, (status) => {
+      syncing = status.active
+    })
     return () => {
       clearInterval(tick)
       clearTimeout(toastTimer)
       system?.removeEventListener?.('change', followSystem)
-      stop.then((unlisten) => unlisten())
+      stopCalendar.then((unlisten) => unlisten())
+      stopSync.then((unlisten) => unlisten())
     }
   })
 </script>
@@ -889,6 +902,7 @@
   </header>
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if syncing}<p class="syncing" role="status">Syncing…</p>{/if}
 
   <div class="heads" role="row">
     <div class="gutter"></div>
@@ -1253,6 +1267,11 @@
   .error {
     margin: 0 24px;
     color: #d9473f;
+  }
+  .syncing {
+    margin: 0 24px;
+    color: var(--muted);
+    font-size: 0.85em;
   }
 
   .heads,
