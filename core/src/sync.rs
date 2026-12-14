@@ -291,11 +291,13 @@ impl Sync {
                         _ => {}
                     }
                     match dav::get(&self.client, &resource_url(url, &path)?, login)? {
-                        Some(found) => {
-                            if store_fetched(store, calendar, &path, &found)? {
-                                fetched += 1;
-                            }
-                        }
+                        Some(found) => match store_fetched(store, calendar, &path, &found)? {
+                            Stored::Fetched => fetched += 1,
+                            Stored::SkippedTask => {}
+                            // The task retired an Event that lived at this
+                            // href: the Occurrence views lose one.
+                            Stored::RetiredEvent => removed += 1,
+                        },
                         None => {
                             lock(store).record_server_deletion(calendar, &path)?;
                             removed += 1;
@@ -358,11 +360,11 @@ impl Sync {
                 continue;
             }
             match dav::get(&self.client, &resource_url(url, path)?, login)? {
-                Some(found) => {
-                    if store_fetched(store, calendar, path, &found)? {
-                        fetched += 1;
-                    }
-                }
+                Some(found) => match store_fetched(store, calendar, path, &found)? {
+                    Stored::Fetched => fetched += 1,
+                    Stored::SkippedTask => {}
+                    Stored::RetiredEvent => removed += 1,
+                },
                 None => {
                     lock(store).record_server_deletion(calendar, path)?;
                     removed += 1;
@@ -382,11 +384,11 @@ impl Sync {
                         lock(store).record_server_deletion(calendar, path)?;
                         removed += 1;
                     }
-                    Some(found) => {
-                        if store_fetched(store, calendar, path, &found)? {
-                            fetched += 1;
-                        }
-                    }
+                    Some(found) => match store_fetched(store, calendar, path, &found)? {
+                        Stored::Fetched => fetched += 1,
+                        Stored::SkippedTask => {}
+                        Stored::RetiredEvent => removed += 1,
+                    },
                 }
             }
         }
@@ -481,20 +483,41 @@ fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Stores a fetched copy; whether it was stored. A recognized non-Event
-/// resource — a VTODO in a mixed Calendar — is skipped: not stored, not
-/// counted, never fatal, so one task can never wedge the Calendar's sync.
-/// Anything else that does not parse stays a failure. Classification uses
-/// the parser, never substring search.
+/// What became of a fetched copy.
+enum Stored {
+    Fetched,
+    SkippedTask,
+    RetiredEvent,
+}
+
+/// Stores a fetched copy. A recognized non-Event resource — a VTODO in a
+/// mixed Calendar — is skipped: not stored, not counted, never fatal, so
+/// one task can never wedge the Calendar's sync. Anything else that does
+/// not parse stays a failure. Classification uses the parser, never
+/// substring search. A task that takes over an Event's href retires the
+/// cached Event: the Occurrence views must not keep showing what the
+/// href no longer serves.
 fn store_fetched(
     store: &Mutex<Store>,
     calendar: CalendarId,
     path: &str,
     found: &dav::Fetched,
-) -> Result<bool, SyncError> {
-    match lock(store).record_server_copy(calendar, path, found.etag.as_deref(), &found.raw) {
-        Ok(()) => Ok(true),
-        Err(StoreError::Parse(_)) if is_task_only(&found.raw) => Ok(false),
+) -> Result<Stored, SyncError> {
+    // The result is bound before matching: the guard the call holds must be
+    // gone before the arms lock the store again.
+    let stored = lock(store).record_server_copy(calendar, path, found.etag.as_deref(), &found.raw);
+    match stored {
+        Ok(()) => Ok(Stored::Fetched),
+        Err(StoreError::Parse(_)) if is_task_only(&found.raw) => {
+            if lock(store)
+                .server_copy(calendar, path)?
+                .is_some_and(|known| !known.deleted)
+            {
+                lock(store).record_server_deletion(calendar, path)?;
+                return Ok(Stored::RetiredEvent);
+            }
+            Ok(Stored::SkippedTask)
+        }
         Err(other) => Err(other.into()),
     }
 }

@@ -246,15 +246,15 @@ pub fn is_task_only(raw: &[u8]) -> bool {
         return false;
     };
     let cal = cst.decode();
-    let mut kinds = cal
-        .components
-        .iter()
-        .filter_map(|component| match &component.name {
-            IcalComponentName::Kind(kind) => Some(kind),
-            IcalComponentName::Unknown(_) => None,
-        });
-    kinds.any(|kind| matches!(kind, IcalComponentKind::VTodo))
-        && !kinds.any(|kind| matches!(kind, IcalComponentKind::VEvent))
+    // Both scans start fresh: one shared iterator would hide a VEVENT that
+    // travels before the first VTODO.
+    let has_kind = |wanted: fn(&IcalComponentKind) -> bool| {
+        cal.components.iter().any(
+            |component| matches!(&component.name, IcalComponentName::Kind(kind) if wanted(kind)),
+        )
+    };
+    has_kind(|kind| matches!(kind, IcalComponentKind::VTodo))
+        && !has_kind(|kind| matches!(kind, IcalComponentKind::VEvent))
 }
 
 /// The summaries of a Series and its Overrides, by Override identity.
@@ -396,3 +396,42 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
+
+#[cfg(test)]
+mod tests {
+    use super::is_task_only;
+
+    #[test]
+    fn task_only_is_decided_by_every_component_in_order() {
+        // Both scans must see the whole resource: a shared iterator would
+        // hide a VEVENT that travels before the VTODO.
+        let malformed_event_then_task = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:broken@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T090000Z\r\n\
+DTEND:20261214T091500Z\r\n\
+END:VEVENT\r\n\
+BEGIN:VTODO\r\n\
+UID:task@tca\r\n\
+END:VTODO\r\n\
+END:VCALENDAR\r\n";
+        assert!(!is_task_only(malformed_event_then_task.as_bytes()));
+
+        let task_with_event_text = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VTODO\r\n\
+UID:task@tca\r\n\
+SUMMARY:A task mentioning BEGIN:VEVENT\r\n\
+END:VTODO\r\n\
+END:VCALENDAR\r\n";
+        assert!(is_task_only(task_with_event_text.as_bytes()));
+
+        assert!(!is_task_only(
+            b"free text mentioning BEGIN:VTODO, not iCalendar"
+        ));
+    }
+}

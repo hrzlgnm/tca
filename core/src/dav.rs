@@ -143,11 +143,13 @@ fn redirect_to(current: &Url, location: &str, login: Option<&Login<'_>>) -> Resu
 }
 
 /// What a request came back with: the URL that answered, and the URL the
-/// resource lives at. A 303 names a receipt or status resource, not the
-/// mutation's target, so after one the resource stays at the pre-303 URL.
+/// resource lives at — and whether a 303 receipt was visited on the way.
+/// Once a 303 starts the receipt chain, the resource stays where the 303
+/// answered: later receipt redirects never move it.
 struct Exchange {
     answering: Url,
     resource: Url,
+    receipt: bool,
     response: Response,
 }
 
@@ -167,8 +169,10 @@ fn exchange(
 ) -> Result<Exchange, DavError> {
     let mut url = url.clone();
     // Where the resource lives: a 303 names a receipt or status resource
-    // instead, so the resource stays at the URL that answered 303.
+    // instead, so the resource stays at the URL that answered 303 — and
+    // stays there through the whole receipt chain.
     let mut resource = url.clone();
+    let mut receipt = false;
     let mut method = method;
     let mut content_type = content_type;
     let mut body = body;
@@ -195,6 +199,7 @@ fn exchange(
             return Ok(Exchange {
                 answering: url,
                 resource,
+                receipt,
                 response,
             });
         }
@@ -206,15 +211,16 @@ fn exchange(
         if response.status() == StatusCode::SEE_OTHER {
             // A 303 names a receipt or status resource, not the mutation's
             // target: follow it with a plain GET, never the PUT or DELETE,
-            // its body or its preconditions. The resource stays where the
-            // 303 answered, so `resource` is left alone below.
+            // its body or its preconditions. From here the receipt chain
+            // never moves the resource again.
+            receipt = true;
             method = Method::GET;
             content_type = None;
             body = None;
             headers = &[];
         }
         url = redirect_to(&url, location, login)?;
-        if response.status() != StatusCode::SEE_OTHER {
+        if !receipt {
             resource = url.clone();
         }
     }
@@ -593,6 +599,10 @@ fn put(
         StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(url),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::FORBIDDEN => Err(DavError::Forbidden),
+        // A 404 from the receipt chain says the receipt vanished, not that
+        // the resource did: read back from the resource and let its answer
+        // decide.
+        StatusCode::NOT_FOUND if sent.receipt => Ok(url),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
         StatusCode::PRECONDITION_FAILED => Err(if create {
             DavError::AlreadyExists
@@ -631,6 +641,9 @@ pub(crate) fn delete(
         StatusCode::OK | StatusCode::NO_CONTENT => Ok(()),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::FORBIDDEN => Err(DavError::Forbidden),
+        // A 404 from the receipt chain says the receipt vanished, not that
+        // the resource did.
+        StatusCode::NOT_FOUND if sent.receipt => Ok(()),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
         StatusCode::PRECONDITION_FAILED => Err(DavError::PreconditionFailed),
         status => Err(DavError::Unexpected(format!(
@@ -1065,6 +1078,66 @@ mod tests {
         assert!(seen[0].starts_with("PUT /cal/a.ics"), "{}", seen[0]);
         assert!(seen[1].starts_with("PUT /cal/canon.ics"), "{}", seen[1]);
         assert!(seen[2].starts_with("GET /cal/canon.ics"), "{}", seen[2]);
+    }
+
+    #[test]
+    fn a_receipt_redirect_chain_never_moves_the_resource() {
+        // 303 to a receipt that itself redirects: the readback still targets
+        // the resource, never the end of the receipt chain.
+        let (url, requests) = serve_queue(
+            vec![
+                ("303 See Other", "", vec![("Location", "/cal/receipt")]),
+                (
+                    "301 Moved Permanently",
+                    "",
+                    vec![("Location", "/cal/receipt/final")],
+                ),
+                ("200 OK", "receipt", vec![]),
+                ("200 OK", "stored", vec![("ETag", "\"2\"")]),
+            ],
+            4,
+        );
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        let fetched = put_then_get(&client(), &url, &login, EVENT, Some("\"1\"")).unwrap();
+        assert_eq!(fetched.raw, b"stored");
+        let seen = requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(seen.len(), 4);
+        assert!(seen[0].starts_with("PUT /cal/a.ics"), "{}", seen[0]);
+        assert!(seen[1].starts_with("GET /cal/receipt"), "{}", seen[1]);
+        assert!(seen[2].starts_with("GET /cal/receipt/final"), "{}", seen[2]);
+        assert!(seen[3].starts_with("GET /cal/a.ics"), "{}", seen[3]);
+    }
+
+    #[test]
+    fn a_missing_receipt_still_reads_back_from_the_resource() {
+        // The receipt is its own resource: its 404 says nothing about the
+        // stored copy, so the readback decides.
+        let (url, requests) = serve_queue(
+            vec![
+                ("303 See Other", "", vec![("Location", "/cal/receipt")]),
+                ("404 Not Found", "", vec![]),
+                ("200 OK", "stored", vec![("ETag", "\"2\"")]),
+            ],
+            3,
+        );
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        let fetched = put_then_get(&client(), &url, &login, EVENT, Some("\"1\"")).unwrap();
+        assert_eq!(fetched.raw, b"stored");
+        let seen = requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(seen[0].starts_with("PUT /cal/a.ics"), "{}", seen[0]);
+        assert!(seen[1].starts_with("GET /cal/receipt"), "{}", seen[1]);
+        assert!(seen[2].starts_with("GET /cal/a.ics"), "{}", seen[2]);
     }
 
     #[test]

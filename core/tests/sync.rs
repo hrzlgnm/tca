@@ -1661,6 +1661,11 @@ fn a_slower_sync_does_not_roll_back_a_newer_checkpoint() {
         let mut buf = [0; 4096];
         loop {
             let n = conn.read(&mut buf).unwrap_or(0);
+            // EOF first: a peer that closes before the headers end must not
+            // spin this loop on zero-byte reads.
+            if n == 0 {
+                break;
+            }
             raw.extend_from_slice(&buf[..n]);
             let text = String::from_utf8_lossy(&raw);
             let done = text.find("\r\n\r\n").is_some_and(|end| {
@@ -1675,7 +1680,7 @@ fn a_slower_sync_does_not_roll_back_a_newer_checkpoint() {
                     .flatten()
                     .next()
                     .unwrap_or(0);
-                raw.len() >= end + 4 + length || n == 0
+                raw.len() >= end + 4 + length
             });
             if done {
                 break;
@@ -1711,6 +1716,10 @@ fn a_slower_sync_does_not_roll_back_a_newer_checkpoint() {
         let mut buf = [0; 4096];
         loop {
             let n = conn.read(&mut buf).unwrap_or(0);
+            // EOF first: a peer that closes early must not spin this loop.
+            if n == 0 {
+                break;
+            }
             raw.extend_from_slice(&buf[..n]);
             let text = String::from_utf8_lossy(&raw);
             let done = text.find("\r\n\r\n").is_some_and(|end| {
@@ -1725,7 +1734,7 @@ fn a_slower_sync_does_not_roll_back_a_newer_checkpoint() {
                     .flatten()
                     .next()
                     .unwrap_or(0);
-                raw.len() >= end + 4 + length || n == 0
+                raw.len() >= end + 4 + length
             });
             if done {
                 break;
@@ -1788,4 +1797,65 @@ fn a_slower_sync_does_not_roll_back_a_newer_checkpoint() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.raw, event("a@tca"));
+}
+
+#[test]
+fn a_task_taking_over_an_events_href_retires_the_cached_event() {
+    // The href served an Event, the server now serves a task there: the
+    // cached Event must not keep showing in the views.
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C2,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop>
+   <d:getetag>"9"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:sync-token>tok2</d:sync-token>
+</d:multistatus>"#,
+            headers: vec![],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: VTODO,
+            headers: vec![("ETag", "\"9\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), &event("a@tca"))
+        .unwrap();
+    // The ctag is current, so only the REPORT runs.
+    lock(&store)
+        .set_sync_state(
+            cal,
+            &SyncState {
+                sync_token: Some("tok1".into()),
+                ctag: Some("\"c2\"".into()),
+                last_reconcile: Some(now()),
+            },
+        )
+        .unwrap();
+
+    let report = &Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap()[0];
+    assert_eq!(report.fetched, 0);
+    assert_eq!(report.removed, 1, "the superseded Event is retired");
+    let stored = lock(&store).server_copy(cal, "/cal/a.ics").unwrap();
+    assert!(
+        stored.is_none_or(|known| known.deleted),
+        "no live Event remains at the task's href"
+    );
 }
