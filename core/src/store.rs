@@ -82,6 +82,9 @@ ALTER TABLE resources ADD COLUMN origin TEXT NOT NULL DEFAULT 'server'
     CHECK (origin IN ('server', 'local'));
 ALTER TABLE pending_changes ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+ALTER TABLE resources ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -150,6 +153,11 @@ pub struct ServerCopy {
     /// provenance of its own, never inferred from a missing ETag: a
     /// server copy may carry none (Nextcloud drops it on rewrite).
     pub local: bool,
+    /// Local generation of this row: bumped on every store of a server
+    /// copy, so a settlement can tell "the same row again" from "a
+    /// newer copy stored meanwhile" even when ETag and bytes are
+    /// identical (a recreated resource with no ETag).
+    pub version: u32,
 }
 
 /// What a Pending change edits: one resource, and within it one Occurrence
@@ -478,7 +486,8 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, 'server')
              ON CONFLICT (calendar_id, href) DO UPDATE
              SET uid = excluded.uid, etag = excluded.etag, raw = excluded.raw,
-                 deleted_at = NULL, origin = 'server'",
+                 deleted_at = NULL, origin = 'server',
+                 version = resources.version + 1",
             params![calendar.0, href, uid, etag, raw],
         )?;
         Ok(())
@@ -504,7 +513,8 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, 'server')
              ON CONFLICT (calendar_id, href) DO UPDATE
              SET uid = excluded.uid, etag = excluded.etag, raw = excluded.raw,
-                 deleted_at = NULL, origin = 'server'",
+                 deleted_at = NULL, origin = 'server',
+                 version = resources.version + 1",
             params![calendar.0, href, uid, etag, raw],
         )?;
         let delete_pending: bool = tx.query_row(
@@ -597,7 +607,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT etag, raw, deleted_at IS NOT NULL, origin = 'local'
+                "SELECT etag, raw, deleted_at IS NOT NULL, origin = 'local', version
                  FROM resources WHERE calendar_id = ?1 AND href = ?2",
                 params![calendar.0, href],
                 |row| {
@@ -606,6 +616,7 @@ impl Store {
                         raw: row.get(1)?,
                         deleted: row.get(2)?,
                         local: row.get(3)?,
+                        version: row.get::<_, i64>(4)?.max(0) as u32,
                     })
                 },
             )
@@ -634,7 +645,8 @@ impl Store {
             }
             Some(false) => {
                 self.conn.execute(
-                    "UPDATE resources SET uid = ?3, raw = ?4, deleted_at = NULL
+                    "UPDATE resources SET uid = ?3, raw = ?4, deleted_at = NULL,
+                         version = version + 1
                       WHERE calendar_id = ?1 AND href = ?2",
                     params![calendar.0, href, uid, raw],
                 )?;
@@ -695,7 +707,8 @@ impl Store {
             "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
              VALUES (?1, ?2, ?3, NULL, ?4, 'local')
              ON CONFLICT (calendar_id, href) DO UPDATE
-             SET uid = excluded.uid, raw = excluded.raw, deleted_at = NULL",
+             SET uid = excluded.uid, raw = excluded.raw, deleted_at = NULL,
+                 version = resources.version + 1",
             params![calendar.0, href, uid, raw],
         )?;
         tx.execute(
@@ -830,7 +843,8 @@ impl Store {
     }
 
     /// Settles a replay's 404 observation atomically: only when the
-    /// row still carries the ETag and bytes the fetch started from
+    /// row still carries the ETag, bytes, and version the fetch
+    /// started from
     /// (nobody else stored a newer copy meanwhile) and the change
     /// still stands at the expected revision. Tombstones the row,
     /// applies the optional intent rewrite/removal, all in one
@@ -851,13 +865,14 @@ impl Store {
         href: &str,
         before_etag: Option<&str>,
         before_raw: Option<&[u8]>,
+        before_version: Option<u32>,
         new_intent: Option<&serde_json::Value>,
         remove_intent: bool,
     ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
-        let row: Option<(Option<String>, bool, Vec<u8>)> = tx
+        let row: Option<(Option<String>, bool, Vec<u8>, i64)> = tx
             .query_row(
-                "SELECT etag, origin = 'local', raw FROM resources
+                "SELECT etag, origin = 'local', raw, version FROM resources
                   WHERE calendar_id = ?1 AND href = ?2",
                 params![calendar.0, href],
                 |row| {
@@ -865,14 +880,24 @@ impl Store {
                         row.get::<_, Option<String>>(0)?,
                         row.get::<_, bool>(1)?,
                         row.get::<_, Vec<u8>>(2)?,
+                        row.get::<_, i64>(3)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((etag, local, raw)) = row else {
+        let Some((etag, local, raw, version)) = row else {
             return Ok(false);
         };
-        if local || etag.as_deref() != before_etag || before_raw != Some(raw.as_slice()) {
+        // The generation is compared too: bytes and ETag can both
+        // coincide with the snapshot (a resource recreated identically
+        // with no ETag, stored again by a concurrent pull), and only
+        // the version knows the row was rewritten meanwhile.
+        let version = version.max(0) as u32;
+        if local
+            || etag.as_deref() != before_etag
+            || before_raw != Some(raw.as_slice())
+            || before_version != Some(version)
+        {
             return Ok(false);
         }
         let current_revision: Option<i64> = tx
@@ -1350,7 +1375,8 @@ impl Store {
                 "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
                  VALUES (?1, ?2, ?3, NULL, ?4, 'local')
                  ON CONFLICT (calendar_id, href) DO UPDATE
-                 SET uid = excluded.uid, raw = excluded.raw, deleted_at = NULL",
+                 SET uid = excluded.uid, raw = excluded.raw, deleted_at = NULL,
+                     version = resources.version + 1",
                 params![calendar.0, tail_href, uid, tail_raw],
             )?;
         }

@@ -448,6 +448,7 @@ impl Sync {
         for _ in 0..REPLAYS {
             let before = lock(store).server_copy(calendar.id, &change.target.href)?;
             let before_etag = before.as_ref().and_then(|row| row.etag.clone());
+            let before_version = before.as_ref().map(|row| row.version);
             let before_raw = before.map(|row| row.raw);
             let (fresh, mut event) = match self.fetch_fresh(creds, &url)? {
                 Fresh::Present(fetched) => {
@@ -467,6 +468,7 @@ impl Sync {
                         &change.target.href,
                         before_etag.as_deref(),
                         before_raw.as_deref(),
+                        before_version,
                         None,
                         intent.is_reply(),
                     )?;
@@ -802,6 +804,7 @@ impl Sync {
         for _ in 0..REPLAYS {
             let before = lock(store).server_copy(calendar.id, &change.target.href)?;
             let before_etag = before.as_ref().and_then(|row| row.etag.clone());
+            let before_version = before.as_ref().map(|row| row.version);
             let before_raw = before.map(|row| row.raw);
             let (fresh, mut event) = match self.fetch_fresh(creds, &url)? {
                 Fresh::Present(fetched) => {
@@ -843,6 +846,7 @@ impl Sync {
                             &change.target.href,
                             before_etag.as_deref(),
                             before_raw.as_deref(),
+                            before_version,
                             None,
                             false,
                         )?;
@@ -874,6 +878,7 @@ impl Sync {
                         &change.target.href,
                         before_etag.as_deref(),
                         before_raw.as_deref(),
+                        before_version,
                         Some(&cleared.to_stored().1),
                         false,
                     )?;

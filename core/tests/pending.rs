@@ -863,6 +863,11 @@ fn settle_gone_only_applies_at_the_expected_etag_and_revision() {
         "href": "/dav/calendars/me/work/tail.ics", "phase": "attempted"
     });
     assert!(store.set_intent_checked(change, &attempted).unwrap());
+    let seeded_version = store
+        .server_copy(cal, SERIES_HREF)
+        .unwrap()
+        .unwrap()
+        .version;
     let cleared = json!({
         "v": 1, "at": "20270126T090000", "uid": "tail@tca",
         "href": "/dav/calendars/me/work/tail.ics", "phase": "none"
@@ -887,6 +892,7 @@ fn settle_gone_only_applies_at_the_expected_etag_and_revision() {
                 SERIES_HREF,
                 Some("\"other\""),
                 Some(SERIES.as_bytes()),
+                Some(seeded_version),
                 Some(&cleared),
                 false
             )
@@ -904,12 +910,32 @@ fn settle_gone_only_applies_at_the_expected_etag_and_revision() {
                 SERIES_HREF,
                 Some("\"1\""),
                 Some(b"different bytes"),
+                Some(seeded_version),
                 Some(&cleared),
                 false
             )
             .unwrap()
     );
     preserved(&store, "drifted bytes");
+    // Right ETag and bytes, stale version (the row was stored again
+    // meanwhile — e.g. a pull of an identically recreated copy):
+    // refuses too, which neither ETag nor bytes alone could tell.
+    assert!(
+        !store
+            .settle_gone(
+                change,
+                0,
+                cal,
+                SERIES_HREF,
+                Some("\"1\""),
+                Some(SERIES.as_bytes()),
+                Some(seeded_version + 1),
+                Some(&cleared),
+                false
+            )
+            .unwrap()
+    );
+    preserved(&store, "stale version");
     // Right ETag and bytes, wrong revision: refuses as well.
     assert!(
         !store
@@ -920,6 +946,7 @@ fn settle_gone_only_applies_at_the_expected_etag_and_revision() {
                 SERIES_HREF,
                 Some("\"1\""),
                 Some(SERIES.as_bytes()),
+                Some(seeded_version),
                 Some(&cleared),
                 false
             )
@@ -937,6 +964,7 @@ fn settle_gone_only_applies_at_the_expected_etag_and_revision() {
                 SERIES_HREF,
                 Some("\"1\""),
                 Some(SERIES.as_bytes()),
+                Some(seeded_version),
                 Some(&cleared),
                 false
             )

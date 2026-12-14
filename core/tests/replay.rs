@@ -3682,3 +3682,61 @@ fn a_current_404_settles_even_when_the_server_supplies_no_etag() {
         .unwrap();
     assert!(row.deleted, "the gone copy is tombstoned");
 }
+
+#[test]
+fn a_delayed_404_stands_down_when_the_same_bytes_were_stored_again() {
+    // The server supplies no ETags and the resource is recreated with
+    // byte-identical content: a concurrent pull stores that copy
+    // again before push A's delayed 404 is processed. ETag and bytes
+    // both match A's snapshot — only the row's local version moved,
+    // and that alone must make the settlement stand down: the live
+    // copy and the retitle survive.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+        expect: "GET /cal/a.ics",
+        status: "404 Not Found",
+        body: String::new(),
+        etag: "",
+        hold: true,
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", None, FAKE_EVENT.as_bytes())
+        .unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let stale =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+
+    // The concurrent pull stores the identical bytes again: ETag
+    // (none) and content both unchanged, the row version advanced.
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", None, FAKE_EVENT.as_bytes())
+        .unwrap();
+
+    let _ = release_tx.send(());
+    let report = stale.join().unwrap().unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts, report.deferred),
+        (0, 0, 0),
+        "the stale 404 stands down on the version check alone"
+    );
+    let current = lock(&store).pending_changes().unwrap();
+    assert_eq!(current.len(), 1, "the retitle is still queued");
+    assert_eq!(current[0].state, ChangeState::Pending);
+    let row = lock(&store)
+        .server_copy(cal, "/cal/a.ics")
+        .unwrap()
+        .unwrap();
+    assert!(!row.deleted, "the recreated copy stays live");
+}
