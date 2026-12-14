@@ -1036,6 +1036,22 @@ impl Store {
             .next())
     }
 
+    /// How many live resources in `calendar` carry `uid`: more than one
+    /// only mid-sync, or on a server breaking RFC 4791's UID rule.
+    pub fn live_resources_with_uid(
+        &self,
+        calendar: CalendarId,
+        uid: &str,
+    ) -> Result<usize, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM resources
+              WHERE deleted_at IS NULL AND calendar_id = ?1 AND uid = ?2",
+            params![calendar.0, uid],
+            |row| row.get(0),
+        )?;
+        Ok(usize::try_from(count).unwrap_or(usize::MAX))
+    }
+
     fn local_events_where(
         &self,
         filter: &str,

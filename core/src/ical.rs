@@ -298,9 +298,25 @@ impl EventResource {
     /// Series' clock). Servers spell it their own way, such as SOGo in UTC,
     /// so an existing Override is matched by the instant it names, never
     /// by its text. An Occurrence without an Override is written as its
-    /// identity. `None` when the identity can't be read on the Series'
-    /// clock.
+    /// identity. A resource without a master (an Invitation to single
+    /// Occurrences) has no Series' clock: its identities are its
+    /// RECURRENCE-IDs as written, less a UTC `Z`. `None` when the identity
+    /// can't be read on the Series' clock.
     pub fn written_recurrence_id(&self, identity: &str) -> Option<String> {
+        if self.master().is_none() {
+            let bare = |text: &str| {
+                text.trim()
+                    .trim_end_matches(['Z', 'z'])
+                    .to_ascii_uppercase()
+            };
+            let wanted = bare(identity);
+            let written = self.vevents().find_map(|event| {
+                prop_line(event, "RECURRENCE-ID")
+                    .map(|line| line.raw_value_str().trim().to_owned())
+                    .filter(|written| bare(written) == wanted)
+            });
+            return Some(written.unwrap_or_else(|| identity.to_owned()));
+        }
         let year = identity
             .get(..4)
             .and_then(|digits| digits.parse::<i32>().ok());
@@ -329,7 +345,17 @@ impl EventResource {
         let Ok(clock) = self.clock_through(year) else {
             return Some(written.to_owned());
         };
-        identity_of(written, None, &clock).map(|id| identity_text(id, &clock))
+        // The line's own TZID says which clock its value is on.
+        let tzid = self.vevents().find_map(|event| {
+            prop_line(event, "RECURRENCE-ID")
+                .filter(|line| {
+                    line.raw_value_str()
+                        .trim()
+                        .eq_ignore_ascii_case(written.trim())
+                })
+                .and_then(|line| line.param::<TZID>().map(Cow::into_owned))
+        });
+        identity_of(written, tzid.as_deref(), &clock).map(|id| identity_text(id, &clock))
     }
 
     /// The organizer and attendees of the Occurrence `recurrence_id` names

@@ -427,10 +427,12 @@ pub fn set_title(
         return Err(ApiError::validation("a title can't be empty"));
     }
     let local = editable(store, id, scope)?;
+    // Every fallible read before the write: once the intent is queued,
+    // the caller must get its change id back.
+    let context = Context::of(store)?;
     let change = pending::queue_retitle(store, &whole(&local), title).map_err(pending_error)?;
     let upserted = match find_event(store, id) {
         Ok(local) => {
-            let context = Context::of(store)?;
             let facts = context.facts(&local);
             find_placed(&local, id, &display)
                 .map(|one| view(&local, &one, &facts, &display))
@@ -496,7 +498,14 @@ pub fn undo_change(store: &mut Store, change_id: i64) -> Result<i64, ApiError> {
 pub fn discard_pending_change(store: &mut Store, change_id: i64) -> Result<i64, ApiError> {
     let change = find_change(store, change_id)?
         .ok_or_else(|| ApiError::not_found("no such Pending change"))?;
-    pending::discard_change(store, change.id).map_err(pending_error)?;
+    if change.state == ChangeState::Reverted {
+        // A reverted change is a notice, already stood down: dismissing
+        // it must not undo what happened to the Event since (a reverted
+        // Delete no longer owns the Event's tombstone).
+        store.remove_change(change.id)?;
+    } else {
+        pending::discard_change(store, change.id).map_err(pending_error)?;
+    }
     Ok(change.target.calendar.raw())
 }
 
@@ -514,18 +523,29 @@ pub fn retry_pending_change(store: &Store, change_id: i64) -> Result<i64, ApiErr
 
 /// Every Pending change, Conflict and reverted change, oldest first.
 pub fn list_pending_changes(store: &Store) -> Result<Vec<PendingChangeView>, ApiError> {
+    let changes = store.pending_changes()?;
+    if changes.is_empty() {
+        return Ok(vec![]);
+    }
+    // One replay for the whole list; a tombstoned target has no local
+    // view and falls back to its server copy.
+    let locals = store.local_events()?;
+    let local_of: HashMap<(i64, &str), &LocalEvent> = locals
+        .iter()
+        .map(|local| ((local.calendar.raw(), local.href.as_str()), local))
+        .collect();
     let mut views = Vec::new();
-    for change in store.pending_changes()? {
+    for change in changes {
         let copy = store
             .server_copy(change.target.calendar, &change.target.href)?
             .and_then(|row| crate::ical::EventResource::parse(&row.raw).ok());
-        let uid = copy.as_ref().map(|event| event.uid().to_owned());
-        let local = match &uid {
-            Some(uid) => store.local_event(change.target.calendar, uid)?,
-            None => None,
-        };
+        let local = local_of
+            .get(&(change.target.calendar.raw(), change.target.href.as_str()))
+            .copied();
+        let uid = local
+            .map(|local| local.event.uid().to_owned())
+            .or_else(|| copy.as_ref().map(|event| event.uid().to_owned()));
         let title = local
-            .as_ref()
             .and_then(|local| local.event.summary())
             .or_else(|| copy.as_ref().and_then(|event| event.summary()));
         let (state, conflict_reason) = match &change.state {
@@ -627,10 +647,10 @@ fn find_placed(local: &LocalEvent, id: &OccurrenceId, display: &TimeZone) -> Opt
             let reach = jiff::SignedDuration::from_hours(24 * OVERRIDE_REACH_DAYS);
             at.saturating_sub(reach).ok()?..at.saturating_add(reach).ok()?
         }
-        None => {
-            Timestamp::from_second(-2_208_988_800).ok()?
-                ..Timestamp::from_second(7_258_118_400).ok()?
-        }
+        // Every Occurrence of a Series has an identity; a one-off has a
+        // single Occurrence, wherever get_range found it.
+        None if local.event.is_series() => return None,
+        None => Timestamp::MIN..Timestamp::MAX,
     };
     local
         .event
@@ -641,16 +661,29 @@ fn find_placed(local: &LocalEvent, id: &OccurrenceId, display: &TimeZone) -> Opt
 
 /// The Event a whole-Event edit may change, or why it may not.
 fn editable(store: &Store, id: &OccurrenceId, scope: Scope) -> Result<LocalEvent, ApiError> {
+    if scope != Scope::All {
+        return Err(ApiError::validation(
+            "only a whole Event, all its Occurrences, can be changed for now",
+        ));
+    }
+    let calendar = CalendarId::from_raw(id.calendar_id);
+    if store.live_resources_with_uid(calendar, &id.uid)? > 1 {
+        // Mid-sync (a renamed resource stored before the old one's
+        // deletion) or a server that broke RFC 4791's UID rule: which
+        // resource the UI means can't be told.
+        return Err(ApiError::validation(
+            "this Event is stored twice in its Calendar; try again after the next sync",
+        ));
+    }
     let local = find_event(store, id)?;
+    // A stale identity must not reach the whole Event it was part of.
+    if id.recurrence_id.is_some() && find_placed(&local, id, &TimeZone::UTC).is_none() {
+        return Err(ApiError::not_found("that Occurrence no longer exists"));
+    }
     if local.event.organizer_with_attendees() {
         return Err(ApiError::new(
             ErrorKind::ReadOnly,
             "an Event with attendees can't be changed in tca yet, only answered",
-        ));
-    }
-    if local.event.is_series() && scope != Scope::All {
-        return Err(ApiError::validation(
-            "only all Occurrences of a Series can be changed for now",
         ));
     }
     Ok(local)
@@ -838,8 +871,9 @@ fn reply_state(
     me: Option<&str>,
 ) -> Result<Option<ReplyState>, ApiError> {
     // A Reply to the whole Event answers every Occurrence; one scoped to
-    // an Occurrence (its RECURRENCE-ID as written) answers that one.
-    let reply = store.pending_changes()?.into_iter().find(|change| {
+    // an Occurrence (its RECURRENCE-ID as written) answers that one. As in
+    // replay, the newest that applies wins.
+    let reply = store.pending_changes()?.into_iter().rev().find(|change| {
         change.kind == "reply"
             && change.target.calendar == local.calendar
             && change.target.href == local.href
