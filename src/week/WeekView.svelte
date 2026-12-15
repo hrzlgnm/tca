@@ -469,7 +469,13 @@
     try {
       const detail = await getOccurrence(occurrence.id)
       if (mine !== opening) return
-      editing = { occurrence, detail, draft: { ...draft, location: detail.location ?? '' } }
+      // A reload while this was pending may have refreshed the Occurrence
+      // (its read-only state): keep that one, not the copy opened with.
+      editing = {
+        occurrence: editing?.occurrence ?? occurrence,
+        detail,
+        draft: { ...draft, location: detail.location ?? '' },
+      }
     } catch (err) {
       // An older request failing must not close a newer popover.
       if (mine !== opening) return

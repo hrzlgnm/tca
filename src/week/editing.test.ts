@@ -404,6 +404,29 @@ test('an open Event popover follows its Calendar turning read-only', async () =>
   expect(within(popover).queryByRole('textbox')).toBeNull()
 })
 
+test('a detail arriving after a reload keeps the popover read-only', async () => {
+  const standup = timed('Standup', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z')
+  const week = [standup]
+  let arrive: () => void = () => {}
+  const arrived = new Promise<void>((resolve) => (arrive = resolve))
+  serve(week, {
+    get_occurrence: () => arrived.then(() => detailOf(standup, { location: 'Room 4' })),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+
+  week[0] = { ...standup, readOnly: true, calendarReadOnly: true }
+  await emit('calendarChanged', { calendarIds: [1] })
+  await waitFor(() => expect(popover.textContent).toContain('Its Calendar is read-only.'))
+  arrive()
+  await waitFor(() => expect(popover.textContent).toContain('Room 4'))
+  expect(popover.textContent).toContain('Its Calendar is read-only.')
+  expect(within(popover).queryByRole('textbox')).toBeNull()
+})
+
 test('a new Event moves off a Calendar that turns read-only, and keeps its draft with none left', async () => {
   let listed = calendars.map((calendar) => ({ ...calendar, readOnly: false }))
   const sent = serve([], { list_calendars: () => listed })
