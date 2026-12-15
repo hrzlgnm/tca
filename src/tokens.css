@@ -13,6 +13,8 @@
   --surface: #ffffff;
   --accent: #6e56cf;
   --danger: #c42b2b;
+  /* Warnings (overlaps, not tracked): amber readable on --surface. */
+  --warn: #b45309;
   --todaybg: rgb(110 86 207 / 0.04);
   --glow: none;
 }
@@ -27,6 +29,7 @@
     --surface: #17181e;
     --accent: #9d8cff;
     --danger: #ff8080;
+    --warn: #f5a524;
     --todaybg: rgb(157 140 255 / 0.05);
     --glow: radial-gradient(1200px 500px at 70% -10%, rgb(157 140 255 / 0.08), transparent);
   }
@@ -42,6 +45,7 @@
   --surface: #17181e;
   --accent: #9d8cff;
   --danger: #ff8080;
+  --warn: #f5a524;
   --todaybg: rgb(157 140 255 / 0.05);
   --glow: radial-gradient(1200px 500px at 70% -10%, rgb(157 140 255 / 0.08), transparent);
 }

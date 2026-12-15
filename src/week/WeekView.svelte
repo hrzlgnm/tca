@@ -729,6 +729,7 @@
   async function track(occurrence: OccurrenceView) {
     if (!trackable(occurrence)) return
     select(occurrence)
+    closePopover()
     const entryId = occurrence.trackedEntryId
     if (entryId !== null) {
       if (!laneOn) toggleLane()
@@ -738,7 +739,6 @@
       else say('Tracked in Clockodo')
       return
     }
-    closePopover()
     tracking = { occurrence, anchor: cardElement(occurrence) }
   }
 
@@ -747,6 +747,8 @@
     const label = `Track “${result.entry.text ?? 'Event'}”`
     const entry: Entry = { label, changeId: null, bookedEntryId: result.entry.id }
     done = [...done, entry]
+    // A new action: what was undone before can't be redone over it.
+    undone = []
     say(bookedText(result), entry)
     load()
   }
@@ -2626,7 +2628,7 @@
       color-mix(in srgb, #d97706 22%, transparent) 0 4px,
       transparent 4px 8px
     );
-    color: #b45309;
+    color: var(--warn);
     font-size: 0.68em;
     padding: 2px 5px;
     pointer-events: none;

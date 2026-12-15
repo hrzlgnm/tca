@@ -719,12 +719,13 @@ impl TimeTracker {
     /// is never sent again: tca reads the span back instead and takes an
     /// entry there that Clockodo didn't list just before the POST as the
     /// booking (decision #26). Unconfirmed either way, it is
-    /// [`TrackerError::Uncertain`].
+    /// [`TrackerError::Uncertain`]. Answers with the Clockodo user it
+    /// booked as.
     pub fn create(
         &self,
         store: &Mutex<Store>,
         entry: &NewEntry<'_>,
-    ) -> Result<Created, TrackerError> {
+    ) -> Result<(Created, i64), TrackerError> {
         let span = |text: &str| {
             text.parse::<Timestamp>()
                 .map_err(|err| TrackerError::Server(format!("{text:?}: {err}")))
@@ -735,6 +736,21 @@ impl TimeTracker {
             until.saturating_add(WIDEN).unwrap_or(until),
         );
         self.with_login(store, |login, tracker| {
+            self.create_as(login, tracker, entry, (since, until), (from, to))
+                .map(|created| (created, tracker.user_id))
+        })
+    }
+
+    /// [`TimeTracker::create`] once logged in as `tracker`.
+    fn create_as(
+        &self,
+        login: Login<'_>,
+        tracker: &StoredTimeTracker,
+        entry: &NewEntry<'_>,
+        (since, until): (Timestamp, Timestamp),
+        (from, to): (Timestamp, Timestamp),
+    ) -> Result<Created, TrackerError> {
+        {
             // What is there before the POST, from Clockodo itself: the
             // cache may not cover this span.
             let known: Vec<i64> = self
@@ -765,7 +781,7 @@ impl TimeTracker {
                     stopped_clock: false,
                 })
                 .ok_or(TrackerError::Unreachable(lost))
-        })
+        }
     }
 
     /// Deletes the Time entry `id` in Clockodo.

@@ -83,6 +83,19 @@ function serve(served: Served) {
           return served.tracker ?? null
         case 'refresh_time_entries':
           return null
+        case 'get_occurrence': {
+          const { id } = args as { id: OccurrenceView['id'] }
+          const occurrence = (served.occurrences ?? []).find((one) => one.id.uid === id.uid)
+          return {
+            occurrence,
+            calendarName: 'Work',
+            location: null,
+            originalZone: null,
+            organizer: null,
+            attendees: [],
+            replyState: null,
+          }
+        }
         case 'get_tracking_suggestion':
           return served.suggestion ?? null
         case 'get_clockodo_pickers':
@@ -244,4 +257,25 @@ test('an unconfirmed booking keeps the confirm line and can’t be booked again 
   expect((await screen.findByRole('alert')).textContent).toContain('Clockodo did not answer')
   expect(screen.getByText(/Mapping from same title/)).toBeTruthy()
   expect(screen.getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', true)
+})
+
+test('show entry in the Event popover closes it and opens the entry', async () => {
+  const planning = {
+    ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
+    trackedEntryId: 1,
+  }
+  serve({
+    tracker: ada,
+    occurrences: [planning],
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  await fireEvent.click(await screen.findByRole('button', { name: /show entry/ }))
+
+  expect(await screen.findByRole('dialog', { name: /Time entry: Acme/ })).toBeTruthy()
+  expect(screen.queryByRole('dialog', { name: 'Planning' })).toBeNull()
 })

@@ -190,7 +190,7 @@ pub fn book(
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (time_since, time_until) = (utc(since), utc(until));
     let text = Some(booking.text.trim()).filter(|text| !text.is_empty());
-    let created = tracker.create(
+    let (created, booked_as) = tracker.create(
         store,
         &NewEntry {
             customers_id: mapping.customer_id,
@@ -213,7 +213,16 @@ pub fn book(
         text: text.map(str::to_owned),
         billable: created.billable,
     };
-    lock(store).record_booking(&entry, &occurrence, &keys, &mapping)?;
+    let mut store = lock(store);
+    // Reconnected as someone else (or disconnected) while Clockodo
+    // answered: the entry is the previous login's, not this cache's.
+    if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+        return Err(ApiError::validation(
+            "Clockodo was reconnected while booking: the entry went to the previous login; \
+             check its Time entries in Clockodo",
+        ));
+    }
+    store.record_booking(&entry, &occurrence, &keys, &mapping)?;
     Ok(Booked {
         entry: contract::time_entry_view(entry, i64::MIN..i64::MAX)?,
         occurrence_id: id.clone(),

@@ -326,9 +326,9 @@
           aria-label="Search {step}"
           {@attach focus}
         />
-        <ul role="listbox" aria-label={step}>
+        <ul>
           {#each options as option, i (option.id ?? 'none')}
-            <li role="option" aria-selected={i === 0}>
+            <li>
               <button type="button" class:first={i === 0} onclick={() => pick(option.id)}>
                 {option.name}
               </button>
@@ -385,7 +385,7 @@
     font-size: 12.5px;
   }
   .warn {
-    color: #b45309;
+    color: var(--warn);
     font-size: 12.5px;
   }
   .error {

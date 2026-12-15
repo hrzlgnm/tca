@@ -188,6 +188,8 @@
     // Keys typed here are the form's, never the week view's.
     event.stopPropagation()
     if (event.key === 'Escape') onclose()
+    // In the read-only details, nothing is typed: c tracks, as in the week.
+    else if (event.key === 'c' && readOnly && ontrack) ontrack()
     // Enter on a button or the Calendar select keeps its own meaning.
     else if (event.key === 'Enter' && !readOnly && !ownsEnter(event.target)) save()
     else return
@@ -226,7 +228,7 @@
     {occurrence?.trackedEntryId != null
       ? '✓ Tracked in Clockodo · show entry'
       : 'Track in Clockodo'}
-    <kbd>c</kbd>
+    {#if readOnly}<kbd>c</kbd>{/if}
   </button>
 {/snippet}
 
