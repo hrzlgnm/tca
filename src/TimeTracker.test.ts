@@ -112,3 +112,21 @@ test('disconnecting from the login form leaves no API key behind', async () => {
   await screen.findByLabelText(/clockodo email/i)
   expect(field(/^api key/i).value).toBe('')
 })
+
+test('a failed first status lookup can be tried again', async () => {
+  let fail = true
+  serve({
+    get_clockodo_status: () => {
+      if (fail) throw { kind: 'store', message: 'The store could not be read', tried: [] }
+      return null
+    },
+  })
+  render(TimeTracker)
+  expect((await screen.findByRole('alert')).textContent).toContain('could not be read')
+
+  fail = false
+  await fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  expect(await screen.findByLabelText(/clockodo email/i)).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+})

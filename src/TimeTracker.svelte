@@ -36,6 +36,8 @@
     try {
       const status = await getClockodoStatus()
       if (current !== reads) return
+      // The error was this lookup's own, from a first try that failed.
+      if (!loaded) error = ''
       tracker = status
       loaded = true
     } catch (err) {
@@ -130,6 +132,9 @@
   {/if}
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if error && !loaded && !tracker}
+    <button class="quiet" onclick={() => void refresh()}>Try again</button>
+  {/if}
 </section>
 
 <style>
