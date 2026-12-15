@@ -497,9 +497,12 @@ impl Store {
             )?;
             return Ok(id);
         }
-        let id = self.add_calendar(account, href, display_name)?;
-        self.set_calendar_read_only(id, read_only)?;
-        Ok(id)
+        self.conn.execute(
+            "INSERT INTO calendars (account_id, href, display_name, read_only)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![account.0, href, display_name, read_only],
+        )?;
+        Ok(CalendarId(self.conn.last_insert_rowid()))
     }
 
     /// Marks a Calendar gone and every Pending change or Conflict in it as a

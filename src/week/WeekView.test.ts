@@ -235,7 +235,7 @@ test('read-only Calendars are locked in the legend and never a quick-create defa
   })
   render(WeekView, { zone: 'UTC' })
 
-  const locked = await screen.findByText(/Shared.*🔒/)
+  const locked = await screen.findByText(/🔒 Shared/)
   expect(locked.getAttribute('title')).toBe('Read-only Calendar')
   await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
   await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {

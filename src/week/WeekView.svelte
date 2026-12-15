@@ -1010,7 +1010,9 @@
               ? 'Read-only Calendar'
               : undefined}
         >
-          {calendar.name}{calendar.gone ? ' — gone from server' : calendar.readOnly ? ' 🔒' : ''}
+          {!calendar.gone && calendar.readOnly ? '🔒 ' : ''}{calendar.name}{calendar.gone
+            ? ' — gone from server'
+            : ''}
         </li>
       {/each}
     </ul>
