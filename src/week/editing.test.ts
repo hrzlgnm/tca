@@ -15,8 +15,8 @@ import WeekView from './WeekView.svelte'
 type Args = Record<string, unknown>
 
 const calendars = [
-  { id: 1, accountId: 1, name: 'Work', gone: false },
-  { id: 2, accountId: 1, name: 'Home', gone: false },
+  { id: 1, accountId: 1, name: 'Work', gone: false, color: '#6e56cf' },
+  { id: 2, accountId: 1, name: 'Home', gone: false, color: '#0b8fd6' },
 ]
 
 function timed(
@@ -436,7 +436,7 @@ test('a gone Calendar Event says its Calendar is gone, not a Reply', async () =>
     readOnly: true,
   })
   serve([gone], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }],
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -451,7 +451,9 @@ test('a read-only Calendar Event says its Calendar is read-only, in the popover 
     calendarReadOnly: true,
   })
   serve([locked], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Shared', gone: false, readOnly: true }],
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Shared', gone: false, readOnly: true, color: '#12a37f' },
+    ],
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -619,7 +621,7 @@ test('without a Calendar, creating on the grid says to add an Account', async ()
 
 test('creating on the grid with every Calendar gone says no writable Calendar is available', async () => {
   const sent = serve([], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }],
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })

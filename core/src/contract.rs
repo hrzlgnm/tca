@@ -22,8 +22,8 @@ use crate::{
     ical::{Changes, Edit, EventResource, Party, Placed, When},
     pending::{self, PendingError},
     store::{
-        CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError, StoredCalendar,
-        Target,
+        CALENDAR_COLORS, CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError,
+        StoredCalendar, Target,
     },
 };
 
@@ -318,6 +318,8 @@ pub struct CalendarView {
     pub gone: bool,
     /// The server grants the user no write to it.
     pub read_only: bool,
+    /// The Calendar's stored colour, one of the picker's swatches.
+    pub color: String,
 }
 
 /// A Pending change, as the status list shows it.
@@ -1242,6 +1244,32 @@ pub fn get_sync_status(store: &Store) -> Result<SyncStatus, ApiError> {
     Ok(status)
 }
 
+/// Sets a Calendar's stored colour (the user picked it in the legend).
+/// Colour is a local display preference: a read-only Calendar may be
+/// recoloured, but a gone Calendar's colour can't change.
+pub fn set_calendar_color(store: &Store, calendar_id: i64, color: &str) -> Result<(), ApiError> {
+    if !CALENDAR_COLORS.contains(&color) {
+        return Err(ApiError::validation(
+            "that colour is not one of the Calendar colours",
+        ));
+    }
+    let calendar = CalendarId::from_raw(calendar_id);
+    let stored = store
+        .calendar(calendar)?
+        .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
+    if stored.gone {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            format!(
+                "{} is gone from the server and can't be changed",
+                stored.display_name
+            ),
+        ));
+    }
+    store.set_calendar_color(calendar, color)?;
+    Ok(())
+}
+
 /// Every Calendar of every Account.
 pub fn remove_calendar(store: &mut Store, calendar_id: i64) -> Result<(), ApiError> {
     let calendar = CalendarId::from_raw(calendar_id);
@@ -1264,6 +1292,7 @@ pub fn list_calendars(store: &Store) -> Result<Vec<CalendarView>, ApiError> {
             name: calendar.display_name,
             gone: calendar.gone,
             read_only: calendar.read_only,
+            color: calendar.color,
         })
         .collect())
 }

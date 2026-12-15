@@ -11,8 +11,8 @@ import WeekView from './WeekView.svelte'
 type Args = Record<string, unknown>
 
 const calendars = [
-  { id: 1, accountId: 1, name: 'Work', gone: false },
-  { id: 2, accountId: 1, name: 'Home', gone: false },
+  { id: 1, accountId: 1, name: 'Work', gone: false, color: '#6e56cf' },
+  { id: 2, accountId: 1, name: 'Home', gone: false, color: '#0b8fd6' },
 ]
 
 function timed(title: string, startUtc: string, endUtc: string, calendarId = 1): OccurrenceView {
@@ -304,7 +304,7 @@ test('under a Sunday-first locale, choosing Monday re-queries Monday-first and s
 
 test('a gone Calendar is struck through and named in the legend', async () => {
   serve(() => [], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }],
   })
   render(WeekView, { zone: 'UTC' })
 
@@ -317,7 +317,7 @@ test('a gone Calendar is struck through and named in the legend', async () => {
 
 test('gone Calendars are excluded from quick-create defaults', async () => {
   const { calls } = serve(() => [], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }],
   })
   render(WeekView, { zone: 'UTC' })
 
@@ -335,7 +335,9 @@ test('gone Calendars are excluded from quick-create defaults', async () => {
 
 test('read-only Calendars are locked in the legend and never a quick-create default', async () => {
   const { calls } = serve(() => [], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Shared', gone: false, readOnly: true }],
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Shared', gone: false, readOnly: true, color: '#12a37f' },
+    ],
   })
   render(WeekView, { zone: 'UTC' })
 
@@ -349,6 +351,173 @@ test('read-only Calendars are locked in the legend and never a quick-create defa
 
   expect(screen.queryByRole('dialog', { name: 'New Event' })).toBeNull()
   expect(calls).not.toContain('create_event')
+})
+
+test('Calendars render their stored colours, not their list position', async () => {
+  serve(() => [timed('Standup', '2026-12-14T09:00:00Z', '2026-12-14T09:15:00Z')], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
+      { id: 2, accountId: 1, name: 'Home', gone: false, readOnly: false, color: '#12a37f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const card = await screen.findByText('Standup')
+  expect(card.closest('[style]')?.getAttribute('style')).toMatch(/--c:\s*#d9473f/)
+  const entry = screen.getByText('Work').closest('li')
+  expect(entry?.getAttribute('style')).toMatch(/--c:\s*#d9473f/)
+})
+
+test('picking a swatch recolours the Calendar and closes the picker', async () => {
+  const chosen: unknown[] = []
+  const holiday = {
+    ...timed('Holiday', '2026-12-14T00:00:00Z', '2026-12-15T00:00:00Z'),
+    allDay: true,
+    start: '2026-12-14',
+    end: '2026-12-15',
+  }
+  serve(() => [timed('Standup', '2026-12-14T09:00:00Z', '2026-12-14T09:15:00Z'), holiday], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
+    ],
+    set_calendar_color: (args) => {
+      chosen.push(args)
+      return null
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dot = await screen.findByRole('button', { name: 'Colour of Work' })
+  await fireEvent.click(dot)
+  const current = await screen.findByRole('button', { name: 'Use colour #d9473f for Work' })
+  expect(current.getAttribute('aria-pressed')).toBe('true')
+  await fireEvent.click(screen.getByRole('button', { name: 'Use colour #d63f8c for Work' }))
+
+  expect(chosen).toEqual([{ calendarId: 1, color: '#d63f8c' }])
+  expect(screen.queryByRole('button', { name: 'Use colour #d9473f for Work' })).toBeNull()
+  expect(screen.getByText('Work').closest('li')?.getAttribute('style')).toMatch(/--c:\s*#d63f8c/)
+  expect(screen.getByText('Standup').closest('[style]')?.getAttribute('style')).toMatch(
+    /--c:\s*#d63f8c/,
+  )
+  expect(screen.getByText('Holiday').closest('[style]')?.getAttribute('style')).toMatch(
+    /--c:\s*#d63f8c/,
+  )
+  expect(document.activeElement).toBe(dot)
+})
+
+test('Escape closes the colour picker and returns focus to the dot', async () => {
+  serve(() => [], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dot = await screen.findByRole('button', { name: 'Colour of Work' })
+  await fireEvent.click(dot)
+  await screen.findByRole('button', { name: 'Use colour #d9473f for Work' })
+  await fireEvent.keyDown(window, { key: 'Escape' })
+
+  expect(screen.queryByRole('button', { name: 'Use colour #d9473f for Work' })).toBeNull()
+  expect(document.activeElement).toBe(dot)
+})
+
+test('gone Calendars have no colour picker, read-only Calendars do', async () => {
+  const chosen: unknown[] = []
+  serve(() => [], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Old', gone: true, readOnly: false, color: '#d9473f' },
+      { id: 2, accountId: 1, name: 'Shared', gone: false, readOnly: true, color: '#12a37f' },
+    ],
+    set_calendar_color: (args) => {
+      chosen.push(args)
+      return null
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByText(/Old.*gone from server/i)
+  expect(screen.queryByRole('button', { name: 'Colour of Old' })).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Colour of Shared' }))
+  await fireEvent.click(
+    await screen.findByRole('button', { name: 'Use colour #d63f8c for Shared' }),
+  )
+  expect(chosen).toEqual([{ calendarId: 2, color: '#d63f8c' }])
+  expect(screen.getByText(/🔒 Shared/)).toBeTruthy()
+})
+
+test('a click elsewhere closes the colour picker', async () => {
+  serve(() => [], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: 'Colour of Work' }))
+  await screen.findByRole('button', { name: 'Use colour #d9473f for Work' })
+  await fireEvent.click(screen.getByRole('banner'))
+
+  expect(screen.queryByRole('button', { name: 'Use colour #d9473f for Work' })).toBeNull()
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Colour of Work' }))
+})
+
+test('Tab and Enter keep their native meaning while the colour picker is open', async () => {
+  serve(() => [], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: 'Colour of Work' }))
+  const swatch = await screen.findByRole('button', { name: 'Use colour #d63f8c for Work' })
+  swatch.focus()
+  const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+  swatch.dispatchEvent(tab)
+  expect(tab.defaultPrevented).toBe(false)
+  await fireEvent.keyDown(swatch, { key: 'Enter' })
+  expect(screen.queryByRole('dialog', { name: 'Edit Event' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Use colour #d63f8c for Work' })).toBeTruthy()
+})
+
+test('the picker stays shut while its colour change is in flight', async () => {
+  const settles = new Map<number, (value: unknown) => void>()
+  serve(() => [], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
+      { id: 2, accountId: 1, name: 'Home', gone: false, readOnly: false, color: '#12a37f' },
+    ],
+    set_calendar_color: (args) =>
+      new Promise((resolve) => {
+        settles.set((args as { calendarId: number }).calendarId, resolve)
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dot = await screen.findByRole('button', { name: 'Colour of Work' })
+  await fireEvent.click(dot)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Use colour #d63f8c for Work' }))
+  // A second Calendar's pick goes in flight alongside the first; neither
+  // picker reopens while its change is pending, so neither pending colour
+  // can be discarded by re-picking the displayed one.
+  await fireEvent.click(screen.getByRole('button', { name: 'Colour of Home' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Use colour #d98a0b for Home' }))
+  await fireEvent.click(dot)
+  await fireEvent.click(screen.getByRole('button', { name: 'Colour of Home' }))
+  expect(screen.queryByRole('button', { name: /Use colour .* for Work/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /Use colour .* for Home/ })).toBeNull()
+
+  settles.get(1)?.(null)
+  settles.get(2)?.(null)
+  await vi.waitFor(() =>
+    expect(screen.getByText('Work').closest('li')?.getAttribute('style')).toMatch(/--c:\s*#d63f8c/),
+  )
+  await fireEvent.click(dot)
+  const current = await screen.findByRole('button', {
+    name: 'Use colour #d63f8c for Work',
+  })
+  expect(current.getAttribute('aria-pressed')).toBe('true')
 })
 
 test('quick-create rejects an explicit gone Calendar name', async () => {
@@ -473,7 +642,7 @@ test('a calendarChanged event re-pulls the week', async () => {
 
 test('a rejected gone-Calendar removal shows a message', async () => {
   serve(() => [], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }],
     remove_calendar: () => {
       throw new Error('Calendar still has Pending changes')
     },

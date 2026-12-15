@@ -78,6 +78,7 @@ fn main() {
             accounts::log_in_again,
             accounts::remove_account,
             calendar::list_calendars,
+            calendar::set_calendar_color,
             calendar::remove_calendar,
             calendar::get_range,
             calendar::get_occurrence,

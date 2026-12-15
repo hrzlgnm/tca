@@ -10,7 +10,7 @@ import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
 
-const calendars = [{ id: 1, accountId: 1, name: 'Work', gone: false }]
+const calendars = [{ id: 1, accountId: 1, name: 'Work', gone: false, color: '#6e56cf' }]
 
 function timed(title: string, startUtc: string, endUtc: string): OccurrenceView {
   const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })

@@ -695,6 +695,28 @@ fn create_event_refuses_a_gone_calendar() {
 }
 
 #[test]
+fn set_calendar_color_updates_the_listed_colour_and_refuses_bad_input() {
+    let f = fixture();
+    let err = contract::set_calendar_color(&f.store, f.cal.raw(), "#000000").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+
+    contract::set_calendar_color(&f.store, f.cal.raw(), "#d63f8c").unwrap();
+    let calendars = json_of(contract::list_calendars(&f.store).unwrap());
+    assert_eq!(calendars[0]["color"], "#d63f8c");
+
+    let err = contract::set_calendar_color(&f.store, 9999, "#d63f8c").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+}
+
+#[test]
+fn set_calendar_color_refuses_a_gone_calendar() {
+    let mut f = fixture();
+    f.store.mark_calendar_gone(f.cal).unwrap();
+    let err = contract::set_calendar_color(&f.store, f.cal.raw(), "#d63f8c").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+}
+
+#[test]
 fn remove_calendar_refuses_a_live_calendar() {
     let mut f = fixture();
     let err = contract::remove_calendar(&mut f.store, f.cal.raw()).unwrap_err();

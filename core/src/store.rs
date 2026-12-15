@@ -142,6 +142,12 @@ CREATE TABLE time_entries (
 );
 CREATE INDEX time_entries_since ON time_entries (since);
 "#,
+    r#"
+-- A Calendar's stored colour (issue #144). Existing rows are backfilled
+-- from CALENDAR_COLORS in list order at open (backfill_calendar_colors),
+-- so they keep the colours they had when colour came from position.
+ALTER TABLE calendars ADD COLUMN color TEXT NOT NULL DEFAULT '';
+"#,
 ];
 
 /// A cached Time entry (a span of work, never a lump sum). Times are Unix
@@ -219,6 +225,13 @@ impl CalendarId {
     }
 }
 
+/// The Calendar colours a user may pick from (issue #144), in assignment
+/// order. Mirrored by the frontend swatch list, which ADR 0007's
+/// hand-mirrored contract sanctions; keep the two in sync.
+pub const CALENDAR_COLORS: [&str; 7] = [
+    "#6e56cf", "#0b8fd6", "#12a37f", "#d98a0b", "#d9473f", "#d63f8c", "#5a7d8f",
+];
+
 /// A Calendar of an Account, as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredCalendar {
@@ -229,6 +242,8 @@ pub struct StoredCalendar {
     pub gone: bool,
     /// The server grants the user no write to it (a Read-only Calendar).
     pub read_only: bool,
+    /// The Calendar's stored colour, one of [`CALENDAR_COLORS`].
+    pub color: String,
 }
 
 /// Where a Calendar's sync stands: the `sync-collection` token, the last
@@ -411,6 +426,7 @@ impl Store {
             back_up(&conn, path, found)?;
         }
         migrate(&mut conn, migrations)?;
+        backfill_calendar_colors(&mut conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         Ok(Self {
             conn,
@@ -441,10 +457,11 @@ impl Store {
         )?;
         let id = tx.last_insert_rowid();
         for (href, display_name, read_only) in calendars {
+            let color = first_unused_color(&tx)?;
             tx.execute(
-                "INSERT INTO calendars (account_id, href, display_name, read_only)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![id, href, display_name, read_only],
+                "INSERT INTO calendars (account_id, href, display_name, read_only, color)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, href, display_name, read_only, color],
             )?;
         }
         tx.commit()?;
@@ -678,8 +695,14 @@ impl Store {
         display_name: &str,
     ) -> Result<CalendarId, StoreError> {
         self.conn.execute(
-            "INSERT INTO calendars (account_id, href, display_name) VALUES (?1, ?2, ?3)",
-            params![account.0, href, display_name],
+            "INSERT INTO calendars (account_id, href, display_name, color)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                account.0,
+                href,
+                display_name,
+                first_unused_color(&self.conn)?
+            ],
         )?;
         Ok(CalendarId(self.conn.last_insert_rowid()))
     }
@@ -712,9 +735,15 @@ impl Store {
             return Ok(id);
         }
         self.conn.execute(
-            "INSERT INTO calendars (account_id, href, display_name, read_only)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![account.0, href, display_name, read_only],
+            "INSERT INTO calendars (account_id, href, display_name, read_only, color)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                account.0,
+                href,
+                display_name,
+                read_only,
+                first_unused_color(&self.conn)?
+            ],
         )?;
         Ok(CalendarId(self.conn.last_insert_rowid()))
     }
@@ -789,7 +818,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, account_id, href, display_name, gone, read_only FROM calendars
+                "SELECT id, account_id, href, display_name, gone, read_only, color FROM calendars
                  WHERE id = ?1",
                 [calendar.0],
                 calendar_from_row,
@@ -811,10 +840,24 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// Sets a Calendar's stored colour (the user picked it in the legend).
+    /// Returns whether the colour changed.
+    pub fn set_calendar_color(
+        &self,
+        calendar: CalendarId,
+        color: &str,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE calendars SET color = ?2 WHERE id = ?1 AND color <> ?2",
+            params![calendar.0, color],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Every Calendar of one Account, oldest first.
     pub fn calendars(&self, account: AccountId) -> Result<Vec<StoredCalendar>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, account_id, href, display_name, gone, read_only FROM calendars
+            "SELECT id, account_id, href, display_name, gone, read_only, color FROM calendars
              WHERE account_id = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map([account.0], calendar_from_row)?;
@@ -824,7 +867,7 @@ impl Store {
     /// Every Calendar of every Account, oldest first.
     pub fn all_calendars(&self) -> Result<Vec<StoredCalendar>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, account_id, href, display_name, gone, read_only FROM calendars ORDER BY id",
+            "SELECT id, account_id, href, display_name, gone, read_only, color FROM calendars ORDER BY id",
         )?;
         let rows = stmt.query_map([], calendar_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -2443,9 +2486,68 @@ fn is_backup_of(name: &str, file: &str) -> bool {
         && digits(version.as_bytes())
 }
 
-/// Runs each missing migration in its own transaction. Each takes the write
-/// lock first and reads the version under it, so a concurrent open waits and
-/// then finds the work done instead of running a migration twice.
+/// Backfills `color = ''` Calendars (rows predating the colour column) from
+/// the palette in list order, so they keep the colours they had when colour
+/// was derived from position. A no-op on schemas without the column, which
+/// the truncated migration sets in tests open.
+fn backfill_calendar_colors(conn: &mut Connection) -> rusqlite::Result<()> {
+    let has_color: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(calendars)")?;
+        let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut found = false;
+        for name in names {
+            if name? == "color" {
+                found = true;
+            }
+        }
+        found
+    };
+    if !has_color {
+        return Ok(());
+    }
+    // One transaction: an interrupted upgrade must not persist a partial
+    // assignment, or the retry's blank enumeration would colour the
+    // remaining Calendars differently than an uninterrupted run.
+    let tx = conn.transaction()?;
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare("SELECT id, color FROM calendars ORDER BY id")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut used: Vec<&str> = rows
+        .iter()
+        .map(|(_, c)| c.as_str())
+        .filter(|c| !c.is_empty())
+        .collect();
+    for (blank, (id, _)) in rows.iter().filter(|(_, c)| c.is_empty()).enumerate() {
+        let assigned = CALENDAR_COLORS
+            .iter()
+            .find(|hex| !used.contains(hex))
+            .copied()
+            .unwrap_or(CALENDAR_COLORS[blank % CALENDAR_COLORS.len()]);
+        tx.execute(
+            "UPDATE calendars SET color = ?2 WHERE id = ?1",
+            params![id, assigned],
+        )?;
+        used.push(assigned);
+    }
+    tx.commit()
+}
+
+/// The colour a newly inserted Calendar receives: the first palette colour
+/// no Calendar uses yet, cycling by Calendar count once all are in use.
+fn first_unused_color(conn: &Connection) -> Result<&'static str, StoreError> {
+    let mut stmt = conn.prepare("SELECT color FROM calendars")?;
+    let used = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(CALENDAR_COLORS
+        .iter()
+        .find(|color| !used.iter().any(|u| u == *color))
+        .copied()
+        .unwrap_or(CALENDAR_COLORS[used.len() % CALENDAR_COLORS.len()]))
+}
+
 fn calendar_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCalendar> {
     Ok(StoredCalendar {
         id: CalendarId(row.get(0)?),
@@ -2454,9 +2556,13 @@ fn calendar_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCalendar
         display_name: row.get(3)?,
         gone: row.get(4)?,
         read_only: row.get(5)?,
+        color: row.get(6)?,
     })
 }
 
+/// Runs each missing migration in its own transaction. Each takes the write
+/// lock first and reads the version under it, so a concurrent open waits and
+/// then finds the work done instead of running a migration twice.
 fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<(), OpenError> {
     loop {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2601,6 +2707,43 @@ mod tests {
     }
 
     #[test]
+    fn upgrading_a_store_without_colours_backfills_them_in_list_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        {
+            let before = MIGRATIONS.len() - 1;
+            let store = Store::open_with(&path, &MIGRATIONS[..before]).unwrap();
+            let account = store
+                .add_account(&super::NewAccount {
+                    base_url: "https://dav.example.org/".into(),
+                    username: "me".into(),
+                    label: "Work".into(),
+                })
+                .unwrap();
+            for i in 0..8 {
+                store
+                    .conn
+                    .execute(
+                        "INSERT INTO calendars (account_id, href, display_name)
+                     VALUES (?1, ?2, 'Calendar')",
+                        params![account.0, format!("/{i}/")],
+                    )
+                    .unwrap();
+            }
+        }
+        let store = Store::open_with(&path, MIGRATIONS).unwrap();
+        let calendars = store.all_calendars().unwrap();
+        let colors: Vec<&str> = calendars.iter().map(|c| c.color.as_str()).collect();
+        assert_eq!(
+            colors,
+            [
+                "#6e56cf", "#0b8fd6", "#12a37f", "#d98a0b", "#d9473f", "#d63f8c", "#5a7d8f",
+                "#6e56cf",
+            ]
+        );
+    }
+
+    #[test]
     fn a_non_ascii_name_is_not_taken_for_a_backup() {
         assert!(is_backup_of(
             "tca.db",
@@ -2638,7 +2781,18 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
                 label: "Work".into(),
             })
             .unwrap();
-        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        // Raw, so the fixture also seeds a store truncated to an old schema
+        // version, whose `calendars` table lacks later columns (they take
+        // their migration defaults, as a historical row's would).
+        store
+            .conn
+            .execute(
+                "INSERT INTO calendars (account_id, href, display_name)
+                 VALUES (?1, '/cal/', 'Work')",
+                params![account.0],
+            )
+            .unwrap();
+        let cal = CalendarId(store.conn.last_insert_rowid());
         store
             .record_server_copy(cal, "/cal/a.ics", None, EVENT)
             .unwrap();
