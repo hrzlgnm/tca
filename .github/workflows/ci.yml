@@ -109,10 +109,16 @@ jobs:
       - run: pnpm test
       - run: pnpm build
 
+  # Lint and tests run as parallel legs so neither waits on the other and one failing doesn't
+  # hide the other's result. CI Status needs `rust`, whose result rolls up both legs.
   rust:
-    name: Rust
+    name: Rust (${{ matrix.check }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [lint, test]
     runs-on: ubuntu-26.04
     # Reused from mdns-browser: Ubuntu 26.04 with libwebkit2gtk-4.1-dev and
     # librsvg2-dev preinstalled, so no slow apt-get step here. Digest pinned;
@@ -133,17 +139,20 @@ jobs:
           components: clippy, rustfmt
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       # Saved only from main: PR-scoped caches are invisible to other PRs and would evict the
-      # main cache they all restore from.
+      # main cache they all restore from. Keyed per leg: clippy's check artifacts and the test
+      # build differ, and one key would have the legs overwrite each other on main.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: stable-ubuntu-24.04
+          shared-key: stable-ubuntu-26.04-${{ matrix.check }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # No Docker in a container job, so run the rig natively from this checkout's
       # config/seed (same image inputs as core/tests/radicale/Dockerfile, minus Docker).
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - if: matrix.check == 'test'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
       - name: Start Radicale rig
+        if: matrix.check == 'test'
         run: |
           # setup-python's bin dir is not on PATH for run steps in a container job,
           # so invoke its python/radicale by absolute path.
@@ -161,9 +170,12 @@ jobs:
           exit 1
       # tauri::generate_context! embeds the frontend, so dist/ must exist for the app crate to compile.
       - run: mkdir -p dist
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - if: matrix.check == 'lint'
+        run: cargo fmt --all --check
+      - if: matrix.check == 'lint'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - if: matrix.check == 'test'
+        run: cargo test --workspace --locked
       - name: sccache stats
         if: always()
         run: sccache --show-stats
