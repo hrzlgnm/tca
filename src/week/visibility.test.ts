@@ -276,6 +276,17 @@ test('a disabled Calendar leaves the legend and grid, and Show all never un-hide
   expect(calls).not.toContainEqual(['set_calendar_hidden', { calendarId: 2, hidden: false }])
 })
 
+test('a disabled but not hidden Calendar filters its Occurrences on its own', async () => {
+  serve({
+    calendars: [calendar(1, 'Work'), calendar(2, 'Dormant', { disabled: true })],
+    occurrences: [standup, dentist],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await waitFor(() => expect(screen.queryByRole('article', { name: /Dentist/ })).toBeNull())
+  expect(screen.queryByRole('button', { name: 'Dormant' })).toBeNull()
+})
+
 test('when every Calendar is disabled the empty state says so, without Show all', async () => {
   serve({
     calendars: [

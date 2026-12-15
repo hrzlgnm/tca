@@ -400,21 +400,35 @@
     if (!laneOn) laneOpen = null
   }
 
-  /** An open popover follows a reload's read-only state; its draft stays. */
+  /** An open popover follows a reload's read-only state; its draft stays.
+   * A Calendar that turns Disabled closes the popover and the tracking
+   * dialog for its Occurrences outright: dormant means not shown. */
   function refreshOpen(fresh: OccurrenceView[]) {
-    const open = editing?.occurrence
-    if (!editing || !open) return
-    const now = fresh.find((one) => key(one) === key(open))
-    if (!now) return
-    if (now.readOnly === open.readOnly && now.calendarReadOnly === open.calendarReadOnly) return
-    editing = {
-      ...editing,
-      occurrence: {
-        ...open,
-        readOnly: now.readOnly,
-        calendarReadOnly: now.calendarReadOnly,
-        calendarDisabled: now.calendarDisabled,
-      },
+    const current = editing
+    if (current?.occurrence) {
+      const open = current.occurrence
+      const now = fresh.find((one) => key(one) === key(open))
+      if (now?.calendarDisabled) {
+        editing = null
+      } else if (
+        now &&
+        (now.readOnly !== open.readOnly || now.calendarReadOnly !== open.calendarReadOnly)
+      ) {
+        editing = {
+          ...current,
+          occurrence: {
+            ...open,
+            readOnly: now.readOnly,
+            calendarReadOnly: now.calendarReadOnly,
+            calendarDisabled: now.calendarDisabled,
+          },
+        }
+      }
+    }
+    const trackedState = tracking
+    if (trackedState) {
+      const tracked = fresh.find((one) => key(one) === key(trackedState.occurrence))
+      if (tracked?.calendarDisabled) tracking = null
     }
   }
 
