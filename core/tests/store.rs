@@ -471,6 +471,8 @@ fn calendars_lists_the_calendars_of_one_account_only() {
             read_only: false,
             color: "#6e56cf".into(),
             hidden: false,
+            disabled: false,
+            display_name_override: None,
         }]
     );
 }

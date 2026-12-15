@@ -213,7 +213,7 @@
   /** Until the first load lands, no Calendars means "not known yet", not "no Account". */
   let calendarsLoaded = $state(false)
   const writableCalendars = $derived(
-    calendars.filter((calendar) => !calendar.gone && !calendar.readOnly),
+    calendars.filter((calendar) => !calendar.gone && !calendar.readOnly && !calendar.disabled),
   )
   /** Where a new Event goes unless a Calendar is named: the writable ones
    * the user has not hidden. The popover's picker still offers every
@@ -264,12 +264,21 @@
     colorAt = { x: dot.left - head.left, y: dot.bottom - head.top + 6 }
     colorForId = calendar.id
   }
-  /** Calendars the user hid from the week view. Hiding is view-only:
-   * sync, Reminders, search and the explicit Calendar pickers ignore it;
-   * only implicit defaults (defaultCalendars) skip hidden Calendars. */
-  const hiddenIds = $derived(new Set(calendars.filter((c) => c.hidden).map((c) => c.id)))
+  /** Calendars kept out of the grid: hidden ones (view-only: sync,
+   * Reminders, search and the explicit Calendar pickers ignore hiding;
+   * only implicit defaults skip them) and Disabled ones (dormant: nothing
+   * shows, syncs or is picked). */
+  const hiddenIds = $derived(
+    new Set(calendars.filter((c) => c.hidden || c.disabled).map((c) => c.id)),
+  )
+  /** Enabled Calendars: not switched off. */
+  const enabledCalendars = $derived(calendars.filter((c) => !c.disabled))
   const allHidden = $derived(
-    calendars.some((c) => !c.gone) && calendars.every((c) => c.gone || c.hidden),
+    enabledCalendars.some((c) => !c.gone) && enabledCalendars.every((c) => c.gone || c.hidden),
+  )
+  /** No enabled Calendar at all: every live Calendar is switched off. */
+  const allDisabled = $derived(
+    calendars.some((c) => c.disabled) && calendars.every((c) => c.gone || c.disabled),
   )
   /** Shows or hides Calendars at once; if the store refuses any, the
    * legend and grid are re-read from it, so overlapping refusals can't
@@ -287,7 +296,7 @@
   const toggleHidden = (calendar: CalendarView) => setHidden([calendar.id], !calendar.hidden)
   const showAll = () =>
     setHidden(
-      calendars.filter((c) => c.hidden && !c.gone).map((c) => c.id),
+      calendars.filter((c) => c.hidden && !c.gone && !c.disabled).map((c) => c.id),
       false,
     )
   function focusDot(calendarId: number) {
@@ -1433,12 +1442,12 @@
     },
     // The legend's toggles, for the keyboard: Tab walks the grid, not the header.
     ...calendars
-      .filter((calendar) => !calendar.gone)
+      .filter((calendar) => !calendar.gone && !calendar.disabled)
       .map((calendar) => ({
         label: `${calendar.hidden ? 'Show' : 'Hide'} Calendar “${calendar.name}”`,
         run: () => toggleHidden(calendar),
       })),
-    ...(calendars.some((calendar) => calendar.hidden && !calendar.gone)
+    ...(calendars.some((calendar) => calendar.hidden && !calendar.gone && !calendar.disabled)
       ? [{ label: 'Show all Calendars', run: showAll }]
       : []),
     // From the first run, Tab and Shift+Tab move between runs.
@@ -1718,7 +1727,7 @@
       </div>
     {/if}
     <ul class="legend" aria-label="Calendars">
-      {#each calendars as calendar (calendar.id)}
+      {#each calendars.filter((c) => !c.disabled) as calendar (calendar.id)}
         <li
           style="--c:{colorOf.get(calendar.id)}"
           class:gone={calendar.gone}
@@ -1784,7 +1793,9 @@
       {hiddenOnly.length === 1 ? 'Occurrence' : 'Occurrences'} on the hidden weekend, show weekend
     </button>
   {/if}
-  {#if allHidden}
+  {#if allDisabled}
+    <p class="allhidden">All Calendars disabled — enable one in Accounts</p>
+  {:else if allHidden}
     <p class="allhidden">
       All Calendars hidden <button onclick={showAll}>Show all</button>
     </p>

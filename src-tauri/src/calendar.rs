@@ -90,6 +90,42 @@ pub async fn set_calendar_color(
 }
 
 #[tauri::command]
+pub async fn set_calendar_disabled(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    background: crate::sync::SharedSync<'_>,
+    calendar_id: i64,
+    disabled: bool,
+) -> Result<(), ApiError> {
+    with_store(&accounts, move |store| {
+        contract::set_calendar_disabled(store, calendar_id, disabled)
+    })
+    .await?;
+    announce(&app, vec![calendar_id]);
+    if !disabled {
+        // Re-enabling syncs that Calendar immediately (its Account's sync
+        // run refreshes first, reconciling server-side renames/deletions).
+        background.queue_calendar(CalendarId::from_raw(calendar_id));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_calendar_display_name(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    calendar_id: i64,
+    display_name: String,
+) -> Result<(), ApiError> {
+    with_store(&accounts, move |store| {
+        contract::set_calendar_display_name(store, calendar_id, &display_name)
+    })
+    .await?;
+    announce(&app, vec![calendar_id]);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn set_calendar_hidden(
     app: AppHandle,
     accounts: Shared<'_>,

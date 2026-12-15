@@ -5,11 +5,15 @@
     CoreEvent,
     failure,
     listAccounts,
+    listCalendars,
     logInAgain,
     onCoreEvent,
     previewAccountSetup,
     removeAccount,
+    setCalendarDisabled,
+    setCalendarDisplayName,
     type Account,
+    type CalendarView,
     type Failure,
     type SetupForm,
   } from './api'
@@ -19,6 +23,10 @@
   let { working = $bindable(false) }: { working?: boolean } = $props()
 
   let accounts = $state<Account[]>([])
+  let calendars = $state<CalendarView[]>([])
+  // Display name drafts per Calendar, seeded from its stored override the
+  // first time the Calendar is listed; a refresh never clobbers typing.
+  let displayNames = $state<Record<number, string>>({})
   let address = $state('')
   let username = $state('')
   let usernameEdited = $state(false)
@@ -52,9 +60,15 @@
   async function refresh() {
     const current = ++refreshes
     try {
-      const listed = await listAccounts()
+      const [listed, listedCalendars] = await Promise.all([listAccounts(), listCalendars()])
       if (current === refreshes) {
         accounts = listed
+        calendars = listedCalendars
+        for (const calendar of listedCalendars) {
+          if (!(calendar.id in displayNames)) {
+            displayNames[calendar.id] = calendar.displayNameOverride ?? ''
+          }
+        }
         listError = null
       }
     } catch (err) {
@@ -67,6 +81,9 @@
   // the re-login form tracks the store, not only this view's own actions.
   onMount(() => {
     const stop = onCoreEvent(CoreEvent.syncStatusChanged, () => refresh())
+    // A sync can also rename or remove a Calendar (e.g. re-enabling one
+    // discovers it gone): track the Calendar rows through the same pull.
+    const stopCalendars = onCoreEvent(CoreEvent.calendarChanged, () => refresh())
     // Registration is async: pull the list only once it lands, so a
     // status change announced in the gap is read from the store by
     // that first pull instead of missed by the listener.
@@ -74,7 +91,8 @@
       () => refresh(),
       () => refresh(),
     )
-    return () => stop.then((unlisten) => unlisten())
+    return () =>
+      stop.then((unlisten) => unlisten()).then(() => stopCalendars.then((unlisten) => unlisten()))
   })
 
   // A password belongs to the server it was typed for: forget it with that server.
@@ -155,6 +173,20 @@
       removing--
     }
   }
+
+  const toggleEnabled = (calendar: CalendarView, event: Event) =>
+    run(async () => {
+      await setCalendarDisabled(calendar.id, !(event.currentTarget as HTMLInputElement).checked)
+      await refresh()
+    })
+
+  const saveDisplayName = (calendar: CalendarView) =>
+    run(async () => {
+      const draft = (displayNames[calendar.id] ?? '').trim()
+      await setCalendarDisplayName(calendar.id, draft)
+      displayNames[calendar.id] = draft
+      await refresh()
+    })
 </script>
 
 <section class="accounts" aria-labelledby="accounts-title">
@@ -173,6 +205,46 @@
             {account.username} · {account.url} · {account.calendars}
             {account.calendars === 1 ? 'Calendar' : 'Calendars'}
           </div>
+          <ul class="calendars">
+            {#each calendars.filter((c) => c.accountId === account.id) as calendar (calendar.id)}
+              <li class="calendar">
+                <div class="row">
+                  <span class="cname">{calendar.name}</span>
+                  {#if calendar.serverName !== calendar.name}
+                    <span class="meta">Server name: {calendar.serverName}</span>
+                  {/if}
+                  {#if calendar.gone}<span class="badge">Gone</span>{/if}
+                  {#if calendar.disabled}<span class="badge">Disabled</span>{/if}
+                  {#if calendar.hidden}<span class="badge">Hidden</span>{/if}
+                  {#if calendar.readOnly}<span class="badge">Read-only</span>{/if}
+                </div>
+                {#if !calendar.gone}
+                  <div class="row">
+                    <label class="row">
+                      <input
+                        type="checkbox"
+                        checked={!calendar.disabled}
+                        aria-label={`Enable ${calendar.name}`}
+                        onchange={(event) => toggleEnabled(calendar, event)}
+                      />
+                      Enabled
+                    </label>
+                    <form
+                      class="row"
+                      onsubmit={(e) => (e.preventDefault(), saveDisplayName(calendar))}
+                    >
+                      <input
+                        aria-label={`Display name for ${calendar.name}`}
+                        placeholder={calendar.serverName}
+                        bind:value={displayNames[calendar.id]}
+                      />
+                      <button type="submit">Save</button>
+                    </form>
+                  </div>
+                {/if}
+              </li>
+            {/each}
+          </ul>
           {#if account.needsLogin}
             <form class="row" onsubmit={(e) => (e.preventDefault(), reLogIn(account))}>
               <span class="badge">Needs login</span>
@@ -330,5 +402,17 @@
   }
   .error li {
     border: none;
+  }
+  .calendars {
+    margin-left: 1rem;
+  }
+  .calendar {
+    border-bottom: none;
+    display: grid;
+    gap: 0.5rem;
+    padding: 0.5rem 0;
+  }
+  .cname {
+    font-weight: 600;
   }
 </style>

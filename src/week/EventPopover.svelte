@@ -93,7 +93,9 @@
 
   const isNew = $derived(occurrence === null)
   const readOnly = $derived(occurrence?.readOnly ?? false)
-  const choices = $derived(calendars.filter((calendar) => !calendar.gone && !calendar.readOnly))
+  const choices = $derived(
+    calendars.filter((calendar) => !calendar.gone && !calendar.readOnly && !calendar.disabled),
+  )
   // Moving an Event reaches only its own Account's Calendars: the move
   // is one change, created and deleted under one Account's sync.
   const accountId = $derived(

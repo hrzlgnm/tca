@@ -289,7 +289,8 @@ impl Sync {
         let started = std::time::Instant::now();
         let mut refresh_checked = false;
         for calendar in &calendars {
-            if calendar.gone {
+            // Dormant Calendars sync nothing and report nothing.
+            if calendar.gone || calendar.disabled {
                 continue;
             }
             // Push first, then pull (issue #7): the pull's fresh copies are
@@ -309,7 +310,11 @@ impl Sync {
                         reconciled: false,
                     });
                 }
-                if lock(store).is_calendar_gone(calendar.id)? {
+                if lock(store).is_calendar_gone(calendar.id)?
+                    || lock(store)
+                        .calendar(calendar.id)?
+                        .is_some_and(|current| current.disabled)
+                {
                     return Ok(SyncReport {
                         calendar: calendar.id,
                         failed: None,
@@ -440,13 +445,18 @@ impl Sync {
                 let changes = self.refresh_calendars(store, creds.account, &remote)?;
                 let mut calendar_changes = changes;
                 for old in &before {
-                    if old.gone || remote.iter().any(|current| current.href == old.href) {
+                    // A Disabled Calendar is dormant: a server-side deletion
+                    // is undetectable until it is re-enabled.
+                    if old.gone
+                        || old.disabled
+                        || remote.iter().any(|current| current.href == old.href)
+                    {
                         continue;
                     }
                     let current = lock(store).is_calendar_gone(old.id)?;
                     calendar_changes.push(CalendarChangeView {
                         calendar_id: old.id.raw(),
-                        name: old.display_name.clone(),
+                        name: old.effective_name().to_owned(),
                         change: if current {
                             CalendarChange::Gone
                         } else {
@@ -482,6 +492,11 @@ impl Sync {
             .collect();
 
         for calendar in &local {
+            // Dormant Calendars are left entirely alone: no deletion or
+            // rename is noticed until re-enable sync reconciles them.
+            if calendar.disabled {
+                continue;
+            }
             if !remote_hrefs.contains(&calendar.href) {
                 let unsynced = guard.pending_changes()?.into_iter().any(|change| {
                     change.target.calendar == calendar.id
@@ -501,6 +516,9 @@ impl Sync {
         let mut changes = Vec::new();
         for calendar in remote {
             let existed = local.iter().find(|old| old.href == calendar.href);
+            if existed.is_some_and(|old| old.disabled) {
+                continue;
+            }
             match existed {
                 Some(old) if old.display_name != calendar.display_name => {
                     let id = guard.refresh_calendar(
@@ -576,8 +594,9 @@ impl Sync {
         let mut total = PushReport::default();
         let started = std::time::Instant::now();
         for calendar in &calendars {
-            // Their changes can't land: a sync reverts a Read-only one's.
-            if calendar.gone || calendar.read_only {
+            // Their changes can't land: a sync reverts a Read-only one's,
+            // and a Disabled one's are held until it is re-enabled.
+            if calendar.gone || calendar.read_only || calendar.disabled {
                 continue;
             }
             let report = exclusive(store, calendar.id, elapsed_since(now, started), |now| {

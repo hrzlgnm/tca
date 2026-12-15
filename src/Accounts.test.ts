@@ -6,6 +6,7 @@ import { emit } from '@tauri-apps/api/event'
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import Accounts from './Accounts.svelte'
+import type { CalendarView } from './api'
 
 type Args = Record<string, unknown>
 
@@ -15,7 +16,10 @@ function serve(handlers: Record<string, (args: Args) => unknown>) {
     (cmd, args) => {
       calls.push([cmd, args as Args])
       const handler = handlers[cmd]
-      if (!handler) throw new Error(`unexpected command ${cmd}`)
+      if (!handler) {
+        if (cmd === 'list_calendars') return []
+        throw new Error(`unexpected command ${cmd}`)
+      }
       return handler(args as Args)
     },
     { shouldMockEvents: true },
@@ -381,6 +385,104 @@ test('ticking Advanced shows the server URL field and Continue tries only that U
 
   await fireEvent.click(advancedBox())
   expect(field(/server url/i).value).toBe('https://dav.example.org/')
+})
+
+const calendarRow = (over: Partial<CalendarView> = {}): CalendarView => ({
+  id: 1,
+  accountId: 7,
+  name: 'Work',
+  serverName: 'Work',
+  displayNameOverride: null,
+  gone: false,
+  disabled: false,
+  readOnly: false,
+  color: '#6e56cf',
+  hidden: false,
+  ...over,
+})
+
+const oneAccount = {
+  id: 7,
+  label: 'Work',
+  url: 'https://dav.example.org/',
+  username: 'ada',
+  calendars: 2,
+  needsLogin: false,
+  unsyncedChanges: 0,
+}
+
+test('a Calendar row shows badges, the differing server name, and toggles Disabled', async () => {
+  let calendars = [
+    calendarRow({
+      name: 'My Work',
+      serverName: 'Work',
+      displayNameOverride: 'My Work',
+      hidden: true,
+    }),
+    calendarRow({ id: 2, name: 'Old', gone: true }),
+  ]
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => calendars,
+    set_calendar_disabled: (args) => {
+      calendars = calendars.map((c) =>
+        c.id === (args as Args).calendarId
+          ? { ...c, disabled: (args as Args).disabled as boolean }
+          : c,
+      )
+      return null
+    },
+  })
+  render(Accounts)
+
+  expect(await screen.findByText('My Work')).toBeTruthy()
+  expect(document.querySelector('.calendars')?.textContent).toContain('Server name: Work')
+  expect(screen.getByText('Hidden')).toBeTruthy()
+  // A gone Calendar keeps its frozen name but gets no toggle and no editor.
+  expect(screen.getByText('Gone')).toBeTruthy()
+  expect(screen.queryByLabelText('Enable Old')).toBeNull()
+  expect(screen.queryByLabelText('Display name for Old')).toBeNull()
+
+  const toggle = screen.getByLabelText('Enable My Work') as HTMLInputElement
+  expect(toggle.checked).toBe(true)
+  await fireEvent.click(toggle)
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(['set_calendar_disabled', { calendarId: 1, disabled: true }]),
+  )
+  await vi.waitFor(() => expect(screen.getByText('Disabled')).toBeTruthy())
+})
+
+test('saving a Display name sends it for that Calendar; blank clears it server-side', async () => {
+  let calendars = [calendarRow()]
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => calendars,
+    set_calendar_display_name: (args) => {
+      const { calendarId, displayName } = args as Args
+      calendars = calendars.map((c) =>
+        c.id === calendarId
+          ? {
+              ...c,
+              name: (displayName as string) || c.serverName,
+              displayNameOverride: (displayName as string) || null,
+            }
+          : c,
+      )
+      return null
+    },
+  })
+  render(Accounts)
+
+  await fireEvent.input(await screen.findByLabelText('Display name for Work'), {
+    target: { value: '  Mine  ' },
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_calendar_display_name',
+      { calendarId: 1, displayName: 'Mine' },
+    ]),
+  )
 })
 
 test('toggling Advanced after a server was found forgets it and the password', async () => {

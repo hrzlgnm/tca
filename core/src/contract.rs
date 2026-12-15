@@ -314,8 +314,16 @@ pub struct MutationResult {
 pub struct CalendarView {
     pub id: i64,
     pub account_id: i64,
+    /// The name to show everywhere: the local Display name when set,
+    /// else the server name.
     pub name: String,
+    /// The server-given name, for when the two differ.
+    pub server_name: String,
+    /// The locally set Display name, or `null` to show the server name.
+    pub display_name_override: Option<String>,
     pub gone: bool,
+    /// Switched off: dormant, with Events and unsynced changes held.
+    pub disabled: bool,
     /// The server grants the user no write to it.
     pub read_only: bool,
     /// The Calendar's stored colour, one of the picker's swatches.
@@ -1276,6 +1284,32 @@ pub fn set_calendar_hidden(store: &Store, calendar_id: i64, hidden: bool) -> Res
     Ok(())
 }
 
+/// Switches a Calendar off (dormant) or back on. Independent of hidden;
+/// a gone Calendar has no toggle.
+pub fn set_calendar_disabled(
+    store: &Store,
+    calendar_id: i64,
+    disabled: bool,
+) -> Result<(), ApiError> {
+    let calendar = live_calendar(store, calendar_id)?;
+    store.set_calendar_disabled(calendar, disabled)?;
+    Ok(())
+}
+
+/// Sets the local Display name shown instead of the server name. Trimmed;
+/// empty clears the override. Stored beside colour/hidden, never written
+/// to the server, and allowed on Disabled and Read-only Calendars.
+pub fn set_calendar_display_name(
+    store: &Store,
+    calendar_id: i64,
+    display_name: &str,
+) -> Result<(), ApiError> {
+    let calendar = live_calendar(store, calendar_id)?;
+    let name = display_name.trim();
+    store.set_calendar_display_name(calendar, (!name.is_empty()).then_some(name))?;
+    Ok(())
+}
+
 /// A Calendar whose display preferences may change: one that exists and
 /// is not gone from the server.
 fn live_calendar(store: &Store, calendar_id: i64) -> Result<CalendarId, ApiError> {
@@ -1288,7 +1322,7 @@ fn live_calendar(store: &Store, calendar_id: i64) -> Result<CalendarId, ApiError
             ErrorKind::ReadOnly,
             format!(
                 "{} is gone from the server and can't be changed",
-                stored.display_name
+                stored.effective_name()
             ),
         ));
     }
@@ -1314,8 +1348,11 @@ pub fn list_calendars(store: &Store) -> Result<Vec<CalendarView>, ApiError> {
         .map(|calendar| CalendarView {
             id: calendar.id.raw(),
             account_id: calendar.account.raw(),
-            name: calendar.display_name,
+            name: calendar.effective_name().to_owned(),
+            server_name: calendar.display_name,
+            display_name_override: calendar.display_name_override,
             gone: calendar.gone,
+            disabled: calendar.disabled,
             read_only: calendar.read_only,
             color: calendar.color,
             hidden: calendar.hidden,
@@ -1401,14 +1438,23 @@ fn editable(store: &Store, id: &OccurrenceId, scope: Scope) -> Result<LocalEvent
 }
 
 /// Refuses a write to a Calendar the user can't change: gone from the
-/// server, or Read-only there.
+/// server, Disabled (dormant), or Read-only there.
 fn writable(calendar: &StoredCalendar) -> Result<(), ApiError> {
     if calendar.gone {
         return Err(ApiError::new(
             ErrorKind::ReadOnly,
             format!(
                 "{} is gone from the server and can't be changed",
-                calendar.display_name
+                calendar.effective_name()
+            ),
+        ));
+    }
+    if calendar.disabled {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            format!(
+                "{} is disabled and can't be changed",
+                calendar.effective_name()
             ),
         ));
     }
@@ -1417,7 +1463,7 @@ fn writable(calendar: &StoredCalendar) -> Result<(), ApiError> {
             ErrorKind::ReadOnly,
             format!(
                 "{} is a read-only Calendar and can't be changed",
-                calendar.display_name
+                calendar.effective_name()
             ),
         ));
     }
@@ -1495,11 +1541,11 @@ impl Context {
                 .map(|login| login.to_lowercase());
             context
                 .calendar_names
-                .insert(calendar.id.raw(), calendar.display_name);
+                .insert(calendar.id.raw(), calendar.effective_name().to_owned());
             if calendar.gone {
                 context.gone_calendars.insert(calendar.id.raw());
             }
-            if calendar.read_only {
+            if calendar.read_only || calendar.disabled {
                 context.read_only_calendars.insert(calendar.id.raw());
             }
             context.me_by_calendar.insert(calendar.id.raw(), me);
