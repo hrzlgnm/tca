@@ -428,6 +428,22 @@ test('without a Calendar, creating on the grid says to add an Account', async ()
   expect(sent).toEqual([])
 })
 
+test('creating on the grid with every Calendar gone says no writable Calendar is available', async () => {
+  const sent = serve([], {
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  expect((await screen.findByRole('status')).textContent).toContain(
+    'No writable Calendar is available',
+  )
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByRole('article', { name: /New Event/ })).toBeNull()
+  expect(sent).toEqual([])
+})
+
 test('a cancelled drag on empty grid leaves no new Event behind', async () => {
   serve([])
   render(WeekView, { zone: 'UTC' })

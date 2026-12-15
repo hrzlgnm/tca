@@ -453,9 +453,9 @@
 
   /** Opens a new Event's popover on the ghost. */
   function openNew(start: WallTime, end: WallTime, title = '', calendarId?: number) {
-    if (calendars.length === 0) {
+    if (writableCalendars.length === 0) {
       ghost = null
-      return say('Add an Account first')
+      return say(calendars.length ? 'No writable Calendar is available' : 'Add an Account first')
     }
     ghost = { title, start, end }
     opening++
@@ -468,7 +468,11 @@
         location: '',
         start,
         end,
-        calendarId: calendarId ?? writableCalendars[0].id,
+        calendarId:
+          calendarId !== undefined &&
+          writableCalendars.some((calendar) => calendar.id === calendarId)
+            ? calendarId
+            : writableCalendars[0].id,
       },
     }
     // The ghost card is drawn after this tick.
@@ -888,11 +892,16 @@
         (change) => change.change === 'removed' || change.change === 'gone',
       )
       const failed = changes.filter((change) => change.change === 'failed')
-      outcomeStatus = removed.length
-        ? `Calendar ${removed.map((change) => `“${change.name}”`).join(', ')} was deleted on the server`
-        : failed.length
-          ? `${failed.length} Calendar${failed.length === 1 ? '' : 's'} could not sync`
-          : null
+      const parts: string[] = []
+      if (removed.length) {
+        parts.push(
+          `Calendar ${removed.map((change) => `“${change.name}”`).join(', ')} was deleted on the server`,
+        )
+      }
+      if (failed.length) {
+        parts.push(`${failed.length} Calendar${failed.length === 1 ? '' : 's'} could not sync`)
+      }
+      outcomeStatus = parts.length ? parts.join('; ') : null
       clearTimeout(outcomeTimer)
       outcomeTimer = outcomeStatus
         ? setTimeout(() => {

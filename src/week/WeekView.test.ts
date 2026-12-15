@@ -255,6 +255,28 @@ test('a syncStatusChanged event shows and clears the syncing note', async () => 
   expect(screen.queryByText('Syncing…')).toBeNull()
 })
 
+test('a sync outcome reports both a deleted Calendar and a failed Calendar', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await emit('syncOutcome', {
+    accounts: [
+      {
+        account: 1,
+        calendars: [
+          { calendarId: 1, name: 'Work', change: 'removed', message: null },
+          { calendarId: 2, name: 'Home', change: 'failed', message: 'offline' },
+        ],
+      },
+    ],
+  })
+
+  expect(
+    await screen.findByText(/Calendar “Work” was deleted on the server; 1 Calendar could not sync/),
+  ).toBeTruthy()
+})
+
 test('a view mounting mid-sync asks for the current activity', async () => {
   serve(() => [], { sync_activity: () => true })
   render(WeekView, { zone: 'UTC' })
