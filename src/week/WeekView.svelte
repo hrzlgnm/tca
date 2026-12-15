@@ -381,8 +381,7 @@
       const sameUid = result.upserted.filter((view) => view.id.uid === wasSelected.id.uid)
       const moved =
         sameUid.find((view) => view.id.recurrenceId === wasSelected.id.recurrenceId) ??
-        (sameUid.length === 1 &&
-        sameUid[0].id.calendarId !== wasSelected.id.calendarId
+        (sameUid.length === 1 && sameUid[0].id.calendarId !== wasSelected.id.calendarId
           ? sameUid[0]
           : undefined)
       if (moved) selectedKey = key(moved)
