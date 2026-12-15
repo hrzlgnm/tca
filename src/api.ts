@@ -62,6 +62,10 @@ export const getClockodoStatus = () => invoke<TimeTrackerStatus | null>('get_clo
 export const connectClockodo = (email: string, apiKey: string) =>
   invoke<TimeTrackerStatus>('connect_clockodo', { email, apiKey })
 export const disconnectClockodo = () => invoke<null>('disconnect_clockodo')
+/** Reads the range's Time entries from Clockodo into the cache;
+ * `timeEntriesChanged` follows when they changed. */
+export const refreshTimeEntries = (fromDate: string, toDate: string, displayZone: string) =>
+  invoke<null>('refresh_time_entries', { fromDate, toDate, displayZone })
 
 /** A rejected command's Failure, or one made from whatever else was thrown. */
 export function failure(err: unknown): Failure {
@@ -114,6 +118,8 @@ export interface OccurrenceView {
   readOnly: boolean
   /** The read-only cause is a Read-only Calendar. */
   calendarReadOnly: boolean
+  /** An Invitation the user declined: not planned time. */
+  declined: boolean
   pending: boolean
   conflict: boolean
   trackedEntryId: number | null
@@ -129,8 +135,18 @@ export interface RangeQuery {
   includeTimeEntries: boolean
 }
 
-/** A Time entry in the lane; the Time tracker fills it in later. */
-export type TimeEntryView = never
+/** A Time entry in the lane, read-only, clipped to the range asked for.
+ * `start` and `end` are RFC 3339 in UTC. */
+export interface TimeEntryView {
+  id: number
+  start: string
+  end: string
+  customer: string
+  project: string | null
+  service: string
+  text: string | null
+  billable: boolean
+}
 
 export interface RangeView {
   occurrences: OccurrenceView[]

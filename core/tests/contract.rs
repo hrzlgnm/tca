@@ -182,6 +182,7 @@ fn get_range_joins_a_week_in_time_order_with_zoned_times() {
             "foreignZone": false,
             "readOnly": false,
             "calendarReadOnly": false,
+            "declined": false,
             "pending": false,
             "conflict": false,
             "trackedEntryId": null,
@@ -1795,4 +1796,33 @@ fn discarding_a_move_whose_destination_feeds_a_later_move_is_refused_until_rever
     assert!(f.store.local_event(f.cal, "standup@tca").unwrap().is_some());
     assert!(f.store.local_event(b, "standup@tca").unwrap().is_none());
     assert!(f.store.local_event(c, "standup@tca").unwrap().is_none());
+}
+
+#[test]
+fn an_invitation_i_declined_is_marked_declined_in_the_range() {
+    let f = fixture();
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    assert!(
+        range["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|occurrence| occurrence["declined"] == false)
+    );
+
+    let declined = INVITE.replace(
+        "ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION:",
+        "ATTENDEE;CN=Me;PARTSTAT=DECLINED:",
+    );
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), declined.as_bytes())
+        .unwrap();
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    let planning = range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|occurrence| occurrence["title"] == "Planning")
+        .unwrap();
+    assert_eq!(planning["declined"], true);
 }

@@ -9,7 +9,11 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
-use tca_core::{clockodo::TrackerError, contract::events, store::StoredTimeTracker};
+use tca_core::{
+    clockodo::{Refresh, TrackerError},
+    contract::{self, events},
+    store::StoredTimeTracker,
+};
 
 use crate::accounts::{Accounts, Failure};
 
@@ -90,5 +94,35 @@ pub async fn connect_clockodo(
 pub async fn disconnect_clockodo(app: AppHandle, accounts: Shared<'_>) -> Result<(), Failure> {
     blocking(&accounts, |a| Ok(a.tracker.disconnect(a.store()?)?)).await?;
     let _ = app.emit(events::CLOCKODO_CHANGED, ());
+    Ok(())
+}
+
+/// Reads the shown range's Time entries from Clockodo into the cache; the
+/// week view asks on open, on focus and every few minutes (decision #15).
+/// `timeEntriesChanged` follows a change, `clockodoChanged` a refused key.
+#[tauri::command]
+pub async fn refresh_time_entries(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    from_date: String,
+    to_date: String,
+    display_zone: String,
+) -> Result<(), Failure> {
+    let refreshed = blocking(&accounts, move |a| {
+        let window = contract::range_window(&from_date, &to_date, &display_zone)
+            .map_err(|err| Failure::new("validation", err.message))?;
+        Ok(a.tracker.refresh(a.store()?, window.start, window.end)?)
+    })
+    .await?;
+    match refreshed {
+        Refresh::Changed => {
+            let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+        }
+        Refresh::LoggedOut => {
+            let _ = app.emit(events::CLOCKODO_CHANGED, ());
+            let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+        }
+        Refresh::Skipped | Refresh::Unchanged => {}
+    }
     Ok(())
 }

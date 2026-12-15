@@ -127,7 +127,36 @@ CREATE TABLE time_tracker (
     needs_login INTEGER NOT NULL DEFAULT 0
 );
 "#,
+    r#"
+-- The connected Time tracker's Time entries, as last read: the lane shows
+-- them offline. Times are Unix seconds, UTC.
+CREATE TABLE time_entries (
+    id       INTEGER PRIMARY KEY,
+    since    INTEGER NOT NULL,
+    until    INTEGER NOT NULL,
+    customer TEXT NOT NULL,
+    project  TEXT,
+    service  TEXT NOT NULL,
+    text     TEXT,
+    billable INTEGER NOT NULL
+);
+CREATE INDEX time_entries_since ON time_entries (since);
+"#,
 ];
+
+/// A cached Time entry (a span of work, never a lump sum). Times are Unix
+/// seconds, UTC.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredTimeEntry {
+    pub id: i64,
+    pub since: i64,
+    pub until: i64,
+    pub customer: String,
+    pub project: Option<String>,
+    pub service: String,
+    pub text: Option<String>,
+    pub billable: bool,
+}
 
 /// The connected Time tracker's row. It holds no secrets: the API key
 /// lives in the keyring.
@@ -507,8 +536,12 @@ impl Store {
             .optional()?)
     }
 
-    /// Connects the Time tracker, replacing any connected before.
+    /// Connects the Time tracker, replacing any connected before. Another
+    /// Clockodo user's cached Time entries go with the one replaced.
     pub fn set_time_tracker(&self, tracker: &StoredTimeTracker) -> Result<(), StoreError> {
+        if self.time_tracker()?.map(|before| before.user_id) != Some(tracker.user_id) {
+            self.conn.execute("DELETE FROM time_entries", [])?;
+        }
         self.conn.execute(
             "INSERT OR REPLACE INTO time_tracker (id, email, user_id, user_name, needs_login)
              VALUES (1, ?1, ?2, ?3, ?4)",
@@ -530,9 +563,91 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets the Time tracker and its cached Time entries.
     pub fn remove_time_tracker(&self) -> Result<(), StoreError> {
         self.conn.execute("DELETE FROM time_tracker", [])?;
+        self.conn.execute("DELETE FROM time_entries", [])?;
         Ok(())
+    }
+
+    /// Replaces the cache with what Clockodo answered for `window`: the
+    /// answer is stored, and every cached entry starting in the window that
+    /// it no longer holds is gone. Returns whether anything changed.
+    pub fn replace_time_entries(
+        &mut self,
+        window: std::ops::Range<i64>,
+        entries: &[StoredTimeEntry],
+    ) -> Result<bool, StoreError> {
+        let tx = self.conn.transaction()?;
+        let mut changed = false;
+        {
+            let mut stale =
+                tx.prepare("SELECT id FROM time_entries WHERE since >= ?1 AND since < ?2")?;
+            let gone: Vec<i64> = stale
+                .query_map([window.start, window.end], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            for id in gone {
+                if !entries.iter().any(|entry| entry.id == id) {
+                    tx.execute("DELETE FROM time_entries WHERE id = ?1", [id])?;
+                    changed = true;
+                }
+            }
+            for entry in entries {
+                changed |= tx.execute(
+                    "INSERT INTO time_entries
+                         (id, since, until, customer, project, service, text, billable)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT (id) DO UPDATE SET
+                         since = excluded.since, until = excluded.until,
+                         customer = excluded.customer, project = excluded.project,
+                         service = excluded.service, text = excluded.text,
+                         billable = excluded.billable
+                     WHERE (since, until, customer, project, service, text, billable)
+                         IS NOT (excluded.since, excluded.until, excluded.customer,
+                                 excluded.project, excluded.service, excluded.text,
+                                 excluded.billable)",
+                    params![
+                        entry.id,
+                        entry.since,
+                        entry.until,
+                        entry.customer,
+                        entry.project,
+                        entry.service,
+                        entry.text,
+                        entry.billable
+                    ],
+                )? > 0;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// The cached Time entries overlapping `from..to`, in time order.
+    pub fn time_entries_overlapping(
+        &self,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<StoredTimeEntry>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, since, until, customer, project, service, text, billable
+             FROM time_entries WHERE since < ?2 AND until > ?1 ORDER BY since, id",
+        )?;
+        let entries = stmt
+            .query_map([from, to], |row| {
+                Ok(StoredTimeEntry {
+                    id: row.get(0)?,
+                    since: row.get(1)?,
+                    until: row.get(2)?,
+                    customer: row.get(3)?,
+                    project: row.get(4)?,
+                    service: row.get(5)?,
+                    text: row.get(6)?,
+                    billable: row.get(7)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(entries)
     }
 
     /// Removes an Account with everything stored for it, unsynced changes included.

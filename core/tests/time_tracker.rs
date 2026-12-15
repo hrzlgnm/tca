@@ -168,3 +168,190 @@ fn without_a_keyring_nothing_connects() {
         Err(TrackerError::NoKeyring)
     ));
 }
+
+// ── The Time-entry lane (#43) ────────────────────────────────────────────
+
+use jiff::Timestamp;
+use tca_core::clockodo::Refresh;
+use tca_core::contract::{self, RangeQuery};
+
+const PAGE_1: &str = r#"{"paging":{"items_per_page":2,"current_page":1,"count_pages":2,"count_items":3},
+ "entries":[
+  {"id":1,"type":1,"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T09:30:00Z","duration":5400,
+   "customers_name":"Acme","projects_name":"Website","services_name":"Design","text":"Mockups","billable":1},
+  {"id":2,"type":2,"time_since":"2026-12-14T10:00:00Z","time_until":null,"duration":null,
+   "customers_name":"Acme","projects_name":null,"services_name":"Licence","text":null,"billable":1}
+ ]}"#;
+const PAGE_2: &str = r#"{"paging":{"items_per_page":2,"current_page":2,"count_pages":2,"count_items":3},
+ "entries":[
+  {"id":3,"type":1,"time_since":"2026-12-15T23:00:00Z","time_until":"2026-12-16T01:00:00Z","duration":7200,
+   "customers_name":"Acme","projects_name":null,"services_name":"Support","text":null,"billable":0}
+ ]}"#;
+const EMPTY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":0},"entries":[]}"#;
+
+fn connected(
+    replies: Vec<(&'static str, &'static str)>,
+) -> (
+    TimeTracker,
+    tempfile::TempDir,
+    Mutex<Store>,
+    Receiver<String>,
+) {
+    let mut all = vec![("200 OK", ME)];
+    all.extend(replies);
+    let (base, requests) = fake_clockodo(all);
+    let (tracker, _keyring, dir, store) = setup(base);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+    requests.recv().unwrap();
+    (tracker, dir, store, requests)
+}
+
+fn at(text: &str) -> Timestamp {
+    text.parse().unwrap()
+}
+
+fn week(zone: &str) -> RangeQuery {
+    RangeQuery {
+        from_date: "2026-12-14".into(),
+        to_date: "2026-12-15".into(),
+        calendar_ids: vec![],
+        display_zone: zone.into(),
+        include_time_entries: true,
+    }
+}
+
+#[test]
+fn a_refresh_reads_every_page_of_the_users_time_entries_over_a_widened_window() {
+    let (tracker, _dir, store, requests) = connected(vec![("200 OK", PAGE_1), ("200 OK", PAGE_2)]);
+
+    let refreshed = tracker
+        .refresh(
+            &store,
+            at("2026-12-14T00:00:00Z"),
+            at("2026-12-16T00:00:00Z"),
+        )
+        .unwrap();
+    assert_eq!(refreshed, Refresh::Changed);
+
+    let first = requests.recv().unwrap();
+    let line = first
+        .lines()
+        .next()
+        .unwrap()
+        .replace("%5B", "[")
+        .replace("%5D", "]")
+        .replace("%3A", ":");
+    assert!(line.starts_with("GET /api/v2/entries?"), "{line}");
+    for part in [
+        "time_since=2026-12-13T00:00:00Z",
+        "time_until=2026-12-17T00:00:00Z",
+        "filter[users_id]=42",
+        "enhanced_list=1",
+        "items_per_page=1000",
+        "page=1",
+    ] {
+        assert!(line.contains(part), "{part} in {line}");
+    }
+    assert!(
+        requests
+            .recv()
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .contains("page=2")
+    );
+
+    let range = contract::get_range(&lock(&store), &week("UTC")).unwrap();
+    let entries = serde_json::to_value(range.time_entries.unwrap()).unwrap();
+    assert_eq!(
+        entries,
+        serde_json::json!([
+            {"id": 1, "start": "2026-12-14T08:00:00Z", "end": "2026-12-14T09:30:00Z",
+             "customer": "Acme", "project": "Website", "service": "Design",
+             "text": "Mockups", "billable": true},
+            // Clipped to the range's end, the lump sum left out.
+            {"id": 3, "start": "2026-12-15T23:00:00Z", "end": "2026-12-16T00:00:00Z",
+             "customer": "Acme", "project": null, "service": "Support",
+             "text": null, "billable": false}
+        ])
+    );
+}
+
+#[test]
+fn a_refresh_drops_entries_gone_from_clockodo_and_says_when_nothing_changed() {
+    let (tracker, _dir, store, _requests) = connected(vec![
+        ("200 OK", PAGE_1),
+        ("200 OK", PAGE_2),
+        ("200 OK", EMPTY),
+        ("200 OK", EMPTY),
+    ]);
+    let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"));
+    tracker.refresh(&store, from, to).unwrap();
+
+    assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Changed);
+    let range = contract::get_range(&lock(&store), &week("UTC")).unwrap();
+    assert_eq!(range.time_entries.unwrap(), vec![]);
+    assert_eq!(
+        tracker.refresh(&store, from, to).unwrap(),
+        Refresh::Unchanged
+    );
+}
+
+#[test]
+fn a_refused_key_puts_the_tracker_in_needs_login_and_keeps_the_cache() {
+    let (tracker, _dir, store, _requests) = connected(vec![
+        ("200 OK", PAGE_1),
+        ("200 OK", PAGE_2),
+        ("401 Unauthorized", "{}"),
+    ]);
+    let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"));
+    tracker.refresh(&store, from, to).unwrap();
+
+    assert_eq!(
+        tracker.refresh(&store, from, to).unwrap(),
+        Refresh::LoggedOut
+    );
+    assert!(tracker.status(&store).unwrap().unwrap().needs_login);
+    let range = contract::get_range(&lock(&store), &week("UTC")).unwrap();
+    assert_eq!(
+        range.time_entries.unwrap().len(),
+        2,
+        "the cached lane stays"
+    );
+    // Needing login, it asks Clockodo nothing until connected again.
+    assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Skipped);
+}
+
+#[test]
+fn disconnecting_forgets_the_cached_time_entries() {
+    let (tracker, _dir, store, _requests) = connected(vec![("200 OK", PAGE_1), ("200 OK", PAGE_2)]);
+    tracker
+        .refresh(
+            &store,
+            at("2026-12-14T00:00:00Z"),
+            at("2026-12-16T00:00:00Z"),
+        )
+        .unwrap();
+    tracker.disconnect(&store).unwrap();
+    let range = contract::get_range(&lock(&store), &week("UTC")).unwrap();
+    assert_eq!(range.time_entries.unwrap(), vec![]);
+}
+
+#[test]
+fn without_a_tracker_a_refresh_asks_nothing() {
+    let (base, _requests) = fake_clockodo(vec![]);
+    let (tracker, _keyring, _dir, store) = setup(base);
+    assert_eq!(
+        tracker
+            .refresh(
+                &store,
+                at("2026-12-14T00:00:00Z"),
+                at("2026-12-16T00:00:00Z")
+            )
+            .unwrap(),
+        Refresh::Skipped
+    );
+}

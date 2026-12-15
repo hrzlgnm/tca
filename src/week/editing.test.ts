@@ -39,6 +39,7 @@ function timed(
     foreignZone: false,
     readOnly: false,
     calendarReadOnly: false,
+    declined: false,
     pending: false,
     conflict: false,
     trackedEntryId: null,
@@ -77,6 +78,8 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
       if (cmd === 'get_range') return more.get_range?.(args as Args) ?? { occurrences }
       // The syncing note's mount-time activity ask is not a mutation.
       if (cmd === 'sync_activity') return false
+      // No Time tracker: these tests are about Events.
+      if (cmd === 'get_clockodo_status') return null
       if (cmd === 'get_occurrence') {
         const { id } = args as { id: OccurrenceView['id'] }
         const found = occurrences.find((one) => one.id.uid === id.uid)!
