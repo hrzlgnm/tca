@@ -2,6 +2,10 @@
 
 A beautiful, local-first desktop calendar for CalDAV Events on Nextcloud and SOGo, built with Tauri 2 and Svelte 5, with a read-only lane of Clockodo Time entries beside each day and Time entries booked from Events.
 
+## Clockodo identification
+
+tca sends `X-Clockodo-External-Application: com.github.hrzlgnm.tca;<your login email>` with every Clockodo request. Clockodo documents this header as `<project>;<project contact email>`; tca deliberately sends the login email of the user who connected the Time tracker instead of a project contact address ([#130](https://github.com/hrzlgnm/tca/issues/130)). Only the `<name>;<email>` shape follows Clockodo's format. This is intended, not a bug to fix.
+
 ## Status
 
 The v1 spec is done: every question on the planning map ([#1](https://github.com/hrzlgnm/tca/issues/1), label `wayfinder:map`) is resolved and nothing is left unspecified. Implementation is cut into issues [#28](https://github.com/hrzlgnm/tca/issues/28)–[#46](https://github.com/hrzlgnm/tca/issues/46). The app and CI are scaffolded; features come next.
