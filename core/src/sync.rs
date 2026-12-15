@@ -367,9 +367,16 @@ impl Sync {
             // Removed between the claim and the write: the cascade took
             // the claimed row with it, and the change must not upload
             // after its Account is gone.
-            if !calendar_exists(store, creds.account, calendar.id)? {
-                lock(store).end_push(change.id);
-                continue;
+            match calendar_exists(store, creds.account, calendar.id) {
+                Ok(true) => {}
+                Ok(false) => {
+                    lock(store).end_push(change.id);
+                    continue;
+                }
+                Err(err) => {
+                    lock(store).end_push(change.id);
+                    return Err(err);
+                }
             }
             let mut claim = InFlight {
                 store,
@@ -422,20 +429,28 @@ impl Sync {
                         // Refused after a write went out (on its
                         // read-back): the write may have landed. Record
                         // the attempt (undo refuses durably on it), then
-                        // release the claim so a later push can retry.
-                        let _ =
-                            lock(store).note_attempt_at_revision(change.id, change.revision, None);
+                        // release the claim so a later push can retry —
+                        // but only once the attempt is recorded; if that
+                        // write fails the claim stays, as undo would
+                        // otherwise allow discarding a landed write.
+                        claim.settled = lock(store)
+                            .note_attempt_at_revision(change.id, change.revision, None)
+                            .is_ok();
+                    } else {
+                        // Refused before anything was written.
+                        claim.settled = true;
                     }
-                    claim.settled = true;
                     return Err(SyncError::Unauthorized);
                 }
                 Err(err) => {
                     // The push stopped without a verdict, maybe after its
                     // write landed (a store failure saving the read-back,
                     // say). Record the attempt so undo refuses after a
-                    // restart too, then release the claim for a retry.
-                    let _ = lock(store).note_attempt_at_revision(change.id, change.revision, None);
-                    claim.settled = true;
+                    // restart too, then release the claim for a retry —
+                    // unless recording failed, when the claim stays.
+                    claim.settled = lock(store)
+                        .note_attempt_at_revision(change.id, change.revision, None)
+                        .is_ok();
                     return Err(err);
                 }
             }

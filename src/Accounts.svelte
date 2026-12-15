@@ -61,13 +61,19 @@
       if (current === refreshes) listError = failure(err)
     }
   }
-  refresh()
 
   // A background sync can mark an Account needs-login (or clear it after
   // a re-login elsewhere) while this view is open: re-pull the list so
   // the re-login form tracks the store, not only this view's own actions.
   onMount(() => {
     const stop = onCoreEvent(CoreEvent.syncStatusChanged, () => refresh())
+    // Registration is async: pull the list only once it lands, so a
+    // status change announced in the gap is read from the store by
+    // that first pull instead of missed by the listener.
+    void stop.then(
+      () => refresh(),
+      () => refresh(),
+    )
     return () => stop.then((unlisten) => unlisten())
   })
 
