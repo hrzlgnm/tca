@@ -1769,11 +1769,18 @@ fn in_undo_grace(change: &PendingChange, now: Timestamp) -> bool {
     if change.attempts > 0 || change.write_uncertain {
         return false;
     }
+    change
+        .queued_at
+        .is_some_and(|queued| grace_holds(queued, now))
+}
+
+/// The window itself, for a change queued at `queued`: held until
+/// exactly one window later, and while the queue time is at most one
+/// window ahead of `now`.
+fn grace_holds(queued: Timestamp, now: Timestamp) -> bool {
     let grace = jiff::SignedDuration::from_secs(pending::UNDO_GRACE_SECS);
-    change.queued_at.is_some_and(|queued| {
-        queued.checked_add(grace).is_ok_and(|ends| now < ends)
-            && now.checked_add(grace).is_ok_and(|soon| queued < soon)
-    })
+    queued.checked_add(grace).is_ok_and(|ends| now < ends)
+        && now.checked_add(grace).is_ok_and(|soon| queued <= soon)
 }
 
 /// The wait before a change's next attempt: 30 s, doubling, capped at
@@ -2015,4 +2022,34 @@ fn resource_url(calendar: &Url, path: &str) -> Result<Url, SyncError> {
     calendar
         .join(path)
         .map_err(|_| SyncError::Setup(format!("the resource path {path:?} does not resolve")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GRACE: jiff::SignedDuration = jiff::SignedDuration::from_secs(pending::UNDO_GRACE_SECS);
+    const MS: jiff::SignedDuration = jiff::SignedDuration::from_millis(1);
+
+    fn queued() -> Timestamp {
+        Timestamp::from_second(1_800_000_000).unwrap()
+    }
+
+    #[test]
+    fn the_undo_grace_window_ends_exactly_one_window_after_queueing() {
+        let queued = queued();
+        assert!(grace_holds(queued, queued));
+        assert!(grace_holds(queued, queued + GRACE - MS));
+        assert!(!grace_holds(queued, queued + GRACE));
+    }
+
+    #[test]
+    fn a_queue_time_up_to_one_window_ahead_still_holds() {
+        // A run's `now` can trail a change queued as it started; only a
+        // queue time farther ahead means the clock was set back.
+        let queued = queued();
+        assert!(grace_holds(queued, queued - MS));
+        assert!(grace_holds(queued, queued - GRACE));
+        assert!(!grace_holds(queued, queued - GRACE - MS));
+    }
 }

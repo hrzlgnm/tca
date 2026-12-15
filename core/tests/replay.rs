@@ -4404,8 +4404,11 @@ fn a_new_change_is_held_for_the_undo_grace_window() {
     pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
     let change = lock(&store).pending_changes().unwrap()[0].id;
     let deadline = grace_ends(&store, change);
+    // A second short of it: a push advances `now` by the real time it
+    // takes, so a narrower margin would race the scheduler. The exact
+    // boundary is a unit test of the window itself.
     let just_before = deadline
-        .checked_sub(jiff::SignedDuration::from_millis(1))
+        .checked_sub(jiff::SignedDuration::from_secs(1))
         .unwrap();
 
     let report = Sync::new()
@@ -4458,11 +4461,13 @@ fn the_first_push_goes_out_when_the_grace_window_ends_and_retries_back_off_as_be
     );
     let stored = lock(&store).pending_changes().unwrap()[0].clone();
     assert_eq!(stored.attempts, 1, "the server was asked once");
-    // The backoff is stored to the second, as it always was.
-    assert_eq!(
-        stored.next_attempt_at.map(|at| at.as_second()),
-        Some(deadline.as_second() + 30),
-        "the usual first backoff, counted from the attempt"
+    // The backoff is stored to the second, as it always was, and counted
+    // from the attempt, which the push's own run time can carry past
+    // the next second.
+    let backoff = stored.next_attempt_at.unwrap().as_second() - deadline.as_second();
+    assert!(
+        (30..=31).contains(&backoff),
+        "the usual first backoff, counted from the attempt: {backoff} s"
     );
     let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::AlreadySynced);
@@ -4568,8 +4573,9 @@ fn a_held_change_leaves_other_events_free() {
     pending::queue_retitle(&lock(&store), &target(cal, "/cal/b.ics"), "Old enough").unwrap();
     let older = lock(&store).pending_changes().unwrap()[0].id;
     let push_at = grace_ends(&store, older);
-    // Queued later, so still inside its window at `push_at`.
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    // Queued later, so still inside its window at `push_at` plus the
+    // push's own run time, which this margin must outlast.
+    std::thread::sleep(std::time::Duration::from_secs(1));
     pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "New").unwrap();
 
     let report = Sync::new().push_pending(&store, &creds, push_at).unwrap();
