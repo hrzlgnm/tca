@@ -265,7 +265,9 @@
           ? 'Its Calendar is read-only.'
           : 'Only a Reply can change it.'}
       </p>
-      {#if ontrack}{@render trackButton(ontrack)}{/if}
+      {#if ontrack}
+        <div class="actions">{@render trackButton(ontrack)}</div>
+      {/if}
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
