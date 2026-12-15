@@ -226,6 +226,21 @@ test('gone Calendars are excluded from quick-create defaults', async () => {
   expect(screen.queryByRole('dialog', { name: 'New Event' })).toBeNull()
 })
 
+test('quick-create rejects an explicit gone Calendar name', async () => {
+  serve(() => [], {
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Old Work', gone: true }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {
+    target: { value: 'Standup today at 9 #Old' },
+  })
+
+  expect(screen.queryByRole('option', { name: /Create.*Old Work/ })).toBeNull()
+})
+
 test('a syncStatusChanged event shows and clears the syncing note', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })

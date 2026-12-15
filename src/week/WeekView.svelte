@@ -723,7 +723,7 @@
     })
   })
   const createFromPalette = (query: string): Command | null => {
-    const draft = parseQuick(query, today, calendars)
+    const draft = parseQuick(query, today, writableCalendars)
     if (!draft) return null
     const calendarId = draft.calendarId ?? writableCalendars[0]?.id
     const name = calendars.find((calendar) => calendar.id === calendarId)?.name
