@@ -14,7 +14,7 @@ function serve(handlers: Record<string, (args: Args) => unknown>) {
   const calls: [string, Args][] = []
   // Most tests predate the Calendar rows: default to no Calendars unless
   // a test serves its own.
-  const all = { list_calendars: () => [], ...handlers }
+  const all: Record<string, (args: Args) => unknown> = { list_calendars: () => [], ...handlers }
   mockIPC(
     (cmd, args) => {
       calls.push([cmd, args as Args])
