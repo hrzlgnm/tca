@@ -1104,6 +1104,10 @@ impl Sync {
         // The source ETag whose bytes the target copy carries, once a
         // create composed them from a fresh read in this push.
         let mut copied_etag: Option<String> = None;
+        // Set when the recheck just found the destination gone: the
+        // cached server row still in the store is stale, so this pass
+        // must not adopt it as landed — it recreates by PUT instead.
+        let mut bypass_cached = false;
         // Create leg, re-entered only if a confirmed destination turns
         // out to have been removed by someone else meanwhile.
         loop {
@@ -1124,17 +1128,19 @@ impl Sync {
                             None => return Ok(Outcome::Discarded),
                         }
                         phase = SplitPhase::Attempted;
-                        debug_assert_eq!(phase, SplitPhase::Attempted);
+                        bypass_cached = true;
                         continue;
                     }
                     Err(err) => return classify(err),
                 }
             }
             let row = lock(store).server_copy(target_calendar.id, target_href)?;
-            let landed = row.as_ref().is_some_and(|row| {
-                !row.local
-                    && EventResource::parse(&row.raw).is_ok_and(|event| event.uid() == uid.as_str())
-            });
+            let landed = !bypass_cached
+                && row.as_ref().is_some_and(|row| {
+                    !row.local
+                        && EventResource::parse(&row.raw)
+                            .is_ok_and(|event| event.uid() == uid.as_str())
+                });
             if landed {
                 match persist(store, outcome_rev.get(), SplitPhase::Confirmed, base_etag)? {
                     Some(rev) => {
@@ -1148,7 +1154,7 @@ impl Sync {
             let Some(row) = row else {
                 return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
             };
-            if !row.local {
+            if !row.local && !bypass_cached {
                 // A foreign Event stands at the target href.
                 return Ok(Outcome::Conflict(pending::MOVE_TARGET_TAKEN.into()));
             }

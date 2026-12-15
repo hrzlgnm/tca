@@ -5054,3 +5054,69 @@ fn a_delete_queued_on_a_moves_destination_settles_after_the_move_creates_it() {
     assert!(rig_get(&format!("{}{target_href}", rig_url())).is_none());
     assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
+
+#[test]
+fn a_move_recreates_a_destination_removed_before_its_delete_retry() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let source = scratch(&store, id, "move-recreate-source");
+    let target_cal = scratch(&store, id, "move-recreate-target");
+    let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
+    let source_target = target(source.cal, &href);
+    let target_href = format!("{}a.ics", target_cal.href);
+    let change = pending::queue_move(
+        &mut lock(&store),
+        &source_target,
+        target_cal.cal,
+        &target_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    // Pretend an earlier push already created the destination and
+    // confirmed the phase — then someone else removes it server-side
+    // before the delete retry (no sync in between to tell us).
+    let dest_url = format!("{}{target_href}", rig_url());
+    rig_put(&dest_url, &event("a@tca"));
+    let source_etag = lock(&store)
+        .server_copy(source.cal, &href)
+        .unwrap()
+        .map(|row| row.etag.clone())
+        .flatten();
+    lock(&store)
+        .record_server_copy_keeping_delete(
+            target_cal.cal,
+            &target_href,
+            None,
+            &event("a@tca"),
+            None,
+        )
+        .unwrap();
+    let confirmed = tca_core::intent::Intent::Move {
+        calendar_id: target_cal.cal.raw(),
+        href: target_href.clone(),
+        uid: "a@tca".into(),
+        phase: tca_core::intent::SplitPhase::Confirmed,
+        base_etag: source_etag,
+        await_create: false,
+        changes: None,
+    };
+    assert!(
+        lock(&store)
+            .set_intent_checked(change, &confirmed.to_stored().1)
+            .unwrap()
+    );
+    rig_delete(&dest_url);
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    // The destination was recreated and only then the source deleted:
+    // at no point was the Event copy-less on the server.
+    assert!(
+        rig_get(&dest_url).is_some(),
+        "destination must be recreated"
+    );
+    assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
