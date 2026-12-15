@@ -3,7 +3,7 @@
 
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { emit } from '@tauri-apps/api/event'
-import { fireEvent, render, screen } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import Accounts from './Accounts.svelte'
 
@@ -23,7 +23,11 @@ function serve(handlers: Record<string, (args: Args) => unknown>) {
   return calls
 }
 
-afterEach(() => {
+afterEach(async () => {
+  // Unmount first, and let the view stop listening through the mocked
+  // IPC, before clearMocks deletes the event internals it needs.
+  cleanup()
+  await new Promise((resolve) => setTimeout(resolve))
   clearMocks()
   vi.restoreAllMocks()
 })
