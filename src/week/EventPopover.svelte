@@ -91,6 +91,12 @@
   const isNew = $derived(occurrence === null)
   const readOnly = $derived(occurrence?.readOnly ?? false)
   const choices = $derived(calendars.filter((calendar) => !calendar.gone && !calendar.readOnly))
+  // Moving an Event reaches only its own Account's Calendars: the move
+  // is one change, created and deleted under one Account's sync.
+  const accountId = $derived(
+    calendars.find((calendar) => calendar.id === occurrence?.id.calendarId)?.accountId,
+  )
+  const moveChoices = $derived(choices.filter((calendar) => calendar.accountId === accountId))
   // A chosen Calendar that turns read-only (or goes) while the form is
   // open gives way to the first one still writable.
   $effect.pre(() => {
@@ -99,6 +105,16 @@
     }
   })
   const allDay = $derived(occurrence?.allDay ?? false)
+  /** The five-minute grid applies while both times sit on it; an
+   * untouched off-grid time must not block the submit (native step
+   * validation runs before `onsubmit`) for a title-only change. */
+  const gridStep = $derived.by(() => {
+    const onGrid = (value: string) => {
+      const minutes = Number(value.slice(3, 5))
+      return value === '' || (Number.isFinite(minutes) && minutes % 5 === 0)
+    }
+    return onGrid(from) && onGrid(to) ? 300 : 'any'
+  })
 
   function fields(): Saved | null {
     if (isNew && !choices.some((calendar) => calendar.id === calendarId)) {
@@ -137,13 +153,30 @@
       changed.start = start
       changed.end = end
     }
+    if (!isNew && occurrence && calendarId !== occurrence.id.calendarId) {
+      changed.calendarId = calendarId
+    }
     return { fields: changed, calendarId, scope: 'all' }
   }
 
   function save() {
+    // A stale Calendar choice (its Calendar went away or became
+    // read-only while the popover was open) must not leave as a Move:
+    // keep the draft open and say so.
+    if (
+      !isNew &&
+      occurrence &&
+      calendarId !== occurrence.id.calendarId &&
+      !moveChoices.some((calendar) => calendar.id === calendarId)
+    ) {
+      error = 'That Calendar is not available to move to'
+      return
+    }
     const saved = fields()
     if (!saved) return
     if (Object.keys(saved.fields).length === 0) onclose()
+    // A Calendar move is whole-Event only: it never asks the scope.
+    else if (saved.fields.calendarId !== undefined) onsave(saved)
     else if (occurrence?.isSeries) asking = saved
     else onsave(saved)
   }
@@ -161,9 +194,6 @@
   const ownsEnter = (target: EventTarget | null) =>
     target instanceof HTMLButtonElement || target instanceof HTMLSelectElement
   const focus = (element: HTMLElement) => element.focus()
-  // Series times move with Series editing (#37); title and location save.
-  const timesLocked = $derived(occurrence?.isSeries ?? false)
-
   const focusTitle = (input: HTMLInputElement) => {
     input.focus()
     input.select()
@@ -192,6 +222,7 @@
   {#if asking}
     <ScopePrompt
       title="Save changes to"
+      available={occurrence?.isFirst ? ['thisOne', 'all'] : undefined}
       onpick={(scope) => asking && onsave({ ...asking, scope })}
       oncancel={() => (asking = null)}
     />
@@ -244,42 +275,21 @@
         <p class="muted">All day, {dayText(draft.start)}</p>
       {:else}
         <div class="when">
-          <input type="date" aria-label="Day" bind:value={day} required disabled={timesLocked} />
-          <input
-            type="time"
-            aria-label="Start"
-            bind:value={from}
-            step="300"
-            required
-            disabled={timesLocked}
-          />
+          <input type="date" aria-label="Day" bind:value={day} required />
+          <input type="time" aria-label="Start" bind:value={from} step={gridStep} required />
           <span aria-hidden="true">–</span>
-          <input
-            type="time"
-            aria-label="End"
-            bind:value={to}
-            step="300"
-            required
-            disabled={timesLocked}
-          />
+          <input type="time" aria-label="End" bind:value={to} step={gridStep} required />
         </div>
-        {#if timesLocked}
-          <p class="muted">A Series' times change with Series editing.</p>
-        {/if}
         {#if occurrence?.foreignZone && detail?.originalZone}
           <p class="muted">Written in {detail.originalZone}</p>
         {/if}
       {/if}
       <input aria-label="Location" placeholder="Location" bind:value={location} />
-      {#if isNew}
-        <select aria-label="Calendar" bind:value={calendarId}>
-          {#each choices as calendar (calendar.id)}
-            <option value={calendar.id}>{calendar.name}</option>
-          {/each}
-        </select>
-      {:else}
-        <p class="muted">{calendarName}</p>
-      {/if}
+      <select aria-label="Calendar" bind:value={calendarId}>
+        {#each isNew ? choices : moveChoices as calendar (calendar.id)}
+          <option value={calendar.id}>{calendar.name}</option>
+        {/each}
+      </select>
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="actions">
         {#if !isNew}

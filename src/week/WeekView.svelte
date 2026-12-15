@@ -13,7 +13,7 @@
      a save or a delete; it can't be moved until Series editing (#37). Every change shows a toast
      with Undo; Ctrl Z and Ctrl Shift Z step through them. -->
 <script lang="ts">
-  import { onMount, untrack } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
   import { backOut, cubicOut } from 'svelte/easing'
   import { fade, fly, scale } from 'svelte/transition'
   import {
@@ -265,6 +265,7 @@
       start: at(start),
       end: at(end),
       isSeries: false,
+      isFirst: false,
       isOverride: false,
       isInvitation: false,
       foreignZone: false,
@@ -312,13 +313,9 @@
         ? 'Its Calendar is read-only'
         : 'Only a Reply can change it'
   const movable = (occurrence: OccurrenceView) =>
-    !occurrence.allDay && !occurrence.readOnly && !occurrence.isSeries && !isGhost(occurrence)
+    !occurrence.allDay && !occurrence.readOnly && !isGhost(occurrence)
   const unmovable = (occurrence: OccurrenceView) =>
-    occurrence.readOnly
-      ? readOnlyReason(occurrence)
-      : occurrence.isSeries
-        ? 'Moving a Series comes with Series editing'
-        : 'All-day Events can’t be moved yet'
+    occurrence.readOnly ? readOnlyReason(occurrence) : 'All-day Events can’t be moved yet'
 
   // Selection: an Occurrence by its key, kept across re-pulls.
   let selectedKey = $state<string | null>(null)
@@ -353,7 +350,7 @@
   let undone = $state<Entry[]>([])
 
   /** The core's answer, shown until the next pull brings the same. */
-  function absorb(result: MutationResult) {
+  function absorb(result: MutationResult, selectStart?: string) {
     const gone = (id: OccurrenceId) => (occurrence: OccurrenceView) =>
       occurrence.id.calendarId === id.calendarId &&
       occurrence.id.uid === id.uid &&
@@ -365,18 +362,54 @@
       const index = next.findIndex((occurrence) => key(occurrence) === key(view))
       next = index < 0 ? [...next, view] : next.map((one, i) => (i === index ? view : one))
     }
+    const wasSelected = selected
     occurrences = next
+    // A Calendar move removes the selected card under its source
+    // identity and inserts it under the target's: keep the selection
+    // (and with it the keyboard actions) on the moved card.
+    if (
+      wasSelected &&
+      selectedKey &&
+      !next.some((occurrence) => key(occurrence) === selectedKey) &&
+      result.removed.some((id) => gone(id)(wasSelected))
+    ) {
+      // Match the replacement to the selected occurrence, not just
+      // its Series: a moved Series returns every Occurrence under
+      // the new Calendar, all sharing the UID. Only when no exact
+      // recurrence match exists (identities shifted) fall back to a
+      // UID match that is unambiguous.
+      const sameUid = result.upserted.filter((view) => view.id.uid === wasSelected.id.uid)
+      const byStart = selectStart
+        ? sameUid.filter(
+            (view) =>
+              typeof view.start === 'object' &&
+              (view.start.local === selectStart || view.start.instantUtc.startsWith(selectStart)),
+          )
+        : []
+      // The requested start wins over the identity match when the
+      // caller told us where the occurrence was sent: after a
+      // day-shifting move, the preceding occurrence can acquire the
+      // selected one's old recurrence ID.
+      const moved =
+        (selectStart && byStart.length === 1 ? byStart[0] : undefined) ??
+        sameUid.find((view) => view.id.recurrenceId === wasSelected.id.recurrenceId) ??
+        (byStart.length === 1 ? byStart[0] : undefined) ??
+        (sameUid.length === 1 && sameUid[0].id.calendarId !== wasSelected.id.calendarId
+          ? sameUid[0]
+          : undefined)
+      if (moved) selectedKey = key(moved)
+    }
     load()
   }
 
   /** Runs a change, records it for Undo and says what it did. */
-  async function change(label: string, apply: () => Promise<MutationResult>) {
+  async function change(label: string, apply: () => Promise<MutationResult>, selectStart?: string) {
     try {
       const result = await apply()
       const entry: Entry = { label, apply, changeId: result.changeId }
       done = [...done, entry]
       undone = []
-      absorb(result)
+      absorb(result, selectStart)
       say(label, result.changeId === null ? null : entry)
       return result
     } catch (err) {
@@ -521,6 +554,14 @@
 
   async function saveEdit(saved: Saved) {
     const current = editing
+    // An explicit save supersedes any staged move on the card: take
+    // its preview back and disarm the timer, or the timer would ask
+    // about the obsolete staged times after this save lands.
+    if (stagedTimer) clearTimeout(stagedTimer)
+    if (staged) {
+      unmove(staged.occurrence)
+      staged = null
+    }
     closePopover()
     if (!current) return
     if (!current.occurrence) {
@@ -538,7 +579,11 @@
     }
     const id = current.occurrence.id
     const title = saved.fields.title ?? current.occurrence.title
-    await change(`Saved “${title}”`, () => updateEvent(id, saved.fields, saved.scope, zone))
+    await change(
+      `Saved “${title}”`,
+      () => updateEvent(id, saved.fields, saved.scope, zone),
+      saved.fields.start,
+    )
   }
 
   // Scope asked at a card before a Series is deleted.
@@ -556,11 +601,77 @@
   // core has answered, so a drag started meanwhile starts where it shows.
   let moving: Promise<unknown> = Promise.resolve()
 
-  function commitMove(occurrence: OccurrenceView, start: WallTime, end: WallTime) {
+  /** A Series move staged on its card, scope not yet asked: keyboard
+   * nudges accumulate here (one question for several), a drop lands
+   * here too. The card shows the staged times via `moved`. */
+  let staged: { occurrence: OccurrenceView; start: WallTime; end: WallTime } | null = null
+  let stagedTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** A cancelled drag took its preview away with `unmove`; if the
+   * dragged card is the staged one, put its staged preview back so
+   * the displayed time and the staged target stay together. */
+  function restoreStagedPreview(occurrence: OccurrenceView) {
+    if (staged && key(staged.occurrence) === key(occurrence)) {
+      show(occurrence, staged.start, staged.end)
+    }
+  }
+
+  function askStaged() {
+    if (!staged) return
+    // Never replace an open popover or another prompt (e.g. Delete):
+    // ask again once that surface closes.
+    if (asking || editing || palette || drag || paused) {
+      if (stagedTimer) clearTimeout(stagedTimer)
+      stagedTimer = setTimeout(askStaged, 600)
+      return
+    }
+    const pending = staged
+    anchorOf = cardElement(pending.occurrence)
+    asking = {
+      occurrence: pending.occurrence,
+      title: 'Move',
+      apply: (scope) => {
+        asking = null
+        if (staged === pending) staged = null
+        if (stagedTimer) clearTimeout(stagedTimer)
+        void commitMove(pending.occurrence, pending.start, pending.end, scope)
+      },
+      revert: () => {
+        asking = null
+        if (staged === pending) staged = null
+        unmove(pending.occurrence)
+      },
+    }
+  }
+
+  function commitMove(occurrence: OccurrenceView, start: WallTime, end: WallTime, scope?: Scope) {
+    // A Series asks its scope at the card first (decision #8); the
+    // preview stays drawn until the scope lands or is taken back.
+    if (occurrence.isSeries && !scope) {
+      // One question at a time: a drop while another move's scope is
+      // being asked takes its own preview back instead of replacing it.
+      if (asking) {
+        unmove(occurrence)
+        return Promise.resolve()
+      }
+      // A different card is already staged: ask about it first and
+      // take this drop's preview back, so neither preview is orphaned.
+      if (staged && key(staged.occurrence) !== key(occurrence)) {
+        unmove(occurrence)
+        if (stagedTimer) clearTimeout(stagedTimer)
+        askStaged()
+        return Promise.resolve()
+      }
+      staged = { occurrence, start, end }
+      askStaged()
+      return Promise.resolve()
+    }
     const fields: EventFields = { start, end }
     const sent = moving.then(() =>
-      change(`Moved “${occurrence.title}”`, () =>
-        updateEvent(occurrence.id, fields, 'all', zone),
+      change(
+        `Moved “${occurrence.title}”`,
+        () => updateEvent(occurrence.id, fields, scope ?? 'all', zone),
+        start,
       ).finally(() => {
         // A later drag may have put its own preview there since.
         const preview = moved.get(key(occurrence))
@@ -574,6 +685,12 @@
 
   function remove(occurrence: OccurrenceView) {
     if (occurrence.readOnly) return say(readOnlyReason(occurrence))
+    // A staged move's timer must not replace this Delete prompt.
+    if (stagedTimer) clearTimeout(stagedTimer)
+    if (staged) {
+      unmove(staged.occurrence)
+      staged = null
+    }
     const run = (scope: Scope) =>
       change(`Deleted “${occurrence.title}”`, () => deleteEvent(occurrence.id, scope, zone))
     closePopover()
@@ -626,15 +743,42 @@
 
   function nudge(occurrence: OccurrenceView, startBy: number, endBy: number) {
     if (!movable(occurrence)) return say(unmovable(occurrence))
-    nudging = nudging.then(() => {
+    const now = shown.find((one) => key(one) === key(occurrence))
+    const times = now && span(now)
+    if (!times) return
+    const start = shiftWall(times.start, startBy)
+    // A move keeps its real length; a resize goes by the shown end,
+    // and is refused where that reads before the start (a fall-back).
+    const end = startBy === endBy ? shiftWall(start, times.length) : shiftWall(times.end, endBy)
+    // Series staging reads the shown card now; a one-off's resize is
+    // validated again inside its chain, from where the last save
+    // landed — the shown span here may still be the previous commit's.
+    if (occurrence.isSeries && end <= start) return
+    if (occurrence.isSeries) {
+      if (asking) return
+      // Staging a different card settles the previous card's question
+      // first, so no staged preview is ever silently replaced.
+      if (staged && key(staged.occurrence) !== key(occurrence)) {
+        if (stagedTimer) clearTimeout(stagedTimer)
+        askStaged()
+        return
+      }
+      // Staged on the card: several nudges are one change and one
+      // question, asked when the nudging settles (or on Enter).
+      show(occurrence, start, end)
+      staged = { occurrence, start, end }
+      if (stagedTimer) clearTimeout(stagedTimer)
+      stagedTimer = setTimeout(askStaged, 600)
+      return
+    }
+    // One-offs save one by one, each from where the last one landed.
+    nudging = nudging.then(async () => {
       const now = shown.find((one) => key(one) === key(occurrence))
       const times = now && span(now)
       if (!times) return
       const start = shiftWall(times.start, startBy)
-      // A move keeps its real length; a resize goes by the shown end,
-      // and is refused where that reads before the start (a fall-back).
       const end = startBy === endBy ? shiftWall(start, times.length) : shiftWall(times.end, endBy)
-      if (end > start) return commitMove(occurrence, start, end)
+      if (end > start) await commitMove(occurrence, start, end)
     })
   }
 
@@ -729,12 +873,17 @@
     }
     const occurrence = was.occurrence
     if (!occurrence) return
-    // Released off the grid: no drop, and no preview left behind.
-    if (!point) return unmove(occurrence)
+    // Released off the grid: no drop. A staged move on this card
+    // keeps its preview (restored below by the caller shape).
+    if (!point) {
+      unmove(occurrence)
+      return restoreStagedPreview(occurrence)
+    }
     const times = span(moved.get(key(occurrence)) ?? occurrence)
     select(occurrence)
     if (!times || (times.start === was.origin.start && times.end === was.origin.end)) {
-      return unmove(occurrence)
+      unmove(occurrence)
+      return restoreStagedPreview(occurrence)
     }
     commitMove(occurrence, times.start, times.end)
   }
@@ -810,6 +959,13 @@
       nudge(occurrence, ...arrows[event.key])
     } else if (event.altKey || event.ctrlKey || event.metaKey) {
       return false
+    } else if (event.key === 'Enter' && staged && key(staged.occurrence) === key(occurrence)) {
+      if (stagedTimer) clearTimeout(stagedTimer)
+      askStaged()
+    } else if (event.key === 'Escape' && staged) {
+      if (stagedTimer) clearTimeout(stagedTimer)
+      unmove(staged.occurrence)
+      staged = null
     } else if (event.key === 'Enter') {
       openPopover(occurrence)
     } else if (event.key === 'r') {
@@ -833,6 +989,10 @@
     ...(selected && !selected.readOnly
       ? [
           { label: `Edit “${selected.title}”`, run: () => selected && openPopover(selected) },
+          {
+            label: 'Move to calendar…',
+            run: () => selected && openPopover(selected),
+          },
           ...(selected.allDay
             ? []
             : [
@@ -889,7 +1049,11 @@
       return
     }
     if (event.key === 'Escape') {
-      if (picking) picking = false
+      if (staged && selected && key(staged.occurrence) === key(selected)) {
+        if (stagedTimer) clearTimeout(stagedTimer)
+        unmove(staged.occurrence)
+        staged = null
+      } else if (picking) picking = false
       else select(null)
       return
     }
@@ -909,6 +1073,11 @@
     event.preventDefault()
     run()
   }
+
+  onDestroy(() => {
+    if (stagedTimer) clearTimeout(stagedTimer)
+    staged = null
+  })
 
   onMount(() => {
     if (scroller) scroller.scrollTop = HOUR * 7.5
@@ -1107,8 +1276,10 @@
         onpointermove={onGridMove}
         onpointerup={onGridUp}
         onpointercancel={() => {
-          if (drag?.occurrence) unmove(drag.occurrence)
-          else if (drag) ghost = null
+          if (drag?.occurrence) {
+            unmove(drag.occurrence)
+            restoreStagedPreview(drag.occurrence)
+          } else if (drag) ghost = null
           drag = null
         }}
         ondblclick={onGridDouble}
@@ -1236,6 +1407,7 @@
     >
       <ScopePrompt
         title="{prompt.title}: which Occurrences?"
+        available={prompt.occurrence.isFirst ? ['thisOne', 'all'] : undefined}
         onpick={prompt.apply}
         oncancel={prompt.revert}
       />

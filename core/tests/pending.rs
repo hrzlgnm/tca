@@ -258,6 +258,7 @@ fn a_split_shows_both_series_in_the_local_view_before_any_push() {
         "20270126T090000",
         "tail@tca",
         "/dav/calendars/me/work/tail.ics",
+        None,
     )
     .unwrap();
 
@@ -365,6 +366,7 @@ fn a_split_whose_cut_left_the_series_does_not_truncate_the_local_view() {
         uid: "tail@tca".into(),
         href: "/dav/calendars/me/work/tail.ics".into(),
         phase: tca_core::intent::SplitPhase::None,
+        changes: None,
     };
     assert!(intent.replay_over(&mut event).is_err());
     assert_eq!(event.to_bytes(), excluded.as_bytes());
@@ -379,6 +381,7 @@ fn a_truncated_split_cannot_be_discarded_away() {
         "20270126T090000",
         "tail@tca",
         "/dav/calendars/me/work/tail.ics",
+        None,
     )
     .unwrap();
     // The truncate landed on the server; only the tail create still owes.
@@ -411,6 +414,7 @@ fn a_confirmed_split_in_a_gone_calendar_can_be_retired() {
         "20270126T090000",
         "tail@tca",
         "/dav/calendars/me/work/tail.ics",
+        None,
     )
     .unwrap();
     store
@@ -443,6 +447,7 @@ fn a_split_cannot_be_restored_as_only_its_head() {
         "20270126T090000",
         "tail@tca",
         "/dav/calendars/me/work/tail.ics",
+        None,
     )
     .unwrap();
     store.mark_conflict(change, pending::EVENT_GONE).unwrap();
@@ -559,6 +564,7 @@ fn a_split_after_a_retitle_births_its_tail_with_the_new_summary() {
         "20270126T090000",
         "tail@tca",
         "/dav/calendars/me/work/tail.ics",
+        None,
     )
     .unwrap();
 
@@ -591,6 +597,7 @@ fn cancelling_a_create_preserves_its_split_tail_as_a_create() {
         "20270126T090000",
         "tail@tca",
         tail_href,
+        None,
     )
     .unwrap();
 
@@ -617,6 +624,7 @@ fn a_phase_transition_only_applies_from_the_expected_phase() {
         "20270126T090000",
         "tail@tca",
         "/dav/calendars/me/work/tail.ics",
+        None,
     )
     .unwrap();
     let attempted = json!({
@@ -673,6 +681,7 @@ fn confirming_a_truncate_is_the_users_recovery_for_an_attempted_split() {
         "20270126T090000",
         "tail@tca",
         "/dav/calendars/me/work/tail.ics",
+        None,
     )
     .unwrap();
     store
@@ -755,6 +764,7 @@ fn saving_a_split_tail_attempt_only_applies_from_the_expected_revision() {
         "20270126T090000",
         "tail@tca",
         "/dav/calendars/me/work/tail.ics",
+        None,
     )
     .unwrap();
     let tail_raw = store
@@ -798,6 +808,7 @@ fn deleting_both_sides_of_an_unsent_split_cancels_both() {
         "20270126T090000",
         "tail@tca",
         tail_href,
+        None,
     )
     .unwrap();
     // The user deletes the tail, then the head: cancelling the head
@@ -863,6 +874,7 @@ fn retiring_a_claimed_create_in_a_gone_calendar_keeps_its_tail_as_a_gone_conflic
         "20270126T090000",
         "tail@tca",
         tail_href,
+        None,
     )
     .unwrap();
     store
@@ -894,6 +906,7 @@ fn saving_a_recomposed_tail_keeps_its_pending_delete_hidden() {
         "20270126T090000",
         "tail@tca",
         "/dav/calendars/me/work/tail.ics",
+        None,
     )
     .unwrap();
     pending::queue_delete(&mut store, &target(cal, "/dav/calendars/me/work/tail.ics")).unwrap();
@@ -938,6 +951,7 @@ fn settle_gone_only_applies_at_the_expected_etag_and_revision() {
         "20270126T090000",
         "tail@tca",
         "/dav/calendars/me/work/tail.ics",
+        None,
     )
     .unwrap();
     // Seed the phase the settlement exists to clear: starting from
@@ -1084,6 +1098,7 @@ fn a_reverted_split_is_not_promoted_when_its_head_create_is_cancelled() {
         "20270126T090000",
         "tail@tca",
         tail_href,
+        None,
     )
     .unwrap();
     let retitle = pending::queue_retitle(&store, &target(cal, tail_href), "Mine").unwrap();

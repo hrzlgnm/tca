@@ -33,6 +33,7 @@ function timed(
     start: at(startUtc),
     end: at(endUtc),
     isSeries: false,
+    isFirst: false,
     isOverride: false,
     isInvitation: false,
     foreignZone: false,
@@ -73,7 +74,7 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
   mockIPC(
     (cmd, args) => {
       if (cmd === 'list_calendars') return more.list_calendars?.(args as Args) ?? calendars
-      if (cmd === 'get_range') return { occurrences }
+      if (cmd === 'get_range') return more.get_range?.(args as Args) ?? { occurrences }
       // The syncing note's mount-time activity ask is not a mutation.
       if (cmd === 'sync_activity') return false
       if (cmd === 'get_occurrence') {
@@ -198,7 +199,7 @@ test('Tab selects in time order, and Alt+arrows move a one-off on each nudge', a
   expect(screen.queryByRole('article', { current: true })).toBeNull()
 })
 
-test('a Series stays put, and a save on it asks the scope the core can apply', async () => {
+test('a Series nudge stages on the card and asks its scope once, this one first', async () => {
   const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
     id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
     isSeries: true,
@@ -208,29 +209,105 @@ test('a Series stays put, and a save on it asks the scope the core can apply', a
   await screen.findByRole('article', { name: /Weekly/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
-  expect((await findToast()).textContent).toContain('Series editing')
+  await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+  // Staged, not sent: the card shows the new time and nothing has moved yet.
+  expect(sent).toEqual([])
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const scope = await screen.findByRole('listbox', { name: /Move: which/ })
+  expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('This one')
+  expect(
+    within(scope)
+      .getAllByRole('option')
+      .map((option) => option.textContent),
+  ).toEqual(['This one1', 'This and following2', 'All3'])
+  await fireEvent.keyDown(scope, { key: '1' })
+  await fireEvent.keyDown(scope, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'update_event',
+        {
+          id: weekly.id,
+          fields: { start: '2026-12-16T09:30', end: '2026-12-16T10:30' },
+          scope: 'thisOne',
+          displayZone: 'UTC',
+        },
+      ],
+    ]),
+  )
+})
 
+test('dragging a Series asks the scope at the card, and Esc takes it back', async () => {
+  const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  const sent = serve([weekly])
+  render(WeekView, { zone: 'UTC' })
+  sizeGrid()
+  const card = await screen.findByRole('article', { name: /Weekly/ })
+  await drag(card, point(2, 9.1), point(2, 10.6))
+  const scope = await screen.findByRole('listbox', { name: /Move: which/ })
+  expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('This one')
+  // The card shows its staged times while the question is open.
+  await waitFor(() =>
+    expect(screen.getByRole('article', { name: /Weekly, 09:00–10:30/ })).toBeTruthy(),
+  )
+  await fireEvent.keyDown(scope, { key: 'Escape' })
+  expect(screen.queryByRole('listbox')).toBeNull()
+  await waitFor(() =>
+    expect(screen.getByRole('article', { name: /Weekly, 09:00–10:00/ })).toBeTruthy(),
+  )
+  expect(sent).toEqual([])
+})
+
+test('a save on a Series asks the scope, this one preselected', async () => {
+  const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  const sent = serve([weekly])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Weekly' })
   const title = within(popover).getByRole('textbox', { name: 'Title' })
   await fireEvent.input(title, { target: { value: 'Weekly sync' } })
   await fireEvent.keyDown(title, { key: 'Enter' })
   const scope = await screen.findByRole('listbox', { name: /Save changes/ })
-  // Until Series editing lands only All applies: the others show, disabled.
-  expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('All')
-  expect(
-    within(scope)
-      .getAllByRole('option')
-      .map((option) => option.getAttribute('aria-disabled')),
-  ).toEqual(['true', 'true', 'false'])
-  await fireEvent.keyDown(scope, { key: '1' })
-  expect(sent).toEqual([])
+  expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('This one')
+  await fireEvent.keyDown(scope, { key: '3' })
   await fireEvent.keyDown(scope, { key: 'Enter' })
   await waitFor(() =>
     expect(sent).toEqual([
       [
         'update_event',
         { id: weekly.id, fields: { title: 'Weekly sync' }, scope: 'all', displayZone: 'UTC' },
+      ],
+    ]),
+  )
+})
+
+test('choosing another Calendar in the popover moves the Event whole, without a scope question', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const select = within(popover).getByLabelText('Calendar') as HTMLSelectElement
+  await fireEvent.change(select, { target: { value: '2' } })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'update_event',
+        {
+          id: standup().id,
+          fields: { calendarId: 2 },
+          scope: 'all',
+          displayZone: 'UTC',
+        },
       ],
     ]),
   )
@@ -637,7 +714,7 @@ test('a read-only popover takes focus, and Escape closes it', async () => {
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
-test('a Series popover keeps its times fixed until Series editing', async () => {
+test('a Series popover lets its day and times be edited', async () => {
   serve([
     standup({
       isSeries: true,
@@ -648,7 +725,7 @@ test('a Series popover keeps its times fixed until Series editing', async () => 
   await screen.findByRole('article', { name: /Standup/ })
   const popover = await openFirst('Standup')
   for (const name of ['Day', 'Start', 'End']) {
-    expect((within(popover).getByLabelText(name) as HTMLInputElement).disabled).toBe(true)
+    expect((within(popover).getByLabelText(name) as HTMLInputElement).disabled).toBe(false)
   }
   expect(
     (within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement).disabled,
@@ -815,4 +892,191 @@ test('a fall-back Event duplicated to tomorrow keeps its real length', async () 
   await waitFor(() => expect(sent.filter(([cmd]) => cmd === 'create_event')).toHaveLength(1))
   const [, args] = sent.find(([cmd]) => cmd === 'create_event')!
   expect(args.event).toMatchObject({ start: '2026-10-26T02:30', end: '2026-10-26T03:15' })
+})
+
+test('on a Series first Occurrence only this one and all are offered', async () => {
+  const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+    isFirst: true,
+  })
+  const sent = serve([weekly])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Weekly' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Weekly sync' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  const scope = await screen.findByRole('listbox', { name: /Save changes/ })
+  expect(
+    within(scope)
+      .getAllByRole('option')
+      .map((option) => option.textContent),
+  ).toEqual(['This one1', 'All2'])
+  await fireEvent.keyDown(scope, { key: '2' })
+  await fireEvent.keyDown(scope, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'update_event',
+        { id: weekly.id, fields: { title: 'Weekly sync' }, scope: 'all', displayZone: 'UTC' },
+      ],
+    ]),
+  )
+})
+
+test('a Calendar move keeps the selection on the moved card', async () => {
+  const moved = standup({ id: { calendarId: 2, uid: 'Standup', recurrenceId: null } })
+  let inTarget = false
+  const sent = serve([standup()], {
+    get_range: () => ({ occurrences: inTarget ? [moved] : [standup()] }),
+    update_event: () => {
+      inTarget = true
+      return {
+        changeId: 7,
+        upserted: [moved],
+        removed: [{ calendarId: 1, uid: 'Standup', recurrenceId: null }],
+      }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  await fireEvent.change(within(popover).getByLabelText('Calendar'), { target: { value: '2' } })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await findToast()
+  await waitFor(() =>
+    expect(screen.getByRole('article', { current: true }).getAttribute('aria-label')).toMatch(
+      /Standup/,
+    ),
+  )
+  expect(sent.some(([cmd]) => cmd === 'update_event')).toBe(true)
+})
+
+test('a Series Calendar move keeps the selection on the same Occurrence, not the Series first', async () => {
+  const weekly = (calendarId: number, recurrenceId: string, start: string) =>
+    timed('Weekly', start, start.replace('T09:00', 'T10:00').replace('T11:00', 'T12:00'), {
+      id: { calendarId, uid: 'Weekly', recurrenceId },
+      isSeries: true,
+    })
+  const first = weekly(1, '20261216T090000Z', '2026-12-16T09:00:00Z')
+  const second = weekly(1, '20261217T110000Z', '2026-12-17T11:00:00Z')
+  const movedFirst = weekly(2, '20261216T090000Z', '2026-12-16T09:00:00Z')
+  const movedSecond = weekly(2, '20261217T110000Z', '2026-12-17T11:00:00Z')
+  let inTarget = false
+  serve([first, second], {
+    get_range: () => ({ occurrences: inTarget ? [movedFirst, movedSecond] : [first, second] }),
+    update_event: () => {
+      inTarget = true
+      return {
+        changeId: 7,
+        upserted: [movedFirst, movedSecond],
+        removed: [{ calendarId: 1, uid: 'Weekly', recurrenceId: null }],
+      }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findAllByRole('article', { name: /Weekly/ })
+  // Select the second Occurrence, then move it via the popover.
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Weekly' })
+  await fireEvent.change(within(popover).getByLabelText('Calendar'), { target: { value: '2' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await findToast()
+  await waitFor(() => {
+    const current = screen.getByRole('article', { current: true })
+    expect(current.getAttribute('aria-label')).toContain('11:00')
+  })
+})
+
+test('a Calendar move with a time change selects the occurrence at the new time', async () => {
+  const weekly = (calendarId: number, recurrenceId: string, start: string, end: string) =>
+    timed('Weekly', start, end, {
+      id: { calendarId, uid: 'Weekly', recurrenceId },
+      isSeries: true,
+    })
+  const first = weekly(1, '20261216T090000Z', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z')
+  const second = weekly(1, '20261217T110000Z', '2026-12-17T11:00:00Z', '2026-12-17T12:00:00Z')
+  // Moving All by a day: destination identities start a day later.
+  const movedFirst = weekly(2, '20261217T090000Z', '2026-12-17T09:00:00Z', '2026-12-17T10:00:00Z')
+  const movedSecond = weekly(2, '20261218T110000Z', '2026-12-18T11:00:00Z', '2026-12-18T12:00:00Z')
+  let inTarget = false
+  serve([first, second], {
+    get_range: () => ({ occurrences: inTarget ? [movedFirst, movedSecond] : [first, second] }),
+    update_event: () => {
+      inTarget = true
+      return {
+        changeId: 7,
+        upserted: [movedFirst, movedSecond],
+        removed: [{ calendarId: 1, uid: 'Weekly', recurrenceId: null }],
+      }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findAllByRole('article', { name: /Weekly/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Weekly' })
+  await fireEvent.change(within(popover).getByLabelText('Calendar'), { target: { value: '2' } })
+  const day = within(popover).getByLabelText('Day') as HTMLInputElement
+  await fireEvent.input(day, { target: { value: '2026-12-18' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await findToast()
+  await waitFor(() => {
+    const current = screen.getByRole('article', { current: true })
+    expect(current.getAttribute('aria-label')).toContain('11:00')
+  })
+})
+
+test('a daily Series day-shift move selects by requested start, not the colliding recurrence ID', async () => {
+  const daily = (calendarId: number, recurrenceId: string, start: string, end: string) =>
+    timed('Daily', start, end, {
+      id: { calendarId, uid: 'Daily', recurrenceId },
+      isSeries: true,
+    })
+  const first = daily(1, '20261216T110000Z', '2026-12-16T11:00:00Z', '2026-12-16T12:00:00Z')
+  const second = daily(1, '20261217T110000Z', '2026-12-17T11:00:00Z', '2026-12-17T12:00:00Z')
+  // After a +1 day All move to Home: Dec 16's occurrence lands on
+  // Dec 17 carrying the selected occurrence's old recurrence ID,
+  // and the selected Dec 17 occurrence lands on Dec 18.
+  const movedFirst = daily(2, '20261217T110000Z', '2026-12-17T11:00:00Z', '2026-12-17T12:00:00Z')
+  const movedSecond = daily(2, '20261218T110000Z', '2026-12-18T11:00:00Z', '2026-12-18T12:00:00Z')
+  let inTarget = false
+  serve([first, second], {
+    get_range: () => ({ occurrences: inTarget ? [movedFirst, movedSecond] : [first, second] }),
+    update_event: () => {
+      inTarget = true
+      return {
+        changeId: 9,
+        upserted: [movedFirst, movedSecond],
+        removed: [{ calendarId: 1, uid: 'Daily', recurrenceId: null }],
+      }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findAllByRole('article', { name: /Daily/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Daily' })
+  await fireEvent.change(within(popover).getByLabelText('Calendar'), { target: { value: '2' } })
+  await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '2026-12-18' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await findToast()
+  await waitFor(() => {
+    const current = screen.getByRole('article', { current: true })
+    // Both destination cards read 11:00; the calendar column is the
+    // tell available here, so assert the selected card is the second
+    // article in DOM order (the Dec 18 one follows Dec 17).
+    const articles = screen.getAllByRole('article', { name: /Daily/ })
+    expect(articles.indexOf(current)).toBe(1)
+  })
 })

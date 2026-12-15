@@ -91,6 +91,35 @@ pub enum Intent {
         uid: String,
         href: String,
         phase: SplitPhase,
+        /// The edit "this and following" carries onto the tail, applied
+        /// to its master when the tail is composed; `None` for a plain
+        /// split with no field changes.
+        changes: Option<Changes>,
+    },
+    /// "This one" deleted: the master excludes `recurrence_id`'s
+    /// Occurrence and its Override, if any, goes. An ordinary edit push:
+    /// replay, then PUT the resource.
+    Exclude { recurrence_id: String },
+    /// "This and following" deleted: the Series ends just before `at`'s
+    /// Occurrence, later Overrides and EXDATEs dropped with it.
+    Truncate { at: String },
+    /// Moving an Event to another Calendar of the same Account: create
+    /// in `calendar_id` at `href`, then delete the source (the change's
+    /// own target). `phase` records the create leg like a Split's: once
+    /// attempted, the change cannot be discarded back. `base_etag` is
+    /// the source copy's ETag when the move was queued, the delete leg's
+    /// race baseline; `await_create` marks a source still owing its
+    /// first PUT, whose landing settles the baseline.
+    Move {
+        calendar_id: i64,
+        href: String,
+        uid: String,
+        phase: SplitPhase,
+        base_etag: Option<String>,
+        await_create: bool,
+        /// The edit the move carries, replayed over the freshest source
+        /// copy at push time (ADR 0005) before creating in the target.
+        changes: Option<Changes>,
     },
 }
 
@@ -136,10 +165,64 @@ impl Intent {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             },
+            "override" => Self::Edit(Edit::Occurrence {
+                recurrence_id: text("recurrence_id")?,
+                changes: {
+                    let instant = |name: &str| intent.get(name).and_then(Value::as_i64);
+                    Changes {
+                        summary: text("summary"),
+                        location: text("location"),
+                        times: instant("start").zip(instant("end")),
+                    }
+                },
+            }),
+            "exclude" => Self::Exclude {
+                recurrence_id: text("recurrence_id")?,
+            },
+            "truncate" => Self::Truncate { at: text("at")? },
+            "move" => Self::Move {
+                calendar_id: intent.get("calendar_id").and_then(Value::as_i64)?,
+                href: text("href")?,
+                uid: text("uid")?,
+                changes: {
+                    let instant = |name: &str| intent.get(name).and_then(Value::as_i64);
+                    let changes = Changes {
+                        summary: text("summary"),
+                        location: text("location"),
+                        times: instant("start").zip(instant("end")),
+                    };
+                    (changes.summary.is_some()
+                        || changes.location.is_some()
+                        || changes.times.is_some())
+                    .then_some(changes)
+                },
+                phase: match intent.get("phase").and_then(Value::as_str) {
+                    Some("attempted") => SplitPhase::Attempted,
+                    Some("confirmed") => SplitPhase::Confirmed,
+                    _ => SplitPhase::None,
+                },
+                base_etag: text("etag"),
+                await_create: intent
+                    .get("await_create")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            },
             "split" => Self::Split {
                 at: text("at")?,
                 uid: text("uid")?,
                 href: text("href")?,
+                changes: {
+                    let instant = |name: &str| intent.get(name).and_then(Value::as_i64);
+                    let changes = Changes {
+                        summary: text("summary"),
+                        location: text("location"),
+                        times: instant("start").zip(instant("end")),
+                    };
+                    (changes.summary.is_some()
+                        || changes.location.is_some()
+                        || changes.times.is_some())
+                    .then_some(changes)
+                },
                 phase: match intent.get("phase").and_then(Value::as_str) {
                     Some("attempted") => SplitPhase::Attempted,
                     Some("confirmed") => SplitPhase::Confirmed,
@@ -170,6 +253,16 @@ impl Intent {
             Self::Edit(Edit::SetSummary(summary)) => {
                 ("retitle", json!({"v": 1, "summary": summary}))
             }
+            Self::Edit(Edit::Occurrence {
+                recurrence_id,
+                changes,
+            }) => (
+                "override",
+                json!({"v": 1, "recurrence_id": recurrence_id, "summary": changes.summary,
+                "location": changes.location,
+                "start": changes.times.map(|(start, _)| start),
+                "end": changes.times.map(|(_, end)| end)}),
+            ),
             Self::Edit(Edit::Update(changes)) => (
                 "edit",
                 json!({"v": 1, "summary": changes.summary, "location": changes.location,
@@ -192,20 +285,67 @@ impl Intent {
                 "delete",
                 json!({"v": 1, "force": force, "etag": base_etag, "await_create": await_create}),
             ),
+            Self::Exclude { recurrence_id } => {
+                ("exclude", json!({"v": 1, "recurrence_id": recurrence_id}))
+            }
+            Self::Truncate { at } => ("truncate", json!({"v": 1, "at": at})),
+            Self::Move {
+                calendar_id,
+                href,
+                uid,
+                phase,
+                base_etag,
+                await_create,
+                changes,
+            } => ("move", {
+                let mut payload = json!({"v": 1, "calendar_id": calendar_id, "href": href, "uid": uid,
+                "etag": base_etag, "await_create": await_create,
+                "phase": match phase {
+                    SplitPhase::None => "none",
+                    SplitPhase::Attempted => "attempted",
+                    SplitPhase::Confirmed => "confirmed",
+                }});
+                if let Some(changes) = changes {
+                    if let Some(summary) = &changes.summary {
+                        payload["summary"] = json!(summary);
+                    }
+                    if let Some(location) = &changes.location {
+                        payload["location"] = json!(location);
+                    }
+                    if let Some((start, end)) = changes.times {
+                        payload["start"] = json!(start);
+                        payload["end"] = json!(end);
+                    }
+                }
+                payload
+            }),
             Self::Split {
                 at,
                 uid,
                 href,
                 phase,
-            } => (
-                "split",
-                json!({"v": 1, "at": at, "uid": uid, "href": href,
+                changes,
+            } => ("split", {
+                let mut payload = json!({"v": 1, "at": at, "uid": uid, "href": href,
                 "phase": match phase {
                     SplitPhase::None => "none",
                     SplitPhase::Attempted => "attempted",
                     SplitPhase::Confirmed => "confirmed",
-                }}),
-            ),
+                }});
+                if let Some(changes) = changes {
+                    if let Some(summary) = &changes.summary {
+                        payload["summary"] = json!(summary);
+                    }
+                    if let Some(location) = &changes.location {
+                        payload["location"] = json!(location);
+                    }
+                    if let Some((start, end)) = changes.times {
+                        payload["start"] = json!(start);
+                        payload["end"] = json!(end);
+                    }
+                }
+                payload
+            }),
         }
     }
 
@@ -248,6 +388,20 @@ impl Intent {
                     && changes
                         .times
                         .is_none_or(|times| event.times() == Some(times))
+                    // A master already showing the new times proves
+                    // nothing about its components: every EXDATE/RDATE/
+                    // Override identity must still be generated by the
+                    // current rule, or a stale component settles unseen.
+                    && (changes.times.is_none() || !event.has_dangling_identities())
+            }
+            Self::Exclude { recurrence_id } => {
+                // Excluded and Override gone: an EXDATE beside a live
+                // Override does not settle the delete (the Override
+                // would still show).
+                let mut probe = event.clone();
+                probe.drop_override(recurrence_id).is_ok()
+                    && event.excludes_occurrence(recurrence_id)
+                    && probe.to_bytes() == event.to_bytes()
             }
             Self::Edit(Edit::SetPartstat {
                 attendee,
@@ -256,6 +410,15 @@ impl Intent {
             }) => event
                 .partstat_for(attendee, recurrence_id)
                 .is_some_and(|found| &found == partstat),
+            Self::Edit(Edit::Occurrence {
+                recurrence_id,
+                changes,
+            }) => {
+                let mut probe = event.clone();
+                probe.apply_override(recurrence_id, changes).is_ok()
+                    && probe.to_bytes() == event.to_bytes()
+            }
+            Self::Truncate { at } => event.ends_before(at).unwrap_or(false),
             _ => true,
         }
     }
@@ -267,8 +430,12 @@ impl Intent {
         match self {
             // The row's own bytes are the local view of a created Event;
             // a delete is the row's tombstone. Nothing to replay.
-            Self::Create { .. } | Self::Delete { .. } => Ok(()),
+            Self::Create { .. } | Self::Delete { .. } | Self::Move { .. } => Ok(()),
             Self::Edit(edit) => event.try_apply(edit).map_err(ReplayError::Edit),
+            Self::Exclude { recurrence_id } => event
+                .exclude_occurrence(recurrence_id)
+                .map_err(ReplayError::Edit),
+            Self::Truncate { at } => event.truncate_at(at).map_err(ReplayError::Split),
             Self::Split { at, uid, .. } => {
                 // A cut the copy no longer generates must not truncate
                 // what stands after it in the local view: validate by

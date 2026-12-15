@@ -24,6 +24,7 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId = 1):
     start: at(startUtc),
     end: at(endUtc),
     isSeries: false,
+    isFirst: false,
     isOverride: false,
     isInvitation: false,
     foreignZone: false,

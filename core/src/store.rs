@@ -748,7 +748,7 @@ impl Store {
         )?;
         let delete_pending: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pending_changes
-              WHERE calendar_id = ?1 AND href = ?2 AND kind = 'delete'
+              WHERE calendar_id = ?1 AND href = ?2 AND kind IN ('delete', 'move')
                 AND state = 'pending')",
             params![calendar.0, href],
             |row| row.get(0),
@@ -919,42 +919,127 @@ impl Store {
     ) -> Result<ChangeId, StoreError> {
         let uid = EventResource::parse(raw)?.uid().to_owned();
         let tx = self.conn.transaction()?;
-        let server_origin: Option<bool> = tx
+        insert_local_row_tx(&tx, calendar, href, &uid, raw)?;
+        let id = insert_change_tx(&tx, target, kind, intent)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Queues a cross-Calendar Move in one transaction: the moved bytes
+    /// become a local row in the target Calendar, the source row is
+    /// tombstoned, and the Move intent (targeted at the source) is the
+    /// one change that pushes both writes. When `cancel` is given (the
+    /// source was an unclaimed local Create), cancelling it — deleting
+    /// its row and preserving its Split descendants in the source
+    /// Calendar — is part of the same transaction, so a crash can
+    /// neither strand the Event rowless nor hide it with no intent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_move_local(
+        &mut self,
+        calendar: CalendarId,
+        href: &str,
+        raw: &[u8],
+        target: &Target,
+        kind: &str,
+        intent: &serde_json::Value,
+        cancel: Option<Cancellation<'_>>,
+        source_raw: &[u8],
+    ) -> Result<ChangeId, StoreError> {
+        let uid = EventResource::parse(raw)?.uid().to_owned();
+        let tx = self.conn.transaction()?;
+        if let Some((delete_rows, creates)) = cancel {
+            apply_cancellation_tx(&tx, target.calendar, delete_rows, creates, None)?;
+        }
+        insert_local_row_tx(&tx, calendar, href, &uid, raw)?;
+        if cancel.is_some() {
+            // The cancellation deleted the source row whole; put its
+            // tombstone back holding the *pre-move* bytes, so the Move
+            // change (targeted at the source) has its anchor and a
+            // discard restores the Event as it was before the move —
+            // edits made with the move go with it when it is undone.
+            insert_local_row_tx(&tx, target.calendar, &target.href, &uid, source_raw)?;
+        }
+        let tombstoned = tx.execute(
+            "UPDATE resources SET deleted_at = ?3
+             WHERE calendar_id = ?1 AND href = ?2",
+            params![target.calendar.0, target.href, Timestamp::now().as_second()],
+        )?;
+        if tombstoned != 1 {
+            return Err(StoreError::NotALocalRow(format!(
+                "no row to move at {}",
+                target.href
+            )));
+        }
+        let id = insert_change_tx(&tx, target, kind, intent)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Discards a pending Move in one transaction: the source stands
+    /// again (untombstoned, or restored as the local Create it was
+    /// cancelled from when the move was queued), the target row and
+    /// the Move intent go with it (Split descendants preserved as
+    /// Creates in the target Calendar, as for a discarded Create) —
+    /// a crash must never split the restore from the cancellation and
+    /// leave the still-queued Move to complete itself.
+    #[allow(clippy::too_many_arguments)]
+    pub fn discard_move(
+        &mut self,
+        source: &Target,
+        target_calendar: CalendarId,
+        target_href: &str,
+        target_delete_rows: &[String],
+        target_creates: &[(String, i64, serde_json::Value)],
+        restore_raw: Option<&[u8]>,
+        move_change: ChangeId,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        match restore_raw {
+            Some(raw) => {
+                let uid = EventResource::parse(raw)?.uid().to_owned();
+                insert_local_row_tx(&tx, source.calendar, &source.href, &uid, raw)?;
+                insert_change_tx(
+                    &tx,
+                    source,
+                    "create",
+                    &serde_json::json!({"v": 1, "uid": uid, "claimed": false}),
+                )?;
+            }
+            None => {
+                tx.execute(
+                    "UPDATE resources SET deleted_at = NULL
+                     WHERE calendar_id = ?1 AND href = ?2",
+                    params![source.calendar.0, source.href],
+                )?;
+            }
+        }
+        // A destination the server already owns is never hard-deleted
+        // by a discard: the Move is resolved (its intent removed, the
+        // source restored above) while the server copy stands.
+        let target_is_server: Option<bool> = tx
             .query_row(
                 "SELECT origin = 'server' FROM resources
-                  WHERE calendar_id = ?1 AND href = ?2",
-                params![calendar.0, href],
+                 WHERE calendar_id = ?1 AND href = ?2",
+                params![target_calendar.0, target_href],
                 |row| row.get::<_, bool>(0),
             )
             .optional()?;
-        if server_origin == Some(true) {
-            return Err(StoreError::NotALocalRow(format!(
-                "{href} has a server copy; a local compose cannot overwrite it"
-            )));
+        if target_is_server == Some(true) {
+            tx.execute(
+                "DELETE FROM pending_changes WHERE seq = ?1",
+                [move_change.0],
+            )?;
+        } else {
+            apply_cancellation_tx(
+                &tx,
+                target_calendar,
+                target_delete_rows,
+                target_creates,
+                Some(move_change),
+            )?;
         }
-        tx.execute(
-            "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
-             VALUES (?1, ?2, ?3, NULL, ?4, 'local')
-             ON CONFLICT (calendar_id, href) DO UPDATE
-             SET uid = excluded.uid, raw = excluded.raw, deleted_at = NULL,
-                 version = resources.version + 1",
-            params![calendar.0, href, uid, raw],
-        )?;
-        tx.execute(
-            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent, queued_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                target.calendar.0,
-                target.href,
-                target.recurrence_id,
-                kind,
-                intent.to_string(),
-                now_ms()
-            ],
-        )?;
-        let id = ChangeId(tx.last_insert_rowid());
         tx.commit()?;
-        Ok(id)
+        Ok(())
     }
 
     /// Queues a delete and tombstones its row in one transaction: a crash
@@ -1052,54 +1137,7 @@ impl Store {
         also_delete_change: Option<ChangeId>,
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
-        let calendar_gone: bool = tx
-            .query_row(
-                "SELECT gone FROM calendars WHERE id = ?1",
-                [calendar.0],
-                |row| row.get(0),
-            )
-            .optional()?
-            .unwrap_or(false);
-        // A preserved tail keeps its Split's queue time along with its
-        // seq: cancelling the head must not start (or skip) its grace.
-        let mut queued_at = Vec::with_capacity(creates.len());
-        for (_, seq, _) in creates {
-            queued_at.push(
-                tx.query_row(
-                    "SELECT queued_at_ms FROM pending_changes WHERE seq = ?1",
-                    [seq],
-                    |row| row.get::<_, Option<i64>>(0),
-                )
-                .optional()?
-                .flatten(),
-            );
-        }
-        for href in delete_rows {
-            tx.execute(
-                "DELETE FROM resources WHERE calendar_id = ?1 AND href = ?2",
-                params![calendar.0, href],
-            )?;
-        }
-        if let Some(change) = also_delete_change {
-            tx.execute("DELETE FROM pending_changes WHERE seq = ?1", [change.0])?;
-        }
-        for ((href, seq, payload), queued_at) in creates.iter().zip(queued_at) {
-            tx.execute(
-                "INSERT INTO pending_changes
-                     (seq, calendar_id, href, recurrence_id, kind, intent, queued_at_ms, state, conflict_reason)
-                 VALUES (?1, ?2, ?3, '', 'create', ?4, ?5, ?6, ?7)",
-                params![
-                    seq,
-                    calendar.0,
-                    href,
-                    payload.to_string(),
-                    queued_at,
-                    if calendar_gone { "conflict" } else { "pending" },
-                    calendar_gone.then_some("calendar-gone"),
-                ],
-            )?;
-        }
-        purge_unreferenced_tombstones(&tx)?;
+        apply_cancellation_tx(&tx, calendar, delete_rows, creates, also_delete_change)?;
         tx.commit()?;
         Ok(())
     }
@@ -1831,7 +1869,7 @@ impl Store {
         // recompose must not resurrect it in the occurrence view.
         let tail_delete_pending: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pending_changes
-              WHERE calendar_id = ?1 AND href = ?2 AND kind = 'delete'
+              WHERE calendar_id = ?1 AND href = ?2 AND kind IN ('delete', 'move')
                 AND state = 'pending')",
             params![calendar.0, tail_href],
             |row| row.get(0),
@@ -1924,9 +1962,23 @@ fn replayed_by_resource<'a>(
         };
         let tail = Intent::split_tail_href(&change.kind, &change.intent)
             .map(|href| (change.target.calendar, href));
+        // A Move's destination card shows the Move's pending/conflict
+        // state even though the intent is keyed to the source (whose
+        // row is hidden): status only — the destination row's bytes
+        // are already its local view, so the intent must not replay
+        // over them.
+        let destination = match Intent::from_stored(&change.kind, &change.intent) {
+            Some(Intent::Move { calendar_id, .. }) => change
+                .intent
+                .get("href")
+                .and_then(serde_json::Value::as_str)
+                .map(|href| (CalendarId::from_raw(calendar_id), href)),
+            _ => None,
+        };
         for key in [
             Some((change.target.calendar, change.target.href.as_str())),
             tail,
+            destination,
         ]
         .into_iter()
         .flatten()
@@ -1954,6 +2006,125 @@ struct ReplayFlags<'a> {
 
 /// Hard-deletes every tombstone nothing refers to any more. Every table
 /// that refers to resources must be checked here.
+/// A cancelled Create's effects: the rows to delete and its preserved
+/// Split descendants (href, queue seq, create payload) to keep.
+pub type Cancellation<'a> = (&'a [String], &'a [(String, i64, serde_json::Value)]);
+/// The owned form, while a queue is still computing it.
+pub type OwnedCancellation = (Vec<String>, Vec<(String, i64, serde_json::Value)>);
+
+/// Inserts (or refreshes) a locally composed row, refusing a href the
+/// server already owns. Runs inside the caller's transaction.
+fn insert_local_row_tx(
+    tx: &rusqlite::Transaction<'_>,
+    calendar: CalendarId,
+    href: &str,
+    uid: &str,
+    raw: &[u8],
+) -> Result<(), StoreError> {
+    let server_origin: Option<bool> = tx
+        .query_row(
+            "SELECT origin = 'server' FROM resources
+             WHERE calendar_id = ?1 AND href = ?2",
+            params![calendar.0, href],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?;
+    if server_origin == Some(true) {
+        return Err(StoreError::NotALocalRow(format!(
+            "{href} has a server copy; a local compose cannot overwrite it"
+        )));
+    }
+    tx.execute(
+        "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
+         VALUES (?1, ?2, ?3, NULL, ?4, 'local')
+         ON CONFLICT (calendar_id, href) DO UPDATE
+         SET uid = excluded.uid, raw = excluded.raw, deleted_at = NULL,
+             version = resources.version + 1",
+        params![calendar.0, href, uid, raw],
+    )?;
+    Ok(())
+}
+
+/// Inserts one Pending change row inside the caller's transaction.
+fn insert_change_tx(
+    tx: &rusqlite::Transaction<'_>,
+    target: &Target,
+    kind: &str,
+    intent: &serde_json::Value,
+) -> Result<ChangeId, StoreError> {
+    tx.execute(
+        "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent, queued_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            target.calendar.0,
+            target.href,
+            target.recurrence_id,
+            kind,
+            intent.to_string(),
+            now_ms()
+        ],
+    )?;
+    Ok(ChangeId(tx.last_insert_rowid()))
+}
+
+fn apply_cancellation_tx(
+    tx: &rusqlite::Transaction<'_>,
+    calendar: CalendarId,
+    delete_rows: &[String],
+    creates: &[(String, i64, serde_json::Value)],
+    also_delete_change: Option<ChangeId>,
+) -> Result<(), StoreError> {
+    let calendar_gone: bool = tx
+        .query_row(
+            "SELECT gone FROM calendars WHERE id = ?1",
+            [calendar.0],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    // A preserved tail keeps its Split's queue time along with its
+    // seq: cancelling the head must not start (or skip) its grace.
+    let mut queued_at = Vec::with_capacity(creates.len());
+    for (_, seq, _) in creates {
+        queued_at.push(
+            tx.query_row(
+                "SELECT queued_at_ms FROM pending_changes WHERE seq = ?1",
+                [seq],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten(),
+        );
+    }
+    for href in delete_rows {
+        tx.execute(
+            "DELETE FROM resources WHERE calendar_id = ?1 AND href = ?2",
+            params![calendar.0, href],
+        )?;
+    }
+    if let Some(change) = also_delete_change {
+        tx.execute("DELETE FROM pending_changes WHERE seq = ?1", [change.0])?;
+    }
+    for ((href, seq, payload), queued_at) in creates.iter().zip(queued_at) {
+        tx.execute(
+                "INSERT INTO pending_changes
+                     (seq, calendar_id, href, recurrence_id, kind, intent, queued_at_ms, state, conflict_reason)
+                 VALUES (?1, ?2, ?3, '', 'create', ?4, ?5, ?6, ?7)",
+                params![
+                    seq,
+                    calendar.0,
+                    href,
+                    payload.to_string(),
+                    queued_at,
+                    if calendar_gone { "conflict" } else { "pending" },
+                    calendar_gone.then_some("calendar-gone"),
+                ],
+            )?;
+    }
+    purge_unreferenced_tombstones(tx)?;
+    Ok(())
+}
+
 fn purge_unreferenced_tombstones(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute(
         "DELETE FROM resources AS r WHERE deleted_at IS NOT NULL AND NOT EXISTS (

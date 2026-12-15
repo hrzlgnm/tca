@@ -357,10 +357,35 @@ fn a_move_of_an_event_the_server_made_all_day_is_a_conflict() {
 }
 
 #[test]
-fn a_move_of_an_event_the_server_made_a_series_is_a_conflict() {
-    a_move_that_no_longer_applies("series", |body| {
+fn a_move_replays_as_a_series_shift_onto_a_server_made_series() {
+    // Scope "all" on a Series: the queued times become the shifted
+    // master's DTSTART/DTEND, and the server's RRULE rides along.
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "series");
+    let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
+    let target = target(scratch.cal, &href);
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    let changes = Changes {
+        times: Some((at("2026-12-15T10:00:00Z"), at("2026-12-15T10:45:00Z"))),
+        ..Changes::default()
+    };
+    pending::queue_edit(&lock(&store), &target, changes).unwrap();
+    rig_edit(&format!("{}{href}", rig_url()), |body| {
         body.replace("END:VEVENT", "RRULE:FREQ=WEEKLY\r\nEND:VEVENT")
     });
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let on_server = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    for line in [
+        "DTSTART:20261215T100000Z",
+        "DTEND:20261215T104500Z",
+        "RRULE:FREQ=WEEKLY",
+    ] {
+        assert!(on_server.contains(line), "{line} in {on_server}");
+    }
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
 
 #[test]
@@ -526,6 +551,7 @@ fn a_split_truncates_first_then_creates_the_new_series() {
         "20270126T090000",
         "tail@tca",
         &tail_href,
+        None,
     )
     .unwrap();
 
@@ -1095,6 +1121,7 @@ fn a_split_whose_truncate_keeps_losing_its_race_conflicts_without_writing() {
         "20270126T090000",
         "tail@tca",
         "/cal/tail.ics",
+        None,
     )
     .unwrap();
 
@@ -1192,6 +1219,7 @@ fn a_deferred_split_blocks_its_tail_from_later_intents() {
         "20270126T090000",
         "tail@tca",
         "/cal/tail.ics",
+        None,
     )
     .unwrap();
     let tail_change =
@@ -1270,6 +1298,7 @@ fn a_truncate_whose_answer_was_lost_is_still_recorded_before_the_put() {
         "20270126T090000",
         "tail@tca",
         "/cal/tail.ics",
+        None,
     )
     .unwrap();
 
@@ -1404,6 +1433,7 @@ fn a_split_retries_its_truncate_after_a_412_and_completes() {
         "20270126T090000",
         "tail@tca",
         "/cal/tail.ics",
+        None,
     )
     .unwrap();
 
@@ -1554,6 +1584,7 @@ fn a_truncate_put_whose_response_is_lost_stays_attempted() {
         "20270126T090000",
         "tail@tca",
         "/cal/tail.ics",
+        None,
     )
     .unwrap();
 
@@ -1672,6 +1703,7 @@ fn a_412_after_a_lost_response_does_not_clear_the_uncertain_attempt() {
         "20270126T090000",
         "tail@tca",
         "/cal/tail.ics",
+        None,
     )
     .unwrap();
 
@@ -1767,6 +1799,7 @@ fn a_cut_removed_by_another_client_after_412s_is_not_adopted() {
         "20270126T090000",
         "tail@tca",
         "/cal/tail.ics",
+        None,
     )
     .unwrap();
 
@@ -1958,6 +1991,7 @@ fn a_receipt_confirmed_truncate_recovers_via_user_confirmation() {
         "20270126T090000",
         "tail@tca",
         "/cal/tail.ics",
+        None,
     )
     .unwrap();
 
@@ -2512,6 +2546,7 @@ fn a_confirmed_split_resumes_past_a_one_off_head() {
         "20270110T090000",
         "oneoff-tail@tca",
         "/cal/tail.ics",
+        None,
     )
     .unwrap();
 
@@ -2938,6 +2973,7 @@ fn a_delayed_404_landing_after_a_concurrent_confirm_clears_nothing() {
         "20270126T090000",
         "tail@tca",
         "/cal/tail.ics",
+        None,
     )
     .unwrap();
 
@@ -3105,6 +3141,7 @@ fn a_confirmed_split_does_not_resume_over_a_head_with_later_occurrences() {
         "20270126T090000",
         "tail@tca",
         "/cal/tail.ics",
+        None,
     )
     .unwrap();
 
@@ -3268,6 +3305,7 @@ fn setup_series_split(store: &Mutex<Store>, cal: CalendarId) {
         "20270126T090000",
         "tail@tca",
         "/cal/tail.ics",
+        None,
     )
     .unwrap();
 }
@@ -4865,4 +4903,417 @@ fn a_clock_set_back_past_the_window_holds_nothing() {
         1,
         "the server was asked"
     );
+}
+
+#[test]
+fn a_this_one_edit_pushes_an_override_to_the_server() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "override");
+    let href = seeded(&store, id, &scratch.href, "series.ics", SERIES.as_bytes());
+    let target = target(scratch.cal, &href);
+    pending::queue_override(
+        &lock(&store),
+        &target,
+        "20270126T090000",
+        Changes {
+            summary: Some("Only this".into()),
+            ..Changes::default()
+        },
+    )
+    .unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let on_server = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(
+        on_server.contains("RECURRENCE-ID:20270126T090000Z"),
+        "{on_server}"
+    );
+    assert!(on_server.contains("SUMMARY:Only this"), "{on_server}");
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_this_one_delete_pushes_an_exdate_and_drops_the_override() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "exclude");
+    let href = seeded(&store, id, &scratch.href, "series.ics", SERIES.as_bytes());
+    let target = target(scratch.cal, &href);
+    pending::queue_exclude(&lock(&store), &target, "20270112T090000").unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let on_server = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(!on_server.contains("RECURRENCE-ID:20270112"), "{on_server}");
+    assert!(
+        on_server.contains("EXDATE:20270112T090000Z") || on_server.contains(",20270112T090000Z"),
+        "{on_server}"
+    );
+}
+
+#[test]
+fn a_this_and_following_delete_pushes_a_truncated_series() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "truncate");
+    let href = seeded(&store, id, &scratch.href, "series.ics", SERIES.as_bytes());
+    let target = target(scratch.cal, &href);
+    pending::queue_truncate(&lock(&store), &target, "20270126T090000").unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let on_server = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    let parsed = EventResource::parse(on_server.as_bytes()).unwrap();
+    let shown: Vec<String> = parsed
+        .occurrences(
+            "2027-01-01T00:00:00Z".parse().unwrap().."2027-02-15T00:00:00Z".parse().unwrap(),
+            &TimeZone::UTC,
+        )
+        .iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start.to_string(),
+            When::AllDay { .. } => "all-day".into(),
+        })
+        .collect();
+    assert_eq!(shown.len(), 2, "{shown:?} in {on_server}");
+}
+
+#[test]
+fn a_move_pushes_a_create_in_the_target_and_a_delete_in_the_source() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let source = scratch(&store, id, "move-source");
+    let target_cal = scratch(&store, id, "move-target");
+    let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
+    let target = target(source.cal, &href);
+    let moved = String::from_utf8_lossy(&event("a@tca")).replace("SUMMARY:Synced", "SUMMARY:Moved");
+    let target_href = format!("{}a.ics", target_cal.href);
+    pending::queue_move(
+        &mut lock(&store),
+        &target,
+        target_cal.cal,
+        &target_href,
+        moved.as_bytes(),
+        moved.as_bytes(),
+        Some(Changes {
+            summary: Some("Moved".into()),
+            ..Changes::default()
+        }),
+    )
+    .unwrap();
+    // Locally the Event already lives in the target Calendar only.
+    assert!(
+        lock(&store)
+            .local_event(source.cal, "a@tca")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        lock(&store)
+            .local_event(target_cal.cal, "a@tca")
+            .unwrap()
+            .is_some()
+    );
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
+    let on_server = rig_get(&format!("{}{target_href}", rig_url())).unwrap();
+    assert!(on_server.contains("SUMMARY:Moved"), "{on_server}");
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_delete_queued_on_a_moves_destination_settles_after_the_move_creates_it() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let source = scratch(&store, id, "move-delete-source");
+    let target_cal = scratch(&store, id, "move-delete-target");
+    let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
+    let source_target = target(source.cal, &href);
+    let target_href = format!("{}a.ics", target_cal.href);
+    pending::queue_move(
+        &mut lock(&store),
+        &source_target,
+        target_cal.cal,
+        &target_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    // Delete the moved Event before anything has synced.
+    pending::queue_delete(&mut lock(&store), &target(target_cal.cal, &target_href)).unwrap();
+
+    // Two pushes cover either Calendar order: the destination Delete
+    // either waits for the Move's create or settles against the
+    // validator the create recorded — but it must settle, not conflict.
+    let _ = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!(report.conflicts, 0, "{report:?}");
+    assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
+    assert!(rig_get(&format!("{}{target_href}", rig_url())).is_none());
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_move_recreates_a_destination_removed_before_its_delete_retry() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let source = scratch(&store, id, "move-recreate-source");
+    let target_cal = scratch(&store, id, "move-recreate-target");
+    let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
+    let source_target = target(source.cal, &href);
+    let target_href = format!("{}a.ics", target_cal.href);
+    let change = pending::queue_move(
+        &mut lock(&store),
+        &source_target,
+        target_cal.cal,
+        &target_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    // Pretend an earlier push already created the destination and
+    // confirmed the phase — then someone else removes it server-side
+    // before the delete retry (no sync in between to tell us).
+    let dest_url = format!("{}{target_href}", rig_url());
+    rig_put(&dest_url, &event("a@tca"));
+    let source_etag = lock(&store)
+        .server_copy(source.cal, &href)
+        .unwrap()
+        .and_then(|row| row.etag.clone());
+    let confirmed = tca_core::intent::Intent::Move {
+        calendar_id: target_cal.cal.raw(),
+        href: target_href.clone(),
+        uid: "a@tca".into(),
+        phase: tca_core::intent::SplitPhase::Confirmed,
+        base_etag: source_etag,
+        await_create: false,
+        changes: None,
+    };
+    assert!(
+        lock(&store)
+            .set_intent_checked(change, &confirmed.to_stored().1)
+            .unwrap()
+    );
+    rig_delete(&dest_url);
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    // The destination was recreated and only then the source deleted:
+    // at no point was the Event copy-less on the server.
+    assert!(
+        rig_get(&dest_url).is_some(),
+        "destination must be recreated"
+    );
+    assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn chained_moves_settle_in_order_without_losing_the_event() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let a = scratch(&store, id, "chain-a");
+    let b = scratch(&store, id, "chain-b");
+    let c = scratch(&store, id, "chain-c");
+    let href = seeded(&store, id, &a.href, "a.ics", &event("a@tca"));
+    let a_target = target(a.cal, &href);
+    let b_href = format!("{}a.ics", b.href);
+    pending::queue_move(
+        &mut lock(&store),
+        &a_target,
+        b.cal,
+        &b_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    let b_target = target(b.cal, &b_href);
+    let c_href = format!("{}a.ics", c.href);
+    pending::queue_move(
+        &mut lock(&store),
+        &b_target,
+        c.cal,
+        &c_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+
+    let _ = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!(report.conflicts, 0, "{report:?}");
+    assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
+    assert!(rig_get(&format!("{}{b_href}", rig_url())).is_none());
+    assert!(rig_get(&format!("{}{c_href}", rig_url())).is_some());
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_move_recreates_a_destination_whose_cached_row_was_purged() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let source = scratch(&store, id, "purge-source");
+    let target_cal = scratch(&store, id, "purge-target");
+    let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
+    let source_target = target(source.cal, &href);
+    let target_href = format!("{}a.ics", target_cal.href);
+    let change = pending::queue_move(
+        &mut lock(&store),
+        &source_target,
+        target_cal.cal,
+        &target_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    let dest_url = format!("{}{target_href}", rig_url());
+    rig_put(&dest_url, &event("a@tca"));
+    let source_etag = lock(&store)
+        .server_copy(source.cal, &href)
+        .unwrap()
+        .and_then(|row| row.etag.clone());
+    let confirmed = tca_core::intent::Intent::Move {
+        calendar_id: target_cal.cal.raw(),
+        href: target_href.clone(),
+        uid: "a@tca".into(),
+        phase: tca_core::intent::SplitPhase::Confirmed,
+        base_etag: source_etag,
+        await_create: false,
+        changes: None,
+    };
+    assert!(
+        lock(&store)
+            .set_intent_checked(change, &confirmed.to_stored().1)
+            .unwrap()
+    );
+    // Another client removes B; B's sync observes it and purges the
+    // cached row, then our delete retry push runs.
+    rig_delete(&dest_url);
+    lock(&store)
+        .remove_resource(target_cal.cal, &target_href)
+        .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    assert!(
+        rig_get(&dest_url).is_some(),
+        "destination must be recreated from the live source"
+    );
+    assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
+}
+
+#[test]
+fn a_move_attempted_retry_recreates_a_destination_removed_with_a_stale_cached_row() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let source = scratch(&store, id, "attempt-source");
+    let target_cal = scratch(&store, id, "attempt-target");
+    let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
+    let source_target = target(source.cal, &href);
+    let target_href = format!("{}a.ics", target_cal.href);
+    let change = pending::queue_move(
+        &mut lock(&store),
+        &source_target,
+        target_cal.cal,
+        &target_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    // An earlier attempt persisted Attempted and recorded a server
+    // copy; meanwhile another client removed the destination.
+    let dest_url = format!("{}{target_href}", rig_url());
+    rig_put(&dest_url, &event("a@tca"));
+    lock(&store)
+        .record_server_copy_keeping_delete(
+            target_cal.cal,
+            &target_href,
+            None,
+            &event("a@tca"),
+            None,
+        )
+        .unwrap();
+    let source_etag = lock(&store)
+        .server_copy(source.cal, &href)
+        .unwrap()
+        .and_then(|row| row.etag.clone());
+    let attempted = tca_core::intent::Intent::Move {
+        calendar_id: target_cal.cal.raw(),
+        href: target_href.clone(),
+        uid: "a@tca".into(),
+        phase: tca_core::intent::SplitPhase::Attempted,
+        base_etag: source_etag,
+        await_create: false,
+        changes: None,
+    };
+    assert!(
+        lock(&store)
+            .set_intent_checked(change, &attempted.to_stored().1)
+            .unwrap()
+    );
+    rig_delete(&dest_url);
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    assert!(
+        rig_get(&dest_url).is_some(),
+        "destination must be recreated, not adopted stale"
+    );
+    assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
+}
+
+#[test]
+fn a_move_whose_recreate_landed_but_source_vanished_completes_not_releases() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let source = scratch(&store, id, "lost-source");
+    let target_cal = scratch(&store, id, "lost-target");
+    let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
+    let source_target = target(source.cal, &href);
+    let target_href = format!("{}a.ics", target_cal.href);
+    let change = pending::queue_move(
+        &mut lock(&store),
+        &source_target,
+        target_cal.cal,
+        &target_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    // The recreate PUT landed (response lost, nothing recorded), the
+    // Move sits in Attempted, and the source has since been removed
+    // server-side by someone else.
+    let dest_url = format!("{}{target_href}", rig_url());
+    rig_put(&dest_url, &event("a@tca"));
+    let attempted = tca_core::intent::Intent::Move {
+        calendar_id: target_cal.cal.raw(),
+        href: target_href.clone(),
+        uid: "a@tca".into(),
+        phase: tca_core::intent::SplitPhase::Attempted,
+        base_etag: None,
+        await_create: false,
+        changes: None,
+    };
+    assert!(
+        lock(&store)
+            .set_intent_checked(change, &attempted.to_stored().1)
+            .unwrap()
+    );
+    rig_delete(&format!("{}{href}", rig_url()));
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    assert!(
+        rig_get(&dest_url).is_some(),
+        "landed destination must be kept, not orphaned by a discardable release"
+    );
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
 }

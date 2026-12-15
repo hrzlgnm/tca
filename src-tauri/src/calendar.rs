@@ -118,12 +118,23 @@ pub async fn update_event(
     display_zone: String,
 ) -> Result<MutationResult, ApiError> {
     let calendar = id.calendar_id;
+    // A move changes two Calendars: both are told, and both are queued
+    // for a push after the undo grace (the Move's own push creates in
+    // the target and deletes in the source, in either order).
+    let mut calendars = vec![calendar];
+    if let Some(target) = fields.calendar_id
+        && target != calendar
+    {
+        calendars.push(target);
+    }
     let result = with_store(&accounts, move |store| {
         contract::update_event(store, &id, &fields, scope, &display_zone)
     })
     .await?;
-    announce(&app, vec![calendar]);
-    background.queue_calendar_after_undo_grace(CalendarId::from_raw(calendar));
+    announce(&app, calendars.clone());
+    for calendar in calendars {
+        background.queue_calendar_after_undo_grace(CalendarId::from_raw(calendar));
+    }
     Ok(result)
 }
 
@@ -146,17 +157,51 @@ pub async fn delete_event(
     Ok(result)
 }
 
+/// The destination Calendar of the Move `change_id` names, if it is
+/// one: discarding it restores the source (possibly as a fresh Create
+/// owing a push), so the destination is announced too and the source
+/// is queued for a push after the undo grace.
+async fn move_destination(accounts: &Shared<'_>, change_id: i64) -> Option<i64> {
+    with_store(accounts, move |store| {
+        Ok(store
+            .pending_changes()
+            .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?
+            .iter()
+            .find(|change| change.id.raw() == change_id && change.kind == "move")
+            .and_then(|change| {
+                change
+                    .intent
+                    .get("calendar_id")
+                    .and_then(|value| value.as_i64())
+            }))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 #[tauri::command]
 pub async fn undo_change(
     app: AppHandle,
     accounts: Shared<'_>,
+    background: crate::sync::SharedSync<'_>,
     change_id: i64,
 ) -> Result<(), ApiError> {
+    let destination = move_destination(&accounts, change_id).await;
     let calendar = with_store(&accounts, move |store| {
         contract::undo_change(store, change_id)
     })
     .await?;
-    announce(&app, vec![calendar]);
+    let mut calendars = vec![calendar];
+    if let Some(destination) = destination {
+        calendars.push(destination);
+        // Undoing a Move of an unsent Event restores it as a fresh
+        // Create in the source; queue that Calendar so the Create is
+        // pushed after its own undo grace instead of waiting for the
+        // next periodic sync.
+        background.queue_calendar_after_undo_grace(CalendarId::from_raw(calendar));
+    }
+    announce(&app, calendars);
     Ok(())
 }
 
@@ -171,13 +216,20 @@ pub async fn list_pending_changes(
 pub async fn discard_pending_change(
     app: AppHandle,
     accounts: Shared<'_>,
+    background: crate::sync::SharedSync<'_>,
     change_id: i64,
 ) -> Result<(), ApiError> {
+    let destination = move_destination(&accounts, change_id).await;
     let calendar = with_store(&accounts, move |store| {
         contract::discard_pending_change(store, change_id)
     })
     .await?;
-    announce(&app, vec![calendar]);
+    let mut calendars = vec![calendar];
+    if let Some(destination) = destination {
+        calendars.push(destination);
+        background.queue_calendar_after_undo_grace(CalendarId::from_raw(calendar));
+    }
+    announce(&app, calendars);
     Ok(())
 }
 
