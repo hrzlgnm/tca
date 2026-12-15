@@ -210,6 +210,8 @@
   const weekTitle = $derived(shownWeekTitle(days))
 
   let calendars = $state<CalendarView[]>([])
+  /** Until the first load lands, no Calendars means "not known yet", not "no Account". */
+  let calendarsLoaded = $state(false)
   const writableCalendars = $derived(
     calendars.filter((calendar) => !calendar.gone && !calendar.readOnly),
   )
@@ -338,6 +340,7 @@
       })
       if (current !== loads) return
       calendars = listed
+      calendarsLoaded = true
       occurrences = range.occurrences
       timeEntries = range.timeEntries ?? []
       refreshOpen(range.occurrences)
@@ -856,6 +859,7 @@
     const chosen = writableCalendars.some((calendar) => calendar.id === calendarId)
     if (!chosen && defaultCalendars.length === 0) {
       ghost = null
+      if (!calendarsLoaded) return
       return say(
         writableCalendars.length
           ? 'No writable Calendar is shown'

@@ -62,6 +62,8 @@ interface Served {
   occurrences?: OccurrenceView[]
   entries?: TimeEntryView[]
   tracked?: boolean
+  /** Holds list_calendars back until it resolves. */
+  listed?: Promise<void>
 }
 
 /** Serves the week view, keeping `calendars` as the core's store would. */
@@ -72,7 +74,7 @@ function serve(served: Served) {
       calls.push([cmd, args as Args])
       switch (cmd) {
         case 'list_calendars':
-          return served.calendars
+          return (served.listed ?? Promise.resolve()).then(() => served.calendars)
         case 'get_range':
           return { occurrences: served.occurrences ?? [], timeEntries: served.entries ?? [] }
         case 'set_calendar_hidden': {
@@ -324,4 +326,21 @@ test('Enter on a focused legend name toggles it rather than opening the selected
   expect(await fireEvent.keyDown(home, { key: 'Enter' })).toBe(true)
   expect(await fireEvent.keyDown(home, { key: ' ' })).toBe(true)
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('a quick-create before the Calendars have loaded does nothing rather than ask for an Account', async () => {
+  let release = () => {}
+  const listed = new Promise<void>((resolve) => (release = resolve))
+  const calls = serve({ calendars: [calendar(1, 'Work')], listed })
+  render(WeekView, { zone: 'UTC' })
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('list_calendars'))
+
+  await clickGrid(2, 13)
+  expect(screen.queryByTestId('toast')).toBeNull()
+  expect(screen.queryByRole('dialog', { name: 'New Event' })).toBeNull()
+
+  release()
+  await screen.findByRole('button', { name: 'Work' })
+  await clickGrid(2, 13)
+  expect(await screen.findByRole('dialog', { name: 'New Event' })).toBeTruthy()
 })
