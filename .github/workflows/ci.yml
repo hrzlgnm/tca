@@ -7,7 +7,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    # edited revalidates the PR title; the code jobs below skip title-only edits.
+    # edited revalidates the PR title; the code jobs below skip only when the title changed.
     types: [opened, edited, reopened, synchronize]
 
 permissions:
@@ -83,7 +83,7 @@ jobs:
   prettier:
     name: Prettier
     needs: changes
-    if: github.event.action != 'edited' && needs.changes.outputs.code == 'true'
+    if: (github.event.action != 'edited' || !github.event.changes.title) && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -97,7 +97,7 @@ jobs:
   frontend:
     name: Frontend
     needs: changes
-    if: github.event.action != 'edited' && needs.changes.outputs.code == 'true'
+    if: (github.event.action != 'edited' || !github.event.changes.title) && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -111,7 +111,7 @@ jobs:
   rust:
     name: Rust
     needs: changes
-    if: github.event.action != 'edited' && needs.changes.outputs.code == 'true'
+    if: (github.event.action != 'edited' || !github.event.changes.title) && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     # Reused from mdns-browser: Ubuntu 26.04 with libwebkit2gtk-4.1-dev and
     # librsvg2-dev preinstalled, so no slow apt-get step here. Digest pinned;
