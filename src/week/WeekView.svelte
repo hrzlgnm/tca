@@ -51,7 +51,6 @@
     calendarColor,
     clockText,
     columns,
-    isoWeek,
     localeWeekRule,
     MIN_CARD_HOURS,
     monthGrid,
@@ -60,7 +59,7 @@
     resolveWeekRule,
     shiftWall,
     splitWall,
-    thursdayInWeek,
+    shownWeekTitle,
     wallAt,
     wallClock,
     wallMinutes,
@@ -151,8 +150,8 @@
   })
   const days = $derived(weekDays(anchor, weekRule))
   const cols = $derived(columns(days, today, weekRule))
-  /** The Thursday of the shown week: the title's month and ISO week. */
-  const thursday = $derived(thursdayInWeek(days))
+  /** The shown week's Thursday with its ISO year and week: the title. */
+  const weekTitle = $derived(shownWeekTitle(days))
 
   let calendars = $state<CalendarView[]>([])
   const writableCalendars = $derived(
@@ -290,11 +289,11 @@
   // The mini-month: open, and which month it shows (any day of it).
   let picking = $state(false)
   let pickMonth = $state<IsoDate>('')
-  const pickDays = $derived(monthGrid(pickMonth || thursday, weekRule))
+  const pickDays = $derived(monthGrid(pickMonth || weekTitle.thursday, weekRule))
   /** The mini-month's weekday initials, from its own first row. */
   const pickInitials = $derived(pickDays.slice(0, 7).map((day) => date(day, { weekday: 'narrow' })))
   function togglePicker() {
-    pickMonth = thursday
+    pickMonth = weekTitle.thursday
     picking = !picking
   }
   // Focus starts on today, or on the shown week's first day when today is
@@ -1330,8 +1329,8 @@
 <div class="week">
   <header>
     <button class="month" aria-expanded={picking} aria-haspopup="dialog" onclick={togglePicker}>
-      {date(thursday, { month: 'long' })}
-      <span class="sub">{thursday.slice(0, 4)} · W{isoWeek(thursday)}</span>
+      {date(weekTitle.thursday, { month: 'long' })}
+      <span class="sub">{weekTitle.year} · W{weekTitle.week}</span>
       <span class="caret" class:open={picking} aria-hidden="true">⌄</span>
     </button>
     {#if picking}

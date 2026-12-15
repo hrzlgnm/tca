@@ -393,6 +393,22 @@ export function isoWeek(day: IsoDate): number {
   return Math.floor((utc(thursday) - utc(january1)) / DAY_MS / 7) + 1
 }
 
+/** What the title shows for a shown week: its Thursday, and that
+ * Thursday's calendar year and ISO week number. The Thursday's year is
+ * the ISO week-year, whatever day the shown week opens on — a Sunday- or
+ * Saturday-first window straddles two ISO weeks, and the Thursday inside
+ * it decides which one is shown. */
+export interface ShownWeekTitle {
+  thursday: IsoDate
+  year: number
+  week: number
+}
+
+export function shownWeekTitle(days: IsoDate[]): ShownWeekTitle {
+  const thursday = thursdayInWeek(days)
+  return { thursday, year: Number(thursday.slice(0, 4)), week: isoWeek(thursday) }
+}
+
 /** Hours since midnight as a 24-hour clock, `09:05`. */
 export function clockText(hours: number): string {
   const minutes = Math.round(hours * 60)

@@ -268,6 +268,11 @@ test('an injected Sunday-first locale shows Sunday first, and navigation and the
   await fireEvent.keyDown(window, { key: 'm' })
   const initials = [...document.querySelectorAll('.dow')].map((dow) => dow.textContent?.trim())
   expect(initials).toEqual(['S', 'M', 'T', 'W', 'T', 'F', 'S'])
+
+  // Picking a day there lands on its Sunday-first week.
+  await fireEvent.click(screen.getByRole('button', { name: 'Monday, 21 December 2026' }))
+  await vi.waitFor(() => expect(queries.at(-1)?.fromDate).toBe('2026-12-20'))
+  expect(queries.at(-1)?.toDate).toBe('2026-12-26')
 })
 
 test('under a Sunday-first locale, choosing Monday re-queries Monday-first and survives a restart', async () => {

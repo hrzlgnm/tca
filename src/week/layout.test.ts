@@ -12,6 +12,7 @@ import {
   placeTimed,
   resolveWeekRule,
   shiftWall,
+  shownWeekTitle,
   thursdayInWeek,
   wallAt,
   wallTime,
@@ -89,6 +90,58 @@ test('the ISO week of a Sunday-first week is its Thursday’s, not its Sunday’
   expect(isoWeek(thursdayInWeek(shown))).toBe(51)
   // The Sunday opening the week belongs to the previous ISO week.
   expect(isoWeek(shown[0])).toBe(50)
+})
+
+test('the shown week’s ISO year and week are its Thursday’s, for every first day', () => {
+  const sundayFirst = { firstDay: 7, weekend: [6, 7] }
+  const saturdayFirst = { firstDay: 6, weekend: [5, 6] }
+  // Monday-first windows at the year boundary.
+  expect(shownWeekTitle(weekDays('2025-12-29'))).toEqual({
+    thursday: '2026-01-01',
+    year: 2026,
+    week: 1,
+  })
+  expect(shownWeekTitle(weekDays('2026-12-28'))).toEqual({
+    thursday: '2026-12-31',
+    year: 2026,
+    week: 53,
+  })
+  // Sunday-first windows straddling two ISO weeks: the Sunday itself is in
+  // another ISO week than the Thursday inside the shown week.
+  const straddling = weekDays('2026-12-27', sundayFirst)
+  expect(straddling[0]).toBe('2026-12-27')
+  expect(isoWeek(straddling[0]!)).toBe(52)
+  expect(shownWeekTitle(straddling)).toEqual({ thursday: '2026-12-31', year: 2026, week: 53 })
+  const opening = weekDays('2027-01-03', sundayFirst)
+  expect(isoWeek(opening[0]!)).toBe(53)
+  expect(shownWeekTitle(opening)).toEqual({ thursday: '2027-01-07', year: 2027, week: 1 })
+  // Saturday-first across the same boundary.
+  expect(shownWeekTitle(weekDays('2026-12-26', saturdayFirst))).toEqual({
+    thursday: '2026-12-31',
+    year: 2026,
+    week: 53,
+  })
+})
+
+test('ISO week numbering pins the first-Thursday rule when January 1st is a Friday, Saturday or Sunday', () => {
+  // 2021-01-01 is a Friday: the last Monday-start week of 2020 is its week 53.
+  expect(shownWeekTitle(weekDays('2020-12-28'))).toEqual({
+    thursday: '2020-12-31',
+    year: 2020,
+    week: 53,
+  })
+  // 2022-01-01 is a Saturday: 2021 has 52 ISO weeks.
+  expect(shownWeekTitle(weekDays('2021-12-27'))).toEqual({
+    thursday: '2021-12-30',
+    year: 2021,
+    week: 52,
+  })
+  // 2023-01-01 is a Sunday: 2022 has 52 ISO weeks.
+  expect(shownWeekTitle(weekDays('2022-12-26'))).toEqual({
+    thursday: '2022-12-29',
+    year: 2022,
+    week: 52,
+  })
 })
 
 test('a mini-month grid starts on the first day of its rule', () => {
