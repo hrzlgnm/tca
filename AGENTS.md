@@ -62,8 +62,12 @@ formatting rewraps code and makes later exact-match edits miss). Run
 `pnpm format` (or `pnpm exec prettier --write` on the touched files),
 then confirm `pnpm format:check` passes. CI's Prettier job rejects
 unformatted code, so a change is not ready to push until the check is
-clean. The same once-after-edits rule applies to the other formatters
-(`cargo fmt`, …) for the files a change touches.
+clean.
+
+Likewise, when a change touches Rust code (`core/**`, `src-tauri/**`),
+run `cargo fmt --all` once after all edits are in (never between
+rounds, for the same reason) before validation and committing, and
+confirm `cargo fmt --all -- --check` passes.
 
 ## Spelling
 
