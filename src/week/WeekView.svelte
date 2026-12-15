@@ -284,11 +284,15 @@
   }
 
   // A Series moves with Series editing (#37), All-day Events with #38.
+  const calendarGone = (occurrence: OccurrenceView) =>
+    calendars.some((calendar) => calendar.id === occurrence.id.calendarId && calendar.gone)
   const movable = (occurrence: OccurrenceView) =>
     !occurrence.allDay && !occurrence.readOnly && !occurrence.isSeries && !isGhost(occurrence)
   const unmovable = (occurrence: OccurrenceView) =>
     occurrence.readOnly
-      ? 'Only a Reply can change it'
+      ? calendarGone(occurrence)
+        ? 'Its Calendar is gone from the server'
+        : 'Only a Reply can change it'
       : occurrence.isSeries
         ? 'Moving a Series comes with Series editing'
         : 'All-day Events can’t be moved yet'
@@ -540,7 +544,12 @@
   }
 
   function remove(occurrence: OccurrenceView) {
-    if (occurrence.readOnly) return say('Only a Reply can change an Invitation')
+    if (occurrence.readOnly)
+      return say(
+        calendarGone(occurrence)
+          ? 'Its Calendar is gone from the server'
+          : 'Only a Reply can change an Invitation',
+      )
     const run = (scope: Scope) =>
       change(`Deleted “${occurrence.title}”`, () => deleteEvent(occurrence.id, scope, zone))
     closePopover()
@@ -1136,7 +1145,12 @@
     <p class="status" aria-live="polite">
       <b>{selected.title}</b>
       {#if selected.readOnly}
-        <span>read-only: only a Reply can change it</span><kbd>Enter</kbd> details
+        <span
+          >read-only:
+          {calendarGone(selected)
+            ? 'its Calendar is gone from the server'
+            : 'only a Reply can change it'}</span
+        ><kbd>Enter</kbd> details
       {:else}
         {#if movable(selected)}<kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length{/if}
         <kbd>Enter</kbd> edit <kbd>r</kbd> rename <kbd>Del</kbd> delete

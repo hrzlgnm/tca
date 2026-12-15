@@ -392,10 +392,7 @@ impl Sync {
                 lock(store).set_needs_login(creds.account, true)?;
                 Err(SyncError::Unauthorized)
             }
-            Err(_) => Ok(AccountSyncReport {
-                account: creds.account.raw(),
-                calendars: Vec::new(),
-            }),
+            Err(err) => Err(SyncError::Server(err.to_string())),
         }
     }
 

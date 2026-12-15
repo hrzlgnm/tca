@@ -346,6 +346,22 @@ test('an Invitation shows its details read-only, and keys do not move it', async
   expect(popover.textContent).toContain('me@example.com (you)')
 })
 
+test('a gone Calendar Event says its Calendar is gone, not a Reply', async () => {
+  const gone = timed('Standup', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    readOnly: true,
+  })
+  serve([gone], {
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+
+  expect((await screen.findByRole('status')).textContent).toContain(
+    'its Calendar is gone from the server',
+  )
+})
+
 test('Delete on a one-off deletes it, and Ctrl Z undoes the last change', async () => {
   const sent = serve([standup()], { delete_event: () => result(9) })
   render(WeekView, { zone: 'UTC' })
