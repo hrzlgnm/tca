@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { onMount } from 'svelte'
   import {
     addAccount,
+    CoreEvent,
     failure,
     listAccounts,
     logInAgain,
+    onCoreEvent,
     previewAccountSetup,
     removeAccount,
     type Account,
@@ -59,6 +62,14 @@
     }
   }
   refresh()
+
+  // A background sync can mark an Account needs-login (or clear it after
+  // a re-login elsewhere) while this view is open: re-pull the list so
+  // the re-login form tracks the store, not only this view's own actions.
+  onMount(() => {
+    const stop = onCoreEvent(CoreEvent.syncStatusChanged, () => refresh())
+    return () => stop.then((unlisten) => unlisten())
+  })
 
   // A password belongs to the server it was typed for: forget it with that server.
   function forgetServer() {
