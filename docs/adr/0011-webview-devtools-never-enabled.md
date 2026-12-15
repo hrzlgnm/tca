@@ -1,0 +1,12 @@
+# WebView devtools are never enabled: the webview holds sensitive data
+
+Enabling the webview's developer tools (inspector, console or remote debugging) is not an option in tca, in any build a user or support session might run. The webview necessarily holds user-related data in order to render it — Event titles, descriptions and locations, attendee names and addresses, Calendar and Account names and URLs, and Time tracker picker names and entry notes — and to enter new data, including credentials typed into Account setup and Time tracker connect forms. Developer tools put that data one console evaluation away from disclosure: the DOM and network traffic can be read, form state (including a password or API key being typed) can be inspected, and the Tauri command surface can be invoked directly, bypassing the UI's own constraints. A support flow that asks a user to open devtools and paste what they see would normalise exactly the exposure the redacted diagnostic log exists to avoid. Credentials are never returned to the webview (ADR 0007), but that reduces, and does not remove, the risk.
+
+## Consequences
+
+- **No devtools in the shipped app.** The app must not open, offer or enable webview devtools, an inspector shortcut, a remote-debugging port, or an environment/flag toggle for any of them, and must not enable the framework feature that provides them. Reintroducing devtools in any form requires superseding this ADR with a stated reason the exposure is acceptable.
+- **Debugging goes through the diagnostic log.** Frontend and command failures are diagnosed from the redacted, shareable log (issue #165), not from inspecting a live webview against real data. "Open devtools and check the console/network tab" is not a support or debugging step for tca.
+- **Development debugging stays off the real profile.** Frontend development and testing use the standalone Vite browser build and component tests with fixture data; the Tauri webview runs against a real store only without devtools attached. Developer convenience never justifies pointing an inspector at real Calendars, Events or credentials.
+- **Existing posture is kept, not assumed.** No code currently enables devtools; keeping it that way is part of the logging work's static gates (issue #165), so a future dependency or framework-default change cannot silently turn the inspector on.
+
+Spec: [Comprehensive V2 debugging with redacted logging](https://github.com/hrzlgnm/tca/issues/165).
