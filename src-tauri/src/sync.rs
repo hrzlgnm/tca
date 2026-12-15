@@ -148,6 +148,15 @@ impl BackgroundSync {
     /// engine itself decides when the 24 h reconcile is due.
     pub fn start(self: &Arc<Self>) {
         self.queue_all(true);
+        // A change made just before tca last quit may still be inside its
+        // undo grace window (issue #110), so the start run holds it and
+        // the wake-up its mutation scheduled died with the old process:
+        // sync once more when any such window has surely passed.
+        let after_grace = Arc::clone(self);
+        spawn_detached(move || {
+            std::thread::sleep(UNDO_GRACE + GRACE_MARGIN);
+            after_grace.queue_all(false);
+        });
         let this = Arc::clone(self);
         match std::thread::Builder::new()
             .name("tca-sync-schedule".into())

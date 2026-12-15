@@ -236,11 +236,12 @@ impl Sync {
         let base = checked_url(&creds.base_url).map_err(|err| SyncError::Setup(err.to_string()))?;
         let calendars = lock(store).calendars(creds.account)?;
         let mut reports = Vec::with_capacity(calendars.len());
+        let started = std::time::Instant::now();
         for calendar in &calendars {
             // Push first, then pull (issue #7): the pull's fresh copies are
             // what a replay that lost its race lands on, and a landed push
             // leaves nothing for the pull to fetch back.
-            let report = exclusive(store, calendar.id, now, |now| {
+            let report = exclusive(store, calendar.id, elapsed_since(now, started), |now| {
                 // The Account (or this Calendar) may have been removed
                 // after the snapshot above, while an earlier Calendar was
                 // syncing: nothing may be pushed or pulled for it now.
@@ -291,8 +292,9 @@ impl Sync {
     ) -> Result<PushReport, SyncError> {
         let calendars = lock(store).calendars(creds.account)?;
         let mut total = PushReport::default();
+        let started = std::time::Instant::now();
         for calendar in &calendars {
-            let report = exclusive(store, calendar.id, now, |now| {
+            let report = exclusive(store, calendar.id, elapsed_since(now, started), |now| {
                 self.push_calendar(store, creds, calendar, now)
             })?;
             total.pushed += report.pushed;
@@ -1758,18 +1760,19 @@ fn classify(err: SyncError) -> Result<Outcome, SyncError> {
 /// Whether a change still waits out its undo grace window (issue #110):
 /// never attempted, never possibly written, and queued less than
 /// [`pending::UNDO_GRACE_SECS`] before `now`. Every trigger pushes
-/// through here, so none of them can send it early. A queue time ahead
-/// of `now` (the clock was set back) holds nothing, so a change can
-/// never wait longer than the window.
+/// through here, so none of them can send it early. A queue time a
+/// little ahead of `now` still holds — a run's `now` can trail a change
+/// queued as it started (#112) — but one more than a window ahead (the
+/// clock was set back) holds nothing, so no change ever waits more than
+/// about two windows.
 fn in_undo_grace(change: &PendingChange, now: Timestamp) -> bool {
     if change.attempts > 0 || change.write_uncertain {
         return false;
     }
+    let grace = jiff::SignedDuration::from_secs(pending::UNDO_GRACE_SECS);
     change.queued_at.is_some_and(|queued| {
-        queued <= now
-            && queued
-                .checked_add(jiff::SignedDuration::from_secs(pending::UNDO_GRACE_SECS))
-                .is_ok_and(|ends| now < ends)
+        queued.checked_add(grace).is_ok_and(|ends| now < ends)
+            && now.checked_add(grace).is_ok_and(|soon| queued < soon)
     })
 }
 
@@ -1863,6 +1866,16 @@ fn calendar_exists(
         .calendars(account)?
         .iter()
         .any(|c| c.id == calendar))
+}
+
+/// `now` moved on by the time since `started`: a run that began at
+/// `now` gives each Calendar the time it reaches it, not the run's start.
+/// A change queued while an earlier Calendar synced must not look queued
+/// in the future, which would end its undo grace window early (#112).
+fn elapsed_since(now: Timestamp, started: std::time::Instant) -> Timestamp {
+    let elapsed =
+        jiff::SignedDuration::try_from(started.elapsed()).unwrap_or(jiff::SignedDuration::MAX);
+    now.checked_add(elapsed).unwrap_or(Timestamp::MAX)
 }
 
 fn exclusive<T>(

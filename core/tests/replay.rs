@@ -4582,3 +4582,88 @@ fn a_held_change_leaves_other_events_free() {
         .collect();
     assert_eq!(attempts, vec![1, 0], "only b was sent");
 }
+
+#[test]
+fn a_change_queued_while_an_earlier_calendar_syncs_is_still_held() {
+    // CodeAnt on #112: a run gives each Calendar its time as of now, not
+    // as of the run's start. A change made in the second Calendar while
+    // the first one is still pushing has a queue time after the run's
+    // start; it must still be held, not taken for a clock set back and
+    // pushed at once.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+        expect: "GET /cal/a.ics",
+        status: "500 Internal Server Error",
+        body: String::new(),
+        etag: "",
+        hold: true,
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    let store = std::sync::Arc::new(store);
+    let second = lock(&store)
+        .add_calendar(creds.account, "/cal2/", "Second")
+        .unwrap();
+    lock(&store)
+        .record_server_copy(second, "/cal2/b.ics", Some("\"1\""), &event("b@tca"))
+        .unwrap();
+    // Already tried once, so the first Calendar's change is due now.
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Due").unwrap();
+    let due = lock(&store).pending_changes().unwrap()[0].id;
+    lock(&store).note_attempt(due, None).unwrap();
+
+    let run_store = std::sync::Arc::clone(&store);
+    let run_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let started = Timestamp::now();
+    let run = std::thread::spawn(move || Sync::new().push_pending(&run_store, &run_creds, started));
+    signal_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    // Made while the first Calendar's push is on the wire.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    pending::queue_retitle(&lock(&store), &target(second, "/cal2/b.ics"), "New").unwrap();
+    let _ = release_tx.send(());
+
+    let report = run.join().unwrap().unwrap();
+    assert_eq!(report.deferred, 2, "a backing off, b held");
+    let fresh = lock(&store)
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .find(|change| change.target.calendar == second)
+        .unwrap();
+    assert_eq!(fresh.attempts, 0, "b was never sent");
+    contract::undo_change(&mut lock(&store), fresh.id.raw()).unwrap();
+}
+
+#[test]
+fn a_clock_set_back_past_the_window_holds_nothing() {
+    // A queue time more than a window ahead of `now` means the clock was
+    // set back: the change goes out instead of waiting for the clock to
+    // catch up.
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "500 Internal Server Error",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    let set_back = grace_ends(&store, change)
+        .checked_sub(jiff::SignedDuration::from_secs(
+            3 * pending::UNDO_GRACE_SECS,
+        ))
+        .unwrap();
+
+    Sync::new().push_pending(&store, &creds, set_back).unwrap();
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].attempts,
+        1,
+        "the server was asked"
+    );
+}
