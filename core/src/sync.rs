@@ -428,15 +428,15 @@ impl Sync {
                     if wrote.get() {
                         // Refused after a write went out (on its
                         // read-back): the write may have landed. Record
-                        // the attempt (undo refuses durably on it), then
-                        // release the claim so a later push can retry —
-                        // but only once the attempt is recorded; if that
-                        // write fails the claim stays, as undo would
-                        // otherwise allow discarding a landed write.
-                        claim.settled = matches!(
-                            lock(store).note_attempt_at_revision(change.id, change.revision, None,),
-                            Ok(true)
-                        );
+                        // the attempt unconditionally — undo refuses
+                        // durably on it even across a restart, and even
+                        // if the intent was amended mid-push (a
+                        // revision-checked record would miss then) —
+                        // then release the claim so a later push can
+                        // retry. If recording fails the claim stays, as
+                        // undo would otherwise allow discarding a
+                        // landed write.
+                        claim.settled = lock(store).note_attempt(change.id, None).is_ok();
                     } else {
                         // Refused before anything was written.
                         claim.settled = true;
@@ -446,13 +446,11 @@ impl Sync {
                 Err(err) => {
                     // The push stopped without a verdict, maybe after its
                     // write landed (a store failure saving the read-back,
-                    // say). Record the attempt so undo refuses after a
-                    // restart too, then release the claim for a retry —
-                    // unless recording failed, when the claim stays.
-                    claim.settled = matches!(
-                        lock(store).note_attempt_at_revision(change.id, change.revision, None),
-                        Ok(true)
-                    );
+                    // say). Record the attempt unconditionally so undo
+                    // refuses after a restart too, then release the claim
+                    // for a retry — unless recording failed, when the
+                    // claim stays.
+                    claim.settled = lock(store).note_attempt(change.id, None).is_ok();
                     return Err(err);
                 }
             }

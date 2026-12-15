@@ -4169,11 +4169,12 @@ fn a_refused_login_on_the_read_back_releases_the_claim_keeps_the_attempt() {
 }
 
 #[test]
-fn a_revision_mismatch_recording_the_attempt_keeps_the_claim() {
+fn a_revision_mismatch_recording_the_attempt_keeps_the_evidence() {
     // The retitle's read-back is held; meanwhile the intent is amended
-    // (revision bumped). The 401 then cannot record the attempt on the
-    // new revision, so the claim must stay: releasing it would let undo
-    // discard a write that may have landed under the old revision.
+    // (revision bumped). The 401 records the attempt unconditionally,
+    // so the claim can release for a retry while undo still refuses —
+    // durably, across a store reopen, even though the write that may
+    // have landed was the old revision's.
     let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
         HeldStep {
             expect: "GET /cal/a.ics",
@@ -4191,7 +4192,7 @@ fn a_revision_mismatch_recording_the_attempt_keeps_the_claim() {
             hold: true,
         },
     ]);
-    let (_dir, store, creds, cal) = fake_store(&base);
+    let (dir, store, creds, cal) = fake_store(&base);
     lock(&store)
         .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), FAKE_EVENT.as_bytes())
         .unwrap();
@@ -4222,10 +4223,14 @@ fn a_revision_mismatch_recording_the_attempt_keeps_the_claim() {
     let _ = release_tx.send(());
     assert!(matches!(push.join().unwrap(), Err(SyncError::Unauthorized)));
     assert!(
-        lock(&store).is_in_flight(change),
-        "the claim stays: the attempt was not recorded on the new revision"
+        !lock(&store).is_in_flight(change),
+        "the claim is released: the attempt was recorded"
     );
-    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 0);
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 1);
+    drop(store);
+    let mut reopened = Store::open(&dir.path().join("tca.db")).unwrap();
+    let err = contract::undo_change(&mut reopened, change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
 }
 
 #[test]
