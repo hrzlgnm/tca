@@ -1704,3 +1704,63 @@ fn moving_a_not_yet_synced_event_still_moves_and_undoes() {
     assert_eq!(f.store.pending_changes().unwrap().len(), 1);
     assert_eq!(f.store.pending_changes().unwrap()[0].kind, "create");
 }
+
+#[test]
+fn an_all_drag_of_a_shorter_override_keeps_the_masters_duration() {
+    let mut f = fixture();
+    // Weekly's master is 10:00-11:00; its Dec 29 occurrence has no
+    // Override in the fixture, so first make one shorter via ThisOne,
+    // then drag it (All) an hour later keeping its 30 minutes.
+    let occurrence = id(f.cal, "weekly@tca", Some("20261229T100000Z"));
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &fields(None, None, Some(("2026-12-29T10:00", "2026-12-29T10:30"))),
+        Scope::ThisOne,
+        "UTC",
+    )
+    .unwrap();
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &fields(None, None, Some(("2026-12-29T11:00", "2026-12-29T11:30"))),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let mut query = week(f.cal, "UTC");
+    query.from_date = "2026-12-14".into();
+    query.to_date = "2027-01-10".into();
+    query.include_time_entries = false;
+    let range = json_of(contract::get_range(&f.store, &query).unwrap());
+    let weekly: Vec<&serde_json::Value> = range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| {
+            o["id"]["uid"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("weekly"))
+        })
+        .collect();
+    // Ordinary occurrences keep the master's hour, now 11:00-12:00;
+    // the formerly-shorter Override keeps its own 30 minutes at its
+    // shifted identity (11:00-11:30 on Dec 29).
+    let spans: Vec<(String, String)> = weekly
+        .iter()
+        .filter_map(|o| {
+            Some((
+                o["start"]["local"].as_str()?.to_owned(),
+                o["end"]["local"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    assert!(
+        spans.contains(&("2026-12-15T11:00:00".into(), "2026-12-15T12:00:00".into())),
+        "{spans:?}"
+    );
+    assert!(
+        spans.contains(&("2026-12-29T11:00:00".into(), "2026-12-29T11:30:00".into())),
+        "{spans:?}"
+    );
+}

@@ -521,6 +521,29 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
                 ));
             }
             let target_calendar = crate::store::CalendarId::from_raw(calendar_id);
+            // A later Move already targets this move's destination as
+            // its source: cancelling this move would delete that
+            // destination row and orphan the later move's preview in
+            // its calendar with nothing to push it. Undo in queue
+            // order — the later move first.
+            let downstream = store.pending_changes()?.iter().any(|other| {
+                other.id != change
+                    && matches!(
+                        Intent::from_stored(&other.kind, &other.intent),
+                        Some(Intent::Move {
+                            calendar_id: from,
+                            href: to,
+                            ..
+                        }) if from == calendar_id && to == target_href.as_str()
+                    )
+                    && other.target.calendar == target_calendar
+                    && other.target.href == target_href
+            });
+            if downstream && !calendar_gone {
+                return Err(PendingError::WrongState(
+                    "a later Move starts at this move's destination; undo that one first".into(),
+                ));
+            }
             // A source cancelled away when the move was queued (it was
             // an unclaimed local Create) is restored as one, from the
             // target row's bytes. The restore, the target cancellation
@@ -529,14 +552,30 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
             // whose Create was cancelled (no Create intent stands for
             // it any more); a server row just untombstones.
             let source_row = store.server_copy(found.target.calendar, &found.target.href)?;
-            let source_has_create = store.pending_changes()?.iter().any(|change| {
+            // An earlier Move creating this source (chained moves
+            // A->B->C, undoing B->C) still owns the source row's
+            // creation: untombstone only, no second Create.
+            let pending_changes = store.pending_changes()?;
+            let source_has_create = pending_changes.iter().any(|change| {
                 change.target == found.target
                     && matches!(
                         Intent::from_stored(&change.kind, &change.intent),
                         Some(Intent::Create { .. })
                     )
             });
-            let restore_raw = match (&source_row, source_has_create) {
+            let source_has_move = pending_changes.iter().any(|change| {
+                change.id != found.id
+                    && matches!(
+                        Intent::from_stored(&change.kind, &change.intent),
+                        Some(Intent::Move {
+                            calendar_id,
+                            href,
+                            ..
+                        }) if calendar_id == found.target.calendar.raw()
+                        && href.as_str() == found.target.href.as_str()
+                    )
+            });
+            let restore_raw = match (&source_row, source_has_create || source_has_move) {
                 (Some(row), false) if row.local => Some(row.raw.clone()),
                 (None, _) => store
                     .server_copy(target_calendar, &target_href)?

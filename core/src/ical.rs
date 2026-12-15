@@ -600,6 +600,97 @@ impl EventResource {
     /// Whether nothing in this resource happens at or after `at`:
     /// the standing shape of a completed truncation, including a
     /// one-off head a Split left behind.
+    /// The end instant of the RDATE period starting at `want`, if the
+    /// master RDATEs one there (a period with an explicit end, the end
+    /// given as a duration, or a lone date whose span is the master's).
+    fn rdate_period_end(&self, want: IcalRecurDateTime, clock: &Clock) -> Option<i64> {
+        let master = self.master()?;
+        for item in &master.items {
+            let IcalItem::Prop(line) = item else { continue };
+            if !line.name.get().eq_ignore_ascii_case("RDATE") {
+                continue;
+            }
+            let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
+            for value in line.raw_value_str().split(',') {
+                let value = value.trim();
+                let (start, rest) = match value.split_once('/') {
+                    Some((start, rest)) => (start, Some(rest)),
+                    None => (value, None),
+                };
+                if identity_of(start.trim(), tzid.as_deref(), clock) != Some(want) {
+                    continue;
+                }
+                let start_instant = series_instant(want, clock);
+                return match rest {
+                    Some(end) if end.starts_with(['P', 'p']) => {
+                        let span = end.parse::<jiff::Span>().ok()?;
+                        Some(start_instant + span_total_seconds(&span))
+                    }
+                    Some(end) => {
+                        let end_identity = identity_of(end.trim(), tzid.as_deref(), clock)?;
+                        Some(series_instant(end_identity, clock))
+                    }
+                    None => {
+                        let (_, master_end) = self.times()?;
+                        Some(start_instant + (master_end - self.times()?.0))
+                    }
+                };
+            }
+        }
+        None
+    }
+
+    /// Whether any EXDATE/RDATE identity or Override RECURRENCE-ID no
+    /// longer names an Occurrence the current rule generates — the
+    /// stale-component shape a zero-shift reapply cannot distinguish
+    /// from a rightly applied edit.
+    pub fn has_dangling_identities(&self) -> bool {
+        if !self.is_series() {
+            return false;
+        }
+        let Ok(clock) = self.clock_through(None) else {
+            return true;
+        };
+        let mut components: Vec<IcalRecurDateTime> = Vec::new();
+        if let Some(master) = self.master() {
+            for item in &master.items {
+                let IcalItem::Prop(line) = item else { continue };
+                let name = line.name.get();
+                if !name.eq_ignore_ascii_case("EXDATE") && !name.eq_ignore_ascii_case("RDATE") {
+                    continue;
+                }
+                let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
+                for value in line.raw_value_str().split(',') {
+                    let start = value.trim().split('/').next().unwrap_or("").trim();
+                    if let Some(identity) = identity_of(start, tzid.as_deref(), &clock) {
+                        components.push(identity);
+                    }
+                }
+            }
+        }
+        for event in self.vevents() {
+            if let Some(line) = prop_line(event, "RECURRENCE-ID") {
+                let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
+                if let Some(identity) =
+                    identity_of(line.raw_value_str().as_ref(), tzid.as_deref(), &clock)
+                {
+                    components.push(identity);
+                }
+            }
+        }
+        if components.is_empty() {
+            return false;
+        }
+        // Generation ignores exclusion (an EXDATE'd identity is
+        // generated, just excluded), so walk a clone with the master's
+        // EXDATEs stripped: its visible expansion is the recurrence set.
+        let mut stripped = self.clone();
+        remove_prop(stripped.master_mut(), "EXDATE");
+        components
+            .iter()
+            .any(|identity| !stripped.walk_to(*identity).is_ok_and(|walk| walk.cut_is))
+    }
+
     /// Whether `recurrence_id` names the Series' first Occurrence: a
     /// Split there would be identical to editing all of it (decision #8).
     pub fn is_first_occurrence(&self, recurrence_id: Option<&str>) -> bool {
@@ -915,6 +1006,22 @@ impl EventResource {
             }
             None => None,
         };
+        // The same shift read on the Series' clock (civil seconds): the
+        // rule generates occurrences by civil time, so identities move
+        // by this even across a DST transition, where elapsed-seconds
+        // arithmetic would land an hour off.
+        let (mut civil_delta, mut civil_dur_delta, mut was_civil_duration) = (0i64, 0i64, 0i64);
+        if let (Some(clock), Some((new_start, new_end)), Some((was_start, was_end))) =
+            (&clock, changes.times, was_times)
+        {
+            let civil = |instant: i64| match &clock.zone {
+                Some(zone) => zone.local(instant).seconds(),
+                None => instant,
+            };
+            civil_delta = civil(new_start) - civil(was_start);
+            was_civil_duration = civil(was_end) - civil(was_start);
+            civil_dur_delta = (civil(new_end) - civil(new_start)) - was_civil_duration;
+        }
         for component in self.overrides_mut() {
             if let Some(summary) = &changes.summary
                 && was_summary.is_some()
@@ -940,46 +1047,59 @@ impl EventResource {
                 }
                 _ => {}
             }
-            let (Some((delta_start, delta_dur)), Some(clock)) = (shift, &clock) else {
+            let (Some((_, delta_dur)), Some(clock)) = (shift, &clock) else {
                 continue;
             };
             let was_duration = was_times
                 .map(|(start, end)| end - start)
                 .unwrap_or_default();
-            Self::shift_override(component, clock, delta_start, delta_dur, was_duration)?;
+            Self::shift_override(
+                component,
+                clock,
+                civil_delta,
+                civil_dur_delta,
+                was_civil_duration,
+                delta_dur,
+                was_duration,
+            )?;
         }
         let (Some((delta_start, _)), Some(clock)) = (shift, &clock) else {
             return Ok(());
         };
         let master = self.master_mut();
-        for item in &mut master.items {
-            let IcalItem::Prop(line) = item else { continue };
-            let name = line.name.get();
-            if name.eq_ignore_ascii_case("EXDATE") || name.eq_ignore_ascii_case("RDATE") {
-                let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
-                let raw = line.raw_value_str().into_owned();
-                let mut values = Vec::new();
-                let mut drop_zone = false;
-                for value in raw.split(',') {
-                    let value = value.trim();
-                    if value.is_empty() {
-                        continue;
-                    }
-                    let (text, drop) =
-                        shift_datelist_value(value, tzid.as_deref(), line, clock, delta_start)?;
-                    drop_zone |= drop;
-                    values.push(text);
+        // Snapshot the datelist/RRULE lines first: values that must
+        // drop their TZID (their shifted instant only reads in UTC)
+        // move to a sibling line of the same name without it, instead
+        // of de-zoning the values that still read in the line's zone.
+        let snapshot: Vec<(usize, String, Option<String>, String)> = master
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| match item {
+                IcalItem::Prop(line) => {
+                    let name = line.name.get();
+                    (name.eq_ignore_ascii_case("EXDATE")
+                        || name.eq_ignore_ascii_case("RDATE")
+                        || name.eq_ignore_ascii_case("RRULE"))
+                    .then(|| {
+                        (
+                            index,
+                            name.to_owned(),
+                            line.param::<TZID>().map(|tzid| tzid.into_owned()),
+                            line.raw_value_str().into_owned(),
+                        )
+                    })
                 }
-                line.value.set(&values);
-                if drop_zone {
-                    line.params
-                        .retain(|param| !param.name.get().eq_ignore_ascii_case("TZID"));
-                }
-            } else if name.eq_ignore_ascii_case("RRULE") {
-                // The bound moves with the Series: a timed move would
-                // otherwise strand the last Occurrence past an UNTIL
-                // still written at its old time. COUNT stays as counted.
-                let raw = line.raw_value_str().into_owned();
+                _ => None,
+            })
+            .collect();
+        let mut drop_lines: Vec<usize> = Vec::new();
+        let mut pushed_lines: Vec<IcalLine> = Vec::new();
+        for (index, name, tzid, raw) in &snapshot {
+            let IcalItem::Prop(line) = &mut master.items[*index] else {
+                continue;
+            };
+            if name.eq_ignore_ascii_case("RRULE") {
                 if let Some(at) = raw.to_ascii_uppercase().find("UNTIL=") {
                     let start = at + "UNTIL=".len();
                     let end = raw[start..]
@@ -1023,7 +1143,49 @@ impl EventResource {
                     let parts: Vec<String> = replaced.split(';').map(str::to_owned).collect();
                     set_rule_value(line, &parts);
                 }
+                continue;
             }
+            let mut kept: Vec<String> = Vec::new();
+            let mut moved: Vec<String> = Vec::new();
+            for value in raw.split(',') {
+                let value = value.trim();
+                if value.is_empty() {
+                    continue;
+                }
+                let (text, drop) =
+                    shift_datelist_value(value, tzid.as_deref(), line, clock, civil_delta)?;
+                if drop {
+                    moved.push(text);
+                } else {
+                    kept.push(text);
+                }
+            }
+            if moved.is_empty() {
+                line.value.set(&kept);
+            } else {
+                let mut sibling = line.clone();
+                sibling
+                    .params
+                    .retain(|param| !param.name.get().eq_ignore_ascii_case("TZID"));
+                sibling.value.set(&moved);
+                pushed_lines.push(sibling);
+                if kept.is_empty() {
+                    drop_lines.push(*index);
+                } else {
+                    line.value.set(&kept);
+                }
+            }
+        }
+        if !drop_lines.is_empty() {
+            let mut index = 0usize;
+            master.items.retain(|_| {
+                let keep = !drop_lines.contains(&index);
+                index += 1;
+                keep
+            });
+        }
+        for line in pushed_lines {
+            master.push_line(line);
         }
         Ok(())
     }
@@ -1033,8 +1195,10 @@ impl EventResource {
     fn shift_override(
         component: &mut IcalCst<'static>,
         clock: &Clock,
-        delta_start: i64,
-        delta_dur: i64,
+        civil_delta: i64,
+        civil_dur_delta: i64,
+        was_civil_duration: i64,
+        elapsed_dur_delta: i64,
         was_duration: i64,
     ) -> Result<(), EditError> {
         let rec_line = prop_line(component, "RECURRENCE-ID").ok_or(EditError::NotTimed)?;
@@ -1042,26 +1206,48 @@ impl EventResource {
         let rec_raw = rec_line.raw_value_str().into_owned();
         let rec_identity =
             identity_of(&rec_raw, rec_tzid.as_deref(), clock).ok_or(EditError::NotTimed)?;
-        let rec_instant = series_instant(rec_identity, clock);
+        // Identities move in civil seconds on the Series' clock (the
+        // rule generates by civil time); instants are only the
+        // formatting step back onto each line.
+        let shifted = |civil: IcalRecurDateTime, delta: i64| {
+            series_instant(
+                IcalRecurDateTime::from_seconds(civil.seconds() + delta),
+                clock,
+            )
+        };
+        let rec_new = shifted(rec_identity, civil_delta);
         let mirrors = prop_line(component, "DTSTART")
-            .and_then(|line| instant_of(line, clock))
-            .is_some_and(|start| start == rec_instant);
+            .and_then(|line| {
+                let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
+                identity_of(line.raw_value_str().as_ref(), tzid.as_deref(), clock)
+            })
+            .is_some_and(|identity| identity == rec_identity);
         let end_mirrors = prop_line(component, "DTEND")
-            .and_then(|line| instant_of(line, clock))
-            .is_some_and(|end| end == rec_instant + was_duration);
-        set_line_instant(component, "RECURRENCE-ID", rec_instant + delta_start, clock)?;
+            .and_then(|line| {
+                let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
+                identity_of(line.raw_value_str().as_ref(), tzid.as_deref(), clock)
+            })
+            .is_some_and(|identity| {
+                identity.seconds() == rec_identity.seconds() + was_civil_duration
+            });
+        set_line_instant(component, "RECURRENCE-ID", rec_new, clock)?;
         if mirrors {
-            set_line_instant(component, "DTSTART", rec_instant + delta_start, clock)?;
+            set_line_instant(component, "DTSTART", rec_new, clock)?;
             if prop_line(component, "DTEND").is_some() {
+                let end_line = prop_line(component, "DTEND").expect("checked above");
+                let end_tzid = end_line.param::<TZID>().map(|tzid| tzid.into_owned());
+                let end_identity = identity_of(
+                    end_line.raw_value_str().as_ref(),
+                    end_tzid.as_deref(),
+                    clock,
+                )
+                .ok_or(EditError::NotTimed)?;
                 let end_delta = if end_mirrors {
-                    delta_start + delta_dur
+                    civil_delta + civil_dur_delta
                 } else {
-                    delta_start
+                    civil_delta
                 };
-                let end_instant = prop_line(component, "DTEND")
-                    .and_then(|line| instant_of(line, clock))
-                    .ok_or(EditError::NotTimed)?;
-                set_line_instant(component, "DTEND", end_instant + end_delta, clock)?;
+                set_line_instant(component, "DTEND", shifted(end_identity, end_delta), clock)?;
             } else if let Some(line) = prop_line(component, "DURATION") {
                 // A DURATION mirroring the master's follows its change;
                 // the Override's own length keeps it.
@@ -1076,7 +1262,7 @@ impl EventResource {
                     set_prop(
                         component,
                         "DURATION",
-                        &format!("PT{}S", was_duration + delta_dur),
+                        &format!("PT{}S", was_duration + elapsed_dur_delta),
                     );
                 }
             }
@@ -1229,8 +1415,33 @@ impl EventResource {
         rec_line.value.set(&[rec_text]);
         component.push_line(rec_line);
         set_line_instant(&mut component, "DTSTART", rec_instant, &clock)?;
-        if prop_line(&component, "DTEND").is_some() {
-            set_line_instant(&mut component, "DTEND", rec_instant + duration, &clock)?;
+        // An RDATE period occurrence ends where its period ends, not
+        // a master-duration after its start.
+        match self.rdate_period_end(want, &clock) {
+            Some(period_end) => {
+                if prop_line(&component, "DTEND").is_some() {
+                    set_line_instant(&mut component, "DTEND", period_end, &clock)?;
+                } else {
+                    remove_prop(&mut component, "DURATION");
+                    let mut end_line = prop_line(&component, "DTSTART")
+                        .ok_or(EditError::NotTimed)?
+                        .clone();
+                    end_line.name.set("DTEND");
+                    let (text, drop_zone) =
+                        format_instant(period_end, &end_line, &clock).ok_or(EditError::NotTimed)?;
+                    end_line.value.set(&[text]);
+                    if drop_zone {
+                        end_line
+                            .params
+                            .retain(|param| !param.name.get().eq_ignore_ascii_case("TZID"));
+                    }
+                    component.push_line(end_line);
+                }
+            }
+            None if prop_line(&component, "DTEND").is_some() => {
+                set_line_instant(&mut component, "DTEND", rec_instant + duration, &clock)?;
+            }
+            None => {}
         }
         Self::apply_to_component(&comp_clock, &mut component, changes)?;
         self.cst
@@ -2041,6 +2252,14 @@ fn set_summary(component: &mut IcalCst<'_>, summary: &str) {
 /// `identity_of`'s reading onto the Series' clock. (Reading the civil
 /// value back through a property line's own form would misread a
 /// UTC-written identity of a zoned Series as UTC civil time.)
+/// The total length of a parsed DURATION span in seconds.
+fn span_total_seconds(span: &jiff::Span) -> i64 {
+    i64::from(span.get_days()) * 86_400
+        + i64::from(span.get_hours()) * 3_600
+        + span.get_minutes() * 60
+        + span.get_seconds()
+}
+
 fn series_instant(civil: IcalRecurDateTime, clock: &Clock) -> i64 {
     match &clock.zone {
         Some(zone) => zone.resolve(civil).literal_instant(civil),
@@ -2060,8 +2279,13 @@ fn shift_datelist_value(
     delta: i64,
 ) -> Result<(String, bool), EditError> {
     let shift_one = |text: &str| -> Result<(String, bool), EditError> {
+        // Identities live on the Series' clock and the rule generates
+        // occurrences by civil time, so the shift is civil: a weekly
+        // 09:00 stays 09:00-shaped across a DST transition even though
+        // the elapsed gap to the next occurrence changes.
         let identity = identity_of(text, tzid, clock).ok_or(EditError::NotTimed)?;
-        let instant = series_instant(identity, clock) + delta;
+        let shifted = IcalRecurDateTime::from_seconds(identity.seconds() + delta);
+        let instant = series_instant(shifted, clock);
         format_instant(instant, line, clock).ok_or(EditError::NotTimed)
     };
     match value.split_once('/') {

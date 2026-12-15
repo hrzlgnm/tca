@@ -13,7 +13,7 @@
      a save or a delete; it can't be moved until Series editing (#37). Every change shows a toast
      with Undo; Ctrl Z and Ctrl Shift Z step through them. -->
 <script lang="ts">
-  import { onMount, untrack } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
   import { backOut, cubicOut } from 'svelte/easing'
   import { fade, fly, scale } from 'svelte/transition'
   import {
@@ -584,7 +584,7 @@
     if (!staged) return
     // Never replace an open popover or another prompt (e.g. Delete):
     // ask again once that surface closes.
-    if (asking || editing) {
+    if (asking || editing || palette || drag) {
       if (stagedTimer) clearTimeout(stagedTimer)
       stagedTimer = setTimeout(askStaged, 600)
       return
@@ -1030,6 +1030,11 @@
     event.preventDefault()
     run()
   }
+
+  onDestroy(() => {
+    if (stagedTimer) clearTimeout(stagedTimer)
+    staged = null
+  })
 
   onMount(() => {
     if (scroller) scroller.scrollTop = HOUR * 7.5

@@ -783,7 +783,7 @@ impl Sync {
         if !matches!(intent, Intent::Move { .. }) {
             let destination_pending = {
                 let store = lock(store);
-                store.pending_changes()?.iter().any(|other| {
+                let move_pending = store.pending_changes()?.iter().any(|other| {
                     other.id != change.id
                         && matches!(
                             Intent::from_stored(&other.kind, &other.intent),
@@ -794,9 +794,16 @@ impl Sync {
                             }) if calendar_id == change.target.calendar.raw()
                                 && href == &change.target.href
                         )
-                }) && !store
-                    .server_copy(change.target.calendar, &change.target.href)?
-                    .is_some_and(|row| !row.local)
+                });
+                // A destination Delete waits for the whole Move to
+                // settle, not just its create leg: deleting the copy
+                // the Move still needs would strand the source delete.
+                let delete_behind_move = matches!(intent, Intent::Delete { .. }) && move_pending;
+                delete_behind_move
+                    || (move_pending
+                        && !store
+                            .server_copy(change.target.calendar, &change.target.href)?
+                            .is_some_and(|row| !row.local))
             };
             if destination_pending {
                 return Ok((Outcome::RetryLater, change.revision));
@@ -1066,6 +1073,30 @@ impl Sync {
         else {
             unreachable!("push_move is only called for a Move intent")
         };
+        // A chained Move (A->B->C) waits until the earlier Move has
+        // created its source in B: pushing it first would replay over
+        // B's stale or absent copy and lose server edits to A.
+        {
+            let store = lock(store);
+            let source_pending = store.pending_changes()?.iter().any(|other| {
+                other.id != change.id
+                    && matches!(
+                        Intent::from_stored(&other.kind, &other.intent),
+                        Some(Intent::Move {
+                            calendar_id: from,
+                            href: to,
+                            ..
+                        }) if from == calendar.id.raw() && to.as_str() == change.target.href.as_str()
+                    )
+            });
+            if source_pending
+                && !store
+                    .server_copy(calendar.id, &change.target.href)?
+                    .is_some_and(|row| !row.local)
+            {
+                return Ok(Outcome::RetryLater);
+            }
+        }
         let target_calendar = match lock(store).calendar(CalendarId::from_raw(*calendar_id))? {
             Some(target) => target,
             None => return Ok(Outcome::Conflict(pending::EVENT_GONE.into())),
@@ -1151,12 +1182,19 @@ impl Sync {
                 }
                 break;
             }
-            let Some(row) = row else {
-                return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
-            };
-            if !row.local && !bypass_cached {
-                // A foreign Event stands at the target href.
-                return Ok(Outcome::Conflict(pending::MOVE_TARGET_TAKEN.into()));
+            // On the bypass pass the cached destination row may have
+            // been purged by the deletion's sync: there is nothing to
+            // require locally — the source read below is the payload,
+            // validated before any PUT. Without the bypass, a missing
+            // row is simply gone.
+            if !bypass_cached {
+                let Some(row) = &row else {
+                    return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                };
+                if !row.local {
+                    // A foreign Event stands at the target href.
+                    return Ok(Outcome::Conflict(pending::MOVE_TARGET_TAKEN.into()));
+                }
             }
             // Replay the move's edit over the freshest source copy
             // (ADR 0005): server-side edits since the move was queued
@@ -1170,6 +1208,27 @@ impl Sync {
                 Ok(Some(fresh)) => {
                     copied_etag = fresh.etag.clone();
                     match EventResource::parse(&fresh.raw) {
+                        Ok(fresh_event) if fresh_event.uid() != uid.as_str() => {
+                            // The source href holds another Event now:
+                            // reject before any PUT leaves a stray copy.
+                            if phase == SplitPhase::Attempted
+                                && let Some(rev) = release(store, outcome_rev.get())?
+                            {
+                                outcome_rev.set(rev);
+                            }
+                            return Ok(Outcome::Conflict(pending::EDIT_NO_LONGER_APPLIES.into()));
+                        }
+                        Ok(fresh_event) if fresh_event.organizer_with_attendees() => {
+                            // The Event became an Invitation on the
+                            // server after queueing: like an ordinary
+                            // edit replay, leave it untouched.
+                            if phase == SplitPhase::Attempted
+                                && let Some(rev) = release(store, outcome_rev.get())?
+                            {
+                                outcome_rev.set(rev);
+                            }
+                            return Ok(Outcome::Conflict(pending::READ_ONLY.into()));
+                        }
                         Ok(mut fresh_event) => {
                             if let Some(changes) = move_changes
                                 && fresh_event
@@ -1182,10 +1241,30 @@ impl Sync {
                             }
                             fresh_event.to_bytes()
                         }
-                        Err(_) => fresh.raw.clone(),
+                        Err(_) => {
+                            if phase == SplitPhase::Attempted
+                                && let Some(rev) = release(store, outcome_rev.get())?
+                            {
+                                outcome_rev.set(rev);
+                            }
+                            return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into()));
+                        }
                     }
                 }
-                Ok(None) => row.raw.clone(),
+                Ok(None) => match &row {
+                    Some(row) => row.raw.clone(),
+                    None => {
+                        // No cached preview and no live source: nothing
+                        // usable to copy. Release any claim so the Move
+                        // is discardable instead of trapped Attempted.
+                        if phase == SplitPhase::Attempted
+                            && let Some(rev) = release(store, outcome_rev.get())?
+                        {
+                            outcome_rev.set(rev);
+                        }
+                        return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                    }
+                },
                 Err(err) => return classify(err),
             };
             if phase == SplitPhase::None {
@@ -2561,9 +2640,12 @@ fn revert_calendar(store: &Mutex<Store>, calendar: CalendarId) -> Result<u32, Sy
                 // (restored as its cancelled Create when it was one)
                 // and the destination preview goes with it. The
                 // discard removes the change, so no Reverted mark.
-                if crate::pending::discard_change(&mut lock(store), change.id).is_ok() {
-                    continue;
-                }
+                // Whether the discard lands or fails, never fall
+                // through to the Reverted mark: a failed discard
+                // leaves the Move pending (and retryable), not
+                // silently dropped with the source still hidden.
+                let _ = crate::pending::discard_change(&mut lock(store), change.id);
+                continue;
             }
             Some(Intent::Delete { .. }) => {
                 let _ = lock(store).untombstone(calendar, &change.target.href);

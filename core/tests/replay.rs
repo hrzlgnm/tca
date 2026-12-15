@@ -5083,15 +5083,6 @@ fn a_move_recreates_a_destination_removed_before_its_delete_retry() {
         .server_copy(source.cal, &href)
         .unwrap()
         .and_then(|row| row.etag.clone());
-    lock(&store)
-        .record_server_copy_keeping_delete(
-            target_cal.cal,
-            &target_href,
-            None,
-            &event("a@tca"),
-            None,
-        )
-        .unwrap();
     let confirmed = tca_core::intent::Intent::Move {
         calendar_id: target_cal.cal.raw(),
         href: target_href.clone(),
@@ -5118,4 +5109,101 @@ fn a_move_recreates_a_destination_removed_before_its_delete_retry() {
     );
     assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
     assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn chained_moves_settle_in_order_without_losing_the_event() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let a = scratch(&store, id, "chain-a");
+    let b = scratch(&store, id, "chain-b");
+    let c = scratch(&store, id, "chain-c");
+    let href = seeded(&store, id, &a.href, "a.ics", &event("a@tca"));
+    let a_target = target(a.cal, &href);
+    let b_href = format!("{}a.ics", b.href);
+    pending::queue_move(
+        &mut lock(&store),
+        &a_target,
+        b.cal,
+        &b_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    let b_target = target(b.cal, &b_href);
+    let c_href = format!("{}a.ics", c.href);
+    pending::queue_move(
+        &mut lock(&store),
+        &b_target,
+        c.cal,
+        &c_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+
+    let _ = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!(report.conflicts, 0, "{report:?}");
+    assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
+    assert!(rig_get(&format!("{}{b_href}", rig_url())).is_none());
+    assert!(rig_get(&format!("{}{c_href}", rig_url())).is_some());
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_move_recreates_a_destination_whose_cached_row_was_purged() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let source = scratch(&store, id, "purge-source");
+    let target_cal = scratch(&store, id, "purge-target");
+    let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
+    let source_target = target(source.cal, &href);
+    let target_href = format!("{}a.ics", target_cal.href);
+    let change = pending::queue_move(
+        &mut lock(&store),
+        &source_target,
+        target_cal.cal,
+        &target_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    let dest_url = format!("{}{target_href}", rig_url());
+    rig_put(&dest_url, &event("a@tca"));
+    let source_etag = lock(&store)
+        .server_copy(source.cal, &href)
+        .unwrap()
+        .and_then(|row| row.etag.clone());
+    let confirmed = tca_core::intent::Intent::Move {
+        calendar_id: target_cal.cal.raw(),
+        href: target_href.clone(),
+        uid: "a@tca".into(),
+        phase: tca_core::intent::SplitPhase::Confirmed,
+        base_etag: source_etag,
+        await_create: false,
+        changes: None,
+    };
+    assert!(
+        lock(&store)
+            .set_intent_checked(change, &confirmed.to_stored().1)
+            .unwrap()
+    );
+    // Another client removes B; B's sync observes it and purges the
+    // cached row, then our delete retry push runs.
+    rig_delete(&dest_url);
+    lock(&store)
+        .remove_resource(target_cal.cal, &target_href)
+        .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    assert!(
+        rig_get(&dest_url).is_some(),
+        "destination must be recreated from the live source"
+    );
+    assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
 }

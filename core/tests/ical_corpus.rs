@@ -1893,3 +1893,98 @@ fn a_this_one_edit_reaches_a_visible_override_beside_an_exdate() {
     assert!(text.contains("SUMMARY:Renamed"), "{text}");
     assert!(text.contains("DTSTART:20261222T120000Z"), "{text}");
 }
+
+#[test]
+fn an_all_shift_moves_identities_by_civil_time_across_dst() {
+    // Berlin springs forward Sun 2026-03-29: a weekly 09:00 Series
+    // moved to 11:00 civil has its Mar 29 EXDATE at 11:00 Berlin
+    // (09:00Z in CEST), not 12:00 Berlin as elapsed arithmetic gives.
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    let mut event = wrap(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20260301T000000Z\r\n\
+         DTSTART;TZID=Europe/Berlin:20260322T090000\r\nDTEND;TZID=Europe/Berlin:20260322T100000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Weekly\r\nEXDATE;TZID=Europe/Berlin:20260329T090000\r\n\
+         END:VEVENT\r\n",
+    );
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    // Mar 22 09:00 CET = 08:00Z; telling 11:00 Berlin = 10:00Z.
+    event
+        .try_apply(&Edit::Update(Changes {
+            times: Some((at("2026-03-22T10:00:00Z"), at("2026-03-22T11:00:00Z"))),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(
+        text.contains("EXDATE;TZID=Europe/Berlin:20260329T110000"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_this_one_edit_on_an_rdate_period_ends_the_override_at_the_period_end() {
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    let mut event = wrap(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Weekly\r\n\
+         RDATE:20261218T090000Z/20261218T093000Z\r\n\
+         END:VEVENT\r\n",
+    );
+    event
+        .try_apply(&Edit::Occurrence {
+            recurrence_id: "20261218T090000".into(),
+            changes: Changes {
+                summary: Some("Short".into()),
+                ..Changes::default()
+            },
+        })
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(text.contains("DTSTART:20261218T090000Z"), "{text}");
+    assert!(text.contains("DTEND:20261218T093000Z"), "{text}");
+    assert!(!text.contains("DTEND:20261218T100000Z"), "{text}");
+}
+
+#[test]
+fn a_timed_update_does_not_hold_over_stale_components() {
+    // The master already shows the edited times, but its EXDATE still
+    // names the old 09:00 identity: a zero-shift reapply proves
+    // nothing, and the stale EXDATE must not settle the intent.
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    let event = wrap(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Weekly\r\nEXDATE:20261222T090000Z\r\n\
+         END:VEVENT\r\n",
+    );
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    let intent = tca_core::intent::Intent::Edit(Edit::Update(Changes {
+        times: Some((at("2026-12-15T10:00:00Z"), at("2026-12-15T11:00:00Z"))),
+        ..Changes::default()
+    }));
+    assert!(!intent.holds_in(&event));
+    // And it does hold once the EXDATE names a generated occurrence.
+    let fixed = wrap(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Weekly\r\nEXDATE:20261222T100000Z\r\n\
+         END:VEVENT\r\n",
+    );
+    assert!(intent.holds_in(&fixed));
+}

@@ -597,12 +597,18 @@ pub fn update_event(
                 let was = occurrence_times.ok_or_else(|| {
                     ApiError::validation("that Occurrence's times can't be rewritten")
                 })?;
-                let (master_start, _) = local.event.times().ok_or_else(|| {
+                let (master_start, master_end) = local.event.times().ok_or_else(|| {
                     ApiError::validation("that Occurrence's times can't be rewritten")
                 })?;
                 let (start, end) = adjusted_times(fields, (start, end), was, &clock)?;
-                changes.times =
-                    Some((master_start + (start - was.0), master_start + (end - was.0)));
+                changes.times = Some((
+                    master_start + (start - was.0),
+                    // The selected occurrence's duration change —
+                    // not its duration — applies to the master:
+                    // dragging a shorter Override must not shrink
+                    // every ordinary occurrence.
+                    master_end + (start - was.0) + ((end - start) - (was.1 - was.0)),
+                ));
             }
             Scope::All => {
                 if let Some(was) = local.event.times() {
@@ -709,9 +715,15 @@ pub fn update_event(
             let mut views = find_event(store, id)
                 .map(|head| upserted_window(&context, &head, &display, around))
                 .unwrap_or_default();
-            if let Some((tail_href, _)) = &tail
-                && let Ok(mut locals) = store.local_events()
-                && let Some(tail_local) = locals.drain(..).find(|local| local.href == *tail_href)
+            if let Some((_, tail_uid)) = &tail
+                && let Ok(tail_local) = find_event(
+                    store,
+                    &OccurrenceId {
+                        calendar_id: id.calendar_id,
+                        uid: tail_uid.clone(),
+                        recurrence_id: None,
+                    },
+                )
             {
                 views.extend(upserted_window(&context, &tail_local, &display, around));
             }
