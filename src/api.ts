@@ -193,6 +193,8 @@ export interface CalendarView {
   gone: boolean
   /** The server grants no write to it. */
   readOnly: boolean
+  /** The Calendar's stored colour, one of the picker's swatches. */
+  color: string
 }
 
 export interface PendingChangeView {
@@ -252,6 +254,8 @@ export function apiError(err: unknown): ApiError {
 export const displayZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 
 export const listCalendars = () => invoke<CalendarView[]>('list_calendars')
+export const setCalendarColor = (calendarId: number, color: string) =>
+  invoke<null>('set_calendar_color', { calendarId, color })
 export const removeCalendar = (calendarId: number) =>
   invoke<null>('remove_calendar', { calendarId })
 export const getRange = (query: RangeQuery) => invoke<RangeView>('get_range', { query })

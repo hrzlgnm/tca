@@ -29,6 +29,7 @@
     onCoreEvent,
     refreshTimeEntries,
     removeCalendar,
+    setCalendarColor,
     syncNow,
     undoChange,
     updateEvent,
@@ -47,6 +48,7 @@
   } from '../api'
   import {
     addDays,
+    CALENDAR_COLORS,
     cardBox,
     calendarColor,
     clockText,
@@ -229,8 +231,43 @@
   let outcomeTimer: ReturnType<typeof setTimeout> | undefined
 
   const colorOf = $derived(
-    new Map(calendars.map((calendar, index) => [calendar.id, calendarColor(index)])),
+    new Map(
+      calendars.map((calendar, index) => [calendar.id, calendar.color ?? calendarColor(index)]),
+    ),
   )
+
+  // The legend's colour picker: which Calendar's swatches are open, and
+  // where (relative to the header) the panel hangs below its dot.
+  let colorFor = $state<CalendarView | null>(null)
+  let colorAt = $state<{ x: number; y: number }>({ x: 0, y: 0 })
+  function toggleColorPicker(calendar: CalendarView, event: MouseEvent) {
+    if (colorFor?.id === calendar.id) {
+      colorFor = null
+      return
+    }
+    const target = event.currentTarget as HTMLElement
+    const dot = target.getBoundingClientRect()
+    const head = target.closest('header')!.getBoundingClientRect()
+    colorAt = { x: dot.left - head.left, y: dot.bottom - head.top + 6 }
+    colorFor = calendar
+  }
+  function focusDot(calendarId: number) {
+    document.querySelector<HTMLElement>(`[data-color-for="${calendarId}"]`)?.focus()
+  }
+  async function pickColor(calendar: CalendarView, color: string) {
+    colorFor = null
+    if (color === calendar.color) {
+      focusDot(calendar.id)
+      return
+    }
+    try {
+      await setCalendarColor(calendar.id, color)
+      calendars = calendars.map((c) => (c.id === calendar.id ? { ...c, color } : c))
+    } catch (cause) {
+      say(apiError(cause).message)
+    }
+    focusDot(calendar.id)
+  }
   const nowAt = $derived(wallClock(now, zone))
 
   // Loads can finish out of order; only the newest may show.
@@ -356,6 +393,7 @@
   function onclick(event: MouseEvent) {
     if (!picking || !(event.target instanceof Element)) return
     if (!event.target.closest('.mm, .month')) picking = false
+    if (colorFor && !event.target.closest('.legend')) colorFor = null
   }
 
   function pickWeek(day: IsoDate) {
@@ -1315,6 +1353,12 @@
   )
 
   function onkeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && colorFor) {
+      const id = colorFor.id
+      colorFor = null
+      focusDot(id)
+      return
+    }
     if (laneOpen) {
       if (event.key === 'Escape') laneOpen = null
       return
@@ -1543,12 +1587,40 @@
               ? 'Read-only Calendar'
               : undefined}
         >
-          {!calendar.gone && calendar.readOnly ? '🔒 ' : ''}{calendar.name}{calendar.gone
+          {#if calendar.gone}
+            <span class="cdot" aria-hidden="true"></span>
+          {:else}
+            <button
+              class="cdot"
+              data-color-for={calendar.id}
+              aria-label="Colour of {calendar.name}"
+              aria-haspopup="true"
+              aria-expanded={colorFor?.id === calendar.id}
+              onclick={(event) => toggleColorPicker(calendar, event)}
+            ></button>
+          {/if}{!calendar.gone && calendar.readOnly ? '🔒 ' : ''}{calendar.name}{calendar.gone
             ? ' — gone from server'
             : ''}
         </li>
       {/each}
     </ul>
+    {#if colorFor}
+      <span
+        class="swatches"
+        role="group"
+        aria-label="Colour of {colorFor.name}"
+        style="left:{colorAt.x}px; top:{colorAt.y}px"
+      >
+        {#each CALENDAR_COLORS as swatch (swatch)}
+          <button
+            style="background:{swatch}"
+            aria-label="Use colour {swatch} for {colorFor.name}"
+            aria-pressed={colorFor.color === swatch}
+            onclick={() => pickColor(colorFor!, swatch)}
+          ></button>
+        {/each}
+      </span>
+    {/if}
     <!-- Always mounted so the live region announces reliably, and inside the
          header so a sync never shifts the grid. -->
     <span class="syncing" role="status">{syncing ? 'Syncing…' : ''}</span>
@@ -1983,15 +2055,47 @@
   .legend li.gone {
     text-decoration: line-through;
   }
-  .legend li::before {
-    content: '';
+  .legend .cdot {
     display: inline-block;
+    flex: none;
     width: 7px;
     height: 7px;
     border-radius: 50%;
     background: var(--c);
     margin-right: 6px;
     vertical-align: 1px;
+    padding: 0;
+  }
+  button.cdot {
+    border: none;
+    cursor: pointer;
+  }
+  button.cdot:hover {
+    outline: 2px solid color-mix(in srgb, var(--c) 55%, transparent);
+    outline-offset: 2px;
+  }
+  .swatches {
+    position: absolute;
+    z-index: 50;
+    display: flex;
+    gap: 6px;
+    padding: 8px;
+    background: var(--surface);
+    border: 1px solid var(--line2);
+    border-radius: 12px;
+    box-shadow: 0 20px 50px rgb(0 0 0 / 0.18);
+  }
+  .swatches button {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 1px solid rgb(0 0 0 / 0.18);
+    padding: 0;
+    cursor: pointer;
+  }
+  .swatches button[aria-pressed='true'] {
+    outline: 2px solid var(--fg);
+    outline-offset: 2px;
   }
   .cmd {
     flex: none;

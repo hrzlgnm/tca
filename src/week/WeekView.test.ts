@@ -11,8 +11,8 @@ import WeekView from './WeekView.svelte'
 type Args = Record<string, unknown>
 
 const calendars = [
-  { id: 1, accountId: 1, name: 'Work', gone: false },
-  { id: 2, accountId: 1, name: 'Home', gone: false },
+  { id: 1, accountId: 1, name: 'Work', gone: false, color: '#6e56cf' },
+  { id: 2, accountId: 1, name: 'Home', gone: false, color: '#0b8fd6' },
 ]
 
 function timed(title: string, startUtc: string, endUtc: string, calendarId = 1): OccurrenceView {
@@ -349,6 +349,77 @@ test('read-only Calendars are locked in the legend and never a quick-create defa
 
   expect(screen.queryByRole('dialog', { name: 'New Event' })).toBeNull()
   expect(calls).not.toContain('create_event')
+})
+
+test('Calendars render their stored colours, not their list position', async () => {
+  serve(() => [timed('Standup', '2026-12-14T09:00:00Z', '2026-12-14T09:15:00Z')], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
+      { id: 2, accountId: 1, name: 'Home', gone: false, readOnly: false, color: '#12a37f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const card = await screen.findByText('Standup')
+  expect(card.closest('[style]')?.getAttribute('style')).toMatch(/--c:\s*#d9473f/)
+  const entry = screen.getByText('Work').closest('li')
+  expect(entry?.getAttribute('style')).toMatch(/--c:\s*#d9473f/)
+})
+
+test('picking a swatch recolours the Calendar and closes the picker', async () => {
+  const chosen: unknown[] = []
+  serve(() => [], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
+    ],
+    set_calendar_color: (args) => {
+      chosen.push(args)
+      return null
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dot = await screen.findByRole('button', { name: 'Colour of Work' })
+  await fireEvent.click(dot)
+  const current = await screen.findByRole('button', { name: 'Use colour #d9473f for Work' })
+  expect(current.getAttribute('aria-pressed')).toBe('true')
+  await fireEvent.click(screen.getByRole('button', { name: 'Use colour #d63f8c for Work' }))
+
+  expect(chosen).toEqual([{ calendarId: 1, color: '#d63f8c' }])
+  expect(screen.queryByRole('button', { name: 'Use colour #d9473f for Work' })).toBeNull()
+  expect(screen.getByText('Work').closest('li')?.getAttribute('style')).toMatch(/--c:\s*#d63f8c/)
+  expect(document.activeElement).toBe(dot)
+})
+
+test('Escape closes the colour picker and returns focus to the dot', async () => {
+  serve(() => [], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dot = await screen.findByRole('button', { name: 'Colour of Work' })
+  await fireEvent.click(dot)
+  await screen.findByRole('button', { name: 'Use colour #d9473f for Work' })
+  await fireEvent.keyDown(window, { key: 'Escape' })
+
+  expect(screen.queryByRole('button', { name: 'Use colour #d9473f for Work' })).toBeNull()
+  expect(document.activeElement).toBe(dot)
+})
+
+test('gone Calendars have no colour picker, read-only Calendars do', async () => {
+  serve(() => [], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Old', gone: true, readOnly: false, color: '#d9473f' },
+      { id: 2, accountId: 1, name: 'Shared', gone: false, readOnly: true, color: '#12a37f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByText(/Old.*gone from server/i)
+  expect(screen.queryByRole('button', { name: 'Colour of Old' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Colour of Shared' })).toBeTruthy()
 })
 
 test('quick-create rejects an explicit gone Calendar name', async () => {

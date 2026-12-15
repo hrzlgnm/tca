@@ -456,7 +456,19 @@ export function clockText(hours: number): string {
   return `${String(h).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
 }
 
-/** Calendar colours until Calendars get their own (#39). */
-const PALETTE = ['#6e56cf', '#0b8fd6', '#12a37f', '#d98a0b', '#d9473f', '#d63f8c', '#5a7d8f']
+/**
+ * The Calendar colours a user may pick from (#144), in assignment order.
+ * Mirrors the core's `CALENDAR_COLORS` and its backfill migration; keep in sync.
+ */
+export const CALENDAR_COLORS = [
+  '#6e56cf',
+  '#0b8fd6',
+  '#12a37f',
+  '#d98a0b',
+  '#d9473f',
+  '#d63f8c',
+  '#5a7d8f',
+]
 
-export const calendarColor = (index: number) => PALETTE[index % PALETTE.length]
+/** Fallback for a Calendar view without a stored colour. */
+export const calendarColor = (index: number) => CALENDAR_COLORS[index % CALENDAR_COLORS.length]
