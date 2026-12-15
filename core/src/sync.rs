@@ -1048,6 +1048,21 @@ impl Sync {
         Ok(Outcome::RetryLater)
     }
 
+    /// The admitted version really is the one copied, not merely an
+    /// older URL-squatter: servers re-fold/reorder property lines on
+    /// read-back, so equality is over the line multiset, not bytes.
+    fn same_resource_lines(a: &[u8], b: &[u8]) -> bool {
+        fn lines(bytes: &[u8]) -> Vec<String> {
+            let mut lines: Vec<String> = String::from_utf8_lossy(bytes)
+                .lines()
+                .map(|line| line.trim().to_owned())
+                .collect();
+            lines.sort();
+            lines
+        }
+        lines(a) == lines(b)
+    }
+
     /// Pushes a cross-Calendar Move ("Move to calendar …"): create the
     /// Event in the target Calendar first, then delete the source —
     /// never the other way round, so a crash between the legs leaves a
@@ -1160,24 +1175,42 @@ impl Sync {
         }
         // Create leg, re-entered only if a confirmed destination turns
         // out to have been removed by someone else meanwhile.
+        // The recheck runs once per push, on a Confirmed retry and on
+        // an Attempted entry alike: deriving the bypass from the live
+        // destination read (not in-memory state) keeps it correct
+        // across retries whose source read failed in between.
+        let mut rechecked = false;
         loop {
-            if phase == SplitPhase::Confirmed {
-                // A retry after a failed delete: recheck the
-                // destination before deleting the source, or a target
-                // removed meanwhile would leave no copy at all.
+            if !rechecked
+                && (phase == SplitPhase::Confirmed || *start_phase == SplitPhase::Attempted)
+            {
+                rechecked = true;
+                // Recheck the destination before trusting any cached
+                // row or deleting the source: a target removed
+                // meanwhile must be recreated, or a target that did
+                // land must not be adopted blindly.
                 match self.read_resource(creds, &target_url) {
                     Ok(Some(stored))
                         if EventResource::parse(&stored.raw)
                             .is_ok_and(|event| event.uid() == uid.as_str()) =>
                     {
-                        break;
+                        if phase == SplitPhase::Confirmed {
+                            break;
+                        }
                     }
                     Ok(_) => {
-                        match persist(store, outcome_rev.get(), SplitPhase::Attempted, base_etag)? {
-                            Some(rev) => outcome_rev.set(rev),
-                            None => return Ok(Outcome::Discarded),
+                        if phase == SplitPhase::Confirmed {
+                            match persist(
+                                store,
+                                outcome_rev.get(),
+                                SplitPhase::Attempted,
+                                base_etag,
+                            )? {
+                                Some(rev) => outcome_rev.set(rev),
+                                None => return Ok(Outcome::Discarded),
+                            }
+                            phase = SplitPhase::Attempted;
                         }
-                        phase = SplitPhase::Attempted;
                         bypass_cached = true;
                         continue;
                     }
@@ -1273,15 +1306,37 @@ impl Sync {
                 Ok(None) => match &row {
                     Some(row) => row.raw.clone(),
                     None => {
-                        // No cached preview and no live source: nothing
-                        // usable to copy. Release any claim so the Move
-                        // is discardable instead of trapped Attempted.
-                        if phase == SplitPhase::Attempted
-                            && let Some(rev) = release(store, outcome_rev.get())?
-                        {
-                            outcome_rev.set(rev);
+                        // No cached preview and no live source. A
+                        // destination write whose response was lost may
+                        // still have landed: check before releasing the
+                        // claim, or a discard could orphan that copy.
+                        match self.read_resource(creds, &target_url) {
+                            Ok(Some(stored))
+                                if EventResource::parse(&stored.raw)
+                                    .is_ok_and(|event| event.uid() == uid.as_str()) =>
+                            {
+                                match persist(
+                                    store,
+                                    outcome_rev.get(),
+                                    SplitPhase::Confirmed,
+                                    base_etag,
+                                )? {
+                                    Some(rev) => outcome_rev.set(rev),
+                                    None => return Ok(Outcome::Discarded),
+                                }
+                                phase = SplitPhase::Confirmed;
+                                break;
+                            }
+                            Ok(_) => {
+                                if phase == SplitPhase::Attempted
+                                    && let Some(rev) = release(store, outcome_rev.get())?
+                                {
+                                    outcome_rev.set(rev);
+                                }
+                                return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
+                            }
+                            Err(err) => return classify(err),
                         }
-                        return Ok(Outcome::Conflict(pending::EVENT_GONE.into()));
                     }
                 },
                 Err(err) => return classify(err),
@@ -1334,7 +1389,7 @@ impl Sync {
                     // landed version must not be treated as the source
                     // version about to be deleted.
                     match self.read_resource(creds, &target_url) {
-                        Ok(Some(stored)) if stored.raw == put_raw => {
+                        Ok(Some(stored)) if Self::same_resource_lines(&stored.raw, &put_raw) => {
                             lock(store).record_server_copy_keeping_delete(
                                 target_calendar.id,
                                 target_href,
@@ -1355,7 +1410,7 @@ impl Sync {
                             }
                             phase = SplitPhase::Confirmed;
                         }
-                        Ok(_) => {
+                        Ok(_other) => {
                             match release(store, outcome_rev.get())? {
                                 Some(rev) => outcome_rev.set(rev),
                                 None => return Ok(Outcome::Discarded),

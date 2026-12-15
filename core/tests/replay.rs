@@ -5207,3 +5207,113 @@ fn a_move_recreates_a_destination_whose_cached_row_was_purged() {
     );
     assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
 }
+
+#[test]
+fn a_move_attempted_retry_recreates_a_destination_removed_with_a_stale_cached_row() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let source = scratch(&store, id, "attempt-source");
+    let target_cal = scratch(&store, id, "attempt-target");
+    let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
+    let source_target = target(source.cal, &href);
+    let target_href = format!("{}a.ics", target_cal.href);
+    let change = pending::queue_move(
+        &mut lock(&store),
+        &source_target,
+        target_cal.cal,
+        &target_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    // An earlier attempt persisted Attempted and recorded a server
+    // copy; meanwhile another client removed the destination.
+    let dest_url = format!("{}{target_href}", rig_url());
+    rig_put(&dest_url, &event("a@tca"));
+    lock(&store)
+        .record_server_copy_keeping_delete(
+            target_cal.cal,
+            &target_href,
+            None,
+            &event("a@tca"),
+            None,
+        )
+        .unwrap();
+    let source_etag = lock(&store)
+        .server_copy(source.cal, &href)
+        .unwrap()
+        .and_then(|row| row.etag.clone());
+    let attempted = tca_core::intent::Intent::Move {
+        calendar_id: target_cal.cal.raw(),
+        href: target_href.clone(),
+        uid: "a@tca".into(),
+        phase: tca_core::intent::SplitPhase::Attempted,
+        base_etag: source_etag,
+        await_create: false,
+        changes: None,
+    };
+    assert!(
+        lock(&store)
+            .set_intent_checked(change, &attempted.to_stored().1)
+            .unwrap()
+    );
+    rig_delete(&dest_url);
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    assert!(
+        rig_get(&dest_url).is_some(),
+        "destination must be recreated, not adopted stale"
+    );
+    assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
+}
+
+#[test]
+fn a_move_whose_recreate_landed_but_source_vanished_completes_not_releases() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let source = scratch(&store, id, "lost-source");
+    let target_cal = scratch(&store, id, "lost-target");
+    let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
+    let source_target = target(source.cal, &href);
+    let target_href = format!("{}a.ics", target_cal.href);
+    let change = pending::queue_move(
+        &mut lock(&store),
+        &source_target,
+        target_cal.cal,
+        &target_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    // The recreate PUT landed (response lost, nothing recorded), the
+    // Move sits in Attempted, and the source has since been removed
+    // server-side by someone else.
+    let dest_url = format!("{}{target_href}", rig_url());
+    rig_put(&dest_url, &event("a@tca"));
+    let attempted = tca_core::intent::Intent::Move {
+        calendar_id: target_cal.cal.raw(),
+        href: target_href.clone(),
+        uid: "a@tca".into(),
+        phase: tca_core::intent::SplitPhase::Attempted,
+        base_etag: None,
+        await_create: false,
+        changes: None,
+    };
+    assert!(
+        lock(&store)
+            .set_intent_checked(change, &attempted.to_stored().1)
+            .unwrap()
+    );
+    rig_delete(&format!("{}{href}", rig_url()));
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    assert!(
+        rig_get(&dest_url).is_some(),
+        "landed destination must be kept, not orphaned by a discardable release"
+    );
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
