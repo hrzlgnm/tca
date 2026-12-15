@@ -110,9 +110,9 @@ jobs:
       - run: pnpm build
 
   # Lint and tests run as parallel legs so neither waits on the other and one failing doesn't
-  # hide the other's result. CI Status needs `rust`, whose result rolls up both legs.
-  rust:
-    name: Rust (${{ matrix.check }})
+  # hide the other's result. CI Status needs `rust-checks`, whose result rolls up both legs.
+  rust-checks:
+    name: Rust ${{ matrix.check }}
     needs: changes
     if: needs.changes.outputs.code == 'true'
     strategy:
@@ -191,11 +191,11 @@ jobs:
       - pr-title
       - prettier
       - frontend
-      - rust
+      - rust-checks
     if: always()
     steps:
       - name: Check whether the needed jobs succeeded or failed
         uses: re-actors/alls-green@a638d6464689bbb24c325bb3fe9404d63a913030
         with:
-          allowed-skips: prettier, frontend, rust, pr-title
+          allowed-skips: prettier, frontend, rust-checks, pr-title
           jobs: ${{ toJSON(needs) }}
