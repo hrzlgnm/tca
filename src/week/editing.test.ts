@@ -91,14 +91,8 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
   return sent
 }
 
-/** The toast: the only status region outside the header (the header's own one announces sync). */
-const findToast = () =>
-  waitFor(() => {
-    const header = screen.getByRole('banner')
-    const toasts = screen.getAllByRole('status').filter((status) => !header.contains(status))
-    expect(toasts).toHaveLength(1)
-    return toasts[0]
-  })
+/** The toast, by its test id: the sync status regions share its `status` role. */
+const findToast = () => screen.findByTestId('toast')
 
 const HOUR = 60
 const WIDTH = 700
@@ -383,14 +377,7 @@ test('a read-only Calendar Event says its Calendar is read-only, in the popover 
   await fireEvent.keyDown(window, { key: 'Tab' })
   expect(await screen.findByText(/read-only: its Calendar is read-only/)).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
-  // The toast may share the role with the sync status line.
-  await waitFor(() =>
-    expect(
-      screen
-        .getAllByRole('status')
-        .some((status) => status.textContent?.includes('Its Calendar is read-only')),
-    ).toBe(true),
-  )
+  expect((await findToast()).textContent).toContain('Its Calendar is read-only')
 
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Standup' })

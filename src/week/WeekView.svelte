@@ -1177,7 +1177,12 @@
   {/if}
 
   {#if toast}
-    <div class="toast" role="status" transition:fly={{ y: 12, duration: motion(180) }}>
+    <div
+      class="toast"
+      role="status"
+      data-testid="toast"
+      transition:fly={{ y: 12, duration: motion(180) }}
+    >
       {toast.message}
       {#if toast.undo}
         {@const entry = toast.undo}
