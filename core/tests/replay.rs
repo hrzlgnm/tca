@@ -5082,8 +5082,7 @@ fn a_move_recreates_a_destination_removed_before_its_delete_retry() {
     let source_etag = lock(&store)
         .server_copy(source.cal, &href)
         .unwrap()
-        .map(|row| row.etag.clone())
-        .flatten();
+        .and_then(|row| row.etag.clone());
     lock(&store)
         .record_server_copy_keeping_delete(
             target_cal.cal,
