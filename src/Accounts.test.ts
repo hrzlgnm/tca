@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
-import { fireEvent, render, screen } from '@testing-library/svelte'
+import { emit } from '@tauri-apps/api/event'
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import Accounts from './Accounts.svelte'
 
@@ -10,22 +11,55 @@ type Args = Record<string, unknown>
 
 function serve(handlers: Record<string, (args: Args) => unknown>) {
   const calls: [string, Args][] = []
-  mockIPC((cmd, args) => {
-    calls.push([cmd, args as Args])
-    const handler = handlers[cmd]
-    if (!handler) throw new Error(`unexpected command ${cmd}`)
-    return handler(args as Args)
-  })
+  mockIPC(
+    (cmd, args) => {
+      calls.push([cmd, args as Args])
+      const handler = handlers[cmd]
+      if (!handler) throw new Error(`unexpected command ${cmd}`)
+      return handler(args as Args)
+    },
+    { shouldMockEvents: true },
+  )
   return calls
 }
 
-afterEach(() => {
+afterEach(async () => {
+  // Unmount first, and let the view stop listening through the mocked
+  // IPC, before clearMocks deletes the event internals it needs.
+  cleanup()
+  await new Promise((resolve) => setTimeout(resolve))
   clearMocks()
   vi.restoreAllMocks()
 })
 
 const field = (name: RegExp) => screen.getByLabelText(name) as HTMLInputElement
 const advancedBox = () => screen.getByRole('checkbox', { name: /^advanced$/i }) as HTMLInputElement
+
+test('a syncStatusChanged event refreshes the list, surfacing a background needs-login', async () => {
+  let needsLogin = false
+  serve({
+    list_accounts: () => [
+      {
+        id: 1,
+        label: 'ada@example.org',
+        url: 'https://dav.example.org/',
+        username: 'ada',
+        calendars: 2,
+        needsLogin,
+        unsyncedChanges: 0,
+      },
+    ],
+  })
+  render(Accounts)
+  expect(await screen.findByText('ada@example.org')).toBeTruthy()
+  expect(screen.queryByLabelText(/new password for/i)).toBeNull()
+
+  // A background sync is refused for login and marks the Account; the
+  // open view must show the re-login form without a remount.
+  needsLogin = true
+  await emit('syncStatusChanged', { active: false })
+  expect(await screen.findByLabelText(/new password for/i)).toBeTruthy()
+})
 
 test('an email fills the user name, the URL is shown, then the password adds the Account', async () => {
   let accounts: unknown[] = []

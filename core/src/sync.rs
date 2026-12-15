@@ -103,7 +103,8 @@ pub struct SyncReport {
 
 #[derive(Debug)]
 pub enum SyncError {
-    /// The server refused the login (401); the caller marks needs login.
+    /// The server refused the login (401). `sync_account` marks the Account
+    /// needs login before returning this, on the push and pull paths alike.
     Unauthorized,
     /// An `If-Match` failed (412): fetch the fresh copy and replay onto it.
     PreconditionFailed,
@@ -190,10 +191,10 @@ impl From<dav::Fetched> for Resource {
 }
 
 /// A push's claim on one Pending change. Dropped once `settled` (its
-/// outcome recorded, or a 401 before any write proving nothing landed),
-/// it releases the claim. A push that stops without a verdict, maybe
-/// after its write landed, keeps it for the session so undo cannot
-/// treat it as unsent.
+/// outcome recorded — an error after a write still records the attempt,
+/// which is what stops undo durably), it releases the claim so the next
+/// push can retry. Unsettled it stays claimed: a push that stops without
+/// recording anything, maybe after its write landed.
 struct InFlight<'a> {
     store: &'a Mutex<Store>,
     change: ChangeId,
@@ -239,12 +240,44 @@ impl Sync {
             // Push first, then pull (issue #7): the pull's fresh copies are
             // what a replay that lost its race lands on, and a landed push
             // leaves nothing for the pull to fetch back.
-            reports.push(exclusive(store, calendar.id, now, |now| {
+            let report = exclusive(store, calendar.id, now, |now| {
+                // The Account (or this Calendar) may have been removed
+                // after the snapshot above, while an earlier Calendar was
+                // syncing: nothing may be pushed or pulled for it now.
+                if !calendar_exists(store, creds.account, calendar.id)? {
+                    return Ok(SyncReport {
+                        calendar: calendar.id,
+                        fetched: 0,
+                        removed: 0,
+                        reconciled: false,
+                    });
+                }
                 self.push_calendar(store, creds, calendar, now)?;
                 self.sync_calendar(store, creds, &base, calendar, now, force_reconcile)
-            })?);
+            });
+            match report {
+                Ok(report) => reports.push(report),
+                Err(SyncError::Unauthorized) => {
+                    // Marked here, once, whichever path refused the login,
+                    // so callers never retry blindly (issue #104).
+                    lock(store).set_needs_login(creds.account, true)?;
+                    return Err(SyncError::Unauthorized);
+                }
+                Err(err) => return Err(err),
+            }
         }
         Ok(reports)
+    }
+
+    /// [`Sync::sync_account`] at the current time, for app-layer callers
+    /// that only ever sync "now" (issue #104); tests pass `now` explicitly.
+    pub fn sync_account_now(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        force_reconcile: bool,
+    ) -> Result<Vec<SyncReport>, SyncError> {
+        self.sync_account(store, creds, Timestamp::now(), force_reconcile)
     }
 
     /// Pushes every Pending change of the Account, in the order they were
@@ -331,6 +364,20 @@ impl Sync {
                     continue;
                 }
             }
+            // Removed between the claim and the write: the cascade took
+            // the claimed row with it, and the change must not upload
+            // after its Account is gone.
+            match calendar_exists(store, creds.account, calendar.id) {
+                Ok(true) => {}
+                Ok(false) => {
+                    lock(store).end_push(change.id);
+                    continue;
+                }
+                Err(err) => {
+                    lock(store).end_push(change.id);
+                    return Err(err);
+                }
+            }
             let mut claim = InFlight {
                 store,
                 change: change.id,
@@ -367,7 +414,16 @@ impl Sync {
                     let next = now
                         .checked_add(backoff(change.attempts))
                         .unwrap_or(Timestamp::MAX);
-                    lock(store).note_attempt_at_revision(change.id, outcome_rev, Some(next))?;
+                    if wrote.get() {
+                        // A write went out but no verdict came back (a
+                        // 500 read-back, a missing validator): durable
+                        // uncertain-write evidence, not just the
+                        // resettable attempt bookkeeping — a later
+                        // retry reset must not re-enable undo.
+                        lock(store).note_uncertain_attempt(change.id, Some(next))?;
+                    } else {
+                        lock(store).note_attempt_at_revision(change.id, outcome_rev, Some(next))?;
+                    }
                     report.deferred += 1;
                     blocked.extend(hrefs);
                 }
@@ -380,9 +436,16 @@ impl Sync {
                     let _ = lock(store).set_needs_login(creds.account, true);
                     if wrote.get() {
                         // Refused after a write went out (on its
-                        // read-back): the write may have landed.
-                        let _ =
-                            lock(store).note_attempt_at_revision(change.id, change.revision, None);
+                        // read-back): the write may have landed. Record
+                        // the attempt unconditionally — undo refuses
+                        // durably on it even across a restart, and even
+                        // if the intent was amended mid-push (a
+                        // revision-checked record would miss then) —
+                        // then release the claim so a later push can
+                        // retry. If recording fails the claim stays, as
+                        // undo would otherwise allow discarding a
+                        // landed write.
+                        claim.settled = lock(store).note_uncertain_attempt(change.id, None).is_ok();
                     } else {
                         // Refused before anything was written.
                         claim.settled = true;
@@ -392,9 +455,11 @@ impl Sync {
                 Err(err) => {
                     // The push stopped without a verdict, maybe after its
                     // write landed (a store failure saving the read-back,
-                    // say). The claim stays unsettled, and the attempt is
-                    // recorded so undo refuses after a restart too.
-                    let _ = lock(store).note_attempt_at_revision(change.id, change.revision, None);
+                    // say). Record the attempt unconditionally so undo
+                    // refuses after a restart too, then release the claim
+                    // for a retry — unless recording failed, when the
+                    // claim stays.
+                    claim.settled = lock(store).note_uncertain_attempt(change.id, None).is_ok();
                     return Err(err);
                 }
             }
@@ -1770,6 +1835,18 @@ fn affected_hrefs(change: &PendingChange) -> Vec<String> {
 /// waits for this one instead of interleaving its fetches and pushes.
 /// `work` gets `now` moved on by the wait, so a retry that came due
 /// meanwhile is not deferred against the time the run was started.
+/// Whether `calendar` still belongs to `account` in the store right now.
+fn calendar_exists(
+    store: &Mutex<Store>,
+    account: AccountId,
+    calendar: CalendarId,
+) -> Result<bool, SyncError> {
+    Ok(lock(store)
+        .calendars(account)?
+        .iter()
+        .any(|c| c.id == calendar))
+}
+
 fn exclusive<T>(
     store: &Mutex<Store>,
     calendar: CalendarId,

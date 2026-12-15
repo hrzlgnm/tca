@@ -21,7 +21,7 @@ pub struct Accounts {
 }
 
 impl Accounts {
-    fn store(&self) -> Result<&Mutex<Store>, Failure> {
+    pub(crate) fn store(&self) -> Result<&Mutex<Store>, Failure> {
         self.store.as_ref().map_err(|message| Failure {
             kind: "store",
             message: message.clone(),
@@ -30,8 +30,8 @@ impl Accounts {
     }
 }
 
-fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
-    store
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -59,7 +59,7 @@ impl From<Form> for SetupForm {
 #[serde(rename_all = "camelCase")]
 pub struct Failure {
     kind: &'static str,
-    message: String,
+    pub(crate) message: String,
     /// What discovery tried, for the Advanced field (`needsServerUrl` only).
     tried: Vec<String>,
 }
@@ -154,11 +154,12 @@ pub async fn preview_account_setup(accounts: Shared<'_>, form: Form) -> Result<P
 #[tauri::command]
 pub async fn add_account(
     accounts: Shared<'_>,
+    background: crate::sync::SharedSync<'_>,
     form: Form,
     url: String,
     password: String,
 ) -> Result<Added, Failure> {
-    blocking(&accounts, move |a| {
+    let added = blocking(&accounts, move |a| {
         let added = a.setup.add(a.store()?, &form.into(), &url, &password)?;
         Ok(Added {
             id: added.id.raw(),
@@ -166,7 +167,17 @@ pub async fn add_account(
             calendars: added.calendars,
         })
     })
-    .await
+    .await?;
+    // The initial sync, in the background: the new Account's Calendars
+    // have no Events until it runs.
+    background.queue_account(
+        AccountId::from_raw(added.id),
+        crate::sync::Trigger {
+            authorized: true,
+            ..Default::default()
+        },
+    );
+    Ok(added)
 }
 
 #[tauri::command]
@@ -190,12 +201,28 @@ pub async fn list_accounts(accounts: Shared<'_>) -> Result<Vec<Account>, Failure
 }
 
 #[tauri::command]
-pub async fn log_in_again(accounts: Shared<'_>, id: i64, password: String) -> Result<(), Failure> {
+pub async fn log_in_again(
+    accounts: Shared<'_>,
+    background: crate::sync::SharedSync<'_>,
+    id: i64,
+    password: String,
+) -> Result<(), Failure> {
     blocking(&accounts, move |a| {
         Ok(a.setup
             .log_in_again(a.store()?, AccountId::from_raw(id), &password)?)
     })
-    .await
+    .await?;
+    // Sync again now that the login works (clears the needs-login mark).
+    // Forced reconcile: startup's forced pass skipped this Account while
+    // it needed login, so the deleted-event safety net is still owed.
+    background.queue_account(
+        AccountId::from_raw(id),
+        crate::sync::Trigger {
+            force_reconcile: true,
+            authorized: true,
+        },
+    );
+    Ok(())
 }
 
 #[tauri::command]

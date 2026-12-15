@@ -4121,10 +4121,11 @@ fn dismissing_a_reverted_change_refuses_while_it_is_being_sent() {
 }
 
 #[test]
-fn a_refused_login_on_the_read_back_keeps_the_claim() {
+fn a_refused_login_on_the_read_back_releases_the_claim_keeps_the_attempt() {
     // The retitle's PUT lands; its read-back answers 401. The write may
-    // be live, so the claim stays and the attempt is counted: undo
-    // refuses, now and after a restart.
+    // be live, so the attempt is counted (undo refuses, now and after a
+    // restart), but the claim is released once the push has ended: a
+    // later push can retry instead of deferring forever.
     let body: &'static str = Box::leak(FAKE_EVENT.into());
     let (base, _requests, _extra, _guard) = scripted(vec![
         Exchange {
@@ -4156,9 +4157,140 @@ fn a_refused_login_on_the_read_back_keeps_the_claim() {
     let err = Sync::new().push_pending(&store, &creds, now()).unwrap_err();
     assert!(matches!(err, SyncError::Unauthorized));
     assert!(lock(&store).accounts().unwrap()[0].needs_login);
-    assert!(lock(&store).is_in_flight(change));
+    assert!(!lock(&store).is_in_flight(change), "the claim is released");
     assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 1);
+    assert!(matches!(
+        lock(&store).begin_push(change).unwrap(),
+        tca_core::store::PushClaim::Claimed
+    ));
+    lock(&store).end_push(change);
     let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+}
+
+#[test]
+fn a_retryable_read_back_failure_keeps_uncertain_write_evidence() {
+    // The retitle's PUT lands; its read-back answers 500, classified
+    // RetryLater. The attempt bookkeeping alone would be reset by a
+    // later retry, re-enabling undo on a write that may have landed:
+    // the write-uncertain evidence must survive that reset.
+    let body: &'static str = Box::leak(FAKE_EVENT.into());
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/a.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![("ETag", "\"2\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(report.deferred, 1);
+    let stored = lock(&store).pending_changes().unwrap()[0].clone();
+    assert_eq!(stored.attempts, 1);
+    assert!(stored.write_uncertain, "the uncertain write is evidenced");
+    assert!(
+        stored.next_attempt_at.is_some(),
+        "the retry deadline stands"
+    );
+
+    // The reset a Conflict retry performs (mark_pending): attempts and
+    // the deadline clear, the write-uncertain evidence must not.
+    lock(&store).mark_pending(change).unwrap();
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 0);
+    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+}
+
+#[test]
+fn a_revision_mismatch_recording_the_attempt_keeps_the_evidence() {
+    // The retitle's read-back is held; meanwhile the intent is amended
+    // (revision bumped). The 401 records the attempt unconditionally,
+    // so the claim can release for a retry while undo still refuses —
+    // durably, across a store reopen, even though the write that may
+    // have landed was the old revision's.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+        HeldStep {
+            expect: "GET /cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT.to_owned(),
+            etag: "\"1\"",
+            hold: true,
+        },
+        held_step("PUT /cal/a.ics", "204 No Content", "", "\"2\""),
+        HeldStep {
+            expect: "GET /cal/a.ics",
+            status: "401 Unauthorized",
+            body: String::new(),
+            etag: "",
+            hold: true,
+        },
+    ]);
+    let (dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), FAKE_EVENT.as_bytes())
+        .unwrap();
+    let store = std::sync::Arc::new(store);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let push =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+    let wait = || {
+        signal_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    };
+    wait(); // The fresh GET is on the wire.
+    let _ = release_tx.send(());
+    wait(); // The read-back GET is held, PUT already sent.
+    let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
+    lock(&store)
+        .set_intent_bumping_revision(change, &intent)
+        .unwrap();
+    let _ = release_tx.send(());
+    assert!(matches!(push.join().unwrap(), Err(SyncError::Unauthorized)));
+    assert!(
+        !lock(&store).is_in_flight(change),
+        "the claim is released: the attempt was recorded"
+    );
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 1);
+    assert!(lock(&store).pending_changes().unwrap()[0].write_uncertain);
+    // Amending again and retrying both reset the attempt bookkeeping;
+    // the write-uncertain evidence must survive both, across a reopen.
+    let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
+    lock(&store)
+        .set_intent_bumping_revision(change, &intent)
+        .unwrap();
+    lock(&store).mark_pending(change).unwrap();
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 0);
+    drop(store);
+    let mut reopened = Store::open(&dir.path().join("tca.db")).unwrap();
+    let err = contract::undo_change(&mut reopened, change.raw()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::AlreadySynced);
 }
 
@@ -4168,7 +4300,8 @@ fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
     // read-back 401 is held. Push B, on the same Sync, starts a change
     // on the first Calendar meanwhile (its GET held too, so it has
     // begun before A hears back). A must still know its own write went
-    // out: the claim stays and undo refuses once A's 401 comes back.
+    // out: undo refuses once A's 401 comes back, on the recorded
+    // attempt, once A's claim is released.
     let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
         held_step("GET /cal2/a.ics", "200 OK", FAKE_EVENT, "\"1\""),
         held_step("PUT /cal2/a.ics", "204 No Content", "", "\"2\""),
@@ -4228,7 +4361,10 @@ fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
         first.join().unwrap(),
         Err(SyncError::Unauthorized)
     ));
-    assert!(lock(&store).is_in_flight(change), "A's write may be live");
+    assert!(
+        !lock(&store).is_in_flight(change),
+        "A's claim is released once its push ended"
+    );
     let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::AlreadySynced);
     let _ = release_tx.send(());

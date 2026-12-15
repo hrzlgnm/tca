@@ -6,6 +6,7 @@
 
 mod accounts;
 mod calendar;
+mod sync;
 
 use std::sync::{Arc, Mutex};
 
@@ -47,11 +48,25 @@ fn main() {
             if let Err(err) = keyring::Entry::store_status() {
                 eprintln!("tca: no keyring available: {err}");
             }
-            app.manage(Arc::new(accounts::Accounts {
+            let accounts = Arc::new(accounts::Accounts {
                 setup: AccountSetup::with_default_keyring(),
                 store,
-            }));
+            });
+            app.manage(Arc::clone(&accounts));
+            // Background sync (issue #104): a full reconcile on start, then
+            // every five minutes; commands queue runs as changes land.
+            let background = sync::BackgroundSync::new(app.handle().clone(), accounts);
+            background.start();
+            app.manage(background);
             Ok(())
+        })
+        // ADR 0004: also sync when the window regains focus.
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Focused(true))
+                && let Some(background) = window.try_state::<Arc<sync::BackgroundSync>>()
+            {
+                background.queue_on_focus();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             accounts::preview_account_setup,
@@ -70,6 +85,8 @@ fn main() {
             calendar::discard_pending_change,
             calendar::retry_pending_change,
             calendar::get_sync_status,
+            sync::sync_now,
+            sync::sync_activity,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tca");

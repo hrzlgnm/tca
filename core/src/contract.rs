@@ -48,6 +48,13 @@ pub struct CalendarChanged {
     pub calendar_ids: Vec<i64>,
 }
 
+/// `syncStatusChanged`'s payload: whether any Account is syncing right now,
+/// so the UI can show a syncing note while a run is in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct SyncStatusChanged {
+    pub active: bool,
+}
+
 /// What every failed command answers with: a kind to branch on and a
 /// message to show.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -679,7 +686,7 @@ pub fn undo_change(store: &mut Store, change_id: i64) -> Result<i64, ApiError> {
             "this change is no longer pending: it waits for you to decide",
         ));
     }
-    if change.attempts > 0 {
+    if change.attempts > 0 || change.write_uncertain {
         return Err(too_late("this change may already have reached the server"));
     }
     pending::discard_change(store, change.id).map_err(|err| match err {

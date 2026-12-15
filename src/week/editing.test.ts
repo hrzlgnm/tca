@@ -72,6 +72,8 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
     (cmd, args) => {
       if (cmd === 'list_calendars') return more.list_calendars?.(args as Args) ?? calendars
       if (cmd === 'get_range') return { occurrences }
+      // The syncing note's mount-time activity ask is not a mutation.
+      if (cmd === 'sync_activity') return false
       if (cmd === 'get_occurrence') {
         const { id } = args as { id: OccurrenceView['id'] }
         const found = occurrences.find((one) => one.id.uid === id.uid)!
@@ -285,6 +287,8 @@ test('typing an Event in the palette previews it and Enter creates it', async ()
   const sent = serve([])
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
+  // The #home preview resolves against the loaded Calendars.
+  await screen.findByText('Home')
   await fireEvent.keyDown(window, { key: 'n' })
   const input = screen.getByRole('combobox', { name: 'Command' })
   await fireEvent.input(input, { target: { value: 'Lunch with Ana fri 13-14 @Café Lotte #home' } })
