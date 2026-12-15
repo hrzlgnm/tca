@@ -957,3 +957,41 @@ test('a Calendar move keeps the selection on the moved card', async () => {
   )
   expect(sent.some(([cmd]) => cmd === 'update_event')).toBe(true)
 })
+
+test('a Series Calendar move keeps the selection on the same Occurrence, not the Series first', async () => {
+  const weekly = (calendarId: number, recurrenceId: string, start: string) =>
+    timed('Weekly', start, start.replace('T09:00', 'T10:00').replace('T11:00', 'T12:00'), {
+      id: { calendarId, uid: 'Weekly', recurrenceId },
+      isSeries: true,
+    })
+  const first = weekly(1, '20261216T090000Z', '2026-12-16T09:00:00Z')
+  const second = weekly(1, '20261217T110000Z', '2026-12-17T11:00:00Z')
+  const movedFirst = weekly(2, '20261216T090000Z', '2026-12-16T09:00:00Z')
+  const movedSecond = weekly(2, '20261217T110000Z', '2026-12-17T11:00:00Z')
+  let inTarget = false
+  serve([first, second], {
+    get_range: () => ({ occurrences: inTarget ? [movedFirst, movedSecond] : [first, second] }),
+    update_event: () => {
+      inTarget = true
+      return {
+        changeId: 7,
+        upserted: [movedFirst, movedSecond],
+        removed: [{ calendarId: 1, uid: 'Weekly', recurrenceId: null }],
+      }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findAllByRole('article', { name: /Weekly/ })
+  // Select the second Occurrence, then move it via the popover.
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Weekly' })
+  await fireEvent.change(within(popover).getByLabelText('Calendar'), { target: { value: '2' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await findToast()
+  await waitFor(() => {
+    const current = screen.getByRole('article', { current: true })
+    expect(current.getAttribute('aria-label')).toContain('11:00')
+  })
+})

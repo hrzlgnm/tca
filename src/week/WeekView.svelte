@@ -373,7 +373,15 @@
       !next.some((occurrence) => key(occurrence) === selectedKey) &&
       result.removed.some((id) => gone(id)(wasSelected))
     ) {
-      const moved = result.upserted.find((view) => view.id.uid === wasSelected.id.uid)
+      // Match the replacement to the selected occurrence, not just
+      // its Series: a moved Series returns every Occurrence under
+      // the new Calendar, all sharing the UID. Only when no exact
+      // recurrence match exists (identities shifted) fall back to a
+      // UID match that is unambiguous.
+      const sameUid = result.upserted.filter((view) => view.id.uid === wasSelected.id.uid)
+      const moved =
+        sameUid.find((view) => view.id.recurrenceId === wasSelected.id.recurrenceId) ??
+        (sameUid.length === 1 ? sameUid[0] : undefined)
       if (moved) selectedKey = key(moved)
     }
     load()
