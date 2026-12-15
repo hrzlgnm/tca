@@ -1267,7 +1267,8 @@ pub fn set_calendar_color(store: &Store, calendar_id: i64, color: &str) -> Resul
 }
 
 /// Hides a Calendar from the week view, or shows it again. Visibility is
-/// view-only: sync, Reminders, search and the Calendar pickers ignore it.
+/// view-only: sync, Reminders, search and the explicit Calendar pickers
+/// ignore it; only the default Calendar for a new Event skips hidden ones.
 /// A read-only Calendar may be hidden; a gone one can't change.
 pub fn set_calendar_hidden(store: &Store, calendar_id: i64, hidden: bool) -> Result<(), ApiError> {
     let calendar = live_calendar(store, calendar_id)?;

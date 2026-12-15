@@ -179,7 +179,7 @@ CREATE TABLE tracked_occurrences (
 "#,
     r#"
 -- Whether the user hid a Calendar from the week view (issue #145). A view
--- preference only: sync, Reminders and pickers ignore it.
+-- preference only: sync, Reminders and explicit pickers ignore it.
 ALTER TABLE calendars ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
 "#,
 ];

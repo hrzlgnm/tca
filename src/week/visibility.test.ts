@@ -57,6 +57,8 @@ const holiday: OccurrenceView = {
 
 interface Served {
   calendars: CalendarView[]
+  /** Calendars the store refuses to show or hide. */
+  refuse?: number[]
   occurrences?: OccurrenceView[]
   entries?: TimeEntryView[]
   tracked?: boolean
@@ -75,6 +77,7 @@ function serve(served: Served) {
           return { occurrences: served.occurrences ?? [], timeEntries: served.entries ?? [] }
         case 'set_calendar_hidden': {
           const { calendarId, hidden } = args as { calendarId: number; hidden: boolean }
+          if (served.refuse?.includes(calendarId)) throw { kind: 'internal', message: 'disk full' }
           served.calendars = served.calendars.map((c) =>
             c.id === calendarId ? { ...c, hidden } : c,
           )
@@ -254,4 +257,33 @@ test('a gone Calendar has no toggle and stays struck through', async () => {
   const gone = await screen.findByText(/Old.*gone from server/)
   expect(gone.closest('li')?.classList.contains('gone')).toBe(true)
   expect(within(gone.closest('li')!).queryByRole('button')).toBeNull()
+})
+
+test('a read-only Calendar toggles like any other and keeps its lock', async () => {
+  serve({
+    calendars: [calendar(1, 'Work'), calendar(2, 'Shared', { readOnly: true })],
+    occurrences: [standup, { ...dentist, readOnly: true, calendarReadOnly: true }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Dentist/ })
+
+  await fireEvent.click(legendButton('🔒 Shared'))
+  await waitFor(() => expect(screen.queryByRole('article', { name: /Dentist/ })).toBeNull())
+  expect(legendButton('🔒 Shared').getAttribute('aria-pressed')).toBe('false')
+})
+
+test('Show all keeps the Calendars the store showed when another one fails', async () => {
+  serve({
+    calendars: [calendar(1, 'Work', { hidden: true }), calendar(2, 'Home', { hidden: true })],
+    occurrences: [standup, dentist],
+    refuse: [2],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Show all' }))
+
+  expect(await screen.findByRole('article', { name: /Standup/ })).toBeTruthy()
+  expect((await screen.findByTestId('toast')).textContent).toContain('disk full')
+  expect(legendButton('Work').getAttribute('aria-pressed')).toBe('true')
+  expect(legendButton('Home').getAttribute('aria-pressed')).toBe('false')
+  expect(screen.queryByRole('article', { name: /Dentist/ })).toBeNull()
 })

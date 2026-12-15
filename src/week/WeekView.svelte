@@ -263,24 +263,24 @@
     colorForId = calendar.id
   }
   /** Calendars the user hid from the week view. Hiding is view-only:
-   * sync, Reminders, search and the explicit Calendar pickers ignore it. */
+   * sync, Reminders, search and the explicit Calendar pickers ignore it;
+   * only implicit defaults (defaultCalendars) skip hidden Calendars. */
   const hiddenIds = $derived(new Set(calendars.filter((c) => c.hidden).map((c) => c.id)))
   const allHidden = $derived(
     calendars.some((c) => !c.gone) && calendars.every((c) => c.gone || c.hidden),
   )
-  /** Shows or hides Calendars at once, putting them back if the store refuses. */
+  /** Shows or hides Calendars (each now the other way) at once, putting
+   * back only those the store refuses. */
   async function setHidden(ids: number[], hidden: boolean) {
-    const before = calendars
+    // Hiding must not leave a card selected that no longer shows.
+    if (hidden && selected && ids.includes(selected.id.calendarId)) select(null)
     calendars = calendars.map((c) => (ids.includes(c.id) ? { ...c, hidden } : c))
-    try {
-      await Promise.all(ids.map((id) => setCalendarHidden(id, hidden)))
-    } catch (cause) {
-      calendars = calendars.map((c) => {
-        const was = before.find((b) => b.id === c.id)
-        return was && ids.includes(c.id) ? { ...c, hidden: was.hidden } : c
-      })
-      say(apiError(cause).message)
-    }
+    const results = await Promise.allSettled(ids.map((id) => setCalendarHidden(id, hidden)))
+    const refused = ids.filter((_, i) => results[i].status === 'rejected')
+    if (refused.length === 0) return
+    calendars = calendars.map((c) => (refused.includes(c.id) ? { ...c, hidden: !hidden } : c))
+    const failure = results.find((result) => result.status === 'rejected')!
+    say(apiError(failure.reason).message)
   }
   const toggleHidden = (calendar: CalendarView) => setHidden([calendar.id], !calendar.hidden)
   const showAll = () =>
