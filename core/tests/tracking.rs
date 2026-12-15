@@ -443,6 +443,34 @@ fn a_choice_clockodo_no_longer_offers_is_stale_and_not_posted() {
 }
 
 #[test]
+fn a_service_deselected_at_project_level_is_stale_and_not_posted() {
+    // Service 5 is still active globally, but project 10's assignment now
+    // names only service 6: booking the remembered 5 must not post (#127).
+    let narrowed: &str = r#"{"paging":{"items_per_page":5000,"current_page":1,"count_pages":1,"count_items":1},
+"data":[{"id":10,"customers_id":1,"name":"tca","active":true,"completed":false,"billable_default":true,"count_subprojects":0,"service_assignments":[6]}]}"#;
+    let f = fixture(vec![
+        ("200 OK", CUSTOMERS),
+        ("200 OK", narrowed),
+        ("200 OK", SUBPROJECTS),
+        ("200 OK", SERVICES),
+    ]);
+
+    let (kind, message) =
+        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+    assert_eq!(kind, ErrorKind::StaleMapping);
+    assert!(message.contains("service"), "{message}");
+    for _ in 0..4 {
+        f.requests.recv().unwrap();
+    }
+    assert!(
+        f.requests
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err()
+    );
+    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
+}
+
+#[test]
 fn clockodo_refusing_a_booking_says_why_and_tracks_nothing() {
     // An edit lock, as the trial account answered it (#27).
     let locked: &str = r#"{"error":{"message":"The entry is in a period which has been locked for you.","fields":["time_since"]}}"#;
@@ -606,4 +634,24 @@ fn a_lost_answer_never_takes_an_entry_that_was_there_before_the_post() {
         error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
     assert_eq!(kind, ErrorKind::Network);
     assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
+}
+
+#[test]
+fn the_picker_lists_are_cached_for_display_but_booking_refetches_them() {
+    // First the dialog's lists, then the booking's fresh fetch (and the
+    // span check and the entry itself). The second dialog read must be
+    // served from the cache: with no replies left for it, a refetch would
+    // fail — and the booking would then misalign every reply after it.
+    let mut replies: Vec<(&str, &str)> = PICKERS[..4].to_vec();
+    replies.extend(PICKERS);
+    replies.push(("200 OK", CREATED));
+    let f = fixture(replies);
+
+    let listed = tracking::pickers(&f.tracker, &f.store).unwrap();
+    for _ in 0..4 {
+        f.requests.recv().unwrap();
+    }
+    assert_eq!(tracking::pickers(&f.tracker, &f.store).unwrap(), listed);
+
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
 }

@@ -99,7 +99,8 @@ impl From<TrackerError> for ApiError {
     }
 }
 
-/// The picker lists, fresh from Clockodo.
+/// The picker lists for display and preselection: from the tracker's
+/// cache when it holds lists for the connected user (#127).
 pub fn pickers(tracker: &TimeTracker, store: &Mutex<Store>) -> Result<Pickers, ApiError> {
     Ok(tracker.pickers(store)?)
 }
@@ -186,7 +187,9 @@ pub fn book(
     if until <= since {
         return Err(ApiError::validation("the entry must end after it starts"));
     }
-    let mapping = named(&booking.choice, &tracker.pickers(store)?)?;
+    // The recheck bypasses the picker cache with a fresh fetch (#127),
+    // which also reseeds it with what Clockodo offers now.
+    let mapping = named(&booking.choice, &tracker.fresh_pickers(store)?)?;
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (time_since, time_until) = (utc(since), utc(until));
     let text = Some(booking.text.trim()).filter(|text| !text.is_empty());
@@ -286,6 +289,20 @@ fn named(choice: &Choice, pickers: &Pickers) -> Result<StoredMapping, ApiError> 
                 .ok_or_else(|| stale("subproject"))
         })
         .transpose()?;
+    // The service must still be assigned at the most specific level that
+    // names any (#127): a globally active service Clockodo has since
+    // deselected for this combination is stale, not bookable.
+    let assigned = [
+        subproject.map(|level| level.service_assignments.as_slice()),
+        project.map(|level| level.service_assignments.as_slice()),
+        Some(customer.service_assignments.as_slice()),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|assignments| !assignments.is_empty());
+    if assigned.is_some_and(|allowed| !allowed.contains(&choice.service_id)) {
+        return Err(stale("service"));
+    }
     let service = pickers
         .services
         .iter()

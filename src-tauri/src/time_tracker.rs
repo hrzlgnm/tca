@@ -118,7 +118,22 @@ pub async fn refresh_time_entries(
     let refreshed = blocking(&accounts, move |a| {
         let window = contract::range_window(&from_date, &to_date, &display_zone)
             .map_err(|err| Failure::new("validation", err.message))?;
-        Ok(a.tracker.refresh(a.store()?, window.start, window.end)?)
+        let store = a.store()?;
+        let mut refreshed = a.tracker.refresh(store, window.start, window.end)?;
+        // The week view loading populates the picker cache (#127), so the
+        // booking dialog preselects from it without fetching. Best effort:
+        // a picker failure must not fail a refresh that already succeeded —
+        // except a refused key, which the login marking already recorded:
+        // report it as logged out so `clockodoChanged` follows.
+        if !matches!(refreshed, Refresh::LoggedOut)
+            && matches!(
+                a.tracker.prefetch_pickers(store),
+                Err(TrackerError::NeedsLogin)
+            )
+        {
+            refreshed = Refresh::LoggedOut;
+        }
+        Ok(refreshed)
     })
     .await?;
     match refreshed {
