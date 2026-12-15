@@ -5,8 +5,9 @@
 //! off the UI thread — on app start (with the full ETag reconcile), every
 //! five minutes while running, when the window regains focus, once a local
 //! mutation's Pending change is past its undo grace window (issue #110),
-//! right after a retried change is put back to pending, right after an Account is added
-//! or logs in again, and on demand from the command palette. Each run pushes
+//! right after a retried change is put back to pending, right after an
+//! Account is added or logs in again, and on demand from the command
+//! palette. Each run pushes
 //! Pending changes first, then pulls (the engine's `sync_account` order).
 //! Outcomes are announced with `calendarChanged`, `pendingChanged` and
 //! `syncStatusChanged` (ADR 0007) so the UI re-pulls and can show whether

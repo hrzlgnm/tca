@@ -52,6 +52,10 @@ _Avoid_: Full-day, date event
 A change the user made that isn't on the server yet.
 _Avoid_: Outbox item, unsynced edit, dirty
 
+**Undo grace window**:
+The short time after a Pending change is made during which tca holds it back from the server, so Undo can still drop it before anyone else sees it.
+_Avoid_: Undo delay, send delay, cooldown
+
 **Conflict**:
 A Pending change that can't be applied to the server's current version and waits for the user to decide.
 _Avoid_: Sync error, collision

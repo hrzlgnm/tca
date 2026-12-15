@@ -4,6 +4,6 @@ Remote changes are found per Calendar with `sync-collection`, but Nextcloud and 
 
 ## Consequences
 
-- Sync runs on app start, on window focus, every 5 minutes in the tray, and once a local change's undo grace window has passed (its first push waits that long, #110). A missed deletion lasts at most until the next full reconcile.
+- Sync runs on app start, on window focus, every 5 minutes in the tray, once a local change's undo grace window has passed (its first push waits that long, #110), and right after the user retries a change. A missed deletion lasts at most until the next full reconcile.
 - What the server lists is the truth, with one exception: SOGo's optional DAV time window. A stored Event missing from the listing but still answering its GET is windowed out, not deleted, and is kept.
 - Radicale (CI) rejects stale tokens, unlike the real targets, so the silent-partial path needs fixtures from Nextcloud/SOGo rather than CI coverage alone.

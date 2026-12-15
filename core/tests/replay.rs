@@ -4403,7 +4403,8 @@ fn a_new_change_is_held_for_the_undo_grace_window() {
     let (_dir, store, creds, cal) = fake_store(&base);
     pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
     let change = lock(&store).pending_changes().unwrap()[0].id;
-    let just_before = grace_ends(&store, change)
+    let deadline = grace_ends(&store, change);
+    let just_before = deadline
         .checked_sub(jiff::SignedDuration::from_millis(1))
         .unwrap();
 
@@ -4419,6 +4420,17 @@ fn a_new_change_is_held_for_the_undo_grace_window() {
     );
     contract::undo_change(&mut lock(&store), change.raw()).unwrap();
     assert!(lock(&store).pending_changes().unwrap().is_empty());
+
+    // Past the window there is nothing left to send: the undone change
+    // never reaches the server at all.
+    let report = Sync::new().push_pending(&store, &creds, deadline).unwrap();
+    assert_eq!((report.pushed, report.deferred), (0, 0));
+    assert!(
+        extra
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err(),
+        "the server was never asked, even after the window"
+    );
 }
 
 #[test]
@@ -4482,6 +4494,34 @@ fn the_hold_outlasts_a_restart_inside_the_window() {
 }
 
 #[test]
+fn a_store_reopened_after_the_window_pushes_the_change() {
+    // Issue #110: once the window has passed, the next sync after a
+    // restart sends the change like any other.
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "500 Internal Server Error",
+        body: "",
+        headers: vec![],
+    }]);
+    let (dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    let deadline = grace_ends(&store, change);
+    drop(store);
+
+    let reopened = other_process(&dir);
+    Sync::new()
+        .push_pending(&reopened, &creds, deadline)
+        .unwrap();
+    assert_eq!(
+        lock(&reopened).pending_changes().unwrap()[0].attempts,
+        1,
+        "the server was asked"
+    );
+}
+
+#[test]
 fn amending_a_held_change_keeps_its_deadline() {
     // Issue #110: an offline Reply changing its mind replaces the intent
     // in place, but the window still runs from the first queueing:
@@ -4511,9 +4551,9 @@ fn amending_a_held_change_keeps_its_deadline() {
 }
 
 #[test]
-fn a_held_change_blocks_later_changes_to_its_event_but_no_other() {
-    // Issue #110: like a change backing off, a held one keeps later
-    // changes to the same Event behind it; other Events push freely.
+fn a_held_change_leaves_other_events_free() {
+    // Issue #110: holding one Event's new change holds back nothing
+    // else; an older change to another Event goes out on its own time.
     let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/b.ics",
@@ -4530,19 +4570,15 @@ fn a_held_change_blocks_later_changes_to_its_event_but_no_other() {
     let push_at = grace_ends(&store, older);
     // Queued later, so still inside its window at `push_at`.
     std::thread::sleep(std::time::Duration::from_millis(20));
-    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "First").unwrap();
-    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Second").unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "New").unwrap();
 
     let report = Sync::new().push_pending(&store, &creds, push_at).unwrap();
-    assert_eq!(
-        report.deferred, 3,
-        "b backing off, a's two held behind the first"
-    );
+    assert_eq!(report.deferred, 2, "b backing off, a held");
     let attempts: Vec<u32> = lock(&store)
         .pending_changes()
         .unwrap()
         .iter()
         .map(|change| change.attempts)
         .collect();
-    assert_eq!(attempts, vec![1, 0, 0], "only b was sent");
+    assert_eq!(attempts, vec![1, 0], "only b was sent");
 }
