@@ -1,0 +1,3 @@
+# Spell checking is dictionary-first, with an optional local LLM
+
+#129 originally specified spell checking solely via a locally hosted llama.cpp model behind a core-owned seam, with a built-in dictionary explicitly out of scope. We instead check bundled `de_DE`/`en_US` Hunspell dictionaries synchronously in the frontend by default, and treat a configured local LLM endpoint (env vars, no settings UI) as an optional core-backed upgrade whose suggestions win when it answers. A dictionary needs no endpoint, prompt, or timeout machinery and is hermetic in CI; the frontend placement is acceptable because the core-owned rationale in #129 was keeping the webview away from a model endpoint, which only the LLM path still requires.
