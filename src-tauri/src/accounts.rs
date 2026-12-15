@@ -213,11 +213,13 @@ pub async fn log_in_again(
     })
     .await?;
     // Sync again now that the login works (clears the needs-login mark).
+    // Forced reconcile: startup's forced pass skipped this Account while
+    // it needed login, so the deleted-event safety net is still owed.
     background.queue_account(
         AccountId::from_raw(id),
         crate::sync::Trigger {
+            force_reconcile: true,
             authorized: true,
-            ..Default::default()
         },
     );
     Ok(())

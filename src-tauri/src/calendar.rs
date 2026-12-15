@@ -77,6 +77,7 @@ pub async fn get_occurrence(
 pub async fn create_event(
     app: AppHandle,
     accounts: Shared<'_>,
+    background: crate::sync::SharedSync<'_>,
     event: NewEvent,
     display_zone: String,
 ) -> Result<MutationResult, ApiError> {
@@ -86,6 +87,7 @@ pub async fn create_event(
     })
     .await?;
     announce(&app, vec![calendar]);
+    background.queue_calendar(CalendarId::from_raw(calendar));
     Ok(result)
 }
 
