@@ -1912,16 +1912,16 @@ fn an_all_shift_moves_identities_by_civil_time_across_dst() {
          END:VEVENT\r\n",
     );
     let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
-    // Mar 22 09:00 CET = 08:00Z; telling 11:00 Berlin = 10:00Z.
+    // Move the master across the transition itself: Mar 22 09:00 CET (08:00Z) to Mar 29 11:00 CEST (09:00Z) — a +7d/+2h civil shift. Elapsed arithmetic on the Mar 29 EXDATE writes 10:00 Berlin; civil writes Apr 5, 11:00.
     event
         .try_apply(&Edit::Update(Changes {
-            times: Some((at("2026-03-22T10:00:00Z"), at("2026-03-22T11:00:00Z"))),
+            times: Some((at("2026-03-29T09:00:00Z"), at("2026-03-29T10:00:00Z"))),
             ..Changes::default()
         }))
         .unwrap();
     let text = String::from_utf8(event.to_bytes()).unwrap();
     assert!(
-        text.contains("EXDATE;TZID=Europe/Berlin:20260329T110000"),
+        text.contains("EXDATE;TZID=Europe/Berlin:20260405T110000"),
         "{text}"
     );
 }
