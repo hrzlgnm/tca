@@ -748,7 +748,7 @@ impl Store {
         )?;
         let delete_pending: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pending_changes
-              WHERE calendar_id = ?1 AND href = ?2 AND kind = 'delete'
+              WHERE calendar_id = ?1 AND href = ?2 AND kind IN ('delete', 'move')
                 AND state = 'pending')",
             params![calendar.0, href],
             |row| row.get(0),
@@ -943,6 +943,7 @@ impl Store {
         kind: &str,
         intent: &serde_json::Value,
         cancel: Option<Cancellation<'_>>,
+        source_raw: &[u8],
     ) -> Result<ChangeId, StoreError> {
         let uid = EventResource::parse(raw)?.uid().to_owned();
         let tx = self.conn.transaction()?;
@@ -952,10 +953,11 @@ impl Store {
         insert_local_row_tx(&tx, calendar, href, &uid, raw)?;
         if cancel.is_some() {
             // The cancellation deleted the source row whole; put its
-            // tombstone back, holding the moved bytes, so the Move
+            // tombstone back holding the *pre-move* bytes, so the Move
             // change (targeted at the source) has its anchor and a
-            // discard can restore the Create from it.
-            insert_local_row_tx(&tx, target.calendar, &target.href, &uid, raw)?;
+            // discard restores the Event as it was before the move —
+            // edits made with the move go with it when it is undone.
+            insert_local_row_tx(&tx, target.calendar, &target.href, &uid, source_raw)?;
         }
         let tombstoned = tx.execute(
             "UPDATE resources SET deleted_at = ?3
@@ -985,6 +987,7 @@ impl Store {
         &mut self,
         source: &Target,
         target_calendar: CalendarId,
+        target_href: &str,
         target_delete_rows: &[String],
         target_creates: &[(String, i64, serde_json::Value)],
         restore_raw: Option<&[u8]>,
@@ -1010,13 +1013,31 @@ impl Store {
                 )?;
             }
         }
-        apply_cancellation_tx(
-            &tx,
-            target_calendar,
-            target_delete_rows,
-            target_creates,
-            Some(move_change),
-        )?;
+        // A destination the server already owns is never hard-deleted
+        // by a discard: the Move is resolved (its intent removed, the
+        // source restored above) while the server copy stands.
+        let target_is_server: Option<bool> = tx
+            .query_row(
+                "SELECT origin = 'server' FROM resources
+                 WHERE calendar_id = ?1 AND href = ?2",
+                params![target_calendar.0, target_href],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?;
+        if target_is_server == Some(true) {
+            tx.execute(
+                "DELETE FROM pending_changes WHERE seq = ?1",
+                [move_change.0],
+            )?;
+        } else {
+            apply_cancellation_tx(
+                &tx,
+                target_calendar,
+                target_delete_rows,
+                target_creates,
+                Some(move_change),
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1848,7 +1869,7 @@ impl Store {
         // recompose must not resurrect it in the occurrence view.
         let tail_delete_pending: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pending_changes
-              WHERE calendar_id = ?1 AND href = ?2 AND kind = 'delete'
+              WHERE calendar_id = ?1 AND href = ?2 AND kind IN ('delete', 'move')
                 AND state = 'pending')",
             params![calendar.0, tail_href],
             |row| row.get(0),
@@ -1941,9 +1962,23 @@ fn replayed_by_resource<'a>(
         };
         let tail = Intent::split_tail_href(&change.kind, &change.intent)
             .map(|href| (change.target.calendar, href));
+        // A Move's destination card shows the Move's pending/conflict
+        // state even though the intent is keyed to the source (whose
+        // row is hidden): status only — the destination row's bytes
+        // are already its local view, so the intent must not replay
+        // over them.
+        let destination = match Intent::from_stored(&change.kind, &change.intent) {
+            Some(Intent::Move { calendar_id, .. }) => change
+                .intent
+                .get("href")
+                .and_then(serde_json::Value::as_str)
+                .map(|href| (CalendarId::from_raw(calendar_id), href)),
+            _ => None,
+        };
         for key in [
             Some((change.target.calendar, change.target.href.as_str())),
             tail,
+            destination,
         ]
         .into_iter()
         .flatten()

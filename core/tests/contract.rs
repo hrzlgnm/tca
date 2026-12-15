@@ -1644,12 +1644,25 @@ fn moving_to_another_calendar_is_refused_across_accounts_and_scopes() {
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Validation);
 
-    // A Series Occurrence can only move calendars whole.
+    // A Series Occurrence can only move calendars whole: even to a
+    // writable Calendar of the same Account, a scoped move is refused
+    // and nothing is queued.
     let weekly = id(f.cal, "weekly@tca", Some("20261229T100000Z"));
+    let other = f
+        .store
+        .add_calendar(f.account, "/dav/calendars/me/other9/", "Other9")
+        .unwrap();
     let mut move_fields = fields(None, None, None);
-    move_fields.calendar_id = Some(f.cal.raw());
+    move_fields.calendar_id = Some(other.raw());
     let same = contract::update_event(&mut f.store, &weekly, &move_fields, Scope::ThisOne, "UTC");
     assert_eq!(same.unwrap_err().kind, ErrorKind::Validation);
+    assert!(
+        f.store
+            .pending_changes()
+            .unwrap()
+            .iter()
+            .all(|change| change.kind != "move")
+    );
 }
 
 #[test]

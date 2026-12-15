@@ -561,6 +561,13 @@
 
   function askStaged() {
     if (!staged) return
+    // Never replace an open popover or another prompt (e.g. Delete):
+    // ask again once that surface closes.
+    if (asking || editing) {
+      if (stagedTimer) clearTimeout(stagedTimer)
+      stagedTimer = setTimeout(askStaged, 600)
+      return
+    }
     const pending = staged
     anchorOf = cardElement(pending.occurrence)
     asking = {
@@ -590,6 +597,14 @@
         unmove(occurrence)
         return Promise.resolve()
       }
+      // A different card is already staged: ask about it first and
+      // take this drop's preview back, so neither preview is orphaned.
+      if (staged && key(staged.occurrence) !== key(occurrence)) {
+        unmove(occurrence)
+        if (stagedTimer) clearTimeout(stagedTimer)
+        askStaged()
+        return Promise.resolve()
+      }
       staged = { occurrence, start, end }
       askStaged()
       return Promise.resolve()
@@ -611,6 +626,12 @@
 
   function remove(occurrence: OccurrenceView) {
     if (occurrence.readOnly) return say(readOnlyReason(occurrence))
+    // A staged move's timer must not replace this Delete prompt.
+    if (stagedTimer) clearTimeout(stagedTimer)
+    if (staged) {
+      unmove(staged.occurrence)
+      staged = null
+    }
     const run = (scope: Scope) =>
       change(`Deleted “${occurrence.title}”`, () => deleteEvent(occurrence.id, scope, zone))
     closePopover()
@@ -670,7 +691,10 @@
     // A move keeps its real length; a resize goes by the shown end,
     // and is refused where that reads before the start (a fall-back).
     const end = startBy === endBy ? shiftWall(start, times.length) : shiftWall(times.end, endBy)
-    if (end <= start) return
+    // Series staging reads the shown card now; a one-off's resize is
+    // validated again inside its chain, from where the last save
+    // landed — the shown span here may still be the previous commit's.
+    if (occurrence.isSeries && end <= start) return
     if (occurrence.isSeries) {
       if (asking) return
       // Staging a different card settles the previous card's question

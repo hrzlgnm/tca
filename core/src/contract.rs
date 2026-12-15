@@ -663,28 +663,67 @@ pub fn update_event(
             &display,
         );
     }
+    let around = occurrence_times
+        .map(|(start, _)| start)
+        .or_else(|| local.event.times().map(|(start, _)| start))
+        .unwrap_or(0);
     let target = whole(&local);
+    let mut tail: Option<(String, String)> = None;
     let change = match scope {
         Scope::All => pending::queue_edit(store, &target, changes),
         Scope::ThisOne => pending::queue_override(store, &target, &recurrence_id, changes),
         Scope::ThisAndFollowing => {
             let tail_href = tail_href_for(store, &local)?;
             let uid = format!("{}@tca", fresh_name());
-            pending::queue_split(
+            let queued = pending::queue_split(
                 store,
                 &target,
                 &recurrence_id,
                 &uid,
                 &tail_href,
                 Some(changes),
-            )
+            );
+            if queued.is_ok() {
+                tail = Some((tail_href, uid));
+            }
+            queued
         }
     }
     .map_err(pending_error)?;
+    // The optimistic delta: after a Series shift or a Split the old
+    // Occurrence identities are gone, so the whole old Series leaves
+    // and the resulting Occurrences come back as replacements (the
+    // announced range reload has the last word either way).
+    let whole_id = OccurrenceId {
+        calendar_id: id.calendar_id,
+        uid: id.uid.clone(),
+        recurrence_id: None,
+    };
+    let (removed, upserted) = match scope {
+        Scope::ThisAndFollowing => {
+            let mut views = find_event(store, id)
+                .map(|head| upserted_window(&context, &head, &display, around))
+                .unwrap_or_default();
+            if let Some((tail_href, _)) = &tail
+                && let Ok(mut locals) = store.local_events()
+                && let Some(tail_local) = locals.drain(..).find(|local| local.href == *tail_href)
+            {
+                views.extend(upserted_window(&context, &tail_local, &display, around));
+            }
+            (vec![whole_id], views)
+        }
+        Scope::All if local.event.is_series() && id.recurrence_id.is_some() => (
+            vec![whole_id],
+            find_event(store, id)
+                .map(|fresh| upserted_window(&context, &fresh, &display, around))
+                .unwrap_or_default(),
+        ),
+        _ => (vec![], upserted(store, &context, id, &display)),
+    };
     Ok(MutationResult {
         change_id: Some(change.raw()),
-        upserted: upserted(store, &context, id, &display),
-        removed: vec![],
+        upserted,
+        removed,
     })
 }
 
@@ -727,6 +766,31 @@ fn adjusted_times(
         return Err(ApiError::validation("an Event must end after it starts"));
     }
     Ok((start, end))
+}
+
+/// Every Occurrence of `local` within about a year of `around` (an
+/// instant), as replacement views: the optimistic delta for a Series
+/// mutation whose Occurrence identities moved (an "all" shift, a
+/// Split, a Calendar move) — the range reload still has the last word.
+fn upserted_window(
+    context: &Context,
+    local: &LocalEvent,
+    display: &TimeZone,
+    around: i64,
+) -> Vec<OccurrenceView> {
+    let (Ok(from), Ok(to)) = (
+        Timestamp::from_second(around.saturating_sub(2 * 86_400)),
+        Timestamp::from_second(around.saturating_add(370 * 86_400)),
+    ) else {
+        return vec![];
+    };
+    let facts = context.facts(local);
+    local
+        .event
+        .placed(from..to, display)
+        .iter()
+        .map(|one| view(local, one, &facts, display))
+        .collect()
 }
 
 /// Whether `told` is the wall clock `was` shows on `clock`.
@@ -803,6 +867,7 @@ fn move_event(
     if store.local_event(target_calendar, &id.uid)?.is_some() {
         return Err(ApiError::validation("that Calendar already has this Event"));
     }
+    let pre_raw = local.event.to_bytes();
     let mut moved = local.event.clone();
     moved
         .try_apply(&Edit::Update(changes.clone()))
@@ -813,6 +878,7 @@ fn move_event(
         target_calendar,
         &target_href,
         &moved.to_bytes(),
+        &pre_raw,
         Some(changes.clone()),
     )
     .map_err(pending_error)?;
@@ -821,9 +887,16 @@ fn move_event(
         uid: id.uid.clone(),
         recurrence_id: None,
     };
+    // A moved Series' Occurrences have no single-occurrence lookup in
+    // the target (their identities need the recurrence ID): return the
+    // moved Series' replacements around the Occurrence that was edited.
+    let around = local.event.times().map(|(start, _)| start).unwrap_or(0);
+    let views = find_event(store, &target_id)
+        .map(|fresh| upserted_window(context, &fresh, display, around))
+        .unwrap_or_default();
     Ok(MutationResult {
         change_id: Some(change.raw()),
-        upserted: upserted(store, context, &target_id, display),
+        upserted: views,
         removed: vec![OccurrenceId {
             calendar_id: id.calendar_id,
             uid: id.uid.clone(),
@@ -912,12 +985,15 @@ pub fn delete_event(
     Ok(MutationResult {
         change_id: change.map(|change| change.raw()),
         upserted: vec![],
+        // A suffix delete takes every later Occurrence with it, so the
+        // whole Series leaves the delta (identities after the cut are
+        // gone, not just the cut's).
         removed: vec![OccurrenceId {
             calendar_id: id.calendar_id,
             uid: id.uid.clone(),
             recurrence_id: match scope {
-                Scope::All => None,
-                _ => id.recurrence_id.clone(),
+                Scope::All | Scope::ThisAndFollowing => None,
+                Scope::ThisOne => id.recurrence_id.clone(),
             },
         }],
     })

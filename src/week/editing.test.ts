@@ -249,8 +249,15 @@ test('dragging a Series asks the scope at the card, and Esc takes it back', asyn
   await drag(card, point(2, 9.1), point(2, 10.6))
   const scope = await screen.findByRole('listbox', { name: /Move: which/ })
   expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('This one')
+  // The card shows its staged times while the question is open.
+  await waitFor(() =>
+    expect(screen.getByRole('article', { name: /Weekly, 09:00–10:30/ })).toBeTruthy(),
+  )
   await fireEvent.keyDown(scope, { key: 'Escape' })
   expect(screen.queryByRole('listbox')).toBeNull()
+  await waitFor(() =>
+    expect(screen.getByRole('article', { name: /Weekly, 09:00–10:00/ })).toBeTruthy(),
+  )
   expect(sent).toEqual([])
 })
 

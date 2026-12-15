@@ -354,8 +354,8 @@ pub fn queue_split(
     let tail = match &changes {
         Some(changes) => {
             let mut parsed = EventResource::parse(&tail)?;
-            parsed
-                .try_apply(&crate::ical::Edit::Update(changes.clone()))
+            series
+                .retime_tail(&mut parsed, at, changes)
                 .map_err(|err| PendingError::WrongState(err.to_string()))?;
             parsed.to_bytes()
         }
@@ -388,6 +388,7 @@ pub fn queue_move(
     target_calendar: crate::store::CalendarId,
     target_href: &str,
     raw: &[u8],
+    pre_raw: &[u8],
     changes: Option<crate::ical::Changes>,
 ) -> Result<ChangeId, PendingError> {
     let uid = EventResource::parse(raw)?.uid().to_owned();
@@ -442,6 +443,7 @@ pub fn queue_move(
         cancel
             .as_ref()
             .map(|(rows, creates)| (rows.as_slice(), creates.as_slice())),
+        pre_raw,
     )?)
 }
 
@@ -549,6 +551,7 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
             store.discard_move(
                 &found.target,
                 target_calendar,
+                &target_href,
                 &delete_rows,
                 &creates,
                 restore_raw.as_deref(),

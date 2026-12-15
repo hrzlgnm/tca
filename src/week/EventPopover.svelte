@@ -105,6 +105,16 @@
     }
   })
   const allDay = $derived(occurrence?.allDay ?? false)
+  /** The five-minute grid applies while both times sit on it; an
+   * untouched off-grid time must not block the submit (native step
+   * validation runs before `onsubmit`) for a title-only change. */
+  const gridStep = $derived.by(() => {
+    const onGrid = (value: string) => {
+      const minutes = Number(value.slice(3, 5))
+      return value === '' || (Number.isFinite(minutes) && minutes % 5 === 0)
+    }
+    return onGrid(from) && onGrid(to) ? 300 : 'any'
+  })
 
   function fields(): Saved | null {
     if (isNew && !choices.some((calendar) => calendar.id === calendarId)) {
@@ -150,6 +160,18 @@
   }
 
   function save() {
+    // A stale Calendar choice (its Calendar went away or became
+    // read-only while the popover was open) must not leave as a Move:
+    // keep the draft open and say so.
+    if (
+      !isNew &&
+      occurrence &&
+      calendarId !== occurrence.id.calendarId &&
+      !moveChoices.some((calendar) => calendar.id === calendarId)
+    ) {
+      error = 'That Calendar is not available to move to'
+      return
+    }
     const saved = fields()
     if (!saved) return
     if (Object.keys(saved.fields).length === 0) onclose()
@@ -254,9 +276,9 @@
       {:else}
         <div class="when">
           <input type="date" aria-label="Day" bind:value={day} required />
-          <input type="time" aria-label="Start" bind:value={from} step="300" required />
+          <input type="time" aria-label="Start" bind:value={from} step={gridStep} required />
           <span aria-hidden="true">–</span>
-          <input type="time" aria-label="End" bind:value={to} step="300" required />
+          <input type="time" aria-label="End" bind:value={to} step={gridStep} required />
         </div>
         {#if occurrence?.foreignZone && detail?.originalZone}
           <p class="muted">Written in {detail.originalZone}</p>

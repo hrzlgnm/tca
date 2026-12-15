@@ -1674,3 +1674,123 @@ fn an_all_edit_moves_the_series_and_only_unedited_overrides_follow() {
         assert!(text.contains(line), "{line} in {text}");
     }
 }
+
+#[test]
+fn an_all_shift_moves_until_rdates_and_utc_written_exdates_in_the_series_clock() {
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    // A Berlin Series 10:00 local (09:00Z), UNTIL at the third
+    // Occurrence, an extra Friday RDATE, and a UTC-written EXDATE.
+    let mut event = wrap(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART;TZID=Europe/Berlin:20261215T100000\r\nDTEND;TZID=Europe/Berlin:20261215T110000\r\n\
+         RRULE:FREQ=WEEKLY;UNTIL=20261229T090000Z\r\nSUMMARY:Weekly\r\n\
+         RDATE;TZID=Europe/Berlin:20261218T100000\r\nEXDATE:20261222T090000Z\r\n\
+         END:VEVENT\r\n",
+    );
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    event
+        .try_apply(&Edit::Update(Changes {
+            times: Some((at("2026-12-15T11:00:00Z"), at("2026-12-15T12:00:00Z"))),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    for line in [
+        "UNTIL=20261229T110000Z",
+        "RDATE;TZID=Europe/Berlin:20261218T120000",
+        "EXDATE:20261222T110000Z",
+    ] {
+        assert!(text.contains(line), "{line} in {text}");
+    }
+    // The excluded Dec 22 stays excluded (now at 12:00 Berlin) and the
+    // Friday RDATE occurrence exists at its shifted time.
+    let window = ts("2026-12-14T00:00Z")..ts("2027-01-06T00:00Z");
+    let starts: Vec<String> = event
+        .occurrences(window, &zone("Europe/Berlin"))
+        .iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start.to_string(),
+            When::AllDay { .. } => "all-day".into(),
+        })
+        .collect();
+    assert!(
+        starts.iter().any(|s| s.contains("12-18T11:00")),
+        "{starts:?}"
+    );
+    assert!(!starts.iter().any(|s| s.contains("12-22")), "{starts:?}");
+}
+
+#[test]
+fn a_split_edit_at_an_rdate_moves_the_tail_by_delta_not_onto_the_rdate() {
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    // Weekly Tuesdays from Dec 15, plus Friday Dec 18 via RDATE.
+    let series = wrap(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Weekly\r\nRDATE:20261218T090000Z\r\n\
+         END:VEVENT\r\n",
+    );
+    let tail = series.split_tail("20261218T090000", "tail@tca").unwrap();
+    let mut tail = EventResource::parse(&tail).unwrap();
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    series
+        .retime_tail(
+            &mut tail,
+            "20261218T090000",
+            &Changes {
+                times: Some((at("2026-12-18T10:00:00Z"), at("2026-12-18T11:00:00Z"))),
+                ..Changes::default()
+            },
+        )
+        .unwrap();
+    let text = String::from_utf8(tail.to_bytes()).unwrap();
+    // The rule still starts on a Tuesday (Dec 22, shifted +1h), the
+    // Friday RDATE moved with it; no Friday-anchored weekly rule.
+    for line in ["DTSTART:20261222T100000Z", "RDATE:20261218T100000Z"] {
+        assert!(text.contains(line), "{line} in {text}");
+    }
+    let window = ts("2026-12-14T00:00Z")..ts("2027-01-06T00:00Z");
+    let week = tail.occurrences(window, &zone("UTC"));
+    assert_eq!(week.len(), 3, "{text}");
+}
+
+#[test]
+fn a_mirrored_duration_override_in_minutes_follows_a_resize() {
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    let mut event = wrap(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261215T100000Z\r\nDTEND:20261215T103000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T100000Z\r\n\
+         DURATION:PT30M\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         RECURRENCE-ID:20261229T100000Z\r\nDTSTART:20261229T100000Z\r\n\
+         DURATION:PT20M\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\n",
+    );
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    event
+        .try_apply(&Edit::Update(Changes {
+            times: Some((at("2026-12-15T10:00:00Z"), at("2026-12-15T10:45:00Z"))),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(text.contains("DURATION:PT2700S"), "{text}");
+    assert!(text.contains("DURATION:PT20M"), "{text}");
+}

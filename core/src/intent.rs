@@ -384,7 +384,15 @@ impl Intent {
                 probe.try_apply(&Edit::Update(changes.clone())).is_ok()
                     && probe.to_bytes() == event.to_bytes()
             }
-            Self::Exclude { recurrence_id } => event.excludes_occurrence(recurrence_id),
+            Self::Exclude { recurrence_id } => {
+                // Excluded and Override gone: an EXDATE beside a live
+                // Override does not settle the delete (the Override
+                // would still show).
+                let mut probe = event.clone();
+                probe.drop_override(recurrence_id).is_ok()
+                    && event.excludes_occurrence(recurrence_id)
+                    && probe.to_bytes() == event.to_bytes()
+            }
             Self::Edit(Edit::SetPartstat {
                 attendee,
                 partstat,
