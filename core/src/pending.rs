@@ -349,7 +349,7 @@ pub fn queue_split(
         }
     }
     let tail = series.split_tail(at, uid)?;
-    // The "this and following" edit lands on the tail's master, exactly
+    // The "this and following" edit lands on the tail's Primary, exactly
     // as the push composes it from the server copy.
     let tail = match &changes {
         Some(changes) => {

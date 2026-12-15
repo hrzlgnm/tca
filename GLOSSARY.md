@@ -24,6 +24,10 @@ _Avoid_: Appointment, entry, item
 An Event that repeats according to a recurrence rule, together with its Overrides.
 _Avoid_: Recurring event, rule
 
+**Primary**:
+A Series' defining component — the one without a RECURRENCE-ID, carrying the recurrence rule and the Series' clock; Overrides override it. A one-off Event likewise has a Primary, with no Overrides and no recurrence rule.
+_Avoid_: master
+
 **Edit scope**:
 The Occurrences an edit to a Series applies to: this one, this and following, or all.
 _Avoid_: Range, edit mode

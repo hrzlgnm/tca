@@ -600,7 +600,7 @@ pub fn create_event(
 
 /// Changes an Event's title, location or times, at the asked scope
 /// (decision #8): "this one" an Override, "this and following" a Split,
-/// "all" the master (with its Overrides and EXDATEs following the rules
+/// "all" the Primary (with its Overrides and EXDATEs following the rules
 /// in `ical`). A different `calendarId` moves the whole Event to that
 /// Calendar (same Account), as the same change.
 pub fn update_event(
@@ -643,7 +643,7 @@ pub fn update_event(
     // A time sent back as it shows keeps the instant it has: in a
     // fall-back's repeated hour the wall clock alone names the first pass,
     // and resizing only the end must not move the start. Which "was"
-    // depends on the scope: the master's for "all" (an Occurrence's told
+    // depends on the scope: the Primary's for "all" (an Occurrence's told
     // times converted by the same shift), the Occurrence's own for the
     // other two.
     let occurrence_times =
@@ -657,16 +657,16 @@ pub fn update_event(
                 let was = occurrence_times.ok_or_else(|| {
                     ApiError::validation("that Occurrence's times can't be rewritten")
                 })?;
-                let (master_start, master_end) = local.event.times().ok_or_else(|| {
+                let (primary_start, primary_end) = local.event.times().ok_or_else(|| {
                     ApiError::validation("that Occurrence's times can't be rewritten")
                 })?;
                 let (start, end) = adjusted_times(fields, (start, end), was, &clock)?;
                 // The selected occurrence's duration change — not
-                // its duration — applies to the master: dragging a
+                // its duration — applies to the Primary: dragging a
                 // shorter Override must not shrink every ordinary
-                // occurrence, and must never invert the master.
-                let derived_end = master_end + (start - was.0) + ((end - start) - (was.1 - was.0));
-                let derived_start = master_start + (start - was.0);
+                // occurrence, and must never invert the Primary.
+                let derived_end = primary_end + (start - was.0) + ((end - start) - (was.1 - was.0));
+                let derived_start = primary_start + (start - was.0);
                 if derived_end <= derived_start {
                     return Err(ApiError::validation(
                         "that resize would invert the Series itself",

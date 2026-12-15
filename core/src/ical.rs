@@ -117,10 +117,10 @@ pub struct Reminder {
 pub enum Edit {
     SetSummary(String),
     /// The user's edit of an Event's own fields, from the popover or a
-    /// move: each field given replaces what the master writes.
+    /// move: each field given replaces what the Primary writes.
     Update(Changes),
     /// An edit of one Occurrence of a Series ("this one"): the fields
-    /// land on the Occurrence's Override, created from the master when
+    /// land on the Occurrence's Override, created from the Primary when
     /// it has none yet, `recurrence_id` naming the Occurrence as
     /// [`Placed::recurrence_id`] tells it.
     Occurrence {
@@ -130,7 +130,7 @@ pub enum Edit {
     /// A Reply: the participation status on the attendee's own line. The
     /// address is the `mailto:` value as the resource writes it.
     /// `recurrence_id` scopes the Reply to one Occurrence's Override
-    /// (empty = the Series as a whole, the master's line).
+    /// (empty = the Series as a whole, the Primary's line).
     SetPartstat {
         attendee: String,
         partstat: String,
@@ -238,11 +238,11 @@ impl EventResource {
             if uids.any(|other| other != Some(uid.as_str())) {
                 return Err(ParseError("VEVENTs with different UIDs".into()));
             }
-            // RFC 4791 4.1: one master per resource, the rest Overrides.
-            let masters = events(&cal.components)
+            // RFC 4791 4.1: one Primary per resource, the rest Overrides.
+            let primaries = events(&cal.components)
                 .filter(|event| !is_override(event))
                 .count();
-            if masters > 1 {
+            if primaries > 1 {
                 return Err(ParseError(
                     "more than one VEVENT without a RECURRENCE-ID".into(),
                 ));
@@ -255,7 +255,7 @@ impl EventResource {
         })
     }
 
-    /// The UID the master and every Override in the resource share.
+    /// The UID the Primary and every Override in the resource share.
     pub fn uid(&self) -> &str {
         &self.uid
     }
@@ -329,11 +329,11 @@ impl EventResource {
         placed.into_iter().map(|(_, placed)| placed).collect()
     }
 
-    /// Whether the Event is a Series: its master has a recurrence rule or
+    /// Whether the Event is a Series: its Primary has a recurrence rule or
     /// RDATEs.
     pub fn is_series(&self) -> bool {
-        self.master()
-            .is_some_and(|master| !has_recurrence_id(master) && is_series(master))
+        self.primary()
+            .is_some_and(|primary| !has_recurrence_id(primary) && is_series(primary))
     }
 
     /// The RECURRENCE-ID text this resource writes for the Occurrence an
@@ -341,12 +341,12 @@ impl EventResource {
     /// Series' clock). Servers spell it their own way, such as SOGo in UTC,
     /// so an existing Override is matched by the instant it names, never
     /// by its text. An Occurrence without an Override is written as its
-    /// identity. A resource without a master (an Invitation to single
+    /// identity. A resource without a Primary (an Invitation to single
     /// Occurrences) has no Series' clock: its identities are its
     /// RECURRENCE-IDs as written, less a UTC `Z`. `None` when the identity
     /// can't be read on the Series' clock.
     pub fn written_recurrence_id(&self, identity: &str) -> Option<String> {
-        if self.master().is_none() {
+        if self.primary().is_none() {
             let bare = |text: &str| {
                 text.trim()
                     .trim_end_matches(['Z', 'z'])
@@ -417,9 +417,9 @@ impl EventResource {
             })
         };
         // A resource holding only Overrides (an Invitation to one
-        // Occurrence) has no master: its first Override stands in.
+        // Occurrence) has no Primary: its first Override stands in.
         let Some(component) = component
-            .or_else(|| self.master())
+            .or_else(|| self.primary())
             .or_else(|| self.vevents().next())
         else {
             return People::default();
@@ -521,7 +521,7 @@ impl EventResource {
             return self.apply_override(recurrence_id, changes);
         }
         // A scoped Reply edits only its Occurrence's component; every
-        // other edit goes to the master, as before.
+        // other edit goes to the Primary, as before.
         let scoped =
             matches!(edit, Edit::SetPartstat { recurrence_id, .. } if !recurrence_id.is_empty());
         let event = if scoped {
@@ -533,7 +533,7 @@ impl EventResource {
                 None => return Err(EditError::AttendeeGone),
             }
         } else {
-            self.master_mut()
+            self.primary_mut()
         };
         match edit {
             Edit::SetSummary(summary) => {
@@ -582,21 +582,21 @@ impl EventResource {
         let Some(until) = self.truncate_bound(at)? else {
             return Ok(());
         };
-        let exclude_dtstart = prop_line(self.master().expect("checked above"), "RRULE").is_none()
-            && civil_of(self.master().expect("checked above"), "DTSTART")
+        let exclude_dtstart = prop_line(self.primary().expect("checked above"), "RRULE").is_none()
+            && civil_of(self.primary().expect("checked above"), "DTSTART")
                 .is_some_and(|start| start >= cut);
-        let master = self.master_mut();
-        bound_rule(master, &until);
-        filter_datelist(master, "EXDATE", &clock, |id| id < cut);
-        filter_datelist(master, "RDATE", &clock, |id| id < cut);
+        let primary = self.primary_mut();
+        bound_rule(primary, &until);
+        filter_datelist(primary, "EXDATE", &clock, |id| id < cut);
+        filter_datelist(primary, "RDATE", &clock, |id| id < cut);
         if exclude_dtstart {
-            // An RDATE-only master has no rule to end before DTSTART,
+            // An RDATE-only Primary has no rule to end before DTSTART,
             // and DTSTART always occurs: exclude it explicitly so the
             // head does not keep the cut Occurrence.
-            if let Some(line) = prop_line(master, "DTSTART") {
+            if let Some(line) = prop_line(primary, "DTSTART") {
                 let mut exdate = line.clone();
                 exdate.name.set("EXDATE");
-                master.push_line(exdate);
+                primary.push_line(exdate);
             }
         }
         drop_overrides(&mut self.cst, &clock, |id| id < cut);
@@ -607,11 +607,11 @@ impl EventResource {
     /// the standing shape of a completed truncation, including a
     /// one-off head a Split left behind.
     /// The end instant of the RDATE period starting at `want`, if the
-    /// master RDATEs one there (a period with an explicit end, the end
-    /// given as a duration, or a lone date whose span is the master's).
+    /// Primary RDATEs one there (a period with an explicit end, the end
+    /// given as a duration, or a lone date whose span is the Primary's).
     fn rdate_period_end(&self, want: IcalRecurDateTime, clock: &Clock) -> Option<i64> {
-        let master = self.master()?;
-        for item in &master.items {
+        let primary = self.primary()?;
+        for item in &primary.items {
             let IcalItem::Prop(line) = item else { continue };
             if !line.name.get().eq_ignore_ascii_case("RDATE") {
                 continue;
@@ -644,22 +644,23 @@ impl EventResource {
                                     .seconds(),
                             )
                         } else {
-                            let written_line = master.items.iter().find_map(|item| match item {
-                                IcalItem::Prop(line)
-                                    if line.name.get().eq_ignore_ascii_case("RDATE") =>
-                                {
-                                    Some(line.clone())
-                                }
-                                _ => None,
-                            })?;
+                            let written_line =
+                                primary.items.iter().find_map(|item| match item {
+                                    IcalItem::Prop(line)
+                                        if line.name.get().eq_ignore_ascii_case("RDATE") =>
+                                    {
+                                        Some(line.clone())
+                                    }
+                                    _ => None,
+                                })?;
                             let written_civil =
                                 IcalRecurDateTime::parse(end.trim_end_matches(['Z', 'z'])).ok()?;
                             instant_of_civil(written_civil, &written_line, clock)
                         }
                     }
                     None => {
-                        let (_, master_end) = self.times()?;
-                        Some(start_instant + (master_end - self.times()?.0))
+                        let (_, primary_end) = self.times()?;
+                        Some(start_instant + (primary_end - self.times()?.0))
                     }
                 };
             }
@@ -679,8 +680,8 @@ impl EventResource {
             return true;
         };
         let mut components: Vec<IcalRecurDateTime> = Vec::new();
-        if let Some(master) = self.master() {
-            for item in &master.items {
+        if let Some(primary) = self.primary() {
+            for item in &primary.items {
                 let IcalItem::Prop(line) = item else { continue };
                 let name = line.name.get();
                 if !name.eq_ignore_ascii_case("EXDATE") && !name.eq_ignore_ascii_case("RDATE") {
@@ -709,10 +710,10 @@ impl EventResource {
             return false;
         }
         // Generation ignores exclusion (an EXDATE'd identity is
-        // generated, just excluded), so walk a clone with the master's
+        // generated, just excluded), so walk a clone with the Primary's
         // EXDATEs stripped: its visible expansion is the recurrence set.
         let mut stripped = self.clone();
-        remove_prop(stripped.master_mut(), "EXDATE");
+        remove_prop(stripped.primary_mut(), "EXDATE");
         components
             .iter()
             .any(|identity| !stripped.walk_to(*identity).is_ok_and(|walk| walk.cut_is))
@@ -733,7 +734,9 @@ impl EventResource {
         // Both identities read on the Series' clock: comparing one as
         // an instant against DTSTART's civil seconds mixes clocks for
         // zoned Series.
-        self.master().and_then(|master| civil_of(master, "DTSTART")) == Some(want)
+        self.primary()
+            .and_then(|primary| civil_of(primary, "DTSTART"))
+            == Some(want)
     }
 
     pub fn ends_before(&self, at: &str) -> Result<bool, SplitError> {
@@ -756,7 +759,7 @@ impl EventResource {
             return Err(SplitError::UnresolvedZone);
         }
         let cut = cut_identity(at, &clock).ok_or(SplitError::BadCut)?;
-        let master = self.master().ok_or(SplitError::NotSeries)?;
+        let primary = self.primary().ok_or(SplitError::NotSeries)?;
         // An already-ended head is recognised before the Series check:
         // truncating an RDATE-only head at its start removes every
         // RDATE (and rule) it had, so identity must come from the
@@ -767,7 +770,7 @@ impl EventResource {
         if !walk.at_or_after {
             return Ok(None);
         }
-        if !is_series(master) {
+        if !is_series(primary) {
             return Err(SplitError::NotSeries);
         }
         // The cut is the first Occurrence: the old Series is left with
@@ -794,8 +797,8 @@ impl EventResource {
             return Err(SplitError::UnresolvedZone);
         }
         let cut = cut_identity(at, &clock).ok_or(SplitError::BadCut)?;
-        let master = self.master().ok_or(SplitError::NotSeries)?;
-        if !is_series(master) {
+        let primary = self.primary().ok_or(SplitError::NotSeries)?;
+        if !is_series(primary) {
             return Err(SplitError::NotSeries);
         }
         let walk = self.walk_to(cut)?;
@@ -803,7 +806,7 @@ impl EventResource {
             return Err(SplitError::CutGone);
         }
         let mut tail = self.cst.clone();
-        let tail_master = master_mut(&mut tail).expect("the clone keeps its master");
+        let tail_primary = primary_mut(&mut tail).expect("the clone keeps its Primary");
         // The new Series starts at the first rule Occurrence at or
         // after the cut, preserving the rule's phase when the cut came
         // from an RDATE between rule Occurrences (the cut RDATE itself
@@ -813,11 +816,11 @@ impl EventResource {
             Some(next) => (next, false),
             None => (cut, true),
         };
-        set_prop(tail_master, "UID", uid);
-        set_prop(tail_master, "DTSTART", &identity_text(dtstart_id, &clock));
-        if prop_line(master, "DTEND").is_some() {
+        set_prop(tail_primary, "UID", uid);
+        set_prop(tail_primary, "DTSTART", &identity_text(dtstart_id, &clock));
+        if prop_line(primary, "DTEND").is_some() {
             // Elapsed, not civil, and each endpoint on its own clock:
-            // a master crossing a DST jump has a civil span an hour
+            // a Primary crossing a DST jump has a civil span an hour
             // longer than its true duration, and a DTEND written in
             // UTC or another zone must be resolved as written, not as
             // DTSTART's wall time. The zone horizon covers the tail's
@@ -826,8 +829,8 @@ impl EventResource {
             // outright — queueing a tail with a stale DTEND would
             // silently corrupt every later Occurrence's end.
             let clock = self.clock_through(Some(dtstart_id.year))?;
-            let start_line = prop_line(master, "DTSTART").expect("clock came from it");
-            let end_line = prop_line(master, "DTEND").expect("checked above");
+            let start_line = prop_line(primary, "DTSTART").expect("clock came from it");
+            let end_line = prop_line(primary, "DTEND").expect("checked above");
             let start_i = instant_of(start_line, &clock).ok_or(SplitError::UnresolvedZone)?;
             let end_i = instant_of(end_line, &clock).ok_or(SplitError::UnresolvedZone)?;
             // dtstart_id is told on DTSTART's clock.
@@ -836,22 +839,22 @@ impl EventResource {
             let moved_instant = placed.saturating_add(end_i.saturating_sub(start_i));
             let (end_text, drop_tzid) = format_instant(moved_instant, end_line, &clock)
                 .ok_or(SplitError::UnresolvedZone)?;
-            set_prop(tail_master, "DTEND", &end_text);
+            set_prop(tail_primary, "DTEND", &end_text);
             if drop_tzid {
                 // The moved end fell in a repeated fall-back hour: its
                 // local spelling would read back an hour early under
                 // TZID, so it was written in UTC and the parameter goes.
-                drop_param(tail_master, "DTEND", "TZID");
+                drop_param(tail_primary, "DTEND", "TZID");
             }
         }
         if drop_rule {
-            remove_prop(tail_master, "RRULE");
+            remove_prop(tail_primary, "RRULE");
         }
         // The rule keeps its end; a COUNT that counted the Occurrences
         // before the cut is recounted for the ones that travel.
-        recount_rule(tail_master, walk.before);
-        filter_datelist(tail_master, "EXDATE", &clock, |id| id >= cut);
-        filter_datelist(tail_master, "RDATE", &clock, |id| id >= cut);
+        recount_rule(tail_primary, walk.before);
+        filter_datelist(tail_primary, "EXDATE", &clock, |id| id >= cut);
+        filter_datelist(tail_primary, "RDATE", &clock, |id| id >= cut);
         drop_overrides(&mut tail, &clock, |id| id >= cut);
         // One UID per resource: the Overrides that traveled take the new
         // Series' name too.
@@ -925,10 +928,10 @@ impl EventResource {
         Ok(())
     }
 
-    /// The master's SUMMARY text, if it has one.
+    /// The Primary's SUMMARY text, if it has one.
     pub fn summary(&self) -> Option<String> {
         self.edited()
-            .and_then(|master| master.prop::<SUMMARY>())
+            .and_then(|primary| primary.prop::<SUMMARY>())
             .map(|summary| summary.0.into_owned())
     }
 
@@ -939,10 +942,10 @@ impl EventResource {
     }
 
     /// The PARTSTAT on an attendee's line within one Occurrence's
-    /// component (`recurrence_id` empty = the master's).
+    /// component (`recurrence_id` empty = the Primary's).
     pub fn partstat_for(&self, attendee: &str, recurrence_id: &str) -> Option<String> {
-        let master = if recurrence_id.is_empty() {
-            self.master()?
+        let primary = if recurrence_id.is_empty() {
+            self.primary()?
         } else {
             self.vevents().find(|event| {
                 prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
@@ -952,7 +955,7 @@ impl EventResource {
                 })
             })?
         };
-        for item in &master.items {
+        for item in &primary.items {
             let IcalItem::Prop(line) = item else { continue };
             if !line.name.get().eq_ignore_ascii_case("ATTENDEE") {
                 continue;
@@ -966,7 +969,7 @@ impl EventResource {
         None
     }
 
-    /// Applies an [`Edit::Update`] to the master. New times are written
+    /// Applies an [`Edit::Update`] to the Primary. New times are written
     /// on each line's own clock (its TZID, UTC or floating form), so the
     /// Event keeps the zone it was written in; an end given as DURATION,
     /// or not at all, becomes a DURATION.
@@ -986,29 +989,29 @@ impl EventResource {
     fn update_inner(&mut self, changes: &Changes) -> Result<(), EditError> {
         let was_series = self.is_series();
         let was_summary = self
-            .master()
-            .and_then(|master| prop_line(master, "SUMMARY"))
+            .primary()
+            .and_then(|primary| prop_line(primary, "SUMMARY"))
             .map(|line| line.raw_value_str().into_owned());
         let was_location = self
-            .master()
-            .and_then(|master| prop_line(master, "LOCATION"))
+            .primary()
+            .and_then(|primary| prop_line(primary, "LOCATION"))
             .map(|line| line.raw_value_str().into_owned());
         let was_times = if was_series { self.times() } else { None };
         let times = match changes.times {
             Some((start, end)) => Some(self.times_text(start, end)?),
             None => None,
         };
-        let master = self.master_mut();
+        let primary = self.primary_mut();
         if let Some(summary) = &changes.summary {
-            set_summary(master, summary);
+            set_summary(primary, summary);
         }
         match changes.location.as_deref() {
-            Some("") => remove_prop(master, "LOCATION"),
+            Some("") => remove_prop(primary, "LOCATION"),
             Some(location) => {
-                if master.prop::<LOCATION>().is_none() {
-                    master.push_line(IcalLine::text("LOCATION", ""));
+                if primary.prop::<LOCATION>().is_none() {
+                    primary.push_line(IcalLine::text("LOCATION", ""));
                 }
-                master
+                primary
                     .prop_mut::<LOCATION>()
                     .expect("a LOCATION, found or just added")
                     .set_text(location);
@@ -1016,20 +1019,20 @@ impl EventResource {
             None => {}
         }
         if let Some(((start, drop_start_zone), end)) = times {
-            set_prop(master, "DTSTART", &start);
+            set_prop(primary, "DTSTART", &start);
             if drop_start_zone {
-                drop_param(master, "DTSTART", "TZID");
+                drop_param(primary, "DTSTART", "TZID");
             }
             match end {
                 End::At(end, drop_end_zone) => {
-                    set_prop(master, "DTEND", &end);
+                    set_prop(primary, "DTEND", &end);
                     if drop_end_zone {
-                        drop_param(master, "DTEND", "TZID");
+                        drop_param(primary, "DTEND", "TZID");
                     }
                 }
                 End::Lasting(duration) => {
-                    remove_prop(master, "DURATION");
-                    master.push_line(IcalLine::text("DURATION", duration));
+                    remove_prop(primary, "DURATION");
+                    primary.push_line(IcalLine::text("DURATION", duration));
                 }
             }
         }
@@ -1040,9 +1043,9 @@ impl EventResource {
     }
 
     /// Decision #8, scope "all": a field change reaches an Override only
-    /// where that field still equals the Series' old master value (the
+    /// where that field still equals the Series' old Primary value (the
     /// Override never changed it individually), and a time change shifts
-    /// EXDATEs and RECURRENCE-IDs by the master's shift. An Override
+    /// EXDATEs and RECURRENCE-IDs by the Primary's shift. An Override
     /// whose own start differs from its RECURRENCE-ID keeps its times;
     /// one that merely mirrors the Occurrence's times moves with them.
     fn reach_overrides(
@@ -1132,12 +1135,12 @@ impl EventResource {
         let (Some((delta_start, _)), Some(clock)) = (shift, &clock) else {
             return Ok(());
         };
-        let master = self.master_mut();
+        let primary = self.primary_mut();
         // Snapshot the datelist/RRULE lines first: values that must
         // drop their TZID (their shifted instant only reads in UTC)
         // move to a sibling line of the same name without it, instead
         // of de-zoning the values that still read in the line's zone.
-        let snapshot: Vec<(usize, String, Option<String>, String)> = master
+        let snapshot: Vec<(usize, String, Option<String>, String)> = primary
             .items
             .iter()
             .enumerate()
@@ -1162,7 +1165,7 @@ impl EventResource {
         let mut drop_lines: Vec<usize> = Vec::new();
         let mut pushed_lines: Vec<IcalLine> = Vec::new();
         for (index, name, tzid, raw) in &snapshot {
-            let IcalItem::Prop(line) = &mut master.items[*index] else {
+            let IcalItem::Prop(line) = &mut primary.items[*index] else {
                 continue;
             };
             if name.eq_ignore_ascii_case("RRULE") {
@@ -1297,14 +1300,14 @@ impl EventResource {
         }
         if !drop_lines.is_empty() {
             let mut index = 0usize;
-            master.items.retain(|_| {
+            primary.items.retain(|_| {
                 let keep = !drop_lines.contains(&index);
                 index += 1;
                 keep
             });
         }
         for line in pushed_lines {
-            master.push_line(line);
+            primary.push_line(line);
         }
         Ok(())
     }
@@ -1368,7 +1371,7 @@ impl EventResource {
                 };
                 set_line_instant(component, "DTEND", shifted(end_identity, end_delta), clock)?;
             } else if let Some(line) = prop_line(component, "DURATION") {
-                // A DURATION mirroring the master's follows its change;
+                // A DURATION mirroring the Primary's follows its change;
                 // the Override's own length keeps it.
                 let text = line.raw_value_str();
                 if let Ok(span) = text.parse::<jiff::Span>()
@@ -1404,7 +1407,7 @@ impl EventResource {
         vevents
     }
 
-    /// Applies `changes` to one component (a master or an Override), the
+    /// Applies `changes` to one component (a Primary or an Override), the
     /// field half of [`Edit::Update`] and of an Occurrence edit.
     fn apply_to_component(
         clock: &Clock,
@@ -1451,7 +1454,7 @@ impl EventResource {
     }
 
     /// "This one" (decision #8): the fields land on the Occurrence's
-    /// Override, created from the master when it has none yet. A new
+    /// Override, created from the Primary when it has none yet. A new
     /// Override starts at the Occurrence's own times, so a title-only
     /// edit does not move it to the Series' first Occurrence.
     pub fn apply_override(
@@ -1516,9 +1519,9 @@ impl EventResource {
         if !generated {
             return Err(EditError::OccurrenceGone);
         }
-        let (master_start, master_end) = self.times().ok_or(EditError::NotTimed)?;
-        let duration = master_end - master_start;
-        let mut component = self.master().ok_or(EditError::NotTimed)?.clone();
+        let (primary_start, primary_end) = self.times().ok_or(EditError::NotTimed)?;
+        let duration = primary_end - primary_start;
+        let mut component = self.primary().ok_or(EditError::NotTimed)?.clone();
         remove_prop(&mut component, "RRULE");
         remove_prop(&mut component, "EXDATE");
         remove_prop(&mut component, "RDATE");
@@ -1535,7 +1538,7 @@ impl EventResource {
         component.push_line(rec_line);
         set_line_instant(&mut component, "DTSTART", rec_instant, &clock)?;
         // An RDATE period occurrence ends where its period ends, not
-        // a master-duration after its start.
+        // a Primary-duration after its start.
         match self.rdate_period_end(want, &clock) {
             Some(period_end) => {
                 if prop_line(&component, "DTEND").is_some() {
@@ -1570,7 +1573,7 @@ impl EventResource {
     }
 
     /// Drop the Override naming `recurrence_id`, if any: the Occurrence
-    /// is then excluded by the master EXDATE this adds.
+    /// is then excluded by the Primary EXDATE this adds.
     pub fn drop_override(&mut self, recurrence_id: &str) -> Result<(), EditError> {
         let clock = self
             .clock_for(recurrence_id)
@@ -1594,7 +1597,7 @@ impl EventResource {
     }
 
     /// Whether both resources carry the same components: keyed by
-    /// RECURRENCE-ID (the master under an empty key), each component's
+    /// RECURRENCE-ID (the Primary under an empty key), each component's
     /// property lines compared as a sorted set — folding and property
     /// order within a component are irrelevant, but values moved
     /// between components are a different resource.
@@ -1617,7 +1620,7 @@ impl EventResource {
         keyed(self) == keyed(other)
     }
 
-    /// Whether the master excludes `recurrence_id`'s Occurrence.
+    /// Whether the Primary excludes `recurrence_id`'s Occurrence.
     pub fn excludes_occurrence(&self, recurrence_id: &str) -> bool {
         let Ok(clock) = self.clock_for(recurrence_id) else {
             return false;
@@ -1628,10 +1631,10 @@ impl EventResource {
         self.excludes_identity(want, &clock)
     }
 
-    /// Whether any master EXDATE names the identity `want`.
+    /// Whether any Primary EXDATE names the identity `want`.
     fn excludes_identity(&self, want: IcalRecurDateTime, clock: &Clock) -> bool {
-        self.master().is_some_and(|master| {
-            master.items.iter().any(|item| match item {
+        self.primary().is_some_and(|primary| {
+            primary.items.iter().any(|item| match item {
                 IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case("EXDATE") => {
                     let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
                     line.raw_value_str().split(',').any(|value| {
@@ -1644,7 +1647,7 @@ impl EventResource {
     }
 
     /// "This one" deleted (decision #8): any Override for the Occurrence
-    /// goes and the master excludes it. Excluding twice adds one EXDATE.
+    /// goes and the Primary excludes it. Excluding twice adds one EXDATE.
     pub fn exclude_occurrence(&mut self, recurrence_id: &str) -> Result<(), EditError> {
         if !self.is_series() {
             return Err(EditError::NotSeries);
@@ -1664,13 +1667,13 @@ impl EventResource {
         }
         let want = identity_of(recurrence_id, None, &clock).ok_or(EditError::NotTimed)?;
         self.drop_override(recurrence_id)?;
-        let master_line = self
-            .master()
-            .and_then(|master| prop_line(master, "DTSTART"))
+        let primary_line = self
+            .primary()
+            .and_then(|primary| prop_line(primary, "DTSTART"))
             .ok_or(EditError::NotTimed)?
             .clone();
-        let excluded = self.master().is_some_and(|master| {
-            master.items.iter().any(|item| match item {
+        let excluded = self.primary().is_some_and(|primary| {
+            primary.items.iter().any(|item| match item {
                 IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case("EXDATE") => {
                     let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
                     line.raw_value_str().split(',').any(|value| {
@@ -1683,36 +1686,36 @@ impl EventResource {
         if excluded {
             return Ok(());
         }
-        let instant = instant_of_civil(want, &master_line, &clock).ok_or(EditError::NotTimed)?;
+        let instant = instant_of_civil(want, &primary_line, &clock).ok_or(EditError::NotTimed)?;
         let (text, drop_zone) =
-            format_instant(instant, &master_line, &clock).ok_or(EditError::NotTimed)?;
-        let mut line = master_line;
+            format_instant(instant, &primary_line, &clock).ok_or(EditError::NotTimed)?;
+        let mut line = primary_line;
         line.name.set("EXDATE");
         line.value.set(&[text]);
         if drop_zone {
             line.params
                 .retain(|param| !param.name.get().eq_ignore_ascii_case("TZID"));
         }
-        self.master_mut().push_line(line);
+        self.primary_mut().push_line(line);
         Ok(())
     }
 
-    /// The master's new DTSTART and end texts for `start`..`end`, each in
+    /// The Primary's new DTSTART and end texts for `start`..`end`, each in
     /// its line's written form.
     fn times_text(&self, start: i64, end: i64) -> Result<((String, bool), End), EditError> {
-        let master = self.master().ok_or(EditError::NotTimed)?;
+        let primary = self.primary().ok_or(EditError::NotTimed)?;
         let year = IcalRecurDateTime::from_seconds(start.max(end)).year;
         let clock = self
             .clock_through(Some(year))
             .map_err(|_| EditError::NotTimed)?;
-        times_text_on(&clock, master, start, end)
+        times_text_on(&clock, primary, start, end)
     }
 
-    /// Whether the master starts in Floating time: a date-time with
+    /// Whether the Primary starts in Floating time: a date-time with
     /// neither a TZID nor UTC's `Z`.
     pub fn is_floating(&self) -> bool {
         self.edited()
-            .and_then(|master| prop_line(master, "DTSTART"))
+            .and_then(|primary| prop_line(primary, "DTSTART"))
             .is_some_and(|line| {
                 let text = line.raw_value_str();
                 text.contains(['T', 't'])
@@ -1721,23 +1724,23 @@ impl EventResource {
             })
     }
 
-    /// The master's start and end as instants (Unix seconds), read on
+    /// The Primary's start and end as instants (Unix seconds), read on
     /// each line's own clock: what an [`Edit::Update`] of times wrote.
     pub fn times(&self) -> Option<(i64, i64)> {
-        let master = self.edited()?;
-        let start_line = prop_line(master, "DTSTART")?;
+        let primary = self.edited()?;
+        let start_line = prop_line(primary, "DTSTART")?;
         // Through the later of the two years, as times_text wrote them.
         let year = ["DTSTART", "DTEND"]
             .iter()
-            .filter_map(|name| civil_of(master, name))
+            .filter_map(|name| civil_of(primary, name))
             .map(|civil| civil.year)
             .max()?;
         let clock = self.clock_through(Some(year)).ok()?;
         let start = instant_of(start_line, &clock)?;
-        let end = match prop_line(master, "DTEND") {
+        let end = match prop_line(primary, "DTEND") {
             Some(end_line) => instant_of(end_line, &clock)?,
             None => {
-                let duration = prop_line(master, "DURATION")?.raw_value_str();
+                let duration = prop_line(primary, "DURATION")?.raw_value_str();
                 let span: jiff::Span = duration.trim().parse().ok()?;
                 start.saturating_add(span.total(jiff::Unit::Second).ok()? as i64)
             }
@@ -1746,7 +1749,7 @@ impl EventResource {
     }
 
     /// The LOCATION text of the Occurrence `recurrence_id` names (its
-    /// Override's when it has one), or of the master when it is empty.
+    /// Override's when it has one), or of the Primary when it is empty.
     pub fn location(&self, recurrence_id: &str) -> Option<String> {
         let component = if recurrence_id.is_empty() {
             None
@@ -1785,7 +1788,7 @@ impl EventResource {
         })
     }
 
-    /// The Series' clock, from its master's DTSTART, with zone
+    /// The Series' clock, from its Primary's DTSTART, with zone
     /// definitions loaded through the cut's year: a zone completed
     /// only to DTSTART + a few years would hold its last offset past
     /// that horizon and convert distant cuts wrongly.
@@ -1798,20 +1801,20 @@ impl EventResource {
     /// (plus margin): conversions at that horizon are true transitions,
     /// not a held last offset.
     fn clock_through(&self, year: Option<i32>) -> Result<Clock, SplitError> {
-        let master = self.master().ok_or(SplitError::NotSeries)?;
+        let primary = self.primary().ok_or(SplitError::NotSeries)?;
         let cal = self.cst.decode();
-        let start_year = civil_of(master, "DTSTART").map_or(9999, |start| start.year);
+        let start_year = civil_of(primary, "DTSTART").map_or(9999, |start| start.year);
         let through = start_year
             .max(year.unwrap_or(i32::MIN))
             .saturating_add(2)
             .clamp(1970, 9999);
         let zones = tzdb::zones(&cal.components, through);
-        clock_of(master, &zones).ok_or(SplitError::NotSeries)
+        clock_of(primary, &zones).ok_or(SplitError::NotSeries)
     }
 
-    /// The master VEVENT, the one without a RECURRENCE-ID; a resource
+    /// The Primary VEVENT, the one without a RECURRENCE-ID; a resource
     /// holding only Overrides offers its first as the stand-in.
-    fn master(&self) -> Option<&IcalCst<'static>> {
+    fn primary(&self) -> Option<&IcalCst<'static>> {
         let mut vevents = self.vevents();
         let first = vevents.next()?;
         if has_recurrence_id(first) {
@@ -1821,16 +1824,16 @@ impl EventResource {
         }
     }
 
-    /// The component an [`Edit::Update`] writes: the master, or the first
-    /// Override of a resource holding only Overrides (as `master_mut`).
+    /// The component an [`Edit::Update`] writes: the Primary, or the first
+    /// Override of a resource holding only Overrides (as `primary_mut`).
     fn edited(&self) -> Option<&IcalCst<'static>> {
-        self.master().or_else(|| self.vevents().next())
+        self.primary().or_else(|| self.vevents().next())
     }
 
-    /// The master's DTSTART, civil as written.
+    /// The Primary's DTSTART, civil as written.
     fn series_start(&self) -> i64 {
-        self.master()
-            .and_then(|master| civil_of(master, "DTSTART"))
+        self.primary()
+            .and_then(|primary| civil_of(primary, "DTSTART"))
             .map_or(0, |start| start.seconds())
     }
 
@@ -1928,7 +1931,7 @@ impl EventResource {
     /// The VEVENT an edit goes to: the one-off Event's or the Series' (the
     /// one without a RECURRENCE-ID), else the first Override, for a resource
     /// holding only Overrides, such as an Invitation to one Occurrence.
-    fn master_mut(&mut self) -> &mut IcalCst<'static> {
+    fn primary_mut(&mut self) -> &mut IcalCst<'static> {
         let mut vevents: Vec<_> = self
             .cst
             .items
@@ -1996,7 +1999,7 @@ struct WalkTo {
     next_rule: Option<IcalRecurDateTime>,
 }
 
-/// How a Series' master writes its DTSTART: which clock its identities are
+/// How a Series' Primary writes its DTSTART: which clock its identities are
 /// told on, and whether they are dates.
 struct Clock {
     /// The DTSTART's zone as the resource defines it — embedded
@@ -2016,7 +2019,7 @@ struct Clock {
     unresolved: bool,
 }
 
-/// The Series' clock, from its master's DTSTART line.
+/// The Series' clock, from its Primary's DTSTART line.
 fn clock_of(component: &IcalCst<'_>, zones: &[IcalTz]) -> Option<Clock> {
     let line = prop_line(component, "DTSTART")?;
     let text = line.raw_value_str();
@@ -2216,7 +2219,7 @@ fn rule_walk(
     (before, next, last)
 }
 
-/// Ends the master's rule at `until`, changing only the parts the bound
+/// Ends the Primary's rule at `until`, changing only the parts the bound
 /// touches: every other rule part stays byte for byte, and a COUNT —
 /// exclusive with UNTIL — is dropped.
 fn bound_rule(component: &mut IcalCst<'_>, until: &str) {
@@ -2263,7 +2266,7 @@ fn recount_rule(component: &mut IcalCst<'_>, before: u32) {
     set_rule_value(line, &parts);
 }
 
-/// The master's RRULE line, mutable: the one line both rule surgeries
+/// The Primary's RRULE line, mutable: the one line both rule surgeries
 /// rewrite.
 fn rrule_line_mut<'c, 'i>(component: &'c mut IcalCst<'i>) -> Option<&'c mut IcalLine<'i>> {
     component.items.iter_mut().find_map(|item| match item {
@@ -2359,7 +2362,7 @@ fn filter_datelist(
     }
 }
 
-/// Whether a master is a Series at all: a recurrence rule, or RDATEs
+/// Whether a Primary is a Series at all: a recurrence rule, or RDATEs
 /// alone (a tail an earlier Split left rule-less can be split again).
 fn is_series(component: &IcalCst<'_>) -> bool {
     prop_line(component, "RRULE").is_some() || prop_line(component, "RDATE").is_some()
@@ -2489,16 +2492,16 @@ fn set_line_instant(
 /// each in its line's written form.
 fn times_text_on(
     clock: &Clock,
-    master: &IcalCst<'_>,
+    primary: &IcalCst<'_>,
     start: i64,
     end: i64,
 ) -> Result<((String, bool), End), EditError> {
-    let start_line = prop_line(master, "DTSTART").ok_or(EditError::NotTimed)?;
+    let start_line = prop_line(primary, "DTSTART").ok_or(EditError::NotTimed)?;
     if !start_line.raw_value_str().contains(['T', 't']) {
         return Err(EditError::NotTimed);
     }
     let start_text = format_instant(start, start_line, clock).ok_or(EditError::NotTimed)?;
-    let end = match prop_line(master, "DTEND") {
+    let end = match prop_line(primary, "DTEND") {
         Some(end_line) => {
             let (text, drop) = format_instant(end, end_line, clock).ok_or(EditError::NotTimed)?;
             End::At(text, drop)
@@ -2544,9 +2547,9 @@ fn civil_of(component: &IcalCst<'_>, name: &str) -> Option<IcalRecurDateTime> {
     IcalRecurDateTime::parse(line.raw_value_str().trim_end_matches(['Z', 'z']).trim()).ok()
 }
 
-/// The master VEVENT of a raw calendar, mutable: the one without a
+/// The Primary VEVENT of a raw calendar, mutable: the one without a
 /// RECURRENCE-ID, else the first VEVENT.
-fn master_mut<'r, 'c>(root: &'r mut IcalCst<'c>) -> Option<&'r mut IcalCst<'c>> {
+fn primary_mut<'r, 'c>(root: &'r mut IcalCst<'c>) -> Option<&'r mut IcalCst<'c>> {
     let mut vevents: Vec<&mut IcalCst<'c>> = root
         .items
         .iter_mut()

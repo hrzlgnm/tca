@@ -504,7 +504,7 @@ fn a_split_at_an_overridden_occurrence_keeps_the_override_in_the_tail() {
         .unwrap();
     let new = EventResource::parse(&tail).unwrap();
     let text = String::from_utf8(tail).unwrap();
-    // The new Series' master starts at the cut Occurrence's rule time; its
+    // The new Series' Primary starts at the cut Occurrence's rule time; its
     // Override and the EXDATE after the cut travel verbatim.
     assert!(text.contains("DTSTART;TZID=Europe/Berlin:20270112T100000\r\n"));
     assert!(text.contains("RECURRENCE-ID:20270112T090000Z\r\n"));
@@ -634,7 +634,7 @@ fn dates_at_the_end_of_time_do_not_panic() {
 }
 
 #[test]
-fn a_resource_with_two_series_masters_is_refused() {
+fn a_resource_with_two_series_primaries_is_refused() {
     let raw = calendar(
         "BEGIN:VEVENT\r\nUID:twice@tca.test\r\nSEQUENCE:0\r\nSUMMARY:Old\r\nEND:VEVENT\r\n\
          BEGIN:VEVENT\r\nUID:twice@tca.test\r\nSEQUENCE:1\r\nSUMMARY:New\r\nEND:VEVENT\r\n",
@@ -962,7 +962,7 @@ fn counting_a_split_across_a_dst_gap_keeps_every_real_occurrence() {
 
 #[test]
 fn a_split_tail_keeps_the_elapsed_duration_across_a_dst_jump() {
-    // The master starts at midnight on spring-forward day in New York
+    // The Primary starts at midnight on spring-forward day in New York
     // and ends at 04:00 wall clock: civilly 4h, elapsed 3h. Later
     // Occurrences last the elapsed 3h (the crate applies a DTEND span
     // as exact seconds), so the tail's DTEND must reproduce 3 elapsed
@@ -1235,7 +1235,7 @@ fn a_split_rejects_an_end_it_cannot_resolve_on_its_own_clock() {
 
 #[test]
 fn a_scoped_reply_edits_only_that_occurrences_override() {
-    // The master carries one attendee; an Override carries another.
+    // The Primary carries one attendee; an Override carries another.
     // A Reply scoped to the Override reaches its line — and only its
     // line — while the same attendee scoped there reports gone when
     // they are not on that component.
@@ -1263,10 +1263,10 @@ fn a_scoped_reply_edits_only_that_occurrences_override() {
     );
     assert!(
         text.contains("ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com"),
-        "the master's line is untouched: {text}"
+        "the Primary's line is untouched: {text}"
     );
 
-    // The master's attendee does not appear on that Override.
+    // The Primary's attendee does not appear on that Override.
     let mut series = EventResource::parse(&raw).unwrap();
     assert_eq!(
         series.try_apply(&Edit::SetPartstat {
@@ -1912,7 +1912,7 @@ fn an_all_shift_moves_identities_by_civil_time_across_dst() {
          END:VEVENT\r\n",
     );
     let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
-    // Move the master across the transition itself: Mar 22 09:00 CET (08:00Z) to Mar 29 11:00 CEST (09:00Z) — a +7d/+2h civil shift. Elapsed arithmetic on the Mar 29 EXDATE writes 10:00 Berlin; civil writes Apr 5, 11:00.
+    // Move the Primary across the transition itself: Mar 22 09:00 CET (08:00Z) to Mar 29 11:00 CEST (09:00Z) — a +7d/+2h civil shift. Elapsed arithmetic on the Mar 29 EXDATE writes 10:00 Berlin; civil writes Apr 5, 11:00.
     event
         .try_apply(&Edit::Update(Changes {
             times: Some((at("2026-03-29T09:00:00Z"), at("2026-03-29T10:00:00Z"))),
@@ -1958,7 +1958,7 @@ fn a_this_one_edit_on_an_rdate_period_ends_the_override_at_the_period_end() {
 
 #[test]
 fn a_timed_update_does_not_hold_over_stale_components() {
-    // The master already shows the edited times, but its EXDATE still
+    // The Primary already shows the edited times, but its EXDATE still
     // names the old 09:00 identity: a zero-shift reapply proves
     // nothing, and the stale EXDATE must not settle the intent.
     let wrap = |body: &str| {
