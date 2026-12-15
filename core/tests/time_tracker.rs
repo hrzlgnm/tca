@@ -41,6 +41,9 @@ fn fake_clockodo(replies: Vec<(&'static str, &'static str)>) -> (Url, Receiver<S
     (base, received)
 }
 
+/// tca's configured application identifier (`tauri.conf.json`).
+const APP_ID: &str = "com.github.hrzlgnm.tca";
+
 fn setup(
     base: Url,
 ) -> (
@@ -52,7 +55,7 @@ fn setup(
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
-    let tracker = TimeTracker::new(Some(Arc::clone(&keyring)), base);
+    let tracker = TimeTracker::new(Some(Arc::clone(&keyring)), base, APP_ID);
     (tracker, keyring, dir, Mutex::new(store))
 }
 
@@ -77,7 +80,10 @@ fn connecting_checks_the_key_with_clockodo_and_keeps_it_in_the_keyring_only() {
     assert!(request.starts_with("get /api/v4/users/me "), "{request}");
     assert!(request.contains("x-clockodoapiuser: ada@example.org"));
     assert!(request.contains("x-clockodoapikey: secret-key"));
-    assert!(request.contains("x-clockodo-external-application: tca;ada@example.org"));
+    // The application's identifier, then the trimmed login email.
+    assert!(
+        request.contains("x-clockodo-external-application: com.github.hrzlgnm.tca;ada@example.org")
+    );
 
     assert_eq!(tracker.status(&store).unwrap(), Some(connected));
     assert_eq!(
@@ -162,7 +168,7 @@ fn disconnecting_removes_the_tracker_and_its_key() {
 fn without_a_keyring_nothing_connects() {
     let dir = tempfile::tempdir().unwrap();
     let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
-    let tracker = TimeTracker::new(None, Url::parse("http://127.0.0.1:9/api/").unwrap());
+    let tracker = TimeTracker::new(None, Url::parse("http://127.0.0.1:9/api/").unwrap(), APP_ID);
     assert!(matches!(
         tracker.connect(&store, "ada@example.org", "key"),
         Err(TrackerError::NoKeyring)

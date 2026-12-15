@@ -51,7 +51,8 @@ fn main() {
             }
             let accounts = Arc::new(accounts::Accounts {
                 setup: AccountSetup::with_default_keyring(),
-                tracker: TimeTracker::with_default_keyring(),
+                // Names tca to Clockodo by its configured identifier.
+                tracker: TimeTracker::with_default_keyring(&app.config().identifier),
                 store,
             });
             app.manage(Arc::clone(&accounts));

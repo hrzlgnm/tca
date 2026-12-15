@@ -3,7 +3,10 @@
 
 //! The Clockodo Time tracker (decisions #15, #26): connected with the login
 //! email and a personal API key, which lives in the keyring and only there.
-//! Every request names tca and the user in `X-Clockodo-External-Application`.
+//! Every request names the application and the user in
+//! `X-Clockodo-External-Application`: tca's configured identifier, then the
+//! login email. Clockodo documents a project contact email there; the user's
+//! own is the one tca has.
 
 use std::{
     fmt,
@@ -94,6 +97,8 @@ pub(crate) struct Login<'a> {
 pub(crate) struct Api {
     client: Client,
     base: Url,
+    /// The application's identifier, which names it to Clockodo.
+    app_id: String,
 }
 
 #[derive(Deserialize)]
@@ -108,10 +113,11 @@ struct Me {
 }
 
 impl Api {
-    fn new(base: Url) -> Self {
+    fn new(base: Url, app_id: &str) -> Self {
         Self {
             client: crate::dav::client(),
             base,
+            app_id: app_id.to_owned(),
         }
     }
 
@@ -137,7 +143,7 @@ impl Api {
             .header("X-ClockodoApiKey", login.api_key)
             .header(
                 "X-Clockodo-External-Application",
-                format!("tca;{}", login.email),
+                format!("{};{}", self.app_id, login.email),
             )
             .send()?;
         match response.status() {
@@ -274,21 +280,23 @@ pub struct TimeTracker {
 
 impl TimeTracker {
     /// `keyring` is `None` when the platform has no credential store;
-    /// connecting then stops with [`TrackerError::NoKeyring`].
-    pub fn new(keyring: Option<Arc<CredentialStore>>, base: Url) -> Self {
+    /// connecting then stops with [`TrackerError::NoKeyring`]. `app_id` is
+    /// the application's configured identifier, sent with every request.
+    pub fn new(keyring: Option<Arc<CredentialStore>>, base: Url, app_id: &str) -> Self {
         Self {
             keyring,
-            api: Api::new(base),
+            api: Api::new(base, app_id),
             refreshing: Mutex::new(()),
         }
     }
 
     /// Clockodo itself, with the platform keyring `keyring` installed as
     /// the default store, if it could.
-    pub fn with_default_keyring() -> Self {
+    pub fn with_default_keyring(app_id: &str) -> Self {
         Self::new(
             keyring_core::get_default_store(),
             Url::parse(API_BASE).expect("a valid URL"),
+            app_id,
         )
     }
 
