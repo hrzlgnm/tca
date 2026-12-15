@@ -284,6 +284,44 @@ test('Show all keeps the Calendars the store showed when another one fails', asy
   expect(await screen.findByRole('article', { name: /Standup/ })).toBeTruthy()
   expect((await screen.findByTestId('toast')).textContent).toContain('disk full')
   expect(legendButton('Work').getAttribute('aria-pressed')).toBe('true')
-  expect(legendButton('Home').getAttribute('aria-pressed')).toBe('false')
+  // The refusal re-reads the store, which kept Home hidden.
+  await waitFor(() => expect(legendButton('Home').getAttribute('aria-pressed')).toBe('false'))
   expect(screen.queryByRole('article', { name: /Dentist/ })).toBeNull()
+})
+
+/** Runs the palette command matching `query`. */
+async function runCommand(query: string) {
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: query } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+}
+
+test('the palette hides and shows a Calendar, and shows them all', async () => {
+  serve({ calendars: [calendar(1, 'Work'), calendar(2, 'Home')], occurrences: [standup, dentist] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Dentist/ })
+
+  await runCommand('Hide Calendar “Home”')
+  await waitFor(() => expect(screen.queryByRole('article', { name: /Dentist/ })).toBeNull())
+  await runCommand('Hide Calendar “Work”')
+  expect(await screen.findByText('All Calendars hidden')).toBeTruthy()
+
+  await runCommand('Show all Calendars')
+  expect(await screen.findByRole('article', { name: /Dentist/ })).toBeTruthy()
+  expect(screen.getByRole('article', { name: /Standup/ })).toBeTruthy()
+})
+
+test('Enter on a focused legend name toggles it rather than opening the selected Event', async () => {
+  serve({ calendars: [calendar(1, 'Work'), calendar(2, 'Home')], occurrences: [standup, dentist] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+
+  const home = legendButton('Home')
+  home.focus()
+  // Not cancelled, so the browser activates the focused button.
+  expect(await fireEvent.keyDown(home, { key: 'Enter' })).toBe(true)
+  expect(await fireEvent.keyDown(home, { key: ' ' })).toBe(true)
+  expect(screen.queryByRole('dialog')).toBeNull()
 })

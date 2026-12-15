@@ -269,18 +269,18 @@
   const allHidden = $derived(
     calendars.some((c) => !c.gone) && calendars.every((c) => c.gone || c.hidden),
   )
-  /** Shows or hides Calendars (each now the other way) at once, putting
-   * back only those the store refuses. */
+  /** Shows or hides Calendars at once; if the store refuses any, the
+   * legend and grid are re-read from it, so overlapping refusals can't
+   * leave them showing the opposite of what is stored. */
   async function setHidden(ids: number[], hidden: boolean) {
     // Hiding must not leave a card selected that no longer shows.
     if (hidden && selected && ids.includes(selected.id.calendarId)) select(null)
     calendars = calendars.map((c) => (ids.includes(c.id) ? { ...c, hidden } : c))
     const results = await Promise.allSettled(ids.map((id) => setCalendarHidden(id, hidden)))
-    const refused = ids.filter((_, i) => results[i].status === 'rejected')
-    if (refused.length === 0) return
-    calendars = calendars.map((c) => (refused.includes(c.id) ? { ...c, hidden: !hidden } : c))
-    const failure = results.find((result) => result.status === 'rejected')!
+    const failure = results.find((result) => result.status === 'rejected')
+    if (!failure) return
     say(apiError(failure.reason).message)
+    void load()
   }
   const toggleHidden = (calendar: CalendarView) => setHidden([calendar.id], !calendar.hidden)
   const showAll = () =>
@@ -1427,6 +1427,16 @@
       key: 'W',
       run: () => setWeekend(!weekendDrawn),
     },
+    // The legend's toggles, for the keyboard: Tab walks the grid, not the header.
+    ...calendars
+      .filter((calendar) => !calendar.gone)
+      .map((calendar) => ({
+        label: `${calendar.hidden ? 'Show' : 'Hide'} Calendar “${calendar.name}”`,
+        run: () => toggleHidden(calendar),
+      })),
+    ...(calendars.some((calendar) => calendar.hidden && !calendar.gone)
+      ? [{ label: 'Show all Calendars', run: showAll }]
+      : []),
     // From the first run, Tab and Shift+Tab move between runs.
     ...(runs.length ? [{ label: 'Go to Time entries', run: focusRuns }] : []),
     { label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, key: 'd', run: switchTheme },
@@ -1492,6 +1502,11 @@
       onRun.blur()
       return
     }
+    // So do the focused legend and Show all buttons.
+    const onToggle = (event.target as Element | null)?.closest?.(
+      '.legend button, .allhidden button',
+    )
+    if (onToggle && ['Enter', ' '].includes(event.key)) return
     // The popover and the scope prompt take their own keys.
     if (paused || palette || editing || asking || tracking || typing(event.target)) return
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -2221,11 +2236,18 @@
   .legend li.gone {
     text-decoration: line-through;
   }
-  .legend li.hidden {
-    opacity: 0.45;
+  /* Hidden: a faded ring instead of the filled dot. The name keeps its
+     colour, so it keeps its contrast. */
+  .legend li.hidden .cdot {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--c);
+    opacity: 0.6;
   }
   .legend .cname {
+    /* A 24px-high target (WCAG 2.5.8) without growing the 12px text. */
+    display: inline-block;
     font: inherit;
+    line-height: 24px;
     color: inherit;
     background: none;
     border: none;
