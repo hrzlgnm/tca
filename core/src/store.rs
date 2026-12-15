@@ -1514,13 +1514,12 @@ impl Store {
                 params![change.0, now_ms()],
             ) {
                 Ok(1) => PushClaim::Claimed,
-                Ok(_) => {
+                result => {
                     self.in_flight.borrow_mut().remove(&change);
+                    if let Err(err) = result {
+                        return Err(err.into());
+                    }
                     PushClaim::Gone
-                }
-                Err(err) => {
-                    self.in_flight.borrow_mut().remove(&change);
-                    return Err(err.into());
                 }
             }
         } else {
@@ -1531,13 +1530,16 @@ impl Store {
     /// Clears the mark once the push recorded the change's outcome —
     /// the durable claim too (issue #94), including settled pushes
     /// that recorded no outcome because nothing was sent. A failed
-    /// clear only leaves a refusal a later settled push clears.
-    pub fn end_push(&self, change: ChangeId) {
+    /// clear leaves a refusal a later settled push clears.
+    pub fn end_push(&self, change: ChangeId) -> Result<(), StoreError> {
         self.in_flight.borrow_mut().remove(&change);
-        let _ = self.conn.execute(
-            "UPDATE pending_changes SET push_claimed_at_ms = NULL WHERE seq = ?1",
+        self.conn.execute(
+            "UPDATE pending_changes
+              SET push_claimed_at_ms = NULL
+              WHERE seq = ?1",
             params![change.0],
-        );
+        )?;
+        Ok(())
     }
 
     /// Whether a push is sending the change right now.
@@ -1649,6 +1651,7 @@ impl Store {
         self.conn.execute(
             "UPDATE pending_changes
               SET state = 'pending', conflict_reason = NULL,
+                  push_claimed_at_ms = NULL,
                   attempts = 0, next_attempt_at = NULL
               WHERE seq = ?1",
             [change.0],

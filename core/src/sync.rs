@@ -232,7 +232,9 @@ struct InFlight<'a> {
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
         if self.settled {
-            lock(self.store).end_push(self.change);
+            // A failed clear leaves a leftover claim a later settled
+            // push clears; Drop cannot do more.
+            let _ = lock(self.store).end_push(self.change);
         }
     }
 }
@@ -656,11 +658,11 @@ impl Sync {
             match calendar_exists(store, creds.account, calendar.id) {
                 Ok(true) => {}
                 Ok(false) => {
-                    lock(store).end_push(change.id);
+                    lock(store).end_push(change.id)?;
                     continue;
                 }
                 Err(err) => {
-                    lock(store).end_push(change.id);
+                    let _ = lock(store).end_push(change.id);
                     return Err(err);
                 }
             }
@@ -2053,7 +2055,7 @@ fn classify(err: SyncError) -> Result<Outcome, SyncError> {
 /// clock was set back) holds nothing, so no change ever waits more than
 /// about two windows.
 fn in_undo_grace(change: &PendingChange, now: Timestamp) -> bool {
-    if change.attempts > 0 || change.write_uncertain {
+    if change.attempts > 0 || change.write_uncertain || change.push_claimed_at.is_some() {
         return false;
     }
     change

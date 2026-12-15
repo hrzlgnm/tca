@@ -4008,7 +4008,7 @@ fn a_settled_push_claim_does_not_leak_into_the_next_launch() {
     let change = lock(&store).pending_changes().unwrap()[0].id;
 
     lock(&store).begin_push(change).unwrap();
-    lock(&store).end_push(change);
+    lock(&store).end_push(change).unwrap();
     assert!(
         lock(&store).pending_changes().unwrap()[0]
             .push_claimed_at
@@ -4023,6 +4023,56 @@ fn a_settled_push_claim_does_not_leak_into_the_next_launch() {
     assert_eq!(stored.attempts, 0);
     contract::undo_change(&mut reopened, change.raw()).unwrap();
     assert!(reopened.pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_push_after_reopen_settles_a_claim_left_by_a_crash() {
+    // Issue #94, spec test (2) end to end: a claim left by a crashed
+    // run refuses undo until the next push settles the change. The
+    // settling push's read fails (500, nothing written): the claim
+    // clears, the attempt counts as today, undo refuses on the
+    // attempt, and discard is the user's explicit way out.
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "500 Internal Server Error",
+        body: "",
+        headers: vec![],
+    }]);
+    let (dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    assert!(matches!(
+        lock(&store).begin_push(change).unwrap(),
+        tca_core::store::PushClaim::Claimed
+    ));
+    drop(store);
+
+    let reopened = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
+    let err = contract::undo_change(&mut lock(&reopened), change.raw()).unwrap_err();
+    assert_eq!(
+        err.kind,
+        ErrorKind::AlreadySynced,
+        "leftover claim refuses undo"
+    );
+
+    Sync::new().push_pending(&reopened, &creds, now()).unwrap();
+    let stored = lock(&reopened).pending_changes().unwrap()[0].clone();
+    assert!(
+        stored.push_claimed_at.is_none(),
+        "the settling push clears the claim"
+    );
+    assert_eq!(stored.attempts, 1);
+    assert!(!stored.write_uncertain);
+
+    let err = contract::undo_change(&mut lock(&reopened), change.raw()).unwrap_err();
+    assert_eq!(
+        err.kind,
+        ErrorKind::AlreadySynced,
+        "undo refuses on the recorded attempt, as today"
+    );
+    contract::discard_pending_change(&mut lock(&reopened), change.raw()).unwrap();
+    assert!(lock(&reopened).pending_changes().unwrap().is_empty());
 }
 
 #[test]
@@ -4235,7 +4285,7 @@ fn a_refused_login_on_the_read_back_releases_the_claim_keeps_the_attempt() {
         lock(&store).begin_push(change).unwrap(),
         tca_core::store::PushClaim::Claimed
     ));
-    lock(&store).end_push(change);
+    lock(&store).end_push(change).unwrap();
     let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::AlreadySynced);
 }
