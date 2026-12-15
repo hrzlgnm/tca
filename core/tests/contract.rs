@@ -1826,3 +1826,49 @@ fn an_invitation_i_declined_is_marked_declined_in_the_range() {
         .unwrap();
     assert_eq!(planning["declined"], true);
 }
+
+#[test]
+fn an_occurrence_i_declined_alone_is_marked_declined_and_the_rest_not() {
+    let f = fixture();
+    let series = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:invite-series@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261216T150000Z\r\n\
+DTEND:20261216T160000Z\r\n\
+RRULE:FREQ=DAILY;COUNT=2\r\n\
+SUMMARY:Review\r\n\
+ORGANIZER;CN=Chair:mailto:chair@example.org\r\n\
+ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:mailto:me@example.org\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:invite-series@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261217T150000Z\r\n\
+DTSTART:20261217T150000Z\r\n\
+DTEND:20261217T160000Z\r\n\
+SUMMARY:Review\r\n\
+ORGANIZER;CN=Chair:mailto:chair@example.org\r\n\
+ATTENDEE;CN=Me;PARTSTAT=DECLINED:mailto:me@example.org\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/review.ics",
+            Some("\"1\""),
+            series.as_bytes(),
+        )
+        .unwrap();
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    let declined: Vec<_> = range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|occurrence| occurrence["title"] == "Review")
+        .map(|occurrence| occurrence["declined"].as_bool().unwrap())
+        .collect();
+    assert_eq!(declined, vec![false, true]);
+}

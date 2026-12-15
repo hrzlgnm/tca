@@ -355,3 +355,39 @@ fn without_a_tracker_a_refresh_asks_nothing() {
         Refresh::Skipped
     );
 }
+
+#[test]
+fn logging_in_again_keeps_the_cache_and_another_user_starts_empty() {
+    const BOB: &str = r#"{"data":{"id":7,"name":"Bob","email":"bob@example.org"}}"#;
+    let (tracker, _dir, store, _requests) = connected(vec![
+        ("200 OK", PAGE_1),
+        ("200 OK", PAGE_2),
+        ("200 OK", ME),
+        ("200 OK", BOB),
+    ]);
+    tracker
+        .refresh(
+            &store,
+            at("2026-12-14T00:00:00Z"),
+            at("2026-12-16T00:00:00Z"),
+        )
+        .unwrap();
+    let cached = || {
+        contract::get_range(&lock(&store), &week("UTC"))
+            .unwrap()
+            .time_entries
+            .unwrap()
+            .len()
+    };
+    assert_eq!(cached(), 2);
+
+    tracker
+        .connect(&store, "ada@example.org", "new-key")
+        .unwrap();
+    assert_eq!(cached(), 2, "the same Clockodo user keeps the cache");
+
+    tracker
+        .connect(&store, "bob@example.org", "bobs-key")
+        .unwrap();
+    assert_eq!(cached(), 0, "another user's entries aren't Bob's");
+}

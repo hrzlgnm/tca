@@ -1401,7 +1401,9 @@ struct Facts {
     invitation: bool,
     read_only: bool,
     calendar_read_only: bool,
-    declined: bool,
+    /// The user's address in the Event's Calendar, for what differs per
+    /// Occurrence.
+    me: Option<String>,
 }
 
 impl Context {
@@ -1453,12 +1455,8 @@ impl Context {
             .as_ref()
             .is_some_and(|organizer| !people.attendees.is_empty() && !is_me(organizer, me));
         let calendar_read_only = self.read_only_calendars.contains(&local.calendar.raw());
-        let declined = invitation
-            && people.attendees.iter().any(|attendee| {
-                is_me(attendee, me) && partstat(attendee.partstat.as_deref()) == Partstat::Declined
-            });
         Facts {
-            declined,
+            me: me.map(str::to_owned),
             series: local.event.is_series(),
             invitation,
             read_only: local.event.organizer_with_attendees()
@@ -1512,7 +1510,7 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
         foreign_zone: foreign(one, display),
         read_only: facts.read_only,
         calendar_read_only: facts.calendar_read_only,
-        declined: facts.declined,
+        declined: facts.invitation && declined(local, one, facts.me.as_deref()),
         pending: local.pending,
         conflict: local.conflict,
         tracked_entry_id: None,
@@ -1549,6 +1547,24 @@ fn email(address: &str) -> String {
         Some(scheme) if scheme.eq_ignore_ascii_case("mailto:") => address[7..].to_owned(),
         _ => address.to_owned(),
     }
+}
+
+/// Whether the user declined this Occurrence: its Override's attendees
+/// when it has one, the Series' otherwise.
+fn declined(local: &LocalEvent, one: &Placed, me: Option<&str>) -> bool {
+    let written = one
+        .recurrence_id
+        .as_deref()
+        .and_then(|identity| local.event.written_recurrence_id(identity))
+        .unwrap_or_default();
+    local
+        .event
+        .people(&written)
+        .attendees
+        .iter()
+        .any(|attendee| {
+            is_me(attendee, me) && partstat(attendee.partstat.as_deref()) == Partstat::Declined
+        })
 }
 
 fn is_me(party: &Party, me: Option<&str>) -> bool {

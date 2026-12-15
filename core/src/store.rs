@@ -536,12 +536,9 @@ impl Store {
             .optional()?)
     }
 
-    /// Connects the Time tracker, replacing any connected before. Another
-    /// Clockodo user's cached Time entries go with the one replaced.
+    /// Connects the Time tracker, replacing any connected before. The
+    /// cached Time entries stay: see [`Store::clear_time_entries`].
     pub fn set_time_tracker(&self, tracker: &StoredTimeTracker) -> Result<(), StoreError> {
-        if self.time_tracker()?.map(|before| before.user_id) != Some(tracker.user_id) {
-            self.conn.execute("DELETE FROM time_entries", [])?;
-        }
         self.conn.execute(
             "INSERT OR REPLACE INTO time_tracker (id, email, user_id, user_name, needs_login)
              VALUES (1, ?1, ?2, ?3, ?4)",
@@ -552,6 +549,13 @@ impl Store {
                 tracker.needs_login
             ],
         )?;
+        Ok(())
+    }
+
+    /// Forgets every cached Time entry, as when another Clockodo user
+    /// connects.
+    pub fn clear_time_entries(&self) -> Result<(), StoreError> {
+        self.conn.execute("DELETE FROM time_entries", [])?;
         Ok(())
     }
 

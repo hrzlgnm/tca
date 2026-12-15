@@ -267,6 +267,9 @@ const WIDEN: SignedDuration = SignedDuration::from_hours(24);
 pub struct TimeTracker {
     keyring: Option<Arc<CredentialStore>>,
     pub(crate) api: Api,
+    /// Held for a whole refresh, request and write: refreshes run one at a
+    /// time, so the one written last also read Clockodo last.
+    refreshing: Mutex<()>,
 }
 
 impl TimeTracker {
@@ -276,6 +279,7 @@ impl TimeTracker {
         Self {
             keyring,
             api: Api::new(base),
+            refreshing: Mutex::new(()),
         }
     }
 
@@ -323,6 +327,11 @@ impl TimeTracker {
             }
             return Err(err.into());
         }
+        // Only now, with the new key stored: another Clockodo user's
+        // cached Time entries aren't this one's.
+        if before.as_ref().map(|before| before.user_id) != Some(connected.user_id) {
+            store.clear_time_entries()?;
+        }
         if let Some(before) = before.filter(|before| before.email != email) {
             // Best effort: the old key is unreachable from tca either way,
             // and the connection has already succeeded.
@@ -363,6 +372,7 @@ impl TimeTracker {
         from: Timestamp,
         to: Timestamp,
     ) -> Result<Refresh, TrackerError> {
+        let _one_at_a_time = lock(&self.refreshing);
         let Some(tracker) = lock(store).time_tracker()? else {
             return Ok(Refresh::Skipped);
         };
@@ -428,8 +438,8 @@ impl TimeTracker {
     }
 }
 
-fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
-    store
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
