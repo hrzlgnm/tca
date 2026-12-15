@@ -2,6 +2,11 @@
 
 A beautiful, local-first desktop calendar for CalDAV Events on Nextcloud and SOGo, built with Tauri 2 and Svelte 5, with a read-only lane of Clockodo Time entries beside each day and Time entries booked from Events.
 
+> [!WARNING]
+> **If you use the Clockodo Clock, tca is not for you.**
+>
+> tca never starts or stops your running Clockodo clock, and it will not restart one for you. Booking a Time entry in tca can stop a running clock on Clockodo's side, and neither deleting that entry nor anything else in tca brings the clock back — you would have to restart it in Clockodo yourself. If you track your time with the Clockodo Clock, do not use tca for Time entries.
+
 ## Clockodo identification
 
 tca sends `X-Clockodo-External-Application: com.github.hrzlgnm.tca;<your login email>` with every Clockodo request. Clockodo documents this header as `<project>;<project contact email>`; tca deliberately sends the login email of the user who connected the Time tracker instead of a project contact address ([#130](https://github.com/hrzlgnm/tca/issues/130)). Only the `<name>;<email>` shape follows Clockodo's format. This is intended, not a bug to fix.
