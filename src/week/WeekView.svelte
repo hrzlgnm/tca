@@ -62,6 +62,7 @@
     type WallTime,
   } from './layout'
   import EventPopover, { type Draft, type Saved } from './EventPopover.svelte'
+  import { motion } from './motion'
   import Palette, { type Command } from './Palette.svelte'
   import Popover from './Popover.svelte'
   import { parseQuick } from './quick'
@@ -893,7 +894,7 @@
         class="mm"
         role="dialog"
         aria-label="Pick a week"
-        transition:scale={{ start: 0.96, duration: 160, easing: cubicOut }}
+        transition:scale={{ start: 0.96, duration: motion(160), easing: cubicOut }}
       >
         <div class="mmhead">
           <button aria-label="Previous month" onclick={() => shiftMonth(-1)}>‹</button>
@@ -1012,7 +1013,7 @@
           ></div>
         {/each}
         {#key days[0]}
-          <div class="cards" in:fade={{ duration: 120 }}>
+          <div class="cards" in:fade={{ duration: motion(120) }}>
             {#each cards as card, i (`${key(card.occurrence)}/${card.day}`)}
               {@const box = cardBox(card, cols[card.day])}
               {@const from = clockText(card.start)}
@@ -1042,7 +1043,12 @@
                   HOUR -
                   3}px; left:calc({box.left}% + 3px); width:calc({box.width}% - 6px); z-index:{card.lane +
                   1}; --c:{ghostly ? 'var(--accent)' : colorOf.get(card.occurrence.id.calendarId)}"
-                in:fly={{ y: 10, duration: 260, delay: Math.min(i, 30) * 10, easing: backOut }}
+                in:fly={{
+                  y: 10,
+                  duration: motion(260),
+                  delay: motion(Math.min(i, 30) * 10),
+                  easing: backOut,
+                }}
               >
                 <div class="t">{card.occurrence.title}</div>
                 {#if card.end - card.start >= 0.75}
@@ -1080,7 +1086,7 @@
   {/if}
 
   {#if toast}
-    <div class="toast" role="status" transition:fly={{ y: 12, duration: 180 }}>
+    <div class="toast" role="status" transition:fly={{ y: 12, duration: motion(180) }}>
       {toast.message}
       {#if toast.undo}
         {@const entry = toast.undo}
