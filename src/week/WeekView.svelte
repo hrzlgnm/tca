@@ -409,7 +409,10 @@
       const open = current.occurrence
       const now = fresh.find((one) => key(one) === key(open))
       if (now?.calendarDisabled) {
-        editing = null
+        // closePopover, not just `editing = null`: a detail request still
+        // pending from openPopover must not reopen the popover when it
+        // lands — closing bumps the opening generation it checks.
+        closePopover()
       } else if (
         now &&
         (now.readOnly !== open.readOnly || now.calendarReadOnly !== open.calendarReadOnly)

@@ -502,6 +502,27 @@ test('an open Event popover closes when its Calendar turns Disabled', async () =
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
 })
 
+test('a detail landing after its Calendar turns Disabled does not reopen the popover', async () => {
+  const standup = timed('Standup', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z')
+  const week = [standup]
+  let releaseDetail!: (value: OccurrenceDetail) => void
+  const detailGate = new Promise<OccurrenceDetail>((resolve) => (releaseDetail = resolve))
+  serve(week, { get_occurrence: () => detailGate })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  await screen.findByRole('dialog', { name: 'Standup' })
+
+  week[0] = { ...standup, readOnly: true, calendarReadOnly: true, calendarDisabled: true }
+  await emit('calendarChanged', { calendarIds: [1] })
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull())
+
+  releaseDetail(detailOf(week[0]))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull()
+})
+
 test('a detail arriving after a reload keeps the popover read-only', async () => {
   const standup = timed('Standup', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z')
   const week = [standup]
