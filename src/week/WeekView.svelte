@@ -386,7 +386,12 @@
               (view.start.local === selectStart || view.start.instantUtc.startsWith(selectStart)),
           )
         : []
+      // The requested start wins over the identity match when the
+      // caller told us where the occurrence was sent: after a
+      // day-shifting move, the preceding occurrence can acquire the
+      // selected one's old recurrence ID.
       const moved =
+        (selectStart && byStart.length === 1 ? byStart[0] : undefined) ??
         sameUid.find((view) => view.id.recurrenceId === wasSelected.id.recurrenceId) ??
         (byStart.length === 1 ? byStart[0] : undefined) ??
         (sameUid.length === 1 && sameUid[0].id.calendarId !== wasSelected.id.calendarId

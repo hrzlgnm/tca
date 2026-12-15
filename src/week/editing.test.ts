@@ -1035,3 +1035,48 @@ test('a Calendar move with a time change selects the occurrence at the new time'
     expect(current.getAttribute('aria-label')).toContain('11:00')
   })
 })
+
+test('a daily Series day-shift move selects by requested start, not the colliding recurrence ID', async () => {
+  const daily = (calendarId: number, recurrenceId: string, start: string, end: string) =>
+    timed('Daily', start, end, {
+      id: { calendarId, uid: 'Daily', recurrenceId },
+      isSeries: true,
+    })
+  const first = daily(1, '20261216T110000Z', '2026-12-16T11:00:00Z', '2026-12-16T12:00:00Z')
+  const second = daily(1, '20261217T110000Z', '2026-12-17T11:00:00Z', '2026-12-17T12:00:00Z')
+  // After a +1 day All move to Home: Dec 16's occurrence lands on
+  // Dec 17 carrying the selected occurrence's old recurrence ID,
+  // and the selected Dec 17 occurrence lands on Dec 18.
+  const movedFirst = daily(2, '20261217T110000Z', '2026-12-17T11:00:00Z', '2026-12-17T12:00:00Z')
+  const movedSecond = daily(2, '20261218T110000Z', '2026-12-18T11:00:00Z', '2026-12-18T12:00:00Z')
+  let inTarget = false
+  serve([first, second], {
+    get_range: () => ({ occurrences: inTarget ? [movedFirst, movedSecond] : [first, second] }),
+    update_event: () => {
+      inTarget = true
+      return {
+        changeId: 9,
+        upserted: [movedFirst, movedSecond],
+        removed: [{ calendarId: 1, uid: 'Daily', recurrenceId: null }],
+      }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findAllByRole('article', { name: /Daily/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Daily' })
+  await fireEvent.change(within(popover).getByLabelText('Calendar'), { target: { value: '2' } })
+  await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '2026-12-18' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await findToast()
+  await waitFor(() => {
+    const current = screen.getByRole('article', { current: true })
+    // Both destination cards read 11:00; the calendar column is the
+    // tell available here, so assert the selected card is the second
+    // article in DOM order (the Dec 18 one follows Dec 17).
+    const articles = screen.getAllByRole('article', { name: /Daily/ })
+    expect(articles.indexOf(current)).toBe(1)
+  })
+})

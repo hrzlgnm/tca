@@ -1988,3 +1988,30 @@ fn a_timed_update_does_not_hold_over_stale_components() {
     );
     assert!(intent.holds_in(&fixed));
 }
+
+#[test]
+fn an_all_week_shift_rejects_an_ordinal_byday_rule() {
+    // Monthly first-Tuesday series: moving DTSTART a week later does
+    // not move February's occurrence a week later (it stays the first
+    // Tuesday), so shifted identities would detach from the rule.
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    let mut event = wrap(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20270105T100000Z\r\nDTEND:20270105T110000Z\r\n\
+         RRULE:FREQ=MONTHLY;BYDAY=1TU;COUNT=3\r\nSUMMARY:Monthly\r\n\
+         END:VEVENT\r\n",
+    );
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    let err = event
+        .try_apply(&Edit::Update(Changes {
+            times: Some((at("2027-01-12T10:00:00Z"), at("2027-01-12T11:00:00Z"))),
+            ..Changes::default()
+        }))
+        .unwrap_err();
+    assert_eq!(err, EditError::UnsupportedRuleShift);
+}

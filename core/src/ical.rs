@@ -1183,7 +1183,7 @@ impl EventResource {
                     }
                     _ => 0,
                 };
-                if day_shift.rem_euclid(7) != 0
+                if day_shift != 0
                     && let Some(at) = line.raw_value_str().to_ascii_uppercase().find("BYDAY=")
                 {
                     let raw_now = line.raw_value_str().into_owned();
