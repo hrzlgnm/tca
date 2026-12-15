@@ -53,6 +53,18 @@ instead of basing a PR on another branch by hand.
   updated is expected, because `main` is checked out in the primary
   checkout; sync rebases onto `origin/main` instead.
 
+## Formatting
+
+When a change touches frontend code (`src/**`, including `.svelte` and
+test files), format it before validation and committing — once, after
+all edits for the change are in, never between rounds of edits (mid-way
+formatting rewraps code and makes later exact-match edits miss). Run
+`pnpm format` (or `pnpm exec prettier --write` on the touched files),
+then confirm `pnpm format:check` passes. CI's Prettier job rejects
+unformatted code, so a change is not ready to push until the check is
+clean. The same once-after-edits rule applies to the other formatters
+(`cargo fmt`, …) for the files a change touches.
+
 ## Spelling
 
 CI spell-checks the repo with [typos](https://github.com/crate-ci/typos); run `typos` at the repo root to check locally. Fix real typos; add true false positives to `typos.toml` with a comment saying why.
