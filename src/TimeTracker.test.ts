@@ -1,0 +1,99 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
+import { emit } from '@tauri-apps/api/event'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
+import { afterEach, expect, test } from 'vitest'
+import TimeTracker from './TimeTracker.svelte'
+
+type Args = Record<string, unknown>
+
+function serve(handlers: Record<string, (args: Args) => unknown>) {
+  const calls: [string, Args][] = []
+  mockIPC(
+    (cmd, args) => {
+      calls.push([cmd, args as Args])
+      const handler = handlers[cmd]
+      if (!handler) throw new Error(`unexpected command ${cmd}`)
+      return handler(args as Args)
+    },
+    { shouldMockEvents: true },
+  )
+  return calls
+}
+
+afterEach(async () => {
+  cleanup()
+  await new Promise((resolve) => setTimeout(resolve))
+  clearMocks()
+})
+
+const field = (name: RegExp) => screen.getByLabelText(name) as HTMLInputElement
+const ada = { email: 'ada@example.org', userName: 'Ada Lovelace', needsLogin: false }
+
+test('connecting sends the email and API key, then shows who is connected and clears the key', async () => {
+  let connected: typeof ada | null = null
+  const calls = serve({
+    get_clockodo_status: () => connected,
+    connect_clockodo: () => (connected = ada),
+  })
+  render(TimeTracker)
+  await fireEvent.input(await screen.findByLabelText(/clockodo email/i), {
+    target: { value: 'ada@example.org' },
+  })
+  await fireEvent.input(field(/api key/i), { target: { value: 'secret' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+
+  expect(await screen.findByText(/Ada Lovelace/)).toBeTruthy()
+  expect(calls).toContainEqual(['connect_clockodo', { email: 'ada@example.org', apiKey: 'secret' }])
+  expect(screen.queryByLabelText(/api key/i)).toBeNull()
+})
+
+test('a refused key keeps the form and says why', async () => {
+  serve({
+    get_clockodo_status: () => null,
+    connect_clockodo: () => {
+      throw { kind: 'wrongLogin', message: 'Clockodo refused the email or API key', tried: [] }
+    },
+  })
+  render(TimeTracker)
+  await fireEvent.input(await screen.findByLabelText(/clockodo email/i), {
+    target: { value: 'ada@example.org' },
+  })
+  await fireEvent.input(field(/api key/i), { target: { value: 'wrong' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+
+  expect((await screen.findByRole('alert')).textContent).toContain('refused the email or API key')
+  expect(field(/clockodo email/i).value).toBe('ada@example.org')
+})
+
+test('a tracker that needs login asks for the API key again, keeping its email', async () => {
+  let current = { ...ada, needsLogin: true }
+  const calls = serve({
+    get_clockodo_status: () => current,
+    connect_clockodo: () => (current = ada),
+  })
+  render(TimeTracker)
+  expect(await screen.findByText('Needs login')).toBeTruthy()
+  await fireEvent.input(field(/api key/i), { target: { value: 'new' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Log in' }))
+
+  await waitFor(() => expect(screen.queryByText('Needs login')).toBeNull())
+  expect(calls).toContainEqual(['connect_clockodo', { email: 'ada@example.org', apiKey: 'new' }])
+})
+
+test('disconnecting returns to the connect form, and clockodoChanged refreshes it', async () => {
+  let current: typeof ada | null = ada
+  serve({
+    get_clockodo_status: () => current,
+    disconnect_clockodo: () => ((current = null), null),
+  })
+  render(TimeTracker)
+  await fireEvent.click(await screen.findByRole('button', { name: /disconnect/i }))
+  expect(await screen.findByLabelText(/clockodo email/i)).toBeTruthy()
+
+  current = { ...ada, needsLogin: true }
+  await emit('clockodoChanged', null)
+  expect(await screen.findByText('Needs login')).toBeTruthy()
+})

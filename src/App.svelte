@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import Accounts from './Accounts.svelte'
+  import TimeTracker from './TimeTracker.svelte'
   import { displayZone, listAccounts } from './api'
   import WeekView from './week/WeekView.svelte'
 
@@ -103,6 +104,7 @@
           Back to the calendar
         </button>
         <Accounts bind:working={accountsWorking} />
+        <TimeTracker />
       </div>
     {/if}
   {/if}

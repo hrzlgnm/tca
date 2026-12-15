@@ -7,11 +7,12 @@
 mod accounts;
 mod calendar;
 mod sync;
+mod time_tracker;
 
 use std::sync::{Arc, Mutex};
 
 use tauri::Manager;
-use tca_core::{account::AccountSetup, store::Store};
+use tca_core::{account::AccountSetup, clockodo::TimeTracker, store::Store};
 
 fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
     let dir = app
@@ -50,6 +51,7 @@ fn main() {
             }
             let accounts = Arc::new(accounts::Accounts {
                 setup: AccountSetup::with_default_keyring(),
+                tracker: TimeTracker::with_default_keyring(),
                 store,
             });
             app.manage(Arc::clone(&accounts));
@@ -88,6 +90,9 @@ fn main() {
             calendar::get_sync_status,
             sync::sync_now,
             sync::sync_activity,
+            time_tracker::get_clockodo_status,
+            time_tracker::connect_clockodo,
+            time_tracker::disconnect_clockodo,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tca");
