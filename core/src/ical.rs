@@ -612,13 +612,10 @@ impl EventResource {
         let Some(want) = identity_of(recurrence_id, None, &clock) else {
             return false;
         };
-        let Some(line) = self
-            .master()
-            .and_then(|master| prop_line(master, "DTSTART"))
-        else {
-            return false;
-        };
-        instant_of_civil(want, line, &clock) == Some(self.series_start())
+        // Both identities read on the Series' clock: comparing one as
+        // an instant against DTSTART's civil seconds mixes clocks for
+        // zoned Series.
+        self.master().and_then(|master| civil_of(master, "DTSTART")) == Some(want)
     }
 
     pub fn ends_before(&self, at: &str) -> Result<bool, SplitError> {

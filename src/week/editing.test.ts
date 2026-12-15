@@ -74,7 +74,7 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
   mockIPC(
     (cmd, args) => {
       if (cmd === 'list_calendars') return more.list_calendars?.(args as Args) ?? calendars
-      if (cmd === 'get_range') return { occurrences }
+      if (cmd === 'get_range') return more.get_range?.(args as Args) ?? { occurrences }
       // The syncing note's mount-time activity ask is not a mutation.
       if (cmd === 'sync_activity') return false
       if (cmd === 'get_occurrence') {
@@ -925,4 +925,35 @@ test('on a Series first Occurrence only this one and all are offered', async () 
       ],
     ]),
   )
+})
+
+test('a Calendar move keeps the selection on the moved card', async () => {
+  const moved = standup({ id: { calendarId: 2, uid: 'Standup', recurrenceId: null } })
+  let inTarget = false
+  const sent = serve([standup()], {
+    get_range: () => ({ occurrences: inTarget ? [moved] : [standup()] }),
+    update_event: () => {
+      inTarget = true
+      return {
+        changeId: 7,
+        upserted: [moved],
+        removed: [{ calendarId: 1, uid: 'Standup', recurrenceId: null }],
+      }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  await fireEvent.change(within(popover).getByLabelText('Calendar'), { target: { value: '2' } })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await findToast()
+  await waitFor(() =>
+    expect(screen.getByRole('article', { current: true }).getAttribute('aria-label')).toMatch(
+      /Standup/,
+    ),
+  )
+  expect(sent.some(([cmd]) => cmd === 'update_event')).toBe(true)
 })

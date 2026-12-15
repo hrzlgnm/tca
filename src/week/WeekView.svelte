@@ -362,7 +362,20 @@
       const index = next.findIndex((occurrence) => key(occurrence) === key(view))
       next = index < 0 ? [...next, view] : next.map((one, i) => (i === index ? view : one))
     }
+    const wasSelected = selected
     occurrences = next
+    // A Calendar move removes the selected card under its source
+    // identity and inserts it under the target's: keep the selection
+    // (and with it the keyboard actions) on the moved card.
+    if (
+      wasSelected &&
+      selectedKey &&
+      !next.some((occurrence) => key(occurrence) === selectedKey) &&
+      result.removed.some((id) => gone(id)(wasSelected))
+    ) {
+      const moved = result.upserted.find((view) => view.id.uid === wasSelected.id.uid)
+      if (moved) selectedKey = key(moved)
+    }
     load()
   }
 

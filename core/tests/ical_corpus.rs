@@ -1823,3 +1823,11 @@ fn a_utc_until_bound_in_the_repeated_dst_hour_shifts_as_an_instant() {
     let text = String::from_utf8(event.to_bytes()).unwrap();
     assert!(text.contains("UNTIL=20261101T073000Z"), "{text}");
 }
+
+#[test]
+fn the_first_occurrence_of_a_zoned_series_is_its_dtstart_identity() {
+    let berlin = fixture("weekly-timed-series.ics");
+    assert!(berlin.is_first_occurrence(Some("20270105T100000")));
+    assert!(!berlin.is_first_occurrence(Some("20270112T100000")));
+    assert!(!berlin.is_first_occurrence(None));
+}
