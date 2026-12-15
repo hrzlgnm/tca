@@ -10,12 +10,13 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
+use jiff::{SignedDuration, Timestamp};
 use keyring_core::{CredentialStore, Entry};
 use reqwest::{StatusCode, blocking::Client};
 use serde::Deserialize;
 use url::Url;
 
-use crate::store::{Store, StoreError, StoredTimeTracker};
+use crate::store::{Store, StoreError, StoredTimeEntry, StoredTimeTracker};
 
 /// Clockodo's API root; versions sit below it (`v2/entries`, `v4/users/me`).
 pub const API_BASE: &str = "https://my.clockodo.com/api/";
@@ -151,13 +152,124 @@ impl Api {
     fn me(&self, login: Login<'_>) -> Result<Me, TrackerError> {
         Ok(self.get::<MeReply>("v4/users/me", &[], login)?.data)
     }
+
+    /// The user's own Time entries Clockodo returns for `since..until`,
+    /// every page of them, without lump sums or a running clock.
+    fn entries(
+        &self,
+        login: Login<'_>,
+        user_id: i64,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<StoredTimeEntry>, TrackerError> {
+        let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let mut found = Vec::new();
+        for page in 1.. {
+            let reply: EntriesReply = self.get(
+                "v2/entries",
+                &[
+                    ("time_since", utc(since)),
+                    ("time_until", utc(until)),
+                    ("filter[users_id]", user_id.to_string()),
+                    ("enhanced_list", "1".into()),
+                    ("items_per_page", "1000".into()),
+                    ("page", page.to_string()),
+                ],
+                login,
+            )?;
+            for entry in reply.entries {
+                if let Some(entry) = entry.time_entry()? {
+                    found.push(entry);
+                }
+            }
+            if reply.paging.current_page >= reply.paging.count_pages {
+                break;
+            }
+        }
+        Ok(found)
+    }
 }
+
+#[derive(Deserialize)]
+struct EntriesReply {
+    paging: Paging,
+    entries: Vec<RawEntry>,
+}
+
+#[derive(Deserialize)]
+struct Paging {
+    current_page: u32,
+    count_pages: u32,
+}
+
+/// One `EntryV2`, of any type: only the fields the lane reads.
+#[derive(Deserialize)]
+struct RawEntry {
+    id: i64,
+    time_since: String,
+    time_until: Option<String>,
+    duration: Option<i64>,
+    customers_name: Option<String>,
+    projects_name: Option<String>,
+    services_name: Option<String>,
+    text: Option<String>,
+    billable: Option<i64>,
+}
+
+impl RawEntry {
+    /// The span of work, or `None` for a lump sum (an amount, with no
+    /// duration) or a running clock (no end yet).
+    fn time_entry(self) -> Result<Option<StoredTimeEntry>, TrackerError> {
+        if self.duration.is_none() {
+            return Ok(None);
+        }
+        let Some(until) = self.time_until else {
+            return Ok(None);
+        };
+        let seconds = |text: &str| {
+            text.parse::<Timestamp>()
+                .map(|at| at.as_second())
+                .map_err(|err| TrackerError::Server(format!("a Time entry's time {text:?}: {err}")))
+        };
+        Ok(Some(StoredTimeEntry {
+            id: self.id,
+            since: seconds(&self.time_since)?,
+            until: seconds(&until)?,
+            customer: self.customers_name.unwrap_or_default(),
+            project: self.projects_name,
+            service: self.services_name.unwrap_or_default(),
+            text: self.text.filter(|text| !text.trim().is_empty()),
+            // 1 Billable, 2 Billed; 0 not billable, -1 not available.
+            billable: self.billable.is_some_and(|billable| billable >= 1),
+        }))
+    }
+}
+
+/// What a [`TimeTracker::refresh`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refresh {
+    /// No tracker, or one that needs login: Clockodo wasn't asked.
+    Skipped,
+    Unchanged,
+    /// The cached Time entries changed: `timeEntriesChanged`.
+    Changed,
+    /// Clockodo refused the key, so the tracker now needs login:
+    /// `clockodoChanged`.
+    LoggedOut,
+}
+
+/// How far each side of the window a refresh reads: Clockodo doesn't say
+/// whether its range matches by overlap or by start (decision #26).
+const WIDEN: SignedDuration = SignedDuration::from_hours(24);
 
 /// Connects, lists and disconnects the one Time tracker, keeping its API
 /// key in the keyring and only there.
 pub struct TimeTracker {
     keyring: Option<Arc<CredentialStore>>,
     pub(crate) api: Api,
+    /// Held for a whole refresh, request and write: refreshes run one at a
+    /// time, so the one written last also read Clockodo last.
+    refreshing: Mutex<()>,
 }
 
 impl TimeTracker {
@@ -167,6 +279,7 @@ impl TimeTracker {
         Self {
             keyring,
             api: Api::new(base),
+            refreshing: Mutex::new(()),
         }
     }
 
@@ -202,18 +315,15 @@ impl TimeTracker {
         };
         // Built before anything is stored, so its failure changes nothing.
         let key_entry = entry(keyring, email)?;
-        let store = lock(store);
+        let mut store = lock(store);
         let before = store.time_tracker()?;
-        // The row first, then the key: undoing a row is reliable, undoing a
-        // keyring write is not.
-        store.set_time_tracker(&connected)?;
-        if let Err(err) = key_entry.set_password(api_key) {
-            match &before {
-                Some(before) => store.set_time_tracker(before)?,
-                None => store.remove_time_tracker()?,
-            }
-            return Err(err.into());
-        }
+        // Another Clockodo user's cached Time entries aren't this one's.
+        let other_user = before.as_ref().map(|before| before.user_id) != Some(connected.user_id);
+        // The row and the cache commit only once the key is stored: a failed
+        // keyring write keeps the previous tracker and its cache.
+        store.set_time_tracker_then(&connected, other_user, || {
+            key_entry.set_password(api_key).map_err(TrackerError::from)
+        })?;
         if let Some(before) = before.filter(|before| before.email != email) {
             // Best effort: the old key is unreachable from tca either way,
             // and the connection has already succeeded.
@@ -245,10 +355,68 @@ impl TimeTracker {
         }
     }
 
+    /// Reads the user's Time entries for `from..to` (widened a day each
+    /// side) from Clockodo into the cache, which the lane reads offline.
+    /// A refused key marks the tracker "needs login" and keeps the cache.
+    pub fn refresh(
+        &self,
+        store: &Mutex<Store>,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<Refresh, TrackerError> {
+        let _one_at_a_time = lock(&self.refreshing);
+        let Some(tracker) = lock(store).time_tracker()? else {
+            return Ok(Refresh::Skipped);
+        };
+        if tracker.needs_login {
+            return Ok(Refresh::Skipped);
+        }
+        let Some(api_key) = self.api_key(&tracker.email)? else {
+            return Ok(Refresh::Skipped);
+        };
+        let login = Login {
+            email: &tracker.email,
+            api_key: &api_key,
+        };
+        let since = from
+            .saturating_sub(WIDEN)
+            .map_err(|err| TrackerError::Server(err.to_string()))?;
+        let until = to
+            .saturating_add(WIDEN)
+            .map_err(|err| TrackerError::Server(err.to_string()))?;
+        let entries = match self.api.entries(login, tracker.user_id, since, until) {
+            Err(TrackerError::WrongLogin) => {
+                let store = lock(store);
+                // Only the tracker and key Clockodo refused need login: a
+                // reconnection while it answered stored a new key.
+                if store.time_tracker()?.as_ref() == Some(&tracker)
+                    && self.api_key(&tracker.email)?.as_deref() == Some(api_key.as_str())
+                {
+                    store.set_time_tracker_needs_login(true)?;
+                    return Ok(Refresh::LoggedOut);
+                }
+                return Ok(Refresh::Skipped);
+            }
+            other => other?,
+        };
+        let mut store = lock(store);
+        // Connected anew while Clockodo answered: that answer is someone
+        // else's, or older than the new connection.
+        if store.time_tracker()?.map(|now| now.user_id) != Some(tracker.user_id) {
+            return Ok(Refresh::Skipped);
+        }
+        let changed = store.replace_time_entries(since.as_second()..until.as_second(), &entries)?;
+        Ok(if changed {
+            Refresh::Changed
+        } else {
+            Refresh::Unchanged
+        })
+    }
+
     /// Forgets the Time tracker and its API key. The key goes first, so a
     /// keyring failure leaves the tracker whole to retry.
     pub fn disconnect(&self, store: &Mutex<Store>) -> Result<(), TrackerError> {
-        let store = lock(store);
+        let mut store = lock(store);
         let Some(tracker) = store.time_tracker()? else {
             return Ok(());
         };
@@ -265,8 +433,8 @@ impl TimeTracker {
     }
 }
 
-fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
-    store
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

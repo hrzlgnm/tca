@@ -191,6 +191,8 @@ pub struct OccurrenceView {
     pub read_only: bool,
     /// The read-only cause is a Read-only Calendar, not the Event itself.
     pub calendar_read_only: bool,
+    /// An Invitation the user declined: not planned time.
+    pub declined: bool,
     pub pending: bool,
     pub conflict: bool,
     /// The Time entry booked from it; always `null` until Tracking lands.
@@ -211,9 +213,21 @@ pub struct RangeQuery {
     pub include_time_entries: bool,
 }
 
-/// A Time entry in the lane. None can exist until the Time tracker lands.
+/// A Time entry in the lane, read-only: a span of work in the Time
+/// tracker, clipped to the range asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub enum TimeEntryView {}
+#[serde(rename_all = "camelCase")]
+pub struct TimeEntryView {
+    pub id: i64,
+    /// RFC 3339 in UTC.
+    pub start: String,
+    pub end: String,
+    pub customer: String,
+    pub project: Option<String>,
+    pub service: String,
+    pub text: Option<String>,
+    pub billable: bool,
+}
 
 /// [`get_range`]'s answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -341,15 +355,20 @@ pub struct SyncStatus {
     pub accounts: Vec<AccountStatus>,
 }
 
-/// Every Occurrence in the Calendars asked for, from `fromDate` to
-/// `toDate` in the Display zone, in time order.
-pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiError> {
-    let display = display_zone(&query.display_zone)?;
+/// The instants from `from_date`'s midnight to the midnight after
+/// `to_date`, in the Display zone: the window a range covers. Validates
+/// the dates and the range's length.
+pub fn range_window(
+    from_date: &str,
+    to_date: &str,
+    display_zone_name: &str,
+) -> Result<std::ops::Range<Timestamp>, ApiError> {
+    let display = display_zone(display_zone_name)?;
     let date = |text: &str| {
         text.parse::<Date>()
             .map_err(|_| ApiError::validation(format!("{text:?} is not a YYYY-MM-DD date")))
     };
-    let (from, to) = (date(&query.from_date)?, date(&query.to_date)?);
+    let (from, to) = (date(from_date)?, date(to_date)?);
     if to < from {
         return Err(ApiError::validation("the range ends before it starts"));
     }
@@ -371,7 +390,14 @@ pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiErro
     let after = to
         .tomorrow()
         .map_err(|err| ApiError::validation(err.to_string()))?;
-    let window = midnight(from)?..midnight(after)?;
+    Ok(midnight(from)?..midnight(after)?)
+}
+
+/// Every Occurrence in the Calendars asked for, from `fromDate` to
+/// `toDate` in the Display zone, in time order.
+pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiError> {
+    let display = display_zone(&query.display_zone)?;
+    let window = range_window(&query.from_date, &query.to_date, &query.display_zone)?;
 
     let context = Context::of(store)?;
     let mut placed = Vec::new();
@@ -386,10 +412,44 @@ pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiErro
         }
     }
     placed.sort_by_key(|(at, _)| *at);
+    let time_entries = if query.include_time_entries {
+        Some(time_entries(store, &window)?)
+    } else {
+        None
+    };
     Ok(RangeView {
         occurrences: placed.into_iter().map(|(_, view)| view).collect(),
-        time_entries: query.include_time_entries.then(Vec::new),
+        time_entries,
     })
+}
+
+/// The cached Time entries overlapping `window`, clipped to it.
+fn time_entries(
+    store: &Store,
+    window: &std::ops::Range<Timestamp>,
+) -> Result<Vec<TimeEntryView>, ApiError> {
+    let (from, to) = (window.start.as_second(), window.end.as_second());
+    let utc = |seconds: i64| {
+        Timestamp::from_second(seconds)
+            .map(|at| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+            .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))
+    };
+    store
+        .time_entries_overlapping(from, to)?
+        .into_iter()
+        .map(|entry| {
+            Ok(TimeEntryView {
+                id: entry.id,
+                start: utc(entry.since.max(from))?,
+                end: utc(entry.until.min(to))?,
+                customer: entry.customer,
+                project: entry.project,
+                service: entry.service,
+                text: entry.text,
+                billable: entry.billable,
+            })
+        })
+        .collect()
 }
 
 /// One Occurrence in detail, wherever it lies in time: for the popover
@@ -1341,6 +1401,9 @@ struct Facts {
     invitation: bool,
     read_only: bool,
     calendar_read_only: bool,
+    /// The user's address in the Event's Calendar, for what differs per
+    /// Occurrence.
+    me: Option<String>,
 }
 
 impl Context {
@@ -1393,6 +1456,7 @@ impl Context {
             .is_some_and(|organizer| !people.attendees.is_empty() && !is_me(organizer, me));
         let calendar_read_only = self.read_only_calendars.contains(&local.calendar.raw());
         Facts {
+            me: me.map(str::to_owned),
             series: local.event.is_series(),
             invitation,
             read_only: local.event.organizer_with_attendees()
@@ -1446,6 +1510,7 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
         foreign_zone: foreign(one, display),
         read_only: facts.read_only,
         calendar_read_only: facts.calendar_read_only,
+        declined: facts.invitation && declined(local, one, facts.me.as_deref()),
         pending: local.pending,
         conflict: local.conflict,
         tracked_entry_id: None,
@@ -1482,6 +1547,24 @@ fn email(address: &str) -> String {
         Some(scheme) if scheme.eq_ignore_ascii_case("mailto:") => address[7..].to_owned(),
         _ => address.to_owned(),
     }
+}
+
+/// Whether the user declined this Occurrence: its Override's attendees
+/// when it has one, the Series' otherwise.
+fn declined(local: &LocalEvent, one: &Placed, me: Option<&str>) -> bool {
+    let written = one
+        .recurrence_id
+        .as_deref()
+        .and_then(|identity| local.event.written_recurrence_id(identity))
+        .unwrap_or_default();
+    local
+        .event
+        .people(&written)
+        .attendees
+        .iter()
+        .any(|attendee| {
+            is_me(attendee, me) && partstat(attendee.partstat.as_deref()) == Partstat::Declined
+        })
 }
 
 fn is_me(party: &Party, me: Option<&str>) -> bool {

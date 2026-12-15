@@ -1,0 +1,230 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+// The Time-entry lane (decision #16, variant L3): Time entries beside each
+// day's Events, at their exact times, and the planned time they leave
+// untracked. Pure, so the view only draws.
+
+import type { OccurrenceView, TimeEntryView } from '../api'
+import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from './layout'
+
+/** The lane's share of a day that has Time entries, on its right. */
+export const LANE_SHARE = 0.36
+
+/** Where a day's Events go when the lane takes its right side. */
+export const squeezed = (column: Column): Column => ({
+  ...column,
+  width: column.width * (1 - LANE_SHARE),
+})
+
+/** The lane's place in a day, in percent of the grid. */
+export const laneBox = (column: Column) => ({
+  left: column.left + column.width * (1 - LANE_SHARE),
+  width: column.width * LANE_SHARE,
+})
+
+/** Back-to-back Time entries of one customer, project, service and
+ * billability on one day, drawn as one. `start` and `end` are where it is
+ * drawn, in hours from that day's midnight, `endLabel` the wall clock at its
+ * end; `from` and `to` its instants; `ms` its length. */
+export interface LaneRun {
+  day: number
+  start: number
+  end: number
+  endLabel: number
+  from: number
+  to: number
+  ms: number
+  customer: string
+  project: string | null
+  service: string
+  billable: boolean
+  texts: string[]
+  ids: number[]
+}
+
+/** A span of planned time no Time entry covers, in hours of its day. */
+export interface Untracked {
+  day: number
+  start: number
+  end: number
+}
+
+type Span = [number, number]
+
+/** Each day's instants, from its midnight to the next, in `zone`. */
+function bounds(days: IsoDate[], zone: string): Span[] {
+  const midnight = (day: IsoDate) => Date.parse(zonedInstant(`${day}T00:00`, zone))
+  return days.map((day) => [midnight(day), midnight(addDays(day, 1))])
+}
+
+/** An instant's hours from its day's midnight, 24 at the day's end. */
+const hoursIn = (at: number, [, dayEnd]: Span, zone: string) =>
+  at >= dayEnd ? 24 : wallClock(at, zone).hours
+
+/** Where a span of its day, drawn from `start` hours, ends on the grid.
+ * Across the hour a fall-back repeats, the wall clock shows less time than
+ * passes (or runs back): draw the real length, as `placeTimed` does. A
+ * spring-forward's skipped hour is never drawn, so the wall wins there. */
+const drawnEnd = (start: number, from: number, to: number, dayBounds: Span, zone: string) =>
+  Math.min(24, Math.max(hoursIn(to, dayBounds, zone), start + (to - from) / 3_600_000))
+
+/** Overlapping spans joined, in order. */
+function union(spans: Span[]): Span[] {
+  const joined: Span[] = []
+  for (const [start, end] of [...spans].sort((a, b) => a[0] - b[0])) {
+    const last = joined.at(-1)
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end)
+    else joined.push([start, end])
+  }
+  return joined
+}
+
+const clip = ([start, end]: Span, [dayStart, dayEnd]: Span): Span | null => {
+  const from = Math.max(start, dayStart)
+  const to = Math.min(end, dayEnd)
+  return from < to ? [from, to] : null
+}
+
+const length = (spans: Span[]) => spans.reduce((sum, [start, end]) => sum + end - start, 0)
+
+const entrySpan = (entry: TimeEntryView): Span => [Date.parse(entry.start), Date.parse(entry.end)]
+
+/** A timed, not declined Occurrence's instants: planned time. */
+function planned(occurrence: OccurrenceView): Span | null {
+  const { start, end } = occurrence
+  if (occurrence.allDay || occurrence.declined) return null
+  if (typeof start === 'string' || typeof end === 'string') return null
+  return [Date.parse(start.instantUtc), Date.parse(end.instantUtc)]
+}
+
+/** The lane's runs: each entry cut at midnight, back-to-back pieces of
+ * one kind on one day merged. */
+export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: string): LaneRun[] {
+  const sorted = [...entries].sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
+  const runs: LaneRun[] = []
+  bounds(days, zone).forEach((dayBounds, day) => {
+    let last: LaneRun | undefined
+    for (const entry of sorted) {
+      const piece = clip(entrySpan(entry), dayBounds)
+      if (!piece) continue
+      const [from, to] = piece
+      const same =
+        last &&
+        last.to === from &&
+        last.customer === entry.customer &&
+        last.project === entry.project &&
+        last.service === entry.service &&
+        last.billable === entry.billable
+      if (last && same) {
+        last.to = to
+        last.end = drawnEnd(last.start, last.from, to, dayBounds, zone)
+        last.endLabel = hoursIn(to, dayBounds, zone)
+        last.ms += to - from
+        last.ids.push(entry.id)
+        if (entry.text) last.texts.push(entry.text)
+        continue
+      }
+      const start = wallClock(from, zone).hours
+      last = {
+        day,
+        start,
+        end: drawnEnd(start, from, to, dayBounds, zone),
+        endLabel: hoursIn(to, dayBounds, zone),
+        from,
+        to,
+        ms: to - from,
+        customer: entry.customer,
+        project: entry.project,
+        service: entry.service,
+        billable: entry.billable,
+        texts: entry.text ? [entry.text] : [],
+        ids: [entry.id],
+      }
+      runs.push(last)
+    }
+  })
+  return runs
+}
+
+/** Each day's planned and tracked spans. */
+function perDay(
+  occurrences: OccurrenceView[],
+  entries: TimeEntryView[],
+  days: IsoDate[],
+  zone: string,
+) {
+  const plannedSpans = occurrences.map(planned).filter((span): span is Span => span !== null)
+  const trackedSpans = entries.map(entrySpan)
+  return bounds(days, zone).map((dayBounds) => {
+    const inDay = (spans: Span[]) =>
+      union(spans.map((span) => clip(span, dayBounds)).filter((span): span is Span => !!span))
+    return { dayBounds, planned: inDay(plannedSpans), tracked: inDay(trackedSpans) }
+  })
+}
+
+/** Planned time with no Time entry under it, per day. */
+export function untracked(
+  occurrences: OccurrenceView[],
+  entries: TimeEntryView[],
+  days: IsoDate[],
+  zone: string,
+): Untracked[] {
+  const spans: Untracked[] = []
+  perDay(occurrences, entries, days, zone).forEach(({ dayBounds, planned, tracked }, day) => {
+    for (const [start, end] of planned) {
+      let cursor = start
+      for (const [trackedStart, trackedEnd] of tracked) {
+        if (trackedEnd <= cursor || trackedStart >= end) continue
+        if (trackedStart > cursor) spans.push(piece(day, cursor, trackedStart))
+        cursor = Math.max(cursor, trackedEnd)
+      }
+      if (cursor < end) spans.push(piece(day, cursor, end))
+    }
+    function piece(day: number, from: number, to: number): Untracked {
+      const start = wallClock(from, zone).hours
+      return { day, start, end: drawnEnd(start, from, to, dayBounds, zone) }
+    }
+  })
+  return spans
+}
+
+/** The parts of `spans` no run is drawn over. A short run is drawn at
+ * least `minHours` tall, past its real end, and the hatch must not show
+ * through it. */
+export function clearOfRuns(spans: Untracked[], runs: LaneRun[], minHours: number): Untracked[] {
+  let left = spans
+  for (const run of runs) {
+    const drawnEnd = Math.max(run.end, run.start + minHours)
+    left = left.flatMap((span) => {
+      if (span.day !== run.day || drawnEnd <= span.start || run.start >= span.end) return [span]
+      const pieces: Untracked[] = []
+      if (run.start > span.start) pieces.push({ ...span, end: run.start })
+      if (drawnEnd < span.end) pieces.push({ ...span, start: drawnEnd })
+      return pieces
+    })
+  }
+  return left
+}
+
+/** Each day's tracked and planned milliseconds, overlaps counted once. */
+export function dayTotals(
+  occurrences: OccurrenceView[],
+  entries: TimeEntryView[],
+  days: IsoDate[],
+  zone: string,
+): { tracked: number; planned: number }[] {
+  return perDay(occurrences, entries, days, zone).map(({ planned, tracked }) => ({
+    tracked: length(tracked),
+    planned: length(planned),
+  }))
+}
+
+/** A length of time as `2h 30m`, `45m` or `3h`. */
+export function duration(ms: number): string {
+  const minutes = Math.round(ms / 60_000)
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  if (!hours) return `${rest}m`
+  return rest ? `${hours}h ${rest}m` : `${hours}h`
+}

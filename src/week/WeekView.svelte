@@ -13,7 +13,7 @@
      a save or a delete; it can't be moved until Series editing (#37). Every change shows a toast
      with Undo; Ctrl Z and Ctrl Shift Z step through them. -->
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte'
+  import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { backOut, cubicOut } from 'svelte/easing'
   import { fade, fly, scale } from 'svelte/transition'
   import {
@@ -22,10 +22,12 @@
     createEvent,
     deleteEvent,
     getOccurrence,
+    getClockodoStatus,
     getRange,
     getSyncActivity,
     listCalendars,
     onCoreEvent,
+    refreshTimeEntries,
     removeCalendar,
     syncNow,
     undoChange,
@@ -40,6 +42,8 @@
     type Scope,
     type SyncOutcome,
     type SyncStatusChanged,
+    type TimeEntryView,
+    type TimeTrackerStatus,
   } from '../api'
   import {
     addDays,
@@ -64,6 +68,16 @@
     type WallTime,
   } from './layout'
   import EventPopover, { type Draft, type Saved } from './EventPopover.svelte'
+  import {
+    clearOfRuns,
+    dayTotals,
+    duration,
+    laneBox,
+    placeRuns,
+    squeezed,
+    untracked,
+    type LaneRun,
+  } from './lane'
   import { motion } from './motion'
   import Palette, { type Command } from './Palette.svelte'
   import Popover from './Popover.svelte'
@@ -108,6 +122,21 @@
     calendars.filter((calendar) => !calendar.gone && !calendar.readOnly),
   )
   let occurrences = $state<OccurrenceView[]>([])
+  let timeEntries = $state<TimeEntryView[]>([])
+  /** The Clockodo Time tracker, `null` when none is connected. */
+  let tracker = $state<TimeTrackerStatus | null>(null)
+  // The lane's toggle (`w`), remembered across starts.
+  const LANE_KEY = 'tca.timeLane'
+  let laneOn = $state(savedLane())
+  function savedLane() {
+    try {
+      return localStorage.getItem(LANE_KEY) !== 'off'
+    } catch {
+      // Storage refused: the lane shows.
+      return true
+    }
+  }
+  let laneOpen = $state<{ run: LaneRun; anchor: Element } | null>(null)
   let error = $state<string | null>(null)
   let syncing = $state(false)
   let outcomeStatus = $state<string | null>(null)
@@ -140,16 +169,58 @@
         toDate: week[6],
         calendarIds: listed.map((calendar) => calendar.id),
         displayZone: zone,
-        includeTimeEntries: false,
+        includeTimeEntries: true,
       })
       if (current !== loads) return
       calendars = listed
       occurrences = range.occurrences
+      timeEntries = range.timeEntries ?? []
       refreshOpen(range.occurrences)
       error = null
     } catch (err) {
       if (current === loads) error = apiError(err).message
     }
+  }
+
+  // The Time tracker: read on mount and on clockodoChanged. Its entries
+  // are refreshed from Clockodo for the shown week on open, on a new week,
+  // on focus and every few minutes (decision #15); the core says
+  // timeEntriesChanged when they changed.
+  const REFRESH_EVERY_MS = 5 * 60_000
+  let trackerReads = 0
+  async function readTracker() {
+    const current = ++trackerReads
+    try {
+      const status = await getClockodoStatus()
+      if (current === trackerReads) tracker = status
+    } catch {
+      if (current === trackerReads) tracker = null
+    }
+  }
+  function refreshEntries() {
+    if (!tracker || tracker.needsLogin) return
+    // A failed refresh keeps the cached lane; the next one tries again.
+    refreshTimeEntries(days[0], days[6], zone).catch(() => {})
+  }
+  $effect(() => {
+    void days
+    void zone
+    if (tracker && !tracker.needsLogin) untrack(refreshEntries)
+  })
+
+  async function focusRuns() {
+    await tick()
+    document.querySelector<HTMLElement>('button.run')?.focus()
+  }
+
+  function toggleLane() {
+    laneOn = !laneOn
+    try {
+      localStorage.setItem(LANE_KEY, laneOn ? 'on' : 'off')
+    } catch {
+      // Storage refused: the choice holds until the app closes.
+    }
+    if (!laneOn) laneOpen = null
   }
 
   /** An open popover follows a reload's read-only state; its draft stays. */
@@ -248,6 +319,20 @@
    * ghost. */
   const shown = $derived(occurrences.map((occurrence) => moved.get(key(occurrence)) ?? occurrence))
   const cards = $derived(placeTimed([...shown, ...ghosts], days, zone))
+  // The lane: only on days with Time entries, which squeeze their Events.
+  const runs = $derived(tracker && laneOn ? placeRuns(timeEntries, days, zone) : [])
+  const laneDays = $derived(new Set(runs.map((run) => run.day)))
+  const notTracked = $derived(
+    runs.length
+      ? clearOfRuns(
+          untracked(shown, timeEntries, days, zone).filter((span) => laneDays.has(span.day)),
+          runs,
+          MIN_CARD_HOURS,
+        )
+      : [],
+  )
+  const totals = $derived(runs.length ? dayTotals(shown, timeEntries, days, zone) : [])
+  const eventColumn = (day: number) => (laneDays.has(day) ? squeezed(cols[day]) : cols[day])
   const bars = $derived(placeAllDay(shown, days))
   const allDayRows = $derived(Math.max(1, ...bars.map((bar) => bar.row + 1)))
 
@@ -271,6 +356,7 @@
       foreignZone: false,
       readOnly: false,
       calendarReadOnly: false,
+      declined: false,
       pending: true,
       conflict: false,
       trackedEntryId: null,
@@ -1009,6 +1095,11 @@
     { label: 'Next week', key: 'l', run: () => go(1) },
     { label: 'Previous week', key: 'h', run: () => go(-1) },
     { label: 'Pick a week…', key: 'm', run: togglePicker },
+    ...(tracker
+      ? [{ label: laneOn ? 'Hide Time entries' : 'Show Time entries', key: 'w', run: toggleLane }]
+      : []),
+    // From the first run, Tab and Shift+Tab move between runs.
+    ...(runs.length ? [{ label: 'Go to Time entries', run: focusRuns }] : []),
     { label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, key: 'd', run: switchTheme },
     {
       label: 'Sync now',
@@ -1035,6 +1126,17 @@
   ])
 
   function onkeydown(event: KeyboardEvent) {
+    if (laneOpen) {
+      if (event.key === 'Escape') laneOpen = null
+      return
+    }
+    // A focused run keeps a button's own keys; Escape leaves the lane.
+    const onRun = (event.target as Element | null)?.closest?.<HTMLElement>('button.run')
+    if (onRun && ['Enter', ' ', 'Tab'].includes(event.key)) return
+    if (onRun && event.key === 'Escape') {
+      onRun.blur()
+      return
+    }
     // The popover and the scope prompt take their own keys.
     if (paused || palette || editing || asking || typing(event.target)) return
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -1087,6 +1189,16 @@
     const followSystem = () => (theme = currentTheme())
     system?.addEventListener?.('change', followSystem)
     const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, () => load())
+    const stopEntries = onCoreEvent(CoreEvent.timeEntriesChanged, () => load())
+    const stopTracker = onCoreEvent(CoreEvent.clockodoChanged, async () => {
+      await readTracker()
+      void load()
+    })
+    // Listen first, then read the tracker, which starts the first refresh:
+    // Tauri drops an event no listener hears yet.
+    void Promise.allSettled([stopEntries, stopTracker]).then(() => readTracker())
+    const every = setInterval(refreshEntries, REFRESH_EVERY_MS)
+    window.addEventListener('focus', refreshEntries)
     void stopCalendar.then(
       () => resolveCalendarReady(),
       () => resolveCalendarReady(),
@@ -1133,6 +1245,10 @@
       .catch(() => {})
     return () => {
       clearInterval(tick)
+      clearInterval(every)
+      window.removeEventListener('focus', refreshEntries)
+      stopEntries.then((unlisten) => unlisten())
+      stopTracker.then((unlisten) => unlisten())
       clearTimeout(toastTimer)
       clearTimeout(outcomeTimer)
       system?.removeEventListener?.('change', followSystem)
@@ -1208,6 +1324,9 @@
     <!-- Always mounted so the live region announces reliably, and inside the
          header so a sync never shifts the grid. -->
     <span class="syncing" role="status">{syncing ? 'Syncing…' : ''}</span>
+    {#if tracker}
+      <button class="lanetoggle" aria-pressed={laneOn} onclick={toggleLane}>Time entries</button>
+    {/if}
     <button class="cmd" onclick={openPalette}><kbd>Ctrl K</kbd> Commands</button>
   </header>
 
@@ -1229,6 +1348,15 @@
           <span class="dn">
             {date(column.day, { weekday: column.day === today ? 'long' : 'short' })}
           </span>
+          {#if laneDays.has(i)}
+            {@const total = totals[i]}
+            <span
+              class="tracked"
+              title="Tracked {duration(total.tracked)}, planned {duration(total.planned)}"
+            >
+              <b>{duration(total.tracked)}</b> / {duration(total.planned)}
+            </span>
+          {/if}
         </div>
       {/each}
     </div>
@@ -1295,7 +1423,7 @@
         {#key days[0]}
           <div class="cards" in:fade={{ duration: motion(120) }}>
             {#each cards as card, i (`${key(card.occurrence)}/${card.day}`)}
-              {@const box = cardBox(card, cols[card.day])}
+              {@const box = cardBox(card, eventColumn(card.day))}
               {@const from = clockText(card.start)}
               {@const to = clockText(card.endLabel)}
               {@const ghostly = isGhost(card.occurrence)}
@@ -1338,6 +1466,45 @@
             {/each}
           </div>
         {/key}
+        {#each notTracked as span, i (i)}
+          {@const box = laneBox(cols[span.day])}
+          <div
+            class="untracked"
+            title="Planned, not tracked"
+            style="top:{span.start * HOUR}px; height:{(span.end - span.start) *
+              HOUR}px; left:{box.left}%; width:{box.width}%"
+          >
+            {#if span.end - span.start >= 0.5}<span>not tracked</span>{/if}
+          </div>
+        {/each}
+        {#each runs as run (`${run.day}/${run.ids[0]}`)}
+          {@const box = laneBox(cols[run.day])}
+          {@const label = [run.project, run.service].filter(Boolean).join(' · ')}
+          {@const height = run.end - run.start}
+          <div
+            class="lane"
+            class:stale={tracker?.needsLogin}
+            style="top:{run.start * HOUR + 1}px; height:{Math.max(height, MIN_CARD_HOURS) * HOUR -
+              2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
+          >
+            <button
+              class="run"
+              class:unbillable={!run.billable}
+              data-key="lane:{run.ids[0]}"
+              aria-label="{label}, {clockText(run.start)}–{clockText(run.endLabel)}"
+              title={tracker?.needsLogin
+                ? 'Clockodo needs login: these Time entries may be out of date'
+                : undefined}
+              onclick={(event) => (laneOpen = { run, anchor: event.currentTarget })}
+            >
+              <span class="t">{label || run.customer}</span>
+              {#if height >= 0.75}
+                <span class="m">{clockText(run.start)} – {clockText(run.endLabel)}</span>
+              {/if}
+              {#if height >= 0.5}<span class="m">{duration(run.ms)}</span>{/if}
+            </button>
+          </div>
+        {/each}
         {#if days.includes(nowAt.day)}
           {@const column = cols[days.indexOf(nowAt.day)]}
           <div class="nowall" style="top:{nowAt.hours * HOUR}px"></div>
@@ -1380,6 +1547,26 @@
         <button onclick={() => undo(entry)}>Undo <kbd>Ctrl Z</kbd></button>
       {/if}
     </div>
+  {/if}
+
+  {#if laneOpen}
+    {@const run = laneOpen.run}
+    <Popover
+      anchor={laneOpen.anchor}
+      label="Time entry: {run.customer}"
+      width={260}
+      onclose={() => (laneOpen = null)}
+    >
+      <div class="entry">
+        <h2>{run.customer}</h2>
+        {#if run.project || run.service}
+          <p>{[run.project, run.service].filter(Boolean).join(' · ')}</p>
+        {/if}
+        <p>{clockText(run.start)} – {clockText(run.endLabel)} · {duration(run.ms)}</p>
+        {#each run.texts as text, i (i)}<p class="text">{text}</p>{/each}
+        <p class="muted">{run.billable ? 'Billable' : 'Not billable'}</p>
+      </div>
+    </Popover>
   {/if}
 
   {#if editing}
@@ -1902,5 +2089,84 @@
     font-weight: 600;
     color: var(--accent);
     font-variant-numeric: tabular-nums;
+  }
+
+  /* The Time-entry lane (decision #16): quieter than Events. */
+  .head .tracked {
+    margin-left: auto;
+    font-size: 0.75em;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .head .tracked b {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .lane {
+    position: absolute;
+    z-index: 2;
+  }
+  .lane.stale {
+    opacity: 0.45;
+    filter: grayscale(1);
+  }
+  .run {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    padding: 2px 5px;
+    border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--muted) 16%, transparent);
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.72em;
+    text-align: left;
+    cursor: pointer;
+  }
+  .run.unbillable {
+    opacity: 0.65;
+  }
+  .run .t {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .run .m {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .untracked {
+    position: absolute;
+    z-index: 1;
+    border-radius: 6px;
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, #d97706 22%, transparent) 0 4px,
+      transparent 4px 8px
+    );
+    color: #b45309;
+    font-size: 0.68em;
+    padding: 2px 5px;
+    pointer-events: none;
+  }
+  .lanetoggle[aria-pressed='true'] {
+    color: var(--accent);
+  }
+  .entry h2 {
+    margin: 0 0 0.25rem;
+    font-size: 1rem;
+  }
+  .entry p {
+    margin: 0.2rem 0;
+  }
+  .entry .text {
+    white-space: pre-wrap;
   }
 </style>

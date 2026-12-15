@@ -1,0 +1,177 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+import { expect, test } from 'vitest'
+import type { OccurrenceView, TimeEntryView } from '../api'
+import { clearOfRuns, dayTotals, duration, laneBox, placeRuns, squeezed, untracked } from './lane'
+
+const days = [
+  '2026-12-14',
+  '2026-12-15',
+  '2026-12-16',
+  '2026-12-17',
+  '2026-12-18',
+  '2026-12-19',
+  '2026-12-20',
+]
+
+let next = 1
+function entry(start: string, end: string, more: Partial<TimeEntryView> = {}): TimeEntryView {
+  return {
+    id: next++,
+    start,
+    end,
+    customer: 'Acme',
+    project: 'Website',
+    service: 'Design',
+    text: null,
+    billable: true,
+    ...more,
+  }
+}
+
+function event(start: string, end: string, more: Partial<OccurrenceView> = {}): OccurrenceView {
+  return {
+    id: { calendarId: 1, uid: `${start}@tca`, recurrenceId: null },
+    title: 'Planned',
+    allDay: false,
+    start: { local: start, zoneId: 'UTC', instantUtc: start },
+    end: { local: end, zoneId: 'UTC', instantUtc: end },
+    isSeries: false,
+    isFirst: false,
+    isOverride: false,
+    isInvitation: false,
+    foreignZone: false,
+    readOnly: false,
+    calendarReadOnly: false,
+    declined: false,
+    pending: false,
+    conflict: false,
+    trackedEntryId: null,
+    ...more,
+  }
+}
+
+test('back-to-back entries of one project, service and billability merge into one run with their texts', () => {
+  const runs = placeRuns(
+    [
+      entry('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z', { text: 'Mockups' }),
+      entry('2026-12-14T09:00:00Z', '2026-12-14T09:45:00Z', { text: 'Review' }),
+      // A gap: a new run.
+      entry('2026-12-14T10:00:00Z', '2026-12-14T10:30:00Z'),
+      // Back to back, but another service: a new run.
+      entry('2026-12-14T10:30:00Z', '2026-12-14T11:00:00Z', { service: 'Support' }),
+    ],
+    days,
+    'UTC',
+  )
+  expect(runs.map((run) => [run.day, run.start, run.end, run.service, run.texts])).toEqual([
+    [0, 8, 9.75, 'Design', ['Mockups', 'Review']],
+    [0, 10, 10.5, 'Design', []],
+    [0, 10.5, 11, 'Support', []],
+  ])
+  expect(runs[0].ms).toBe(105 * 60_000)
+})
+
+test('an entry across midnight is drawn on both days, at exact times in the Display zone', () => {
+  const runs = placeRuns(
+    [entry('2026-12-15T22:30:00Z', '2026-12-16T01:10:00Z')],
+    days,
+    'Europe/Berlin',
+  )
+  expect(runs.map((run) => [run.day, run.start, run.end])).toEqual([
+    [1, 23.5, 24],
+    [2, 0, 2 + 10 / 60],
+  ])
+})
+
+test('planned time no Time entry covers is not tracked; declined and all-day Events are not planned', () => {
+  const entries = [entry('2026-12-14T09:00:00Z', '2026-12-14T10:00:00Z')]
+  const spans = untracked(
+    [
+      event('2026-12-14T08:00:00Z', '2026-12-14T11:00:00Z'),
+      // Overlapping planned time is counted once.
+      event('2026-12-14T10:30:00Z', '2026-12-14T11:30:00Z'),
+      event('2026-12-14T13:00:00Z', '2026-12-14T14:00:00Z', { declined: true }),
+      {
+        ...event('2026-12-14T00:00:00Z', '2026-12-15T00:00:00Z'),
+        allDay: true,
+        start: '2026-12-14',
+        end: '2026-12-15',
+      },
+    ],
+    entries,
+    days,
+    'UTC',
+  )
+  expect(spans).toEqual([
+    { day: 0, start: 8, end: 9 },
+    { day: 0, start: 10, end: 11.5 },
+  ])
+  expect(
+    dayTotals([event('2026-12-14T08:00:00Z', '2026-12-14T11:00:00Z')], entries, days, 'UTC')[0],
+  ).toEqual({
+    tracked: 60 * 60_000,
+    planned: 3 * 60 * 60_000,
+  })
+})
+
+test('durations read in hours and minutes', () => {
+  expect(duration(2.5 * 3_600_000)).toBe('2h 30m')
+  expect(duration(45 * 60_000)).toBe('45m')
+  expect(duration(3 * 3_600_000)).toBe('3h')
+  expect(duration(0)).toBe('0m')
+})
+
+test('the lane takes the right 36% of a day, and its Events squeeze into the rest', () => {
+  const column = { day: days[0], left: 10, width: 20 }
+  expect(laneBox(column)).toEqual({ left: 10 + 20 * 0.64, width: 20 * 0.36 })
+  expect(squeezed(column)).toEqual({ day: days[0], left: 10, width: 20 * 0.64 })
+})
+
+test('not tracked starts below a short run drawn taller than it is, never under it', () => {
+  const entries = [entry('2026-12-18T10:00:00Z', '2026-12-18T10:05:00Z')]
+  const events = [event('2026-12-18T10:00:00Z', '2026-12-18T11:00:00Z')]
+  const runs = placeRuns(entries, days, 'UTC')
+  const spans = untracked(events, entries, days, 'UTC')
+  expect(spans).toEqual([{ day: 4, start: 10 + 5 / 60, end: 11 }])
+  // The run is drawn 15 minutes tall, so the hatch starts at 10:15.
+  expect(clearOfRuns(spans, runs, 0.25)).toEqual([{ day: 4, start: 10.25, end: 11 }])
+  // A span the drawn run covers entirely is gone.
+  expect(clearOfRuns([{ day: 4, start: 10.05, end: 10.2 }], runs, 0.25)).toEqual([])
+  // Another day's run doesn't touch it.
+  expect(clearOfRuns([{ day: 3, start: 10.05, end: 11 }], runs, 0.25)).toEqual([
+    { day: 3, start: 10.05, end: 11 },
+  ])
+})
+
+test('across the hour a fall-back repeats, a run is drawn its real length and labelled with its real end', () => {
+  // 02:30 CEST to 02:15 CET: 45 minutes, ending "before" it starts.
+  const fallBack = ['2026-10-25']
+  const [run] = placeRuns(
+    [entry('2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')],
+    fallBack,
+    'Europe/Berlin',
+  )
+  expect(run).toMatchObject({ start: 2.5, end: 3.25, endLabel: 2.25 })
+
+  // Merging a back-to-back piece keeps both right.
+  const [merged] = placeRuns(
+    [
+      entry('2026-10-25T00:30:00Z', '2026-10-25T01:00:00Z'),
+      entry('2026-10-25T01:00:00Z', '2026-10-25T01:15:00Z'),
+    ],
+    fallBack,
+    'Europe/Berlin',
+  )
+  expect(merged).toMatchObject({ start: 2.5, end: 3.25, endLabel: 2.25 })
+
+  // Planned time no entry covers is drawn its real length too.
+  const spans = untracked(
+    [event('2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')],
+    [],
+    fallBack,
+    'Europe/Berlin',
+  )
+  expect(spans).toEqual([{ day: 0, start: 2.5, end: 3.25 }])
+})

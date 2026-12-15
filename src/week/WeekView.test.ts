@@ -30,6 +30,7 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId = 1):
     foreignZone: false,
     readOnly: false,
     calendarReadOnly: false,
+    declined: false,
     pending: false,
     conflict: false,
     trackedEntryId: null,
@@ -95,7 +96,7 @@ test('the current week shows the Occurrences of every Calendar', async () => {
       toDate: '2026-12-20',
       calendarIds: [1, 2],
       displayZone: 'UTC',
-      includeTimeEntries: false,
+      includeTimeEntries: true,
     },
   ])
   expect(screen.getByRole('button', { name: /December.*2026.*W51/ })).toBeTruthy()
