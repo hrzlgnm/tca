@@ -90,6 +90,23 @@ pub async fn set_calendar_color(
 }
 
 #[tauri::command]
+pub async fn set_calendar_hidden(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    calendar_id: i64,
+    hidden: bool,
+) -> Result<(), ApiError> {
+    let result = with_store(&accounts, move |store| {
+        contract::set_calendar_hidden(store, calendar_id, hidden)
+    })
+    .await;
+    if result.is_ok() {
+        announce(&app, vec![calendar_id]);
+    }
+    result
+}
+
+#[tauri::command]
 pub async fn get_range(accounts: Shared<'_>, query: RangeQuery) -> Result<RangeView, ApiError> {
     with_store(&accounts, move |store| contract::get_range(store, &query)).await
 }

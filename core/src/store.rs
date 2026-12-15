@@ -177,6 +177,11 @@ CREATE TABLE tracked_occurrences (
     PRIMARY KEY (calendar_id, uid, recurrence_id)
 );
 "#,
+    r#"
+-- Whether the user hid a Calendar from the week view (issue #145). A view
+-- preference only: sync, Reminders and explicit pickers ignore it.
+ALTER TABLE calendars ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -315,6 +320,8 @@ pub struct StoredCalendar {
     pub read_only: bool,
     /// The Calendar's stored colour, one of [`CALENDAR_COLORS`].
     pub color: String,
+    /// The user hid it from the week view; a display preference only.
+    pub hidden: bool,
 }
 
 /// Where a Calendar's sync stands: the `sync-collection` token, the last
@@ -1022,7 +1029,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, account_id, href, display_name, gone, read_only, color FROM calendars
+                "SELECT id, account_id, href, display_name, gone, read_only, color, hidden FROM calendars
                  WHERE id = ?1",
                 [calendar.0],
                 calendar_from_row,
@@ -1058,10 +1065,24 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// Hides a Calendar from the week view, or shows it again.
+    /// Returns whether the choice changed.
+    pub fn set_calendar_hidden(
+        &self,
+        calendar: CalendarId,
+        hidden: bool,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE calendars SET hidden = ?2 WHERE id = ?1 AND hidden <> ?2",
+            params![calendar.0, hidden],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Every Calendar of one Account, oldest first.
     pub fn calendars(&self, account: AccountId) -> Result<Vec<StoredCalendar>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, account_id, href, display_name, gone, read_only, color FROM calendars
+            "SELECT id, account_id, href, display_name, gone, read_only, color, hidden FROM calendars
              WHERE account_id = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map([account.0], calendar_from_row)?;
@@ -1071,7 +1092,7 @@ impl Store {
     /// Every Calendar of every Account, oldest first.
     pub fn all_calendars(&self) -> Result<Vec<StoredCalendar>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, account_id, href, display_name, gone, read_only, color FROM calendars ORDER BY id",
+            "SELECT id, account_id, href, display_name, gone, read_only, color, hidden FROM calendars ORDER BY id",
         )?;
         let rows = stmt.query_map([], calendar_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -2761,6 +2782,7 @@ fn calendar_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCalendar
         gone: row.get(4)?,
         read_only: row.get(5)?,
         color: row.get(6)?,
+        hidden: row.get(7)?,
     })
 }
 

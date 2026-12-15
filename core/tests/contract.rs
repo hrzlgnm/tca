@@ -717,6 +717,29 @@ fn set_calendar_color_refuses_a_gone_calendar() {
 }
 
 #[test]
+fn set_calendar_hidden_hides_and_shows_a_calendar_in_the_list() {
+    let mut f = fixture();
+    let calendars = json_of(contract::list_calendars(&f.store).unwrap());
+    assert_eq!(calendars[0]["hidden"], false);
+
+    contract::set_calendar_hidden(&f.store, f.cal.raw(), true).unwrap();
+    let calendars = json_of(contract::list_calendars(&f.store).unwrap());
+    assert_eq!(calendars[0]["hidden"], true);
+    contract::set_calendar_hidden(&f.store, f.cal.raw(), false).unwrap();
+    let calendars = json_of(contract::list_calendars(&f.store).unwrap());
+    assert_eq!(calendars[0]["hidden"], false);
+
+    // A read-only Calendar hides like any other; a gone one has no toggle.
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_hidden(&f.store, f.cal.raw(), true).unwrap();
+    f.store.mark_calendar_gone(f.cal).unwrap();
+    let err = contract::set_calendar_hidden(&f.store, f.cal.raw(), false).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+    let err = contract::set_calendar_hidden(&f.store, 9999, true).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+}
+
+#[test]
 fn remove_calendar_refuses_a_live_calendar() {
     let mut f = fixture();
     let err = contract::remove_calendar(&mut f.store, f.cal.raw()).unwrap_err();

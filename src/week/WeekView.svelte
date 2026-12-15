@@ -30,6 +30,7 @@
     refreshTimeEntries,
     removeCalendar,
     setCalendarColor,
+    setCalendarHidden,
     syncNow,
     undoChange,
     undoTracking,
@@ -209,9 +210,15 @@
   const weekTitle = $derived(shownWeekTitle(days))
 
   let calendars = $state<CalendarView[]>([])
+  /** Until the first load lands, no Calendars means "not known yet", not "no Account". */
+  let calendarsLoaded = $state(false)
   const writableCalendars = $derived(
     calendars.filter((calendar) => !calendar.gone && !calendar.readOnly),
   )
+  /** Where a new Event goes unless a Calendar is named: the writable ones
+   * the user has not hidden. The popover's picker still offers every
+   * writable Calendar. */
+  const defaultCalendars = $derived(writableCalendars.filter((calendar) => !calendar.hidden))
   let occurrences = $state<OccurrenceView[]>([])
   let timeEntries = $state<TimeEntryView[]>([])
   /** The Clockodo Time tracker, `null` when none is connected. */
@@ -257,6 +264,32 @@
     colorAt = { x: dot.left - head.left, y: dot.bottom - head.top + 6 }
     colorForId = calendar.id
   }
+  /** Calendars the user hid from the week view. Hiding is view-only:
+   * sync, Reminders, search and the explicit Calendar pickers ignore it;
+   * only implicit defaults (defaultCalendars) skip hidden Calendars. */
+  const hiddenIds = $derived(new Set(calendars.filter((c) => c.hidden).map((c) => c.id)))
+  const allHidden = $derived(
+    calendars.some((c) => !c.gone) && calendars.every((c) => c.gone || c.hidden),
+  )
+  /** Shows or hides Calendars at once; if the store refuses any, the
+   * legend and grid are re-read from it, so overlapping refusals can't
+   * leave them showing the opposite of what is stored. */
+  async function setHidden(ids: number[], hidden: boolean) {
+    // Hiding must not leave a card selected that no longer shows.
+    if (hidden && selected && ids.includes(selected.id.calendarId)) select(null)
+    calendars = calendars.map((c) => (ids.includes(c.id) ? { ...c, hidden } : c))
+    const results = await Promise.allSettled(ids.map((id) => setCalendarHidden(id, hidden)))
+    const failure = results.find((result) => result.status === 'rejected')
+    if (!failure) return
+    say(apiError(failure.reason).message)
+    void load()
+  }
+  const toggleHidden = (calendar: CalendarView) => setHidden([calendar.id], !calendar.hidden)
+  const showAll = () =>
+    setHidden(
+      calendars.filter((c) => c.hidden && !c.gone).map((c) => c.id),
+      false,
+    )
   function focusDot(calendarId: number) {
     document.querySelector<HTMLElement>(`[data-color-for="${calendarId}"]`)?.focus()
   }
@@ -307,6 +340,7 @@
       })
       if (current !== loads) return
       calendars = listed
+      calendarsLoaded = true
       occurrences = range.occurrences
       timeEntries = range.timeEntries ?? []
       refreshOpen(range.occurrences)
@@ -459,7 +493,11 @@
 
   /** What the grid draws: the core's Occurrences as moved here, and the
    * ghost. */
-  const shown = $derived(occurrences.map((occurrence) => moved.get(key(occurrence)) ?? occurrence))
+  const shown = $derived(
+    occurrences
+      .filter((occurrence) => !hiddenIds.has(occurrence.id.calendarId))
+      .map((occurrence) => moved.get(key(occurrence)) ?? occurrence),
+  )
 
   const hiddenDaySet = $derived(new Set(days.filter((day) => !visibleDaySet.has(day))))
   /** Occurrences with a part on a hidden day and none on a drawn one. */
@@ -818,9 +856,17 @@
 
   /** Opens a new Event's popover on the ghost. */
   function openNew(start: WallTime, end: WallTime, title = '', calendarId?: number) {
-    if (writableCalendars.length === 0) {
+    const chosen = writableCalendars.some((calendar) => calendar.id === calendarId)
+    if (!chosen && defaultCalendars.length === 0) {
       ghost = null
-      return say(calendars.length ? 'No writable Calendar is available' : 'Add an Account first')
+      if (!calendarsLoaded) return
+      return say(
+        writableCalendars.length
+          ? 'No writable Calendar is shown'
+          : calendars.length
+            ? 'No writable Calendar is available'
+            : 'Add an Account first',
+      )
     }
     ghost = { title, start, end }
     opening++
@@ -833,11 +879,7 @@
         location: '',
         start,
         end,
-        calendarId:
-          calendarId !== undefined &&
-          writableCalendars.some((calendar) => calendar.id === calendarId)
-            ? calendarId
-            : writableCalendars[0].id,
+        calendarId: chosen ? calendarId! : defaultCalendars[0].id,
       },
     }
     // The ghost card is drawn after this tick.
@@ -1231,7 +1273,7 @@
     if (draft?.calendarId != null) {
       return writableCalendars.some((calendar) => calendar.id === draft.calendarId) ? draft : null
     }
-    return calendars.length && writableCalendars.length === 0 ? null : draft
+    return calendars.length && defaultCalendars.length === 0 ? null : draft
   }
   const quick = $derived(palette ? quickDraft(paletteQuery) : null)
   $effect(() => {
@@ -1245,7 +1287,7 @@
   const createFromPalette = (query: string): Command | null => {
     const draft = quickDraft(query)
     if (!draft) return null
-    const calendarId = draft.calendarId ?? writableCalendars[0]?.id
+    const calendarId = draft.calendarId ?? defaultCalendars[0]?.id
     const name = calendars.find((calendar) => calendar.id === calendarId)?.name
     return {
       label: `Create “${draft.title}”, ${date(draft.start.slice(0, 10), { weekday: 'short' })} ${draft.start.slice(11)}–${draft.end.slice(11)}${name ? ` in ${name}` : ''}`,
@@ -1389,6 +1431,16 @@
       key: 'W',
       run: () => setWeekend(!weekendDrawn),
     },
+    // The legend's toggles, for the keyboard: Tab walks the grid, not the header.
+    ...calendars
+      .filter((calendar) => !calendar.gone)
+      .map((calendar) => ({
+        label: `${calendar.hidden ? 'Show' : 'Hide'} Calendar “${calendar.name}”`,
+        run: () => toggleHidden(calendar),
+      })),
+    ...(calendars.some((calendar) => calendar.hidden && !calendar.gone)
+      ? [{ label: 'Show all Calendars', run: showAll }]
+      : []),
     // From the first run, Tab and Shift+Tab move between runs.
     ...(runs.length ? [{ label: 'Go to Time entries', run: focusRuns }] : []),
     { label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, key: 'd', run: switchTheme },
@@ -1454,6 +1506,11 @@
       onRun.blur()
       return
     }
+    // So do the focused legend and Show all buttons.
+    const onToggle = (event.target as Element | null)?.closest?.(
+      '.legend button, .allhidden button',
+    )
+    if (onToggle && ['Enter', ' '].includes(event.key)) return
     // The popover and the scope prompt take their own keys.
     if (paused || palette || editing || asking || tracking || typing(event.target)) return
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -1665,6 +1722,7 @@
         <li
           style="--c:{colorOf.get(calendar.id)}"
           class:gone={calendar.gone}
+          class:hidden={!calendar.gone && calendar.hidden}
           title={calendar.gone
             ? 'Gone from the server'
             : calendar.readOnly
@@ -1682,9 +1740,13 @@
               aria-expanded={colorFor?.id === calendar.id}
               onclick={(event) => toggleColorPicker(calendar, event)}
             ></button>
-          {/if}{!calendar.gone && calendar.readOnly ? '🔒 ' : ''}{calendar.name}{calendar.gone
-            ? ' — gone from server'
-            : ''}
+          {/if}{#if calendar.gone}{calendar.name} — gone from server{:else}<button
+              class="cname"
+              aria-pressed={!calendar.hidden}
+              onclick={() => toggleHidden(calendar)}
+            >
+              {calendar.readOnly ? '🔒 ' : ''}{calendar.name}
+            </button>{/if}
         </li>
       {/each}
     </ul>
@@ -1721,6 +1783,11 @@
       {hiddenOnly.length}
       {hiddenOnly.length === 1 ? 'Occurrence' : 'Occurrences'} on the hidden weekend, show weekend
     </button>
+  {/if}
+  {#if allHidden}
+    <p class="allhidden">
+      All Calendars hidden <button onclick={showAll}>Show all</button>
+    </p>
   {/if}
   <p class="sronly" role="status">{weekendAnnouncement}</p>
 
@@ -2153,9 +2220,10 @@
        gives up its width before the syncing indicator does. */
     flex: 1 1 0;
     display: flex;
+    /* Wraps onto more rows rather than hiding names: each one is a toggle. */
+    flex-wrap: wrap;
     min-width: 0;
-    overflow: hidden;
-    gap: 14px;
+    gap: 4px 14px;
     font-size: 12px;
     color: var(--muted);
     list-style: none;
@@ -2164,12 +2232,45 @@
   }
   .legend li {
     min-width: 0;
+    max-width: 100%;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .legend li.gone {
     text-decoration: line-through;
+  }
+  /* Hidden: a faded ring instead of the filled dot. The name keeps its
+     colour, so it keeps its contrast. */
+  .legend li.hidden .cdot {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--c);
+    opacity: 0.6;
+  }
+  .legend .cname {
+    /* A 24px-high target (WCAG 2.5.8) without growing the 12px text. */
+    display: inline-block;
+    font: inherit;
+    line-height: 24px;
+    color: inherit;
+    background: none;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+  }
+  .allhidden {
+    margin: 0 24px;
+    color: var(--muted);
+    font-size: 0.85em;
+  }
+  .allhidden button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: none;
+    padding: 0;
+    text-decoration: underline;
+    cursor: pointer;
   }
   .legend .cdot {
     display: inline-block;
