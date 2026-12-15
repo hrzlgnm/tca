@@ -289,6 +289,20 @@ fn named(choice: &Choice, pickers: &Pickers) -> Result<StoredMapping, ApiError> 
                 .ok_or_else(|| stale("subproject"))
         })
         .transpose()?;
+    // The service must still be assigned at the most specific level that
+    // names any (#127): a globally active service Clockodo has since
+    // deselected for this combination is stale, not bookable.
+    let assigned = [
+        subproject.map(|level| level.service_assignments.as_slice()),
+        project.map(|level| level.service_assignments.as_slice()),
+        Some(customer.service_assignments.as_slice()),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|assignments| !assignments.is_empty());
+    if assigned.is_some_and(|allowed| !allowed.contains(&choice.service_id)) {
+        return Err(stale("service"));
+    }
     let service = pickers
         .services
         .iter()

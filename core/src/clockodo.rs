@@ -530,6 +530,10 @@ pub struct TimeTracker {
     /// rejection of a stale choice remains the backstop. Cleared when the
     /// tracker connects or disconnects.
     picker_cache: Mutex<Option<(i64, Pickers)>>,
+    /// Bumped whenever the cache is cleared (connect/disconnect): a fetch
+    /// that started before the clear must not reseed the cache after it,
+    /// or a same-user reconnect would serve those pre-connect lists.
+    picker_cache_generation: Mutex<u64>,
 }
 
 impl TimeTracker {
@@ -542,6 +546,7 @@ impl TimeTracker {
             api: Api::new(base, app_id),
             refreshing: Mutex::new(()),
             picker_cache: Mutex::new(None),
+            picker_cache_generation: Mutex::new(0),
         }
     }
 
@@ -588,7 +593,7 @@ impl TimeTracker {
             key_entry.set_password(api_key).map_err(TrackerError::from)
         })?;
         // The picker lists were fetched for the previous connection.
-        *lock(&self.picker_cache) = None;
+        self.invalidate_picker_cache();
         if let Some(before) = before.filter(|before| before.email != email) {
             // Best effort: the old key is unreachable from tca either way,
             // and the connection has already succeeded.
@@ -735,15 +740,26 @@ impl TimeTracker {
         self.fresh_pickers(store)
     }
 
-    /// The picker lists fetched fresh from Clockodo, reseeding the cache.
+    /// The picker lists fetched fresh from Clockodo, reseeding the cache —
+    /// unless the cache was cleared while the fetch was in flight, in
+    /// which case what was fetched belongs to the previous connection.
     pub fn fresh_pickers(&self, store: &Mutex<Store>) -> Result<Pickers, TrackerError> {
+        let generation = *lock(&self.picker_cache_generation);
         let fetched = self.with_login(store, |login, tracker| {
             self.api
                 .pickers(login)
                 .map(|lists| (tracker.user_id, lists))
         })?;
-        *lock(&self.picker_cache) = Some(fetched.clone());
+        if *lock(&self.picker_cache_generation) == generation {
+            *lock(&self.picker_cache) = Some(fetched.clone());
+        }
         Ok(fetched.1)
+    }
+
+    /// Drops the cached picker lists and invalidates fetches in flight.
+    fn invalidate_picker_cache(&self) {
+        *lock(&self.picker_cache) = None;
+        *lock(&self.picker_cache_generation) += 1;
     }
 
     /// Populates the picker cache if it is empty, so the booking dialog
@@ -840,7 +856,7 @@ impl TimeTracker {
             Err(err) => return Err(err.into()),
         }
         store.remove_time_tracker()?;
-        *lock(&self.picker_cache) = None;
+        self.invalidate_picker_cache();
         Ok(())
     }
 

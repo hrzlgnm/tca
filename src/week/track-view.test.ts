@@ -221,6 +221,43 @@ test('with several services available the picker still lists them all (#127)', a
   await screen.findByRole('button', { name: /^Book/ })
 })
 
+test('a deselected remembered service is replaced by the singleton, keeping the remembered billable', async () => {
+  const calls = serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+    suggestion: {
+      choice: {
+        customerId: 1,
+        projectId: null,
+        subprojectId: null,
+        serviceId: 99,
+        billable: false,
+      },
+      customer: 'Acme',
+      project: null,
+      subproject: null,
+      service: 'Retired',
+      via: 'series',
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  // The one remaining service is preselected under its own label, and the
+  // remembered choice was not billable — that survives the replacement.
+  expect(await screen.findByText('Only available service')).toBeTruthy()
+  expect(screen.getByText('Meetings')).toBeTruthy()
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const args = calls.find(([cmd]) => cmd === 'book_tracking')?.[1] as {
+    booking: { choice: { serviceId: number; billable: boolean } }
+  }
+  expect(args.booking.choice).toMatchObject({ serviceId: 5, billable: false })
+})
+
 test('a tracked Event shows its check and c opens its entry instead of booking twice', async () => {
   const planning = {
     ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),

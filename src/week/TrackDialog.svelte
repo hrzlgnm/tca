@@ -158,7 +158,11 @@
     subprojectId = usable.subprojectId
     serviceId = usable.serviceId
     billable = remembered.billable
+    const serviceBefore = serviceId
     preselectSingleton()
+    // A singleton replacing a deselected remembered service keeps the
+    // remembered billable; only a fresh pick re-defaults it.
+    if (serviceBefore === undefined && serviceId !== undefined) billable = remembered.billable
     const seq = pickers ? stepsFor(pickers, projectId ?? null) : []
     const at = firstMissingStep()
     if (at >= seq.length) {
@@ -397,7 +401,7 @@
           : 'not billable'} · {text}
       </p>
       <p class="muted">
-        {changed
+        {serviceId !== suggestion.choice.serviceId
           ? 'Only available service'
           : `Mapping from ${suggestion.via === 'series' ? 'this series' : 'same title'}`}
       </p>
