@@ -130,3 +130,24 @@ test('a failed first status lookup can be tried again', async () => {
   expect(screen.queryByRole('alert')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
 })
+
+test('a later status lookup that fails shows its error until one succeeds', async () => {
+  let fail = false
+  serve({
+    get_clockodo_status: () => {
+      if (fail) throw { kind: 'store', message: 'The store could not be read', tried: [] }
+      return ada
+    },
+  })
+  render(TimeTracker)
+  await screen.findByText(/Ada Lovelace/)
+
+  fail = true
+  await emit('clockodoChanged', null)
+  expect((await screen.findByRole('alert')).textContent).toContain('could not be read')
+
+  fail = false
+  await emit('clockodoChanged', null)
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  expect(screen.getByText(/Ada Lovelace/)).toBeTruthy()
+})

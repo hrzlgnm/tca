@@ -27,7 +27,10 @@
   $effect(() => {
     working = busy
   })
+  /** A failed connect or disconnect. */
   let error = $state('')
+  /** A failed status lookup, gone with the next that succeeds. */
+  let statusError = $state('')
 
   // Status reads can finish out of order; only the newest may show.
   let reads = 0
@@ -36,12 +39,11 @@
     try {
       const status = await getClockodoStatus()
       if (current !== reads) return
-      // The error was this lookup's own, from a first try that failed.
-      if (!loaded) error = ''
+      statusError = ''
       tracker = status
       loaded = true
     } catch (err) {
-      if (current === reads) error = failure(err).message
+      if (current === reads) statusError = failure(err).message
     }
   }
 
@@ -131,8 +133,9 @@
     </form>
   {/if}
 
+  {#if statusError}<p class="error" role="alert">{statusError}</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if error && !loaded && !tracker}
+  {#if statusError && !loaded}
     <button class="quiet" onclick={() => void refresh()}>Try again</button>
   {/if}
 </section>
