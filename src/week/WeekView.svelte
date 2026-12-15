@@ -1006,11 +1006,13 @@
         </li>
       {/each}
     </ul>
+    <!-- Always mounted so the live region announces reliably, and inside the
+         header so a sync never shifts the grid. -->
+    <span class="syncing" role="status">{syncing ? 'Syncing…' : ''}</span>
     <button class="cmd" onclick={openPalette}><kbd>Ctrl K</kbd> Commands</button>
   </header>
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if syncing}<p class="syncing" role="status">Syncing…</p>{/if}
   {#if outcomeStatus}<p class="syncoutcome" role="status">{outcomeStatus}</p>{/if}
 
   <div class="heads" role="row">
@@ -1330,6 +1332,9 @@
   }
   /* A narrow window shortens Calendar names rather than wrapping them. */
   .legend {
+    /* Fills the middle, pinning the Commands button to the right edge, and
+       gives up its width before the syncing indicator does. */
+    flex: 1 1 0;
     display: flex;
     min-width: 0;
     overflow: hidden;
@@ -1360,7 +1365,6 @@
     vertical-align: 1px;
   }
   .cmd {
-    margin-left: auto;
     flex: none;
     white-space: nowrap;
     display: flex;
@@ -1390,11 +1394,21 @@
     margin: 0 24px;
     color: #d9473f;
   }
-  .syncoutcome,
-  .syncing {
+  .syncoutcome {
     margin: 0 24px;
     color: var(--muted);
     font-size: 0.85em;
+  }
+  .syncing {
+    /* Room for "Syncing…" even while empty, so the legend never reflows;
+       it only shrinks once the legend has none left. */
+    flex: 0 1 5em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: end;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: 12px;
   }
 
   .heads,

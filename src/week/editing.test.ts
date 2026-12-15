@@ -90,6 +90,15 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
   return sent
 }
 
+/** The toast: the only status region outside the header (the header's own one announces sync). */
+const findToast = () =>
+  waitFor(() => {
+    const header = screen.getByRole('banner')
+    const toasts = screen.getAllByRole('status').filter((status) => !header.contains(status))
+    expect(toasts).toHaveLength(1)
+    return toasts[0]
+  })
+
 const HOUR = 60
 const WIDTH = 700
 
@@ -154,7 +163,7 @@ test('a click opens the popover, Enter saves what changed, and the toast undoes 
     ]),
   )
   expect(screen.queryByRole('dialog')).toBeNull()
-  const toast = await screen.findByRole('status')
+  const toast = await findToast()
   expect(toast.textContent).toContain('Saved “Daily”')
   await fireEvent.click(within(toast).getByRole('button', { name: /Undo/ }))
   await waitFor(() => expect(sent.at(-1)).toEqual(['undo_change', { changeId: 7 }]))
@@ -203,7 +212,7 @@ test('a Series stays put, and a save on it asks the scope the core can apply', a
   await screen.findByRole('article', { name: /Weekly/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
-  expect((await screen.findByRole('status')).textContent).toContain('Series editing')
+  expect((await findToast()).textContent).toContain('Series editing')
 
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Weekly' })
@@ -337,7 +346,7 @@ test('an Invitation shows its details read-only, and keys do not move it', async
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
   expect(sent).toEqual([])
-  expect((await screen.findByRole('status')).textContent).toContain('Only a Reply')
+  expect((await findToast()).textContent).toContain('Only a Reply')
 
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Board' })
@@ -398,7 +407,7 @@ test('a redo the core refuses stays on the redo list', async () => {
   await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
   await waitFor(() => expect(sent.map(([cmd]) => cmd)).toContain('undo_change'))
   await fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true })
-  expect((await screen.findByRole('status')).textContent).toContain('offline')
+  expect((await findToast()).textContent).toContain('offline')
   await fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true })
   await waitFor(() => expect(sent.filter(([cmd]) => cmd === 'delete_event')).toHaveLength(3))
 })
@@ -436,7 +445,7 @@ test('without a Calendar, creating on the grid says to add an Account', async ()
   await screen.findByRole('button', { name: /W51/ })
   const grid = sizeGrid()
   await drag(grid, point(3, 13), point(3, 14))
-  expect((await screen.findByRole('status')).textContent).toContain('Add an Account first')
+  expect((await findToast()).textContent).toContain('Add an Account first')
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(screen.queryByRole('article', { name: /New Event/ })).toBeNull()
   expect(sent).toEqual([])
@@ -450,9 +459,7 @@ test('creating on the grid with every Calendar gone says no writable Calendar is
   await screen.findByRole('button', { name: /W51/ })
   const grid = sizeGrid()
   await drag(grid, point(3, 13), point(3, 14))
-  expect((await screen.findByRole('status')).textContent).toContain(
-    'No writable Calendar is available',
-  )
+  expect((await findToast()).textContent).toContain('No writable Calendar is available')
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(screen.queryByRole('article', { name: /New Event/ })).toBeNull()
   expect(sent).toEqual([])
