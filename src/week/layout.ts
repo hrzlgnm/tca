@@ -348,6 +348,10 @@ export interface AllDayBar {
   first: number
   span: number
   row: number
+  /** The Occurrence starts before the first drawn day it covers. */
+  continuesBefore: boolean
+  /** The Occurrence ends after the last drawn day it covers. */
+  continuesAfter: boolean
 }
 
 /** The All-day Occurrences' bars, clipped to the week, each on the first
@@ -361,9 +365,20 @@ export function placeAllDay(occurrences: OccurrenceView[], days: IsoDate[]): All
     // A one-day Occurrence may come with its end equal to its start.
     const end = occurrence.end > start ? occurrence.end : addDays(start, 1)
     if (end <= days[0] || start >= weekEnd) continue
-    const first = Math.max(0, days.indexOf(start))
-    const last = end >= weekEnd ? days.length : days.indexOf(end)
-    bars.push({ occurrence, first, span: last - first, row: 0 })
+    // The drawn days need not be contiguous (a hidden weekend): the bar
+    // covers those of them the Occurrence touches.
+    const first = days.findIndex((day) => day >= start && day < end)
+    if (first < 0) continue
+    const after = days.findIndex((day) => day >= end)
+    const last = after < 0 ? days.length : after
+    bars.push({
+      occurrence,
+      first,
+      span: last - first,
+      row: 0,
+      continuesBefore: start < days[first],
+      continuesAfter: end > addDays(days[last - 1], 1),
+    })
   }
   bars.sort((a, b) => a.first - b.first || b.span - a.span)
   const rowEnds: number[] = []

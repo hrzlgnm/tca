@@ -64,6 +64,7 @@
     wallClock,
     wallMinutes,
     wallTime,
+    weekday,
     weekDays,
     weekStartChoice,
     zonedInstant,
@@ -149,7 +150,44 @@
     })
   })
   const days = $derived(weekDays(anchor, weekRule))
-  const cols = $derived(columns(days, today, weekRule))
+
+  // Whether the locale weekend days are drawn (`Shift+W`), remembered
+  // across starts. Hiding them is presentation only: the full week is
+  // still fetched, so Reminders and sync don't see the option.
+  const WEEKEND_KEY = 'tca.showWeekend'
+  let showWeekend = $state(savedWeekend())
+  function savedWeekend() {
+    try {
+      return localStorage.getItem(WEEKEND_KEY) !== 'false'
+    } catch {
+      // Storage refused: the weekend shows.
+      return true
+    }
+  }
+  /** A weekend shown for this week only, unsaved (openOccurrence). */
+  let weekendRevealed = $state(false)
+  $effect(() => {
+    // A new visible week starts from the saved choice again.
+    void days[0]
+    weekendRevealed = false
+  })
+  let weekendAnnouncement = $state('')
+  function setWeekend(shown: boolean) {
+    showWeekend = shown
+    weekendRevealed = false
+    weekendAnnouncement = shown ? 'Weekend shown' : 'Weekend hidden'
+    try {
+      localStorage.setItem(WEEKEND_KEY, String(shown))
+    } catch {
+      // Storage refused: the choice lasts for this run.
+    }
+  }
+  const weekendDrawn = $derived(showWeekend || weekendRevealed)
+  const isWeekendDay = (day: IsoDate) => weekRule.weekend.includes(weekday(day) + 1)
+  /** The days actually drawn: the whole week, or it without its weekend. */
+  const visibleDays = $derived(weekendDrawn ? days : days.filter((day) => !isWeekendDay(day)))
+  const visibleDaySet = $derived(new Set(visibleDays))
+  const cols = $derived(columns(visibleDays, today, weekRule))
   /** The shown week's Thursday with its ISO year and week: the title. */
   const weekTitle = $derived(shownWeekTitle(days))
 
@@ -356,22 +394,49 @@
   /** What the grid draws: the core's Occurrences as moved here, and the
    * ghost. */
   const shown = $derived(occurrences.map((occurrence) => moved.get(key(occurrence)) ?? occurrence))
-  const cards = $derived(placeTimed([...shown, ...ghosts], days, zone))
+
+  /** The shown week's days an Occurrence touches, timed by wall time in
+   * the Display zone and All-day by its own dates. */
+  const touchesDays = (occurrence: OccurrenceView) => {
+    const times = span(occurrence)
+    return days.filter((day) =>
+      times
+        ? times.start < `${addDays(day, 1)}T00:00` && times.end > `${day}T00:00`
+        : typeof occurrence.start === 'string' &&
+          typeof occurrence.end === 'string' &&
+          occurrence.start < addDays(day, 1) &&
+          occurrence.end > day,
+    )
+  }
+  const hiddenDaySet = $derived(new Set(days.filter((day) => !visibleDaySet.has(day))))
+  /** Occurrences with a part on a hidden day and none on a drawn one. */
+  const hiddenOnly = $derived(
+    weekendDrawn
+      ? []
+      : shown.filter((occurrence) => {
+          const touched = touchesDays(occurrence)
+          return (
+            touched.some((day) => hiddenDaySet.has(day)) &&
+            !touched.some((day) => visibleDaySet.has(day))
+          )
+        }),
+  )
+  const cards = $derived(placeTimed([...shown, ...ghosts], visibleDays, zone))
   // The lane: only on days with Time entries, which squeeze their Events.
-  const runs = $derived(tracker && laneOn ? placeRuns(timeEntries, days, zone) : [])
+  const runs = $derived(tracker && laneOn ? placeRuns(timeEntries, visibleDays, zone) : [])
   const laneDays = $derived(new Set(runs.map((run) => run.day)))
   const notTracked = $derived(
     runs.length
       ? clearOfRuns(
-          untracked(shown, timeEntries, days, zone).filter((span) => laneDays.has(span.day)),
+          untracked(shown, timeEntries, visibleDays, zone).filter((span) => laneDays.has(span.day)),
           runs,
           MIN_CARD_HOURS,
         )
       : [],
   )
-  const totals = $derived(runs.length ? dayTotals(shown, timeEntries, days, zone) : [])
+  const totals = $derived(runs.length ? dayTotals(shown, timeEntries, visibleDays, zone) : [])
   const eventColumn = (day: number) => (laneDays.has(day) ? squeezed(cols[day]) : cols[day])
-  const bars = $derived(placeAllDay(shown, days))
+  const bars = $derived(placeAllDay(shown, visibleDays))
   const allDayRows = $derived(Math.max(1, ...bars.map((bar) => bar.row + 1)))
 
   /** A timed view of `start`..`end` with nothing else known. */
@@ -874,6 +939,16 @@
     // A move keeps its real length; a resize goes by the shown end,
     // and is refused where that reads before the start (a fall-back).
     const end = startBy === endBy ? shiftWall(start, times.length) : shiftWall(times.end, endBy)
+    // A nudge never puts the Event on a day that isn't drawn; showing
+    // the weekend first is the way there.
+    if (
+      !weekendDrawn &&
+      (isWeekendDay(start.slice(0, 10) as IsoDate) ||
+        (startBy !== endBy &&
+          isWeekendDay(end.slice(0, 10) as IsoDate) &&
+          end.slice(11) !== '00:00'))
+    )
+      return
     // Series staging reads the shown card now; a one-off's resize is
     // validated again inside its chain, from where the last save
     // landed — the shown span here may still be the previous commit's.
@@ -931,7 +1006,7 @@
     )
     if (column < 0) return null
     const minutes = Math.round((((y - box.top) / HOUR) * 60) / SNAP) * SNAP
-    return wallTime(days[column], Math.max(0, Math.min(24 * 60, minutes)))
+    return wallTime(visibleDays[column], Math.max(0, Math.min(24 * 60, minutes)))
   }
 
   function onGridDown(event: PointerEvent) {
@@ -1057,14 +1132,21 @@
     }
   }
 
-  /** Every Occurrence in time order, for Tab. */
+  /** Every Occurrence in time order, for Tab: only those on drawn days. */
   function step(by: 1 | -1) {
-    if (shown.length === 0) return
-    const index = shown.findIndex((occurrence) => key(occurrence) === selectedKey)
+    const tabbable = shown.filter((occurrence) =>
+      touchesDays(occurrence).some((day) => visibleDaySet.has(day)),
+    )
+    if (tabbable.length === 0) return
+    const index = tabbable.findIndex((occurrence) => key(occurrence) === selectedKey)
     const next =
-      index < 0 ? (by > 0 ? 0 : shown.length - 1) : (index + by + shown.length) % shown.length
-    select(shown[next])
-    cardElement(shown[next])?.scrollIntoView?.({ block: 'nearest' })
+      index < 0
+        ? by > 0
+          ? 0
+          : tabbable.length - 1
+        : (index + by + tabbable.length) % tabbable.length
+    select(tabbable[next])
+    cardElement(tabbable[next])?.scrollIntoView?.({ block: 'nearest' })
   }
 
   /** The selection's keys, for the status line and onkeydown. */
@@ -1080,7 +1162,22 @@
     if (event.altKey && event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
       nudge(occurrence, 0, event.key === 'ArrowUp' ? -SNAP : SNAP)
     } else if (event.altKey && arrows[event.key]) {
-      nudge(occurrence, ...arrows[event.key])
+      if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !weekendDrawn) {
+        // A day move lands on the next drawn day, never a hidden one.
+        const dir = event.key === 'ArrowRight' ? 1 : -1
+        const from = splitWall(span(occurrence)?.start ?? '').day
+        let day = from
+        for (let skipped = 0; skipped < 7; skipped++) {
+          day = addDays(day, dir)
+          if (!isWeekendDay(day)) break
+        }
+        if (!isWeekendDay(day)) {
+          const delta = (Date.parse(day) - Date.parse(from)) / 60_000
+          nudge(occurrence, delta, delta)
+        }
+      } else {
+        nudge(occurrence, ...arrows[event.key])
+      }
     } else if (event.altKey || event.ctrlKey || event.metaKey) {
       return false
     } else if (event.key === 'Enter' && staged && key(staged.occurrence) === key(occurrence)) {
@@ -1146,6 +1243,11 @@
     ...(tracker
       ? [{ label: laneOn ? 'Hide Time entries' : 'Show Time entries', key: 'w', run: toggleLane }]
       : []),
+    {
+      label: showWeekend ? 'Hide weekend' : 'Show weekend',
+      key: 'W',
+      run: () => setWeekend(!showWeekend),
+    },
     // From the first run, Tab and Shift+Tab move between runs.
     ...(runs.length ? [{ label: 'Go to Time entries', run: focusRuns }] : []),
     { label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, key: 'd', run: switchTheme },
@@ -1253,6 +1355,18 @@
     const system = window.matchMedia?.('(prefers-color-scheme: dark)')
     const followSystem = () => (theme = currentTheme())
     system?.addEventListener?.('change', followSystem)
+    const stopOpen = onCoreEvent<OccurrenceId>(CoreEvent.openOccurrence, (id) => {
+      // Asked to open an Occurrence that only falls on hidden days: show
+      // them for this week, without touching the saved choice.
+      const target = occurrences.find(
+        (occurrence) =>
+          occurrence.id.calendarId === id.calendarId &&
+          occurrence.id.uid === id.uid &&
+          occurrence.id.recurrenceId === id.recurrenceId,
+      )
+      if (target && hiddenOnly.some((occurrence) => key(occurrence) === key(target)))
+        weekendRevealed = true
+    })
     const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, () => load())
     const stopEntries = onCoreEvent(CoreEvent.timeEntriesChanged, () => load())
     const stopTracker = onCoreEvent(CoreEvent.clockodoChanged, async () => {
@@ -1317,6 +1431,7 @@
       clearTimeout(toastTimer)
       clearTimeout(outcomeTimer)
       system?.removeEventListener?.('change', followSystem)
+      stopOpen.then((unlisten) => unlisten())
       stopCalendar.then((unlisten) => unlisten())
       stopSync.then((unlisten) => unlisten())
       stopOutcome.then((unlisten) => unlisten())
@@ -1397,6 +1512,12 @@
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if outcomeStatus}<p class="syncoutcome" role="status">{outcomeStatus}</p>{/if}
+  {#if !showWeekend && hiddenOnly.length}
+    <button class="weekendhint" onclick={() => setWeekend(true)}>
+      {hiddenOnly.length} on the hidden weekend
+    </button>
+  {/if}
+  <p class="sronly" role="status">{weekendAnnouncement}</p>
 
   <div class="heads" role="row">
     <div class="gutter"></div>
@@ -1438,7 +1559,9 @@
           class="ad"
           class:selected={key(bar.occurrence) === selectedKey}
           data-key={key(bar.occurrence)}
-          aria-label="{bar.occurrence.title}, all day"
+          aria-label="{bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter
+            ? ' ›'
+            : ''}, all day"
           aria-current={key(bar.occurrence) === selectedKey || undefined}
           onclick={() => openPopover(bar.occurrence)}
           style="left:calc({first.left}% + 3px); width:calc({last.left +
@@ -1447,7 +1570,7 @@
             bar.occurrence.id.calendarId,
           )}"
         >
-          {bar.occurrence.title}
+          {bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter ? ' ›' : ''}
         </article>
       {/each}
     </div>
@@ -1570,8 +1693,8 @@
             </button>
           </div>
         {/each}
-        {#if days.includes(nowAt.day)}
-          {@const column = cols[days.indexOf(nowAt.day)]}
+        {#if visibleDays.includes(nowAt.day)}
+          {@const column = cols[visibleDays.indexOf(nowAt.day)]}
           <div class="nowall" style="top:{nowAt.hours * HOUR}px"></div>
           <div
             class="now"
@@ -1855,6 +1978,21 @@
     margin: 0 24px;
     color: var(--muted);
     font-size: 0.85em;
+  }
+  .weekendhint {
+    margin: 0 24px;
+    color: var(--muted);
+    font-size: 0.85em;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .sronly {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .syncing {
     /* Room for "Syncing…" even while empty, so the legend never reflows;
