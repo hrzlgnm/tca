@@ -1831,3 +1831,65 @@ fn the_first_occurrence_of_a_zoned_series_is_its_dtstart_identity() {
     assert!(!berlin.is_first_occurrence(Some("20270112T100000")));
     assert!(!berlin.is_first_occurrence(None));
 }
+
+#[test]
+fn a_this_one_edit_refuses_an_occurrence_the_rule_no_longer_generates() {
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    // Weekly on Tuesdays from Dec 15; the Dec 29 identity is not
+    // generated if the rule is now monthly (a concurrent server edit).
+    let mut event = wrap(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+         RRULE:FREQ=MONTHLY;COUNT=3\r\nSUMMARY:Monthly\r\n\
+         END:VEVENT\r\n",
+    );
+    let err = event
+        .try_apply(&Edit::Occurrence {
+            recurrence_id: "20261229T100000".into(),
+            changes: Changes {
+                summary: Some("Stale".into()),
+                ..Changes::default()
+            },
+        })
+        .unwrap_err();
+    assert_eq!(err, EditError::OccurrenceGone);
+}
+
+#[test]
+fn a_this_one_edit_reaches_a_visible_override_beside_an_exdate() {
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    // Another client left an EXDATE beside a live Override for the
+    // same identity: the Override is what shows, so the edit lands
+    // on it instead of being refused as gone.
+    let mut event = wrap(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Weekly\r\nEXDATE:20261222T100000Z\r\n\
+         END:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T120000Z\r\n\
+         DTEND:20261222T130000Z\r\nSUMMARY:Moved\r\nEND:VEVENT\r\n",
+    );
+    event
+        .try_apply(&Edit::Occurrence {
+            recurrence_id: "20261222T100000".into(),
+            changes: Changes {
+                summary: Some("Renamed".into()),
+                ..Changes::default()
+            },
+        })
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(text.contains("SUMMARY:Renamed"), "{text}");
+    assert!(text.contains("DTSTART:20261222T120000Z"), "{text}");
+}
