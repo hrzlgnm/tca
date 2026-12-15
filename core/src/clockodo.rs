@@ -315,23 +315,15 @@ impl TimeTracker {
         };
         // Built before anything is stored, so its failure changes nothing.
         let key_entry = entry(keyring, email)?;
-        let store = lock(store);
+        let mut store = lock(store);
         let before = store.time_tracker()?;
-        // The row first, then the key: undoing a row is reliable, undoing a
-        // keyring write is not.
-        store.set_time_tracker(&connected)?;
-        if let Err(err) = key_entry.set_password(api_key) {
-            match &before {
-                Some(before) => store.set_time_tracker(before)?,
-                None => store.remove_time_tracker()?,
-            }
-            return Err(err.into());
-        }
-        // Only now, with the new key stored: another Clockodo user's
-        // cached Time entries aren't this one's.
-        if before.as_ref().map(|before| before.user_id) != Some(connected.user_id) {
-            store.clear_time_entries()?;
-        }
+        // Another Clockodo user's cached Time entries aren't this one's.
+        let other_user = before.as_ref().map(|before| before.user_id) != Some(connected.user_id);
+        // The row and the cache commit only once the key is stored: a failed
+        // keyring write keeps the previous tracker and its cache.
+        store.set_time_tracker_then(&connected, other_user, || {
+            key_entry.set_password(api_key).map_err(TrackerError::from)
+        })?;
         if let Some(before) = before.filter(|before| before.email != email) {
             // Best effort: the old key is unreachable from tca either way,
             // and the connection has already succeeded.
@@ -395,8 +387,11 @@ impl TimeTracker {
         let entries = match self.api.entries(login, tracker.user_id, since, until) {
             Err(TrackerError::WrongLogin) => {
                 let store = lock(store);
-                // Only the tracker this key belonged to needs login.
-                if store.time_tracker()?.as_ref() == Some(&tracker) {
+                // Only the tracker and key Clockodo refused need login: a
+                // reconnection while it answered stored a new key.
+                if store.time_tracker()?.as_ref() == Some(&tracker)
+                    && self.api_key(&tracker.email)?.as_deref() == Some(api_key.as_str())
+                {
                     store.set_time_tracker_needs_login(true)?;
                     return Ok(Refresh::LoggedOut);
                 }
@@ -421,7 +416,7 @@ impl TimeTracker {
     /// Forgets the Time tracker and its API key. The key goes first, so a
     /// keyring failure leaves the tracker whole to retry.
     pub fn disconnect(&self, store: &Mutex<Store>) -> Result<(), TrackerError> {
-        let store = lock(store);
+        let mut store = lock(store);
         let Some(tracker) = store.time_tracker()? else {
             return Ok(());
         };

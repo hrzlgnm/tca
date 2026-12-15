@@ -24,12 +24,14 @@ export const laneBox = (column: Column) => ({
 })
 
 /** Back-to-back Time entries of one customer, project, service and
- * billability on one day, drawn as one. `start` and `end` are hours from
- * that day's midnight; `from` and `to` its instants; `ms` its length. */
+ * billability on one day, drawn as one. `start` and `end` are where it is
+ * drawn, in hours from that day's midnight, `endLabel` the wall clock at its
+ * end; `from` and `to` its instants; `ms` its length. */
 export interface LaneRun {
   day: number
   start: number
   end: number
+  endLabel: number
   from: number
   to: number
   ms: number
@@ -59,6 +61,13 @@ function bounds(days: IsoDate[], zone: string): Span[] {
 /** An instant's hours from its day's midnight, 24 at the day's end. */
 const hoursIn = (at: number, [, dayEnd]: Span, zone: string) =>
   at >= dayEnd ? 24 : wallClock(at, zone).hours
+
+/** Where a span of its day, drawn from `start` hours, ends on the grid.
+ * Across the hour a fall-back repeats, the wall clock shows less time than
+ * passes (or runs back): draw the real length, as `placeTimed` does. A
+ * spring-forward's skipped hour is never drawn, so the wall wins there. */
+const drawnEnd = (start: number, from: number, to: number, dayBounds: Span, zone: string) =>
+  Math.min(24, Math.max(hoursIn(to, dayBounds, zone), start + (to - from) / 3_600_000))
 
 /** Overlapping spans joined, in order. */
 function union(spans: Span[]): Span[] {
@@ -109,16 +118,19 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
         last.billable === entry.billable
       if (last && same) {
         last.to = to
-        last.end = hoursIn(to, dayBounds, zone)
+        last.end = drawnEnd(last.start, last.from, to, dayBounds, zone)
+        last.endLabel = hoursIn(to, dayBounds, zone)
         last.ms += to - from
         last.ids.push(entry.id)
         if (entry.text) last.texts.push(entry.text)
         continue
       }
+      const start = wallClock(from, zone).hours
       last = {
         day,
-        start: wallClock(from, zone).hours,
-        end: hoursIn(to, dayBounds, zone),
+        start,
+        end: drawnEnd(start, from, to, dayBounds, zone),
+        endLabel: hoursIn(to, dayBounds, zone),
         from,
         to,
         ms: to - from,
@@ -170,7 +182,8 @@ export function untracked(
       if (cursor < end) spans.push(piece(day, cursor, end))
     }
     function piece(day: number, from: number, to: number): Untracked {
-      return { day, start: wallClock(from, zone).hours, end: hoursIn(to, dayBounds, zone) }
+      const start = wallClock(from, zone).hours
+      return { day, start, end: drawnEnd(start, from, to, dayBounds, zone) }
     }
   })
   return spans

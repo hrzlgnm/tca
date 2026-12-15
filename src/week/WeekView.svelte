@@ -13,7 +13,7 @@
      a save or a delete; it can't be moved until Series editing (#37). Every change shows a toast
      with Undo; Ctrl Z and Ctrl Shift Z step through them. -->
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte'
+  import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { backOut, cubicOut } from 'svelte/easing'
   import { fade, fly, scale } from 'svelte/transition'
   import {
@@ -127,7 +127,15 @@
   let tracker = $state<TimeTrackerStatus | null>(null)
   // The lane's toggle (`w`), remembered across starts.
   const LANE_KEY = 'tca.timeLane'
-  let laneOn = $state(localStorage.getItem(LANE_KEY) !== 'off')
+  let laneOn = $state(savedLane())
+  function savedLane() {
+    try {
+      return localStorage.getItem(LANE_KEY) !== 'off'
+    } catch {
+      // Storage refused: the lane shows.
+      return true
+    }
+  }
   let laneOpen = $state<{ run: LaneRun; anchor: Element } | null>(null)
   let error = $state<string | null>(null)
   let syncing = $state(false)
@@ -200,9 +208,18 @@
     if (tracker && !tracker.needsLogin) untrack(refreshEntries)
   })
 
+  async function focusRuns() {
+    await tick()
+    document.querySelector<HTMLElement>('button.run')?.focus()
+  }
+
   function toggleLane() {
     laneOn = !laneOn
-    localStorage.setItem(LANE_KEY, laneOn ? 'on' : 'off')
+    try {
+      localStorage.setItem(LANE_KEY, laneOn ? 'on' : 'off')
+    } catch {
+      // Storage refused: the choice holds until the app closes.
+    }
     if (!laneOn) laneOpen = null
   }
 
@@ -1081,6 +1098,8 @@
     ...(tracker
       ? [{ label: laneOn ? 'Hide Time entries' : 'Show Time entries', key: 'w', run: toggleLane }]
       : []),
+    // From the first run, Tab and Shift+Tab move between runs.
+    ...(runs.length ? [{ label: 'Go to Time entries', run: focusRuns }] : []),
     { label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, key: 'd', run: switchTheme },
     {
       label: 'Sync now',
@@ -1109,6 +1128,13 @@
   function onkeydown(event: KeyboardEvent) {
     if (laneOpen) {
       if (event.key === 'Escape') laneOpen = null
+      return
+    }
+    // A focused run keeps a button's own keys; Escape leaves the lane.
+    const onRun = (event.target as Element | null)?.closest?.<HTMLElement>('button.run')
+    if (onRun && ['Enter', ' ', 'Tab'].includes(event.key)) return
+    if (onRun && event.key === 'Escape') {
+      onRun.blur()
       return
     }
     // The popover and the scope prompt take their own keys.
@@ -1168,7 +1194,9 @@
       await readTracker()
       void load()
     })
-    void readTracker()
+    // Listen first, then read the tracker, which starts the first refresh:
+    // Tauri drops an event no listener hears yet.
+    void Promise.allSettled([stopEntries, stopTracker]).then(() => readTracker())
     const every = setInterval(refreshEntries, REFRESH_EVERY_MS)
     window.addEventListener('focus', refreshEntries)
     void stopCalendar.then(
@@ -1463,7 +1491,7 @@
               class="run"
               class:unbillable={!run.billable}
               data-key="lane:{run.ids[0]}"
-              aria-label="{label}, {clockText(run.start)}–{clockText(run.end)}"
+              aria-label="{label}, {clockText(run.start)}–{clockText(run.endLabel)}"
               title={tracker?.needsLogin
                 ? 'Clockodo needs login: these Time entries may be out of date'
                 : undefined}
@@ -1471,7 +1499,7 @@
             >
               <span class="t">{label || run.customer}</span>
               {#if height >= 0.75}
-                <span class="m">{clockText(run.start)} – {clockText(run.end)}</span>
+                <span class="m">{clockText(run.start)} – {clockText(run.endLabel)}</span>
               {/if}
               {#if height >= 0.5}<span class="m">{duration(run.ms)}</span>{/if}
             </button>
@@ -1534,7 +1562,7 @@
         {#if run.project || run.service}
           <p>{[run.project, run.service].filter(Boolean).join(' · ')}</p>
         {/if}
-        <p>{clockText(run.start)} – {clockText(run.end)} · {duration(run.ms)}</p>
+        <p>{clockText(run.start)} – {clockText(run.endLabel)} · {duration(run.ms)}</p>
         {#each run.texts as text, i (i)}<p class="text">{text}</p>{/each}
         <p class="muted">{run.billable ? 'Billable' : 'Not billable'}</p>
       </div>

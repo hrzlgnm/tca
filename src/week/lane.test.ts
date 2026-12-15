@@ -144,3 +144,34 @@ test('not tracked starts below a short run drawn taller than it is, never under 
     { day: 3, start: 10.05, end: 11 },
   ])
 })
+
+test('across the hour a fall-back repeats, a run is drawn its real length and labelled with its real end', () => {
+  // 02:30 CEST to 02:15 CET: 45 minutes, ending "before" it starts.
+  const fallBack = ['2026-10-25']
+  const [run] = placeRuns(
+    [entry('2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')],
+    fallBack,
+    'Europe/Berlin',
+  )
+  expect(run).toMatchObject({ start: 2.5, end: 3.25, endLabel: 2.25 })
+
+  // Merging a back-to-back piece keeps both right.
+  const [merged] = placeRuns(
+    [
+      entry('2026-10-25T00:30:00Z', '2026-10-25T01:00:00Z'),
+      entry('2026-10-25T01:00:00Z', '2026-10-25T01:15:00Z'),
+    ],
+    fallBack,
+    'Europe/Berlin',
+  )
+  expect(merged).toMatchObject({ start: 2.5, end: 3.25, endLabel: 2.25 })
+
+  // Planned time no entry covers is drawn its real length too.
+  const spans = untracked(
+    [event('2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')],
+    [],
+    fallBack,
+    'Europe/Berlin',
+  )
+  expect(spans).toEqual([{ day: 0, start: 2.5, end: 3.25 }])
+})

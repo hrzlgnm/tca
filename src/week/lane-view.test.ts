@@ -203,3 +203,45 @@ test('timeEntriesChanged re-pulls the week, and clockodoChanged re-reads the tra
   await emit('timeEntriesChanged', null)
   expect(await screen.findByRole('button', { name: /Website · Design/ })).toBeTruthy()
 })
+
+test('refused preference storage still shows the week, the lane on, and the toggle works', async () => {
+  const refuse = () => {
+    throw new DOMException('refused', 'SecurityError')
+  }
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(refuse)
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(refuse)
+  try {
+    serve({ tracker: ada, entries: [mockups] })
+    render(WeekView, { zone: 'UTC' })
+    await screen.findByRole('button', { name: /Website · Design/ })
+    await fireEvent.keyDown(window, { key: 'w' })
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /Website · Design/ })).toBeNull(),
+    )
+  } finally {
+    vi.restoreAllMocks()
+  }
+})
+
+test('the keyboard reaches a run from the palette, and Enter there is the run’s, not the selected Event’s', async () => {
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  await screen.findByText('Workshop')
+  await fireEvent.keyDown(window, { key: 'Tab' })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'go to time' } })
+  await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+  await waitFor(() => expect(document.activeElement).toBe(run))
+
+  // The button's own Enter: the window leaves it alone.
+  const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  run.dispatchEvent(enter)
+  expect(enter.defaultPrevented).toBe(false)
+  expect(screen.queryByRole('dialog', { name: /Workshop/ })).toBeNull()
+})

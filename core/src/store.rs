@@ -536,10 +536,18 @@ impl Store {
             .optional()?)
     }
 
-    /// Connects the Time tracker, replacing any connected before. The
-    /// cached Time entries stay: see [`Store::clear_time_entries`].
-    pub fn set_time_tracker(&self, tracker: &StoredTimeTracker) -> Result<(), StoreError> {
-        self.conn.execute(
+    /// Connects the Time tracker, replacing any connected before, and
+    /// forgets the cached Time entries when `clear_entries`. Both commit
+    /// only once `then` (storing its key) succeeds; its failure leaves the
+    /// tracker and cache as they were.
+    pub fn set_time_tracker_then<E: From<StoreError>>(
+        &mut self,
+        tracker: &StoredTimeTracker,
+        clear_entries: bool,
+        then: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
+        let tx = self.conn.transaction().map_err(StoreError::from)?;
+        tx.execute(
             "INSERT OR REPLACE INTO time_tracker (id, email, user_id, user_name, needs_login)
              VALUES (1, ?1, ?2, ?3, ?4)",
             params![
@@ -548,14 +556,14 @@ impl Store {
                 tracker.user_name,
                 tracker.needs_login
             ],
-        )?;
-        Ok(())
-    }
-
-    /// Forgets every cached Time entry, as when another Clockodo user
-    /// connects.
-    pub fn clear_time_entries(&self) -> Result<(), StoreError> {
-        self.conn.execute("DELETE FROM time_entries", [])?;
+        )
+        .map_err(StoreError::from)?;
+        if clear_entries {
+            tx.execute("DELETE FROM time_entries", [])
+                .map_err(StoreError::from)?;
+        }
+        then()?;
+        tx.commit().map_err(StoreError::from)?;
         Ok(())
     }
 
@@ -567,10 +575,12 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets the Time tracker and its cached Time entries.
-    pub fn remove_time_tracker(&self) -> Result<(), StoreError> {
-        self.conn.execute("DELETE FROM time_tracker", [])?;
-        self.conn.execute("DELETE FROM time_entries", [])?;
+    /// Forgets the Time tracker and its cached Time entries, together.
+    pub fn remove_time_tracker(&mut self) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM time_tracker", [])?;
+        tx.execute("DELETE FROM time_entries", [])?;
+        tx.commit()?;
         Ok(())
     }
 

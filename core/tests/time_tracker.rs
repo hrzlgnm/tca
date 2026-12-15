@@ -391,3 +391,54 @@ fn logging_in_again_keeps_the_cache_and_another_user_starts_empty() {
         .unwrap();
     assert_eq!(cached(), 0, "another user's entries aren't Bob's");
 }
+
+#[test]
+fn a_refusal_of_the_key_replaced_meanwhile_leaves_the_new_login_alone() {
+    // Clockodo refuses the refresh's old key, but only after the user has
+    // logged in again with a new one.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
+    let (refresh_asked, wait_for_refresh) = channel();
+    let (logged_in_again, wait_for_login) = channel::<()>();
+    std::thread::spawn(move || {
+        let reply = |conn: &mut std::net::TcpStream, status: &str, body: &str| {
+            let mut buf = vec![0; 16384];
+            let _ = conn.read(&mut buf);
+            let _ = write!(
+                conn,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        };
+        let (mut first_login, _) = listener.accept().unwrap();
+        reply(&mut first_login, "200 OK", ME);
+        let (mut refresh, _) = listener.accept().unwrap();
+        refresh_asked.send(()).unwrap();
+        let (mut second_login, _) = listener.accept().unwrap();
+        reply(&mut second_login, "200 OK", ME);
+        wait_for_login.recv().unwrap();
+        reply(&mut refresh, "401 Unauthorized", "{}");
+    });
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker
+        .connect(&store, "ada@example.org", "old-key")
+        .unwrap();
+
+    std::thread::scope(|scope| {
+        let refreshing = scope.spawn(|| {
+            tracker.refresh(
+                &store,
+                at("2026-12-14T00:00:00Z"),
+                at("2026-12-16T00:00:00Z"),
+            )
+        });
+        wait_for_refresh.recv().unwrap();
+        tracker
+            .connect(&store, "ada@example.org", "new-key")
+            .unwrap();
+        logged_in_again.send(()).unwrap();
+        assert_eq!(refreshing.join().unwrap().unwrap(), Refresh::Skipped);
+    });
+    assert!(!tracker.status(&store).unwrap().unwrap().needs_login);
+}
