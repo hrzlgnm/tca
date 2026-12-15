@@ -1007,8 +1007,7 @@
       {/each}
     </ul>
     <!-- Always mounted so the live region announces reliably, and inside the
-         header so a sync never shifts the grid. Its auto margin pins the
-         Commands button to the right edge whether it's empty or not. -->
+         header so a sync never shifts the grid. -->
     <span class="syncing" role="status">{syncing ? 'Syncing…' : ''}</span>
     <button class="cmd" onclick={openPalette}><kbd>Ctrl K</kbd> Commands</button>
   </header>
@@ -1333,6 +1332,9 @@
   }
   /* A narrow window shortens Calendar names rather than wrapping them. */
   .legend {
+    /* Fills the middle, pinning the Commands button to the right edge, and
+       gives up its width before the syncing indicator does. */
+    flex: 1 1 0;
     display: flex;
     min-width: 0;
     overflow: hidden;
@@ -1398,10 +1400,11 @@
     font-size: 0.85em;
   }
   .syncing {
-    margin-left: auto;
-    flex: none;
-    /* Room for "Syncing…" even while empty, so the legend never reflows. */
-    min-width: 5em;
+    /* Room for "Syncing…" even while empty, so the legend never reflows;
+       it only shrinks once the legend has none left. */
+    flex: 0 1 5em;
+    overflow: hidden;
+    text-overflow: ellipsis;
     text-align: end;
     white-space: nowrap;
     color: var(--muted);
