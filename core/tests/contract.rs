@@ -182,6 +182,7 @@ fn get_range_joins_a_week_in_time_order_with_zoned_times() {
             "foreignZone": false,
             "readOnly": false,
             "calendarReadOnly": false,
+            "calendarDisabled": false,
             "declined": false,
             "pending": false,
             "conflict": false,
@@ -831,6 +832,11 @@ fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
 
     let detail = json_of(contract::get_occurrence(&f.store, &occ, "Europe/Berlin").unwrap());
     assert_eq!(detail["occurrence"]["readOnly"], json!(true));
+    assert_eq!(
+        detail["occurrence"]["calendarDisabled"],
+        json!(true),
+        "the cause is Disabled, not Read-only"
+    );
 }
 
 #[test]

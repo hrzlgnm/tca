@@ -59,21 +59,29 @@
   let refreshes = 0
   async function refresh() {
     const current = ++refreshes
-    try {
-      const [listed, listedCalendars] = await Promise.all([listAccounts(), listCalendars()])
-      if (current === refreshes) {
-        accounts = listed
-        calendars = listedCalendars
-        for (const calendar of listedCalendars) {
-          if (!(calendar.id in displayNames)) {
-            displayNames[calendar.id] = calendar.displayNameOverride ?? ''
-          }
+    // The two lists settle independently: a failed Calendar pull must not
+    // discard Accounts that loaded fine (and vice versa).
+    const [listedAccounts, listedCalendars] = await Promise.allSettled([
+      listAccounts(),
+      listCalendars(),
+    ])
+    if (current !== refreshes) return
+    if (listedAccounts.status === 'fulfilled') accounts = listedAccounts.value
+    if (listedCalendars.status === 'fulfilled') {
+      calendars = listedCalendars.value
+      for (const calendar of listedCalendars.value) {
+        if (!(calendar.id in displayNames)) {
+          displayNames[calendar.id] = calendar.displayNameOverride ?? ''
         }
-        listError = null
       }
-    } catch (err) {
-      if (current === refreshes) listError = failure(err)
     }
+    const failed =
+      listedAccounts.status === 'rejected'
+        ? listedAccounts.reason
+        : listedCalendars.status === 'rejected'
+          ? listedCalendars.reason
+          : null
+    listError = failed === null ? null : failure(failed)
   }
 
   // A background sync can mark an Account needs-login (or clear it after
@@ -84,10 +92,10 @@
     // A sync can also rename or remove a Calendar (e.g. re-enabling one
     // discovers it gone): track the Calendar rows through the same pull.
     const stopCalendars = onCoreEvent(CoreEvent.calendarChanged, () => refresh())
-    // Registration is async: pull the list only once it lands, so a
-    // status change announced in the gap is read from the store by
-    // that first pull instead of missed by the listener.
-    void stop.then(
+    // Registration is async: pull the list only once both land, so a
+    // change announced in the gap is read from the store by that first
+    // pull instead of missed by the listeners.
+    void Promise.all([stop, stopCalendars]).then(
       () => refresh(),
       () => refresh(),
     )
@@ -176,15 +184,23 @@
 
   const toggleEnabled = (calendar: CalendarView, event: Event) =>
     run(async () => {
-      await setCalendarDisabled(calendar.id, !(event.currentTarget as HTMLInputElement).checked)
-      await refresh()
+      try {
+        await setCalendarDisabled(calendar.id, !(event.currentTarget as HTMLInputElement).checked)
+      } finally {
+        // Even on rejection, re-read the stored state so the checkbox
+        // can't keep showing the un-persisted choice.
+        await refresh()
+      }
     })
 
   const saveDisplayName = (calendar: CalendarView) =>
     run(async () => {
       const draft = (displayNames[calendar.id] ?? '').trim()
       await setCalendarDisplayName(calendar.id, draft)
-      displayNames[calendar.id] = draft
+      // Reflect the trimmed name unless typing continued during the save.
+      if ((displayNames[calendar.id] ?? '').trim() === draft) {
+        displayNames[calendar.id] = draft
+      }
       await refresh()
     })
 </script>

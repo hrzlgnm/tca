@@ -30,6 +30,7 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId = 1):
     foreignZone: false,
     readOnly: false,
     calendarReadOnly: false,
+    calendarDisabled: false,
     declined: false,
     pending: false,
     conflict: false,
@@ -539,6 +540,24 @@ test('quick-create rejects an explicit gone Calendar name', async () => {
 
   expect(screen.queryByRole('option', { name: /Create/ })).toBeNull()
   expect(calls).not.toContain('create_event')
+})
+
+test('quick-create falls back to an enabled name when a disabled Calendar matches first', async () => {
+  serve(() => [], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Workshop', gone: false, disabled: true },
+      { id: 2, accountId: 1, name: 'Work', gone: false },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {
+    target: { value: 'Standup today at 9 #Work' },
+  })
+
+  expect(await screen.findByRole('option', { name: /Create/ })).toBeTruthy()
 })
 
 test('a syncStatusChanged event shows and clears the syncing note in the header', async () => {

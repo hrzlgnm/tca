@@ -452,6 +452,19 @@ test('a Calendar row shows badges, the differing server name, and toggles Disabl
   await vi.waitFor(() => expect(screen.getByText('Disabled')).toBeTruthy())
 })
 
+test('a failed Calendar list does not discard the Accounts that loaded', async () => {
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => {
+      throw new Error('calendars boom')
+    },
+  })
+  render(Accounts)
+
+  expect(await screen.findByText('Work')).toBeTruthy()
+  expect(await screen.findByRole('alert')).toBeTruthy()
+})
+
 test('saving a Display name sends it for that Calendar; blank clears it server-side', async () => {
   let calendars = [calendarRow()]
   const calls = serve({

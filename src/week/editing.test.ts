@@ -39,6 +39,7 @@ function timed(
     foreignZone: false,
     readOnly: false,
     calendarReadOnly: false,
+    calendarDisabled: false,
     declined: false,
     pending: false,
     conflict: false,

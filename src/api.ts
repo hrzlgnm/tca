@@ -191,6 +191,8 @@ export interface OccurrenceView {
   readOnly: boolean
   /** The read-only cause is a Read-only Calendar. */
   calendarReadOnly: boolean
+  /** The read-only cause is a Disabled (dormant) Calendar. */
+  calendarDisabled: boolean
   /** An Invitation the user declined: not planned time. */
   declined: boolean
   pending: boolean

@@ -265,9 +265,11 @@
         </ul>
       {/if}
       <p class="muted">
-        {occurrence?.calendarReadOnly
-          ? 'Its Calendar is read-only.'
-          : 'Only a Reply can change it.'}
+        {occurrence?.calendarDisabled
+          ? 'Its Calendar is disabled.'
+          : occurrence?.calendarReadOnly
+            ? 'Its Calendar is read-only.'
+            : 'Only a Reply can change it.'}
       </p>
       {#if ontrack}
         <div class="actions">{@render trackButton(ontrack)}</div>

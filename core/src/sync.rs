@@ -326,6 +326,21 @@ impl Sync {
                 let url = calendar_url(&base, &calendar.href)?;
                 let probed = std::time::Instant::now();
                 let probe = dav::calendar_probe(&self.client, &url, &login(creds))?;
+                // Disabled during the probe: this run must not push or pull
+                // for a Calendar that is now dormant.
+                if lock(store)
+                    .calendar(calendar.id)?
+                    .is_some_and(|current| current.disabled)
+                {
+                    return Ok(SyncReport {
+                        calendar: calendar.id,
+                        failed: None,
+                        lifecycle: Vec::new(),
+                        fetched: 0,
+                        removed: 0,
+                        reconciled: false,
+                    });
+                }
                 // A change queued during a slow probe still gets its Undo
                 // window: the push judges it against the time after.
                 let now = elapsed_since(now, probed);
@@ -452,15 +467,22 @@ impl Sync {
                     {
                         continue;
                     }
-                    let current = lock(store).is_calendar_gone(old.id)?;
+                    // Re-read the row: `before` predates the DAV request, so
+                    // a Calendar disabled (or resurrected) meanwhile must
+                    // not be reported from the stale snapshot.
+                    let current = lock(store).calendar(old.id)?;
+                    let (name, change) = match &current {
+                        Some(calendar) if calendar.disabled => continue,
+                        Some(calendar) if calendar.gone => {
+                            (calendar.effective_name().to_owned(), CalendarChange::Gone)
+                        }
+                        Some(_) => continue,
+                        None => (old.effective_name().to_owned(), CalendarChange::Removed),
+                    };
                     calendar_changes.push(CalendarChangeView {
                         calendar_id: old.id.raw(),
-                        name: old.effective_name().to_owned(),
-                        change: if current {
-                            CalendarChange::Gone
-                        } else {
-                            CalendarChange::Removed
-                        },
+                        name,
+                        change,
                         message: None,
                     });
                 }

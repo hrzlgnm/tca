@@ -409,7 +409,12 @@
     if (now.readOnly === open.readOnly && now.calendarReadOnly === open.calendarReadOnly) return
     editing = {
       ...editing,
-      occurrence: { ...open, readOnly: now.readOnly, calendarReadOnly: now.calendarReadOnly },
+      occurrence: {
+        ...open,
+        readOnly: now.readOnly,
+        calendarReadOnly: now.calendarReadOnly,
+        calendarDisabled: now.calendarDisabled,
+      },
     }
   }
 
@@ -559,6 +564,7 @@
       foreignZone: false,
       readOnly: false,
       calendarReadOnly: false,
+      calendarDisabled: false,
       declined: false,
       pending: true,
       conflict: false,
@@ -598,9 +604,11 @@
   const readOnlyReason = (occurrence: OccurrenceView) =>
     calendarGone(occurrence)
       ? 'Its Calendar is gone from the server'
-      : occurrence.calendarReadOnly
-        ? 'Its Calendar is read-only'
-        : 'Only a Reply can change it'
+      : occurrence.calendarDisabled
+        ? 'Its Calendar is disabled'
+        : occurrence.calendarReadOnly
+          ? 'Its Calendar is read-only'
+          : 'Only a Reply can change it'
   const movable = (occurrence: OccurrenceView) =>
     !occurrence.allDay && !occurrence.readOnly && !isGhost(occurrence)
   const unmovable = (occurrence: OccurrenceView) =>
@@ -1280,7 +1288,12 @@
   const quickDraft = (query: string) => {
     const draft = parseQuick(query, today, calendars)
     if (draft?.calendarId != null) {
-      return writableCalendars.some((calendar) => calendar.id === draft.calendarId) ? draft : null
+      if (writableCalendars.some((calendar) => calendar.id === draft.calendarId)) return draft
+      // The name matched a Calendar that can't be written to (Disabled,
+      // read-only or gone) — an enabled same-prefix Calendar may still
+      // match. If none does, the explicit name stands and no draft is made.
+      const retry = parseQuick(query, today, writableCalendars)
+      return retry?.calendarId != null ? retry : null
     }
     return calendars.length && defaultCalendars.length === 0 ? null : draft
   }

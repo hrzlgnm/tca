@@ -191,6 +191,8 @@ pub struct OccurrenceView {
     pub read_only: bool,
     /// The read-only cause is a Read-only Calendar, not the Event itself.
     pub calendar_read_only: bool,
+    /// The read-only cause is a Disabled (dormant) Calendar.
+    pub calendar_disabled: bool,
     /// An Invitation the user declined: not planned time.
     pub declined: bool,
     pub pending: bool,
@@ -1492,6 +1494,7 @@ struct Context {
     gone_calendars: HashSet<i64>,
     /// Calendars whose Events can't be edited: Read-only or Disabled.
     unwritable_calendars: HashSet<i64>,
+    disabled_calendars: HashSet<i64>,
     /// The user's address per Calendar, from the Account's login when it
     /// is one.
     me_by_calendar: HashMap<i64, Option<String>>,
@@ -1507,6 +1510,8 @@ struct Facts {
     read_only: bool,
     /// Its Calendar is Read-only or Disabled, so it can't be edited.
     calendar_read_only: bool,
+    /// Its Calendar is Disabled (dormant).
+    calendar_disabled: bool,
     /// The user's address in the Event's Calendar, for what differs per
     /// Occurrence.
     me: Option<String>,
@@ -1526,6 +1531,7 @@ impl Context {
             calendar_names: HashMap::new(),
             gone_calendars: HashSet::new(),
             unwritable_calendars: HashSet::new(),
+            disabled_calendars: HashSet::new(),
             me_by_calendar: HashMap::new(),
             tracked: HashMap::new(),
         };
@@ -1549,6 +1555,9 @@ impl Context {
             }
             if calendar.read_only || calendar.disabled {
                 context.unwritable_calendars.insert(calendar.id.raw());
+            }
+            if calendar.disabled {
+                context.disabled_calendars.insert(calendar.id.raw());
             }
             context.me_by_calendar.insert(calendar.id.raw(), me);
         }
@@ -1585,6 +1594,7 @@ impl Context {
                 || self.gone_calendars.contains(&local.calendar.raw())
                 || calendar_read_only,
             calendar_read_only,
+            calendar_disabled: self.disabled_calendars.contains(&local.calendar.raw()),
         }
     }
 }
@@ -1632,6 +1642,7 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
         foreign_zone: foreign(one, display),
         read_only: facts.read_only,
         calendar_read_only: facts.calendar_read_only,
+        calendar_disabled: facts.calendar_disabled,
         declined: facts.invitation && declined(local, one, facts.me.as_deref()),
         pending: local.pending,
         conflict: local.conflict,

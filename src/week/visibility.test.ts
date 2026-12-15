@@ -42,6 +42,7 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId: numb
     foreignZone: false,
     readOnly: false,
     calendarReadOnly: false,
+    calendarDisabled: false,
     declined: false,
     pending: false,
     conflict: false,
