@@ -881,6 +881,11 @@
    * editor, and refused again core-side. Multi-day and type come from
    * the entry; the lock from the connected tracker's stored date. */
   const entryReason = (entry: TimeEntryView): string | null => {
+    // A clipped entry's shown times are not its own (#126 review):
+    // editing from them would silently shrink it.
+    if (entry.clipped) {
+      return 'This entry extends beyond the shown range, so its full span is not visible here — edit it in Clockodo.'
+    }
     const day = (iso: string) => splitWall(wallAt(iso, zone)).day
     if (day(entry.start) !== day(entry.end)) {
       return 'Multi-day Time entries are read-only in tca — edit them in Clockodo.'
@@ -888,7 +893,7 @@
     if (tracker?.editLock && day(entry.start) < tracker.editLock) {
       return `This entry is before the edit lock (${tracker.editLock}) and cannot be changed in tca.`
     }
-    if (entry.serviceId === null) {
+    if (entry.serviceId === null || entry.customerId === null) {
       return 'This kind of Time entry cannot be edited in tca.'
     }
     return null
@@ -1427,10 +1432,13 @@
     if (!point) return
     const { entry } = pending
     const startWall = shiftWall(point, -pending.offset)
-    const length = wallMinutes(wallAt(entry.start, zone), wallAt(entry.end, zone))
-    const endWall = shiftWall(startWall, length)
-    if (splitWall(endWall).day !== splitWall(startWall).day) return
-    const span = { start: zonedInstant(startWall, zone), end: zonedInstant(endWall, zone) }
+    const start = zonedInstant(startWall, zone)
+    // Elapsed, not wall-clock, duration: across a DST transition the
+    // wall labels stretch or fold, the span of work must not (#126 review).
+    const elapsed = Date.parse(entry.end) - Date.parse(entry.start)
+    const end = new Date(Date.parse(start) + elapsed).toISOString().replace(/\.000Z$/, 'Z')
+    if (splitWall(wallAt(end, zone)).day !== splitWall(startWall).day) return
+    const span = { start, end }
     const placed = { ...entry, ...span }
     if (event.shiftKey) {
       openEntry(placed, event.ctrlKey ? 'create' : 'update')
@@ -2207,6 +2215,9 @@
         onpointermove={onGridMove}
         onpointerup={onGridUp}
         onpointercancel={() => {
+          // A touch the browser took over (scroll, gesture) ends lane
+          // and entry drags without applying anything (#126 review).
+          entryDrag = null
           laneDrag = null
           if (drag?.occurrence) {
             unmove(drag.occurrence)
@@ -2304,29 +2315,36 @@
             style="top:{run.start * HOUR + 1}px; height:{Math.max(height, MIN_CARD_HOURS) * HOUR -
               2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
           >
-            <button
-              class="run"
-              class:unbillable={!run.billable}
-              data-key="{LANE_PREFIX}{run.ids[0]}"
-              aria-label="{label}, {clockText(run.start)}–{clockText(run.endLabel)}"
-              title={tracker?.needsLogin
-                ? 'Clockodo needs login: these Time entries may be out of date'
-                : undefined}
-              onclick={(event) => {
-                if (suppressLaneClick) {
-                  suppressLaneClick = false
-                  return
-                }
-                const entry = entryById(run.ids[0])
-                if (entry) openEntry(entry, 'update', event.currentTarget)
-              }}
-            >
-              <span class="t">{label || run.customer}</span>
-              {#if height >= 0.75}
-                <span class="m">{clockText(run.start)} – {clockText(run.endLabel)}</span>
-              {/if}
-              {#if height >= 0.5}<span class="m">{duration(run.ms)}</span>{/if}
-            </button>
+            {#each run.parts as part (part.id)}
+              {@const partHeight = part.end - part.start}
+              <button
+                class="run part"
+                class:unbillable={!run.billable}
+                data-key="{LANE_PREFIX}{part.id}"
+                style="top:{(part.start - run.start) * HOUR}px; height:{Math.max(
+                  partHeight,
+                  MIN_CARD_HOURS,
+                ) * HOUR}px"
+                aria-label="{label}, {clockText(part.start)}–{clockText(part.end)}"
+                title={tracker?.needsLogin
+                  ? 'Clockodo needs login: these Time entries may be out of date'
+                  : undefined}
+                onclick={(event) => {
+                  if (suppressLaneClick) {
+                    suppressLaneClick = false
+                    return
+                  }
+                  const entry = entryById(part.id)
+                  if (entry) openEntry(entry, 'update', event.currentTarget)
+                }}
+              >
+                <span class="t">{label || run.customer}</span>
+                {#if height >= 0.75}
+                  <span class="m">{clockText(part.start)} – {clockText(part.end)}</span>
+                {/if}
+                {#if height >= 0.5}<span class="m">{duration(part.to - part.from)}</span>{/if}
+              </button>
+            {/each}
           </div>
         {/each}
         {#if visibleDays.includes(nowAt.day)}
@@ -3058,6 +3076,14 @@
   }
   .run.unbillable {
     opacity: 0.65;
+  }
+  /* Each entry in a merged run is its own drag surface (#126 review):
+   * absolutely placed over its segment, never touch-panned away. */
+  .run.part {
+    position: absolute;
+    left: 0;
+    width: 100%;
+    touch-action: none;
   }
   .run .t {
     font-weight: 600;

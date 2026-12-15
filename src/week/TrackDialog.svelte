@@ -26,6 +26,7 @@
     type Booking,
     type Choice,
     type EntryEdit,
+    type OccurrenceId,
     type OccurrenceView,
     type Pickers,
     type Suggestion,
@@ -433,11 +434,13 @@
           text: entryTarget.entry.text ?? '',
         }
       : null
-  const priorBooking = (): Booking | null => {
+  const priorBooking = (occurrenceId: OccurrenceId | null = null): Booking | null => {
     const edit = priorEdit()
     return edit
       ? {
-          occurrenceId: null,
+          // The Occurrence the deleted entry was booked from, when
+          // deleting returned one: Undo re-links the marker (#126 review).
+          occurrenceId,
           choice: edit.choice,
           start: edit.start,
           end: edit.end,
@@ -452,8 +455,8 @@
     busy = true
     error = null
     try {
-      await deleteTimeEntry(entryTarget.entry.id)
-      ondeleted?.(priorBooking())
+      const undone = await deleteTimeEntry(entryTarget.entry.id)
+      ondeleted?.(priorBooking(undone.occurrenceId))
     } catch (err) {
       error = apiError(err).message
       busy = false

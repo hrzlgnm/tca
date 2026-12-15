@@ -231,6 +231,9 @@ export interface TimeEntryView {
   service: string
   text: string | null
   billable: boolean
+  /** The shown range cut this entry's span: its start/end are clipped
+   * and it must never be edited from them (#126 review). */
+  clipped: boolean
   /** The ids it was booked with (#126), when Clockodo listed them. */
   customerId: number | null
   projectId: number | null

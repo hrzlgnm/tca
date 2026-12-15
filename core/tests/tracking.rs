@@ -297,6 +297,7 @@ fn booking_an_event_posts_one_entry_and_marks_the_occurrence_tracked() {
                 "service": "Meetings",
                 "text": "Standup",
                 "billable": false,
+                "clipped": false,
                 "customerId": 1,
                 "projectId": 10,
                 "subprojectId": Value::Null,

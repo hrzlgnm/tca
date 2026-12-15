@@ -206,6 +206,7 @@ test('a hidden Calendar counts in neither the lane’s untracked spans nor the d
     service: 'Design',
     text: 'Standup',
     billable: true,
+    clipped: false,
     customerId: 1,
     projectId: 10,
     subprojectId: null,

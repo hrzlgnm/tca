@@ -41,6 +41,7 @@ const entry = (start: string, end: string, project: string, service: string): Ti
   service,
   text: null,
   billable: true,
+  clipped: false,
   customerId: 1,
   projectId: 10,
   subprojectId: null,

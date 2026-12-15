@@ -54,6 +54,7 @@ const mockups: TimeEntryView = {
   service: 'Design',
   text: 'Mockups',
   billable: true,
+  clipped: false,
   customerId: 1,
   projectId: 10,
   subprojectId: null,
@@ -95,6 +96,7 @@ function serve(served: Served) {
             projects: [
               {
                 id: 10,
+                clipped: false,
                 customerId: 1,
                 name: 'Website',
                 billableDefault: true,
@@ -137,8 +139,13 @@ test('Time entries run beside the day, merged back to back, with times, duration
   })
   render(WeekView, { zone: 'UTC' })
 
-  const run = await screen.findByRole('button', { name: /Website · Design, 08:00–09:45/ })
-  expect(run.textContent).toContain('1h 45m')
+  // Adjacent same-choice entries merge into one run of two targets,
+  // each showing its own span and duration (#126 review).
+  const parts = await screen.findAllByRole('button', { name: /Website · Design/ })
+  expect(parts).toHaveLength(2)
+  expect(parts[0].getAttribute('aria-label')).toBe('Website · Design, 08:00–09:00')
+  expect(parts[0].textContent).toContain('1h')
+  expect(parts[1].getAttribute('aria-label')).toBe('Website · Design, 09:00–09:45')
   // Planned 09:00–11:00, tracked until 09:45: the rest is not tracked.
   expect(screen.getAllByText('not tracked')).toHaveLength(1)
   const monday = screen.getAllByRole('columnheader')[0]
@@ -156,10 +163,14 @@ test('Time entries run beside the day, merged back to back, with times, duration
 test('a run opens its editor, pre-filled from the entry (#126)', async () => {
   serve({ tracker: ada, entries: [mockups, review] })
   render(WeekView, { zone: 'UTC' })
-  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  // The two entries merge into one run; each segment is its own target,
+  // and the second opens the second entry (#126 review).
+  const runs = await screen.findAllByRole('button', { name: /Website · Design/ })
+  expect(runs).toHaveLength(2)
+  await fireEvent.click(runs[1])
 
   const editor = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
-  for (const text of ['Acme', 'Website', 'Design', '08:00–09:00', 'Mockups']) {
+  for (const text of ['Acme', 'Website', 'Design', '09:00–09:45', 'Review']) {
     expect(editor.textContent).toContain(text)
   }
   expect(within(editor).getByRole('button', { name: /^Save/ })).toBeTruthy()

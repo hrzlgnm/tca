@@ -53,6 +53,7 @@ const mockups: TimeEntryView = {
   service: 'Design',
   text: 'Mockups',
   billable: true,
+  clipped: false,
   customerId: 1,
   projectId: 10,
   subprojectId: null,
@@ -118,7 +119,7 @@ function serve(served: Served) {
         case 'update_time_entry':
           return { ...booked, occurrenceId: null }
         case 'delete_time_entry':
-          return { occurrenceId: null }
+          return { occurrenceId: { calendarId: 1, uid: 'mockups@tca', recurrenceId: null } }
         case 'get_clockodo_pickers':
           return (
             served.pickers ?? {
@@ -164,6 +165,7 @@ const booked = {
     service: 'Meetings',
     text: 'Planning',
     billable: false,
+    clipped: false,
     customerId: 1,
     projectId: 10,
     subprojectId: null,
@@ -404,8 +406,10 @@ test('deleting from the editor removes the entry, and Undo re-books it (#126)', 
   await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  // Undo re-books the deletion's fields under the Occurrence it returned,
+  // so the tracked marker comes back with the entry (#126 review).
   expect(args.booking).toMatchObject({
-    occurrenceId: null,
+    occurrenceId: { calendarId: 1, uid: 'mockups@tca', recurrenceId: null },
     start: '2026-12-14T08:00:00Z',
     end: '2026-12-14T09:00:00Z',
     text: 'Mockups',

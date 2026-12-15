@@ -41,6 +41,9 @@ export interface LaneRun {
   billable: boolean
   texts: string[]
   ids: number[]
+  /** Each constituent entry's drawn segment, so every entry in a run
+   * is its own click and drag target (#126 review). */
+  parts: { id: number; start: number; end: number; from: number; to: number }[]
 }
 
 /** A span of planned time no Time entry covers, in hours of its day. */
@@ -123,6 +126,14 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
         last.ms += to - from
         last.ids.push(entry.id)
         if (entry.text) last.texts.push(entry.text)
+        const partStart = wallClock(from, zone).hours
+        last.parts.push({
+          id: entry.id,
+          start: partStart,
+          end: drawnEnd(partStart, from, to, dayBounds, zone),
+          from,
+          to,
+        })
         continue
       }
       const start = wallClock(from, zone).hours
@@ -140,6 +151,7 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
         billable: entry.billable,
         texts: entry.text ? [entry.text] : [],
         ids: [entry.id],
+        parts: [{ id: entry.id, start, end: drawnEnd(start, from, to, dayBounds, zone), from, to }],
       }
       runs.push(last)
     }
