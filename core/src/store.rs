@@ -2161,7 +2161,7 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     fn rebuilding_a_table_in_a_migration_keeps_the_rows_that_refer_to_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tca.db");
-        drop(store_with_a_pending_change(&path, &MIGRATIONS[..2]));
+        drop(store_with_a_pending_change(&path, &MIGRATIONS[..3]));
         // SQLite's documented way to change a table: build a new one, copy,
         // drop the old one, rename.
         let rebuild = "CREATE TABLE resources_new (

@@ -44,7 +44,10 @@ function serve(
   mockIPC(
     (cmd, args) => {
       calls.push(cmd)
-      if (cmd === 'list_calendars') return calendars
+      if (cmd === 'list_calendars') {
+        const handler = more[cmd]
+        return handler ? handler(args as Args) : calendars
+      }
       if (cmd === 'get_range') {
         const query = (args as { query: RangeQuery }).query
         queries.push(query)
@@ -195,13 +198,10 @@ test('Sync now in the palette asks the core to sync', async () => {
 })
 
 test('a gone Calendar is struck through and named in the legend', async () => {
-  render(WeekView, {
-    props: {
-      serve: serve(() => [], {
-        list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
-      }),
-    },
+  serve(() => [], {
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
   })
+  render(WeekView, { zone: 'UTC' })
 
   const legend = await screen.findByRole('list', { name: 'Calendars' })
   const gone = await screen.findByText(/Work.*gone from server/i)
@@ -211,13 +211,10 @@ test('a gone Calendar is struck through and named in the legend', async () => {
 })
 
 test('gone Calendars are excluded from quick-create defaults', async () => {
-  render(WeekView, {
-    props: {
-      serve: serve(() => [], {
-        list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
-      }),
-    },
+  serve(() => [], {
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
   })
+  render(WeekView, { zone: 'UTC' })
 
   await screen.findByRole('button', { name: /Commands/ })
   await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
@@ -262,13 +259,13 @@ test('a calendarChanged event re-pulls the week', async () => {
 })
 
 test('a rejected gone-Calendar removal shows a message', async () => {
-  const sent = serve(() => [], {
+  serve(() => [], {
     list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
     remove_calendar: () => {
       throw new Error('Calendar still has Pending changes')
     },
   })
-  render(WeekView, { props: { serve: sent.serve } })
+  render(WeekView, { zone: 'UTC' })
 
   await screen.findByRole('button', { name: /Commands/ })
   await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))

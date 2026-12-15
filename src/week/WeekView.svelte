@@ -884,7 +884,9 @@
     let syncEventSeen = false
     const stopOutcome = onCoreEvent<SyncOutcome>(CoreEvent.syncOutcome, (outcome) => {
       const changes = outcome.accounts.flatMap((account) => account.calendars)
-      const removed = changes.filter((change) => change.change === 'removed' || change.change === 'gone')
+      const removed = changes.filter(
+        (change) => change.change === 'removed' || change.change === 'gone',
+      )
       const failed = changes.filter((change) => change.change === 'failed')
       outcomeStatus = removed.length
         ? `Calendar ${removed.map((change) => `“${change.name}”`).join(', ')} was deleted on the server`
@@ -973,7 +975,9 @@
           style="--c:{colorOf.get(calendar.id)}"
           class:gone={calendar.gone}
           title={calendar.gone ? 'Gone from the server' : undefined}
-        >{calendar.name}{calendar.gone ? ' — gone from server' : ''}</li>
+        >
+          {calendar.name}{calendar.gone ? ' — gone from server' : ''}
+        </li>
       {/each}
     </ul>
     <button class="cmd" onclick={openPalette}><kbd>Ctrl K</kbd> Commands</button>
