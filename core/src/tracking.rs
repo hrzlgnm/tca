@@ -149,7 +149,7 @@ pub fn book(
     store: &Mutex<Store>,
     booking: &Booking,
 ) -> Result<Booked, ApiError> {
-    let _one_at_a_time = lock(&tracker.booking);
+    let _one_at_a_time = lock(&tracker.refreshing);
     let id = &booking.occurrence_id;
     let occurrence = TrackedOccurrence {
         calendar: CalendarId::from_raw(id.calendar_id),
@@ -229,6 +229,8 @@ pub fn undo(
     store: &Mutex<Store>,
     entry_id: i64,
 ) -> Result<Undone, ApiError> {
+    // An older refresh must not put the deleted entry back.
+    let _one_at_a_time = lock(&tracker.refreshing);
     tracker.delete(store, entry_id)?;
     let occurrence = lock(store).remove_time_entry(entry_id)?;
     Ok(Undone {

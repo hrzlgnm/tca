@@ -37,12 +37,14 @@ const CREATED: &str = r#"{"entry":{"id":900,"customers_id":1,"projects_id":10,"s
 "billable":0,"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z",
 "duration":900,"text":"Standup","time_insert":"2026-12-14T08:20:00Z"}}"#;
 
-/// The four picker lists, in the order the core asks for them.
-const PICKERS: [(&str, &str); 4] = [
+/// The four picker lists, in the order the core asks for them, then the
+/// span as Clockodo lists it just before the POST.
+const PICKERS: [(&str, &str); 5] = [
     ("200 OK", CUSTOMERS),
     ("200 OK", PROJECTS),
     ("200 OK", SUBPROJECTS),
     ("200 OK", SERVICES),
+    ("200 OK", NOTHING),
 ];
 
 /// A one-off Event in Berlin time: Dec 14, 09:00–09:15 CET.
@@ -253,6 +255,13 @@ fn booking_an_event_posts_one_entry_and_marks_the_occurrence_tracked() {
         assert!(request.starts_with(path), "{request}");
         assert!(request.contains("filter%5Bactive%5D=true"), "{request}");
     }
+    // The span as it is, so a lost answer can be told apart from it.
+    assert!(
+        f.requests
+            .recv()
+            .unwrap()
+            .starts_with("GET /api/v2/entries?")
+    );
     let (line, body) = line_and_body(&f.requests.recv().unwrap());
     assert!(line.starts_with("POST /api/v2/entries "), "{line}");
     assert_eq!(
@@ -318,7 +327,7 @@ fn tracked_entry(f: &Fixture, title: &str, date: &str) -> Value {
 fn a_tracked_occurrence_is_not_booked_twice() {
     let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
     tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
-    for _ in 0..5 {
+    for _ in 0..6 {
         f.requests.recv().unwrap();
     }
 
@@ -469,7 +478,7 @@ fn a_lost_answer_is_checked_by_reading_the_span_back_never_by_posting_again() {
     let booked = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
     assert_eq!(booked.entry.id, 900);
     assert!(booked.entry.billable);
-    for _ in 0..4 {
+    for _ in 0..5 {
         f.requests.recv().unwrap();
     }
     assert!(
@@ -517,7 +526,7 @@ fn undo_deletes_the_entry_and_untracks_its_occurrence() {
         .concat(),
     );
     tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
-    for _ in 0..5 {
+    for _ in 0..6 {
         f.requests.recv().unwrap();
     }
 
@@ -577,5 +586,24 @@ fn an_entry_deleted_in_clockodo_untracks_its_occurrence_on_the_next_refresh() {
 
     let week = contract::range_window("2026-12-14", "2026-12-20", "Europe/Berlin").unwrap();
     f.tracker.refresh(&f.store, week.start, week.end).unwrap();
+    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
+}
+
+#[test]
+fn a_lost_answer_never_takes_an_entry_that_was_there_before_the_post() {
+    // The user's own Standup entry, made elsewhere and never cached.
+    let f = fixture(vec![
+        ("200 OK", CUSTOMERS),
+        ("200 OK", PROJECTS),
+        ("200 OK", SUBPROJECTS),
+        ("200 OK", SERVICES),
+        ("200 OK", FOUND),
+        ("DROP", ""),
+        ("200 OK", FOUND),
+    ]);
+
+    let (kind, _) =
+        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+    assert_eq!(kind, ErrorKind::Network);
     assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
 }

@@ -61,6 +61,10 @@ interface Served {
   occurrences?: OccurrenceView[]
   /** What `book_tracking` answers. */
   booked?: unknown
+  /** What `get_tracking_suggestion` answers. */
+  suggestion?: unknown
+  /** What `book_tracking` rejects with, instead of answering. */
+  bookError?: unknown
 }
 
 function serve(served: Served) {
@@ -80,7 +84,7 @@ function serve(served: Served) {
         case 'refresh_time_entries':
           return null
         case 'get_tracking_suggestion':
-          return null
+          return served.suggestion ?? null
         case 'get_clockodo_pickers':
           return {
             customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
@@ -89,6 +93,7 @@ function serve(served: Served) {
             services: [{ id: 5, name: 'Meetings' }],
           }
         case 'book_tracking':
+          if (served.bookError) throw served.bookError
           return served.booked
         case 'undo_tracking':
           return { occurrenceId: (args as Args).entryId }
@@ -177,4 +182,66 @@ test('a tracked Event shows its check and c opens its entry instead of booking t
   await fireEvent.keyDown(window, { key: 'c' })
   await screen.findByRole('dialog', { name: /Time entry: Acme/ })
   expect(calls.map(([cmd]) => cmd)).not.toContain('get_clockodo_pickers')
+})
+
+test('c on a tracked Event opens its entry even with the lane hidden', async () => {
+  localStorage.setItem('tca.timeLane', 'off')
+  const planning = {
+    ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
+    trackedEntryId: 1,
+  }
+  serve({
+    tracker: ada,
+    occurrences: [planning],
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(await screen.findByRole('dialog', { name: /Time entry: Acme/ })).toBeTruthy()
+})
+
+test('a cleared time field disables booking instead of breaking the dialog', async () => {
+  serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Meetings' }))
+  await fireEvent.input(await screen.findByLabelText('Start'), { target: { value: '' } })
+  expect(screen.getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', true)
+})
+
+test('an unconfirmed booking keeps the confirm line and can’t be booked again from it', async () => {
+  serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+    suggestion: {
+      choice: { customerId: 1, projectId: null, subprojectId: null, serviceId: 5, billable: true },
+      customer: 'Acme',
+      project: null,
+      subproject: null,
+      service: 'Meetings',
+      via: 'title',
+    },
+    bookError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  expect((await screen.findByRole('alert')).textContent).toContain('Clockodo did not answer')
+  expect(screen.getByText(/Mapping from same title/)).toBeTruthy()
+  expect(screen.getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', true)
 })

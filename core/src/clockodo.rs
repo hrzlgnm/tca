@@ -518,10 +518,11 @@ pub struct TimeTracker {
     pub(crate) api: Api,
     /// Held for a whole refresh, request and write: refreshes run one at a
     /// time, so the one written last also read Clockodo last.
-    refreshing: Mutex<()>,
-    /// Held for a whole booking, check to link: one Occurrence can't be
-    /// booked twice by two quick requests.
-    pub(crate) booking: Mutex<()>,
+    /// Also held for a whole booking or Undo, check to link: one
+    /// Occurrence can't be booked twice by two quick requests, and a refresh
+    /// read before a booking can't write over it (dropping its entry, and
+    /// with it the Occurrence's link).
+    pub(crate) refreshing: Mutex<()>,
 }
 
 impl TimeTracker {
@@ -533,7 +534,6 @@ impl TimeTracker {
             keyring,
             api: Api::new(base, app_id),
             refreshing: Mutex::new(()),
-            booking: Mutex::new(()),
         }
     }
 
@@ -717,8 +717,9 @@ impl TimeTracker {
 
     /// Books `entry` once. Its POST isn't idempotent, so an unanswered one
     /// is never sent again: tca reads the span back instead and takes an
-    /// entry there that wasn't cached before as the booking (decision #26).
-    /// Unconfirmed either way, it is [`TrackerError::Uncertain`].
+    /// entry there that Clockodo didn't list just before the POST as the
+    /// booking (decision #26). Unconfirmed either way, it is
+    /// [`TrackerError::Uncertain`].
     pub fn create(
         &self,
         store: &Mutex<Store>,
@@ -729,24 +730,26 @@ impl TimeTracker {
                 .map_err(|err| TrackerError::Server(format!("{text:?}: {err}")))
         };
         let (since, until) = (span(entry.time_since)?, span(entry.time_until)?);
-        let known: Vec<i64> = lock(store)
-            .time_entries_overlapping(since.as_second(), until.as_second())?
-            .into_iter()
-            .map(|cached| cached.id)
-            .collect();
+        let (from, to) = (
+            since.saturating_sub(WIDEN).unwrap_or(since),
+            until.saturating_add(WIDEN).unwrap_or(until),
+        );
         self.with_login(store, |login, tracker| {
+            // What is there before the POST, from Clockodo itself: the
+            // cache may not cover this span.
+            let known: Vec<i64> = self
+                .api
+                .entries(login, tracker.user_id, from, to)?
+                .into_iter()
+                .map(|before| before.id)
+                .collect();
             let lost = match self.api.create(login, entry) {
                 Err(TrackerError::Unreachable(what) | TrackerError::Server(what)) => what,
                 other => return other,
             };
             let found = self
                 .api
-                .entries(
-                    login,
-                    tracker.user_id,
-                    since.saturating_sub(WIDEN).unwrap_or(since),
-                    until.saturating_add(WIDEN).unwrap_or(until),
-                )
+                .entries(login, tracker.user_id, from, to)
                 .map_err(|_| TrackerError::Uncertain(lost.clone()))?;
             found
                 .into_iter()

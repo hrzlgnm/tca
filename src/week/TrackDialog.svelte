@@ -76,14 +76,21 @@
   /** The wall times the two fields name; the end keeps the Event's
    * midnights, and an end before the start runs into the next day. */
   const times = $derived.by(() => {
+    // A field being typed in (or cleared) names no time yet.
+    const hhmm = /^\d\d:\d\d$/
+    if (!hhmm.test(from) || !hhmm.test(to)) return null
     const start: WallTime = `${startWall.slice(0, 10)}T${from}`
     const endDay = splitWall(shiftWall(startWall, span)).day
     let end: WallTime = `${endDay}T${to}`
     if (wallMinutes(start, end) <= 0) end = shiftWall(end, 1440)
     return { start: zonedInstant(start, zone), end: zonedInstant(end, zone) }
   })
-  const length = $derived(Date.parse(times.end) - Date.parse(times.start))
-  const overlap = $derived(overlapText(entries, times.start, times.end))
+  const length = $derived(times ? Date.parse(times.end) - Date.parse(times.start) : 0)
+  const overlap = $derived(times ? overlapText(entries, times.start, times.end) : null)
+  /** Clockodo may have booked it already (`bookingUncertain`): booking
+   * again here could book it twice, so only the lane can tell. */
+  let uncertain = $state(false)
+  const bookable = $derived(!busy && !uncertain && length > 0)
 
   void (async () => {
     try {
@@ -126,7 +133,7 @@
   const changed = $derived(
     !!suggestion && !!choice && JSON.stringify(choice) !== JSON.stringify({ ...suggestion.choice }),
   )
-  const confirmOnly = $derived(!!suggestion && !changing && !error)
+  const confirmOnly = $derived(!!suggestion && !changing)
 
   /** The options of the current step, by name, filtered by the query. */
   const options = $derived.by(() => {
@@ -203,7 +210,7 @@
   }
 
   async function book() {
-    if (!choice || busy) return
+    if (!choice || !times || !bookable) return
     busy = true
     error = null
     try {
@@ -219,6 +226,7 @@
     } catch (err) {
       const failed = apiError(err)
       error = failed.message
+      if (failed.kind === 'bookingUncertain') uncertain = true
       // A mapping Clockodo no longer offers: choose again.
       if (failed.kind === 'staleMapping') {
         changing = true
@@ -284,7 +292,7 @@
           › {names.subproject}{/if} › <b>{names.service}</b>
       </p>
       <p class="muted">
-        {clock(times.start)}–{clock(times.end)} · {duration(length)} · {billable
+        {times ? `${clock(times.start)}–${clock(times.end)}` : ''} · {duration(length)} · {billable
           ? 'billable'
           : 'not billable'} · {text}
       </p>
@@ -292,7 +300,7 @@
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
       <div class="actions">
         <button type="button" onclick={change}>Change…<kbd>e</kbd></button>
-        <button type="button" class="book" disabled={busy} onclick={book}>
+        <button type="button" class="book" disabled={!bookable} onclick={book}>
           Book<kbd>Enter</kbd>
         </button>
       </div>
@@ -349,7 +357,7 @@
         {/if}
         {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
         <div class="actions">
-          <button type="button" class="book" disabled={busy || length <= 0} onclick={book}>
+          <button type="button" class="book" disabled={!bookable} onclick={book}>
             Book<kbd>Enter</kbd>
           </button>
         </div>
