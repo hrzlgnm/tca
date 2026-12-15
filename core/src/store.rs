@@ -25,12 +25,16 @@ use crate::{
 };
 
 /// Schema migrations, in order: the database's `user_version` counts how
-/// many have run. Never edit one that has shipped; append a new one.
+/// many have run. Never edit one that has shipped; append a new one. The
+/// CREATEs carry IF NOT EXISTS so a store whose `user_version` lags its
+/// schema — a dev build that merged or split migrations against the real
+/// store — recovers on open instead of failing every open; the ALTERs have
+/// no such form and stay strict.
 const MIGRATIONS: &[&str] = &[
     r#"
 -- Account and Calendar ids cross to the UI, which can hold one past its
 -- removal: AUTOINCREMENT keeps a removed id from naming a newer row.
-CREATE TABLE accounts (
+CREATE TABLE IF NOT EXISTS accounts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     base_url    TEXT NOT NULL,
     username    TEXT NOT NULL,
@@ -38,7 +42,7 @@ CREATE TABLE accounts (
     needs_login INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
-CREATE TABLE calendars (
+CREATE TABLE IF NOT EXISTS calendars (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id   INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     href         TEXT NOT NULL,
@@ -46,14 +50,14 @@ CREATE TABLE calendars (
     UNIQUE (account_id, href)
 ) STRICT;
 
-CREATE TABLE calendar_sync (
+CREATE TABLE IF NOT EXISTS calendar_sync (
     calendar_id    INTEGER PRIMARY KEY REFERENCES calendars (id) ON DELETE CASCADE,
     sync_token     TEXT,
     ctag           TEXT,
     last_reconcile INTEGER
 ) STRICT;
 
-CREATE TABLE resources (
+CREATE TABLE IF NOT EXISTS resources (
     calendar_id INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
     href        TEXT NOT NULL,
     uid         TEXT NOT NULL,
@@ -65,9 +69,9 @@ CREATE TABLE resources (
     PRIMARY KEY (calendar_id, href)
 ) STRICT, WITHOUT ROWID;
 
-CREATE INDEX resources_uid ON resources (calendar_id, uid);
+CREATE INDEX IF NOT EXISTS resources_uid ON resources (calendar_id, uid);
 
-CREATE TABLE pending_changes (
+CREATE TABLE IF NOT EXISTS pending_changes (
     seq              INTEGER PRIMARY KEY AUTOINCREMENT,
     calendar_id      INTEGER NOT NULL,
     href             TEXT NOT NULL,
@@ -84,7 +88,7 @@ CREATE TABLE pending_changes (
     FOREIGN KEY (calendar_id, href) REFERENCES resources (calendar_id, href) ON DELETE CASCADE
 ) STRICT;
 
-CREATE INDEX pending_changes_target ON pending_changes (calendar_id, href);
+CREATE INDEX IF NOT EXISTS pending_changes_target ON pending_changes (calendar_id, href);
 "#,
     r#"
 -- A push may have landed a write it could not confirm. Unlike attempts
@@ -119,7 +123,7 @@ ALTER TABLE pending_changes ADD COLUMN push_claimed_at_ms INTEGER;
 "#,
     r#"
 -- The one Time tracker (Clockodo). Its API key lives in the keyring.
-CREATE TABLE time_tracker (
+CREATE TABLE IF NOT EXISTS time_tracker (
     id          INTEGER PRIMARY KEY CHECK (id = 1),
     email       TEXT NOT NULL,
     user_id     INTEGER NOT NULL,
@@ -130,7 +134,7 @@ CREATE TABLE time_tracker (
     r#"
 -- The connected Time tracker's Time entries, as last read: the lane shows
 -- them offline. Times are Unix seconds, UTC.
-CREATE TABLE time_entries (
+CREATE TABLE IF NOT EXISTS time_entries (
     id       INTEGER PRIMARY KEY,
     since    INTEGER NOT NULL,
     until    INTEGER NOT NULL,
@@ -140,7 +144,7 @@ CREATE TABLE time_entries (
     text     TEXT,
     billable INTEGER NOT NULL
 );
-CREATE INDEX time_entries_since ON time_entries (since);
+CREATE INDEX IF NOT EXISTS time_entries_since ON time_entries (since);
 "#,
 ];
 
@@ -2598,6 +2602,30 @@ mod tests {
         let mut late = Connection::open(&path).unwrap();
         migrate(&mut late, MIGRATIONS).unwrap();
         assert_eq!(store.pending_changes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_store_whose_version_lags_its_schema_still_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        // Open one migration behind, then apply the last migration's SQL
+        // by hand: the schema is current, user_version is not.
+        drop(Store::open_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(MIGRATIONS.last().unwrap()).unwrap();
+        conn.execute(
+            "INSERT INTO time_entries (id, since, until, customer, service, billable)
+             VALUES (1, 10, 20, 'Customer', 'Service', 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(user_version(&store.conn).unwrap(), MIGRATIONS.len());
+        let entries = store.time_entries_overlapping(0, 30).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].customer, "Customer");
     }
 
     #[test]
