@@ -75,7 +75,7 @@ CI spell-checks the repo with [typos](https://github.com/crate-ci/typos); run `t
 
 ## Commits and releases
 
-PRs are squash-merged, and the PR title becomes the commit on `main`, so every PR title must be a [Conventional Commit](https://www.conventionalcommits.org/): `<type>(<optional scope>): <summary>`, with `!` before the colon for a breaking change. CI (`.github/workflows/pr-title.yml`) rejects other titles. Use branch commit messages of the same form too.
+PRs are squash-merged, and the PR title becomes the commit on `main`, so every PR title must be a [Conventional Commit](https://www.conventionalcommits.org/): `<type>(<optional scope>): <summary>`, with `!` before the colon for a breaking change. CI (`.github/workflows/ci.yml`) rejects other titles. Use branch commit messages of the same form too.
 
 Types: `feat`, `fix`, `perf`, `revert`, `deps`, `docs`, `style`, `chore`, `refactor`, `test`, `build`, `ci`. Scopes are lowercase, e.g. `feat(sync): …`.
 

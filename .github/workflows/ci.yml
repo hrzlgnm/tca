@@ -7,6 +7,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # edited revalidates the PR title; the code jobs below skip title-only edits.
+    types: [opened, edited, reopened, synchronize]
 
 permissions:
   contents: read
@@ -35,6 +37,25 @@ jobs:
     name: 🔬 Check workflows
     uses: hrzlgnm/actions/.github/workflows/actionlint-reusable.yml@c15d4481dfbb0c6954ef5a1d11b0f56e760e96b9 # v2.16.0
 
+  pr-title:
+    name: Conventional Commit title
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-slim
+    permissions: {}
+    steps:
+      # PRs are squash-merged with the PR title as the commit message, so the title must be a
+      # Conventional Commit. Types match the changelog sections in release-please-config.json.
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|perf|revert|deps|docs|style|chore|refactor|test|build|ci)(\([a-z0-9._/-]+\))?!?: [^ ].*$'
+          if [[ "$TITLE" =~ $pattern ]]; then
+            echo "OK: $TITLE"
+          else
+            echo "::error::PR title is not a Conventional Commit: \"$TITLE\". Expected e.g. \"feat(sync): add ETag reconcile\". Allowed types: feat fix perf revert deps docs style chore refactor test build ci."
+            exit 1
+          fi
+
   changes:
     name: 🔍 Detect changes
     runs-on: ubuntu-slim
@@ -62,7 +83,7 @@ jobs:
   prettier:
     name: Prettier
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event.action != 'edited' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -76,7 +97,7 @@ jobs:
   frontend:
     name: Frontend
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event.action != 'edited' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -90,7 +111,7 @@ jobs:
   rust:
     name: Rust
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event.action != 'edited' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
     # Reused from mdns-browser: Ubuntu 26.04 with libwebkit2gtk-4.1-dev and
     # librsvg2-dev preinstalled, so no slow apt-get step here. Digest pinned;
@@ -154,6 +175,7 @@ jobs:
       - spdx
       - typos
       - actionlint
+      - pr-title
       - prettier
       - frontend
       - rust
@@ -162,5 +184,5 @@ jobs:
       - name: Check whether the needed jobs succeeded or failed
         uses: re-actors/alls-green@a638d6464689bbb24c325bb3fe9404d63a913030
         with:
-          allowed-skips: prettier, frontend, rust
+          allowed-skips: prettier, frontend, rust, pr-title
           jobs: ${{ toJSON(needs) }}
