@@ -705,7 +705,7 @@ impl EventResource {
 
     /// The master's SUMMARY text, if it has one.
     pub fn summary(&self) -> Option<String> {
-        self.master()
+        self.edited()
             .and_then(|master| master.prop::<SUMMARY>())
             .map(|summary| summary.0.into_owned())
     }

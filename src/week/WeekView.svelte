@@ -534,7 +534,8 @@
       calendarId: occurrence.id.calendarId,
       title: occurrence.title,
       start: shiftWall(times.start, 24 * 60),
-      end: shiftWall(times.end, 24 * 60),
+      // Its real length: across a clock change the shown end can mislead.
+      end: shiftWall(times.start, 24 * 60 + times.length),
     }
     getOccurrence(occurrence.id)
       .then((detail) =>
@@ -566,7 +567,9 @@
       const times = now && span(now)
       if (!times) return
       const start = shiftWall(times.start, startBy)
-      const end = shiftWall(times.end, endBy)
+      // A move keeps its real length; a resize goes by the shown end,
+      // and is refused where that reads before the start (a fall-back).
+      const end = startBy === endBy ? shiftWall(start, times.length) : shiftWall(times.end, endBy)
       if (end > start) return commitMove(occurrence, start, end)
     })
   }
@@ -1406,6 +1409,8 @@
   }
   .ev.movable {
     cursor: grab;
+    /* A finger drags it rather than scrolling the grid. */
+    touch-action: none;
   }
   .ev.movable::before {
     content: '';

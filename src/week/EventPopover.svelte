@@ -301,14 +301,15 @@
   }
   .when {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
   }
   .when input[type='date'] {
-    flex: 1.4;
+    flex: 1.4 1 8.5rem;
   }
   .when input[type='time'] {
-    flex: 1;
+    flex: 1 1 5rem;
   }
   h2 {
     margin: 0;
@@ -326,7 +327,7 @@
     color: var(--muted);
   }
   .error {
-    color: #d33;
+    color: var(--danger);
   }
   .actions {
     display: flex;

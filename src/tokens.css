@@ -12,6 +12,7 @@
   --line2: rgb(22 23 29 / 0.1);
   --surface: #ffffff;
   --accent: #6e56cf;
+  --danger: #c42b2b;
   --todaybg: rgb(110 86 207 / 0.04);
   --glow: none;
 }
@@ -25,6 +26,7 @@
     --line2: rgb(255 255 255 / 0.09);
     --surface: #17181e;
     --accent: #9d8cff;
+    --danger: #ff8080;
     --todaybg: rgb(157 140 255 / 0.05);
     --glow: radial-gradient(1200px 500px at 70% -10%, rgb(157 140 255 / 0.08), transparent);
   }
@@ -39,6 +41,7 @@
   --line2: rgb(255 255 255 / 0.09);
   --surface: #17181e;
   --accent: #9d8cff;
+  --danger: #ff8080;
   --todaybg: rgb(157 140 255 / 0.05);
   --glow: radial-gradient(1200px 500px at 70% -10%, rgb(157 140 255 / 0.08), transparent);
 }

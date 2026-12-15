@@ -8,6 +8,7 @@
   import type { Snippet } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import { scale } from 'svelte/transition'
+  import { motion } from './motion'
 
   let {
     anchor,
@@ -32,11 +33,17 @@
     void moved
     // Its own height, capped to the window by CSS, keeps it on screen.
     const height = root?.offsetHeight ?? 0
+    // Never wider than the window, and never past its right edge.
+    const wide = Math.min(width, innerWidth - 24)
     const box = anchor?.getBoundingClientRect()
-    if (!box) return { left: 12, top: 12, origin: 'left top' }
-    const right = box.right + GAP + width < innerWidth
+    if (!box) return { left: 12, top: 12, wide, origin: 'left top' }
+    const right = box.right + GAP + wide < innerWidth
     return {
-      left: right ? box.right + GAP : Math.max(12, box.left - GAP - width),
+      wide,
+      left: Math.min(
+        innerWidth - wide - 12,
+        right ? box.right + GAP : Math.max(12, box.left - GAP - wide),
+      ),
       top: Math.max(12, Math.min(box.top - 8, innerHeight - height - 12)),
       origin: right ? 'left top' : 'right top',
     }
@@ -66,8 +73,8 @@
   aria-label={label}
   bind:this={root}
   {@attach watch}
-  style="left:{place.left}px; top:{place.top}px; width:{width}px; transform-origin:{place.origin}"
-  transition:scale={{ start: 0.96, duration: 160, easing: cubicOut }}
+  style="left:{place.left}px; top:{place.top}px; width:{place.wide}px; transform-origin:{place.origin}"
+  transition:scale={{ start: 0.96, duration: motion(160), easing: cubicOut }}
 >
   {@render children()}
 </div>
