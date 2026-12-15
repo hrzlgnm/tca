@@ -1402,7 +1402,16 @@ fn refresh_keeps_a_disabled_calendar_missing_from_the_server_until_re_enabled() 
     // Re-enabled: the same listing now discovers the deletion — gone
     // supersedes disabled and the held intent becomes a calendar-gone Conflict.
     lock(&store).set_calendar_disabled(cal, false).unwrap();
-    Sync::new().refresh_account(&store, &creds).unwrap();
+    let report = Sync::new().refresh_account(&store, &creds).unwrap();
+    assert!(
+        report
+            .calendars
+            .iter()
+            .any(|change| change.calendar_id == cal.raw()
+                && change.change == tca_core::sync::CalendarChange::Gone),
+        "the re-enable refresh reports the deletion: {:?}",
+        report.calendars
+    );
     let gone = lock(&store).calendars(creds.account).unwrap()[0].clone();
     assert!(gone.gone && !gone.disabled, "{gone:?}");
     assert_eq!(

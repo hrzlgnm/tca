@@ -5023,6 +5023,54 @@ fn a_move_pushes_a_create_in_the_target_and_a_delete_in_the_source() {
 }
 
 #[test]
+fn a_move_to_a_disabled_destination_is_held_until_re_enabled() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let source = scratch(&store, id, "move-source-disabled");
+    let target_cal = scratch(&store, id, "move-target-disabled");
+    let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
+    let target = target(source.cal, &href);
+    let moved = String::from_utf8_lossy(&event("a@tca")).replace("SUMMARY:Synced", "SUMMARY:Moved");
+    let target_href = format!("{}a.ics", target_cal.href);
+    pending::queue_move(
+        &mut lock(&store),
+        &target,
+        target_cal.cal,
+        &target_href,
+        moved.as_bytes(),
+        moved.as_bytes(),
+        Some(Changes {
+            summary: Some("Moved".into()),
+            ..Changes::default()
+        }),
+    )
+    .unwrap();
+    lock(&store)
+        .set_calendar_disabled(target_cal.cal, true)
+        .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!(
+        (report.pushed, report.conflicts),
+        (0, 0),
+        "a dormant destination holds the move: {report:?}"
+    );
+    assert_eq!(lock(&store).pending_changes().unwrap().len(), 1);
+    assert!(rig_get(&format!("{}{target_href}", rig_url())).is_none());
+
+    lock(&store)
+        .set_calendar_disabled(target_cal.cal, false)
+        .unwrap();
+    // Past the held move's backoff, so the retry is due.
+    let later = now()
+        .checked_add(jiff::SignedDuration::from_secs(3600))
+        .unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), later).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0), "{report:?}");
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
 fn a_delete_queued_on_a_moves_destination_settles_after_the_move_creates_it() {
     let (_dir, store) = rig();
     let id = account(&store);

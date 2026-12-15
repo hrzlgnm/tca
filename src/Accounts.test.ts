@@ -465,6 +465,56 @@ test('a failed Calendar list does not discard the Accounts that loaded', async (
   expect(await screen.findByRole('alert')).toBeTruthy()
 })
 
+test('a rejected toggle restores the checkbox to the persisted state', async () => {
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [calendarRow()],
+    set_calendar_disabled: () => {
+      throw new Error('toggle boom')
+    },
+  })
+  render(Accounts)
+
+  const toggle = (await screen.findByLabelText('Enable Work')) as HTMLInputElement
+  expect(toggle.checked).toBe(true)
+  await fireEvent.click(toggle)
+  await screen.findByRole('alert')
+  await vi.waitFor(() => expect(toggle.checked).toBe(true))
+})
+
+test('busy stays set until every overlapping operation settles', async () => {
+  let releaseSave!: () => void
+  const saveGate = new Promise<void>((resolve) => (releaseSave = resolve))
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [calendarRow()],
+    set_calendar_display_name: async () => {
+      await saveGate
+      return null
+    },
+    set_calendar_disabled: () => null,
+  })
+  render(Accounts)
+
+  await fireEvent.input(await screen.findByLabelText('Display name for Work'), {
+    target: { value: 'Mine' },
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  // While the save hangs, a toggle runs and finishes first.
+  await fireEvent.click(screen.getByLabelText('Enable Work'))
+  await vi.waitFor(() =>
+    expect((screen.getByRole('button', { name: /continue/i }) as HTMLButtonElement).disabled).toBe(
+      true,
+    ),
+  )
+  releaseSave()
+  await vi.waitFor(() =>
+    expect((screen.getByRole('button', { name: /continue/i }) as HTMLButtonElement).disabled).toBe(
+      false,
+    ),
+  )
+})
+
 test('saving a Display name sends it for that Calendar; blank clears it server-side', async () => {
   let calendars = [calendarRow()]
   const calls = serve({

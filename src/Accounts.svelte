@@ -117,7 +117,11 @@
     }
   }
 
+  // Controls can overlap (toggle while a save runs): `busy` stays set
+  // until every accepted operation settles, not just the first to finish.
+  let pendingRuns = 0
   async function run(step: () => Promise<void>) {
+    pendingRuns++
     busy = true
     error = null
     notice = ''
@@ -129,7 +133,7 @@
       // without a login); let the user name the right URL instead.
       if (['needsServerUrl', 'noCalendars', 'server'].includes(error.kind)) showAdvanced = true
     } finally {
-      busy = false
+      if (--pendingRuns === 0) busy = false
     }
   }
 
@@ -184,11 +188,16 @@
 
   const toggleEnabled = (calendar: CalendarView, event: Event) =>
     run(async () => {
+      const input = event.currentTarget as HTMLInputElement
       try {
-        await setCalendarDisabled(calendar.id, !(event.currentTarget as HTMLInputElement).checked)
+        await setCalendarDisabled(calendar.id, !input.checked)
+      } catch (err) {
+        // Restore the persisted state directly: re-reading the store (in
+        // the finally) may not re-render the checkbox when its cached
+        // value already matches the stale list.
+        input.checked = !calendar.disabled
+        throw err
       } finally {
-        // Even on rejection, re-read the stored state so the checkbox
-        // can't keep showing the un-persisted choice.
         await refresh()
       }
     })

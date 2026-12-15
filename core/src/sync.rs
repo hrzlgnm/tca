@@ -446,7 +446,6 @@ impl Sync {
         creds: &Credentials,
     ) -> Result<AccountSyncReport, SyncError> {
         let base = checked_url(&creds.base_url).map_err(|err| SyncError::Setup(err.to_string()))?;
-        let before = lock(store).calendars(creds.account)?;
         match dav::calendars(
             &self.client,
             &base,
@@ -455,42 +454,10 @@ impl Sync {
                 password: &creds.password,
             },
         ) {
-            Ok(remote) => {
-                let changes = self.refresh_calendars(store, creds.account, &remote)?;
-                let mut calendar_changes = changes;
-                for old in &before {
-                    // A Disabled Calendar is dormant: a server-side deletion
-                    // is undetectable until it is re-enabled.
-                    if old.gone
-                        || old.disabled
-                        || remote.iter().any(|current| current.href == old.href)
-                    {
-                        continue;
-                    }
-                    // Re-read the row: `before` predates the DAV request, so
-                    // a Calendar disabled (or resurrected) meanwhile must
-                    // not be reported from the stale snapshot.
-                    let current = lock(store).calendar(old.id)?;
-                    let (name, change) = match &current {
-                        Some(calendar) if calendar.disabled => continue,
-                        Some(calendar) if calendar.gone => {
-                            (calendar.effective_name().to_owned(), CalendarChange::Gone)
-                        }
-                        Some(_) => continue,
-                        None => (old.effective_name().to_owned(), CalendarChange::Removed),
-                    };
-                    calendar_changes.push(CalendarChangeView {
-                        calendar_id: old.id.raw(),
-                        name,
-                        change,
-                        message: None,
-                    });
-                }
-                Ok(AccountSyncReport {
-                    account: creds.account.raw(),
-                    calendars: calendar_changes,
-                })
-            }
+            Ok(remote) => Ok(AccountSyncReport {
+                account: creds.account.raw(),
+                calendars: self.refresh_calendars(store, creds.account, &remote)?,
+            }),
             Err(DavError::Unauthorized) => {
                 lock(store).set_needs_login(creds.account, true)?;
                 Err(SyncError::Unauthorized)
@@ -512,6 +479,11 @@ impl Sync {
             .map(|calendar| calendar.href.clone())
             .collect();
 
+        // Gone/Removed are reported here, from the state this function
+        // actually changes under the lock — never from a snapshot taken
+        // before the discovery request, which a disable/re-enable during
+        // that request would make stale in either direction.
+        let mut changes = Vec::new();
         for calendar in &local {
             // Dormant Calendars are left entirely alone: no deletion or
             // rename is noticed until re-enable sync reconciles them.
@@ -528,13 +500,26 @@ impl Sync {
                 });
                 if unsynced {
                     guard.mark_calendar_gone(calendar.id)?;
+                    if !calendar.gone {
+                        changes.push(CalendarChangeView {
+                            calendar_id: calendar.id.raw(),
+                            name: calendar.effective_name().to_owned(),
+                            change: CalendarChange::Gone,
+                            message: None,
+                        });
+                    }
                 } else if !calendar.gone {
+                    let name = calendar.effective_name().to_owned();
                     guard.remove_calendar(calendar.id)?;
+                    changes.push(CalendarChangeView {
+                        calendar_id: calendar.id.raw(),
+                        name,
+                        change: CalendarChange::Removed,
+                        message: None,
+                    });
                 }
             }
         }
-
-        let mut changes = Vec::new();
         for calendar in remote {
             let existed = local.iter().find(|old| old.href == calendar.href);
             if existed.is_some_and(|old| old.disabled) {
@@ -1150,6 +1135,11 @@ impl Sync {
             Some(target) => target,
             None => return Ok(Outcome::Conflict(pending::EVENT_GONE.into())),
         };
+        // A Disabled destination is dormant: hold the move (phase
+        // untouched) until it is re-enabled, like a held source Calendar.
+        if target_calendar.disabled {
+            return Ok(Outcome::RetryLater);
+        }
         let mut phase = *start_phase;
         // Persists a phase transition (and the delete leg's baseline
         // ETag) at the tracked revision; `None` means the change was
