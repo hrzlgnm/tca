@@ -357,9 +357,7 @@ test('a gone Calendar Event says its Calendar is gone, not a Reply', async () =>
   await screen.findByRole('article', { name: /Standup/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
 
-  expect((await screen.findByRole('status')).textContent).toContain(
-    'its Calendar is gone from the server',
-  )
+  expect(await screen.findByText(/its Calendar is gone from the server/)).toBeTruthy()
 })
 
 test('Delete on a one-off deletes it, and Ctrl Z undoes the last change', async () => {

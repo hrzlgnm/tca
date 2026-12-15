@@ -1145,12 +1145,12 @@
     <p class="status" aria-live="polite">
       <b>{selected.title}</b>
       {#if selected.readOnly}
-        <span
-          >read-only:
+        <span>
+          read-only:
           {calendarGone(selected)
             ? 'its Calendar is gone from the server'
-            : 'only a Reply can change it'}</span
-        ><kbd>Enter</kbd> details
+            : 'only a Reply can change it'}
+        </span><kbd>Enter</kbd> details
       {:else}
         {#if movable(selected)}<kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length{/if}
         <kbd>Enter</kbd> edit <kbd>r</kbd> rename <kbd>Del</kbd> delete
