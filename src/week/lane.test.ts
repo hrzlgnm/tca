@@ -38,6 +38,7 @@ function event(start: string, end: string, more: Partial<OccurrenceView> = {}): 
     start: { local: start, zoneId: 'UTC', instantUtc: start },
     end: { local: end, zoneId: 'UTC', instantUtc: end },
     isSeries: false,
+    isFirst: false,
     isOverride: false,
     isInvitation: false,
     foreignZone: false,
