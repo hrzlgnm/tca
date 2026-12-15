@@ -653,6 +653,10 @@ pub fn update_event(
     // the caller must get its change id back.
     let context = Context::of(store)?;
     if let Some(target_calendar_id) = moving_to {
+        let around = occurrence_times
+            .map(|(start, _)| start)
+            .or_else(|| local.event.times().map(|(start, _)| start))
+            .unwrap_or(0);
         return move_event(
             store,
             &context,
@@ -661,6 +665,7 @@ pub fn update_event(
             target_calendar_id,
             &changes,
             &display,
+            around,
         );
     }
     let around = occurrence_times
@@ -768,8 +773,8 @@ fn adjusted_times(
     Ok((start, end))
 }
 
-/// Every Occurrence of `local` within about a year of `around` (an
-/// instant), as replacement views: the optimistic delta for a Series
+/// Every Occurrence of `local` from the week containing `around` (an
+/// instant) onward about a year, as replacement views: the optimistic delta for a Series
 /// mutation whose Occurrence identities moved (an "all" shift, a
 /// Split, a Calendar move) — the range reload still has the last word.
 fn upserted_window(
@@ -779,7 +784,7 @@ fn upserted_window(
     around: i64,
 ) -> Vec<OccurrenceView> {
     let (Ok(from), Ok(to)) = (
-        Timestamp::from_second(around.saturating_sub(2 * 86_400)),
+        Timestamp::from_second(around.saturating_sub(8 * 86_400)),
         Timestamp::from_second(around.saturating_add(370 * 86_400)),
     ) else {
         return vec![];
@@ -843,6 +848,7 @@ fn move_event(
     target_calendar_id: i64,
     changes: &Changes,
     display: &TimeZone,
+    around: i64,
 ) -> Result<MutationResult, ApiError> {
     let target_calendar = CalendarId::from_raw(target_calendar_id);
     let target = store
@@ -890,7 +896,6 @@ fn move_event(
     // A moved Series' Occurrences have no single-occurrence lookup in
     // the target (their identities need the recurrence ID): return the
     // moved Series' replacements around the Occurrence that was edited.
-    let around = local.event.times().map(|(start, _)| start).unwrap_or(0);
     let views = find_event(store, &target_id)
         .map(|fresh| upserted_window(context, &fresh, display, around))
         .unwrap_or_default();
@@ -968,8 +973,16 @@ pub fn delete_event(
     scope: Scope,
     display_zone: &str,
 ) -> Result<MutationResult, ApiError> {
-    self::display_zone(display_zone)?;
+    let display = self::display_zone(display_zone)?;
     let local = editable(store, id, scope)?;
+    let context = Context::of(store)?;
+    let around = find_placed(&local, id, &display)
+        .and_then(|placed| match placed.occurrence.when {
+            When::Timed { start, .. } => Some(start.as_second()),
+            When::AllDay { .. } => None,
+        })
+        .or_else(|| local.event.times().map(|(start, _)| start))
+        .unwrap_or(0);
     let target = whole(&local);
     let change = match scope {
         Scope::All => pending::queue_delete(store, &target).map_err(pending_error)?,
@@ -982,9 +995,17 @@ pub fn delete_event(
             Some(pending::queue_truncate(store, &target, &recurrence_id).map_err(pending_error)?)
         }
     };
+    // A suffix delete's surviving head comes back as replacements, so
+    // earlier Occurrences don't depend on the reload to reappear.
+    let upserted = match scope {
+        Scope::ThisAndFollowing => find_event(store, id)
+            .map(|fresh| upserted_window(&context, &fresh, &display, around))
+            .unwrap_or_default(),
+        _ => vec![],
+    };
     Ok(MutationResult {
         change_id: change.map(|change| change.raw()),
-        upserted: vec![],
+        upserted,
         // A suffix delete takes every later Occurrence with it, so the
         // whole Series leaves the delta (identities after the cut are
         // gone, not just the cut's).
