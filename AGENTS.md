@@ -53,7 +53,7 @@ instead of basing a PR on another branch by hand.
   updated is expected, because `main` is checked out in the primary
   checkout; sync rebases onto `origin/main` instead.
 
-## Formatting
+## Formatting and linting
 
 When a change touches frontend code (`src/**`, including `.svelte` and
 test files), format it before validation and committing — once, after
@@ -62,12 +62,18 @@ formatting rewraps code and makes later exact-match edits miss). Run
 `pnpm format` (or `pnpm exec prettier --write` on the touched files),
 then confirm `pnpm format:check` passes. CI's Prettier job rejects
 unformatted code, so a change is not ready to push until the check is
-clean.
+clean. Also run `pnpm check` (svelte-check): a type error in frontend
+code fails CI's Frontend job the same way, and a plain `pnpm test`
+does not typecheck.
 
 Likewise, when a change touches Rust code (`core/**`, `src-tauri/**`),
 run `cargo fmt --all` once after all edits are in (never between
 rounds, for the same reason) before validation and committing, and
-confirm `cargo fmt --all -- --check` passes.
+confirm `cargo fmt --all -- --check` passes. Also run CI's exact
+clippy command, `cargo clippy --workspace --all-targets --locked --
+-D warnings`: `--all-targets` is load-bearing (a plain `cargo clippy`
+skips test code, so lint in tests slips through locally and only
+fails in CI).
 
 ## Spelling
 
