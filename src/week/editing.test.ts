@@ -383,7 +383,14 @@ test('a read-only Calendar Event says its Calendar is read-only, in the popover 
   await fireEvent.keyDown(window, { key: 'Tab' })
   expect(await screen.findByText(/read-only: its Calendar is read-only/)).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
-  expect((await screen.findByRole('status')).textContent).toContain('Its Calendar is read-only')
+  // The toast may share the role with the sync status line.
+  await waitFor(() =>
+    expect(
+      screen
+        .getAllByRole('status')
+        .some((status) => status.textContent?.includes('Its Calendar is read-only')),
+    ).toBe(true),
+  )
 
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Standup' })

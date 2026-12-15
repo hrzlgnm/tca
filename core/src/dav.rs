@@ -335,7 +335,7 @@ pub(crate) fn calendar_probe(
 ) -> Result<Probe, DavError> {
     let (_, response) = propfind(client, url, 0, PROBE, Some(login))?;
     match response.status() {
-        StatusCode::MULTI_STATUS => Ok(probe_in(&response.text()?)),
+        StatusCode::MULTI_STATUS => probe_in(&response.text()?),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
         status => Err(DavError::Unexpected(format!(
@@ -344,25 +344,22 @@ pub(crate) fn calendar_probe(
     }
 }
 
-fn probe_in(body: &str) -> Probe {
-    let Ok(doc) = parse(body) else {
-        return Probe {
-            ctag: None,
-            read_only: false,
-        };
-    };
+/// Broken XML is an error, not "no privileges reported": nothing may be
+/// pushed to a Calendar whose privileges couldn't be read.
+fn probe_in(body: &str) -> Result<Probe, DavError> {
+    let doc = parse(body)?;
     let responses: Vec<_> = doc
         .descendants()
         .filter(|node| node.has_tag_name((DAV, "response")))
         .collect();
-    Probe {
+    Ok(Probe {
         ctag: responses
             .iter()
             .find_map(|response| prop_text(*response, CS, "getctag")),
         read_only: responses
             .iter()
             .any(|response| read_only_in(&ok_props(*response))),
-    }
+    })
 }
 
 /// Whether a reported `current-user-privilege-set` grants no write. The
@@ -1133,6 +1130,14 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         assert!(sent.contains("current-user-privilege-set"), "{sent}");
+    }
+
+    #[test]
+    fn a_probe_reply_with_broken_xml_is_an_error() {
+        assert!(matches!(
+            probe_in("<d:multistatus xmlns:d=\"DAV:\"><d:response>"),
+            Err(DavError::Unexpected(_))
+        ));
     }
 
     #[test]
