@@ -227,6 +227,9 @@ test('openOccurrence reveals the weekend for that week only and opens the popove
   await fireEvent.keyDown(within(dialog).getByRole('textbox', { name: /Title/ }), {
     key: 'Escape',
   })
+  // Going to today stays in the same week: the reveal survives.
+  await fireEvent.keyDown(window, { key: 't' })
+  expect(await screen.findByRole('article', { name: /Market/ })).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'l' })
   await waitFor(() => expect(screen.getAllByRole('columnheader')).toHaveLength(5))
   expect(localStorage.getItem('tca.showWeekend')).toBe('false')
@@ -248,4 +251,119 @@ test('the pull is the same full week whether the weekend is hidden or shown', as
   await screen.findByRole('article', { name: /Review/ })
   expect(screen.getAllByRole('columnheader')).toHaveLength(5)
   expect(rangeArgs(hidden)).toEqual(shownArgs)
+})
+
+test('a seconds-long Saturday Occurrence still counts as only on the hidden weekend', async () => {
+  localStorage.setItem('tca.showWeekend', 'false')
+  serve(() => [friday(), timed('Blink', '2026-12-19T00:00:00Z', '2026-12-19T00:00:30Z')])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+  expect(screen.getByRole('button', { name: /hidden weekend/ }).textContent).toMatch(/1/)
+})
+
+test('Alt+ArrowRight on an All-day Event with the weekend hidden rejects without throwing', async () => {
+  localStorage.setItem('tca.showWeekend', 'false')
+  const calls = serve(() => [allDay('Trip', '2026-12-18', '2026-12-19')])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Trip/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true })
+  expect(calls.some(([cmd]) => cmd === 'update_event')).toBe(false)
+})
+
+test('two quick Alt+ArrowRights step Friday to Monday, then Tuesday', async () => {
+  localStorage.setItem('tca.showWeekend', 'false')
+  let arrive: (() => void) | null = null
+  let current = friday()
+  const calls = serve(() => [current], {
+    update_event: (args) => {
+      const { start, end } = args.fields as { start: string; end: string }
+      const moved = timed('Review', `${start}:00Z`, `${end}:00Z`)
+      current = moved
+      if (!arrive) {
+        return new Promise<MutationResult>((resolve) => {
+          arrive = () => resolve(result(7, [moved]))
+        })
+      }
+      return result(8, [moved])
+    },
+  })
+  const moves = () => calls.filter(([cmd]) => cmd === 'update_event')
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true })
+  await fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true })
+  await waitFor(() => expect(moves()).toHaveLength(1))
+  arrive!()
+  await waitFor(() => expect(moves()).toHaveLength(2))
+  expect(moves()[0][1].fields).toEqual({ start: '2026-12-21T14:00', end: '2026-12-21T15:00' })
+  expect(moves()[1][1].fields).toEqual({ start: '2026-12-22T14:00', end: '2026-12-22T15:00' })
+})
+
+test('a queued resize that would end on the hidden Saturday is refused at the second step', async () => {
+  localStorage.setItem('tca.showWeekend', 'false')
+  let arrive: (() => void) | null = null
+  let current = timed('Late', '2026-12-18T23:00:00Z', '2026-12-18T23:45:00Z')
+  const calls = serve(() => [current], {
+    update_event: (args) => {
+      const { start, end } = args.fields as { start: string; end: string }
+      const moved = timed('Late', `${start}:00Z`, `${end}:00Z`)
+      current = moved
+      if (!arrive) {
+        return new Promise<MutationResult>((resolve) => {
+          arrive = () => resolve(result(7, [moved]))
+        })
+      }
+      return result(8, [moved])
+    },
+  })
+  const moves = () => calls.filter(([cmd]) => cmd === 'update_event')
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Late/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true, shiftKey: true })
+  await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true, shiftKey: true })
+  await waitFor(() => expect(moves()).toHaveLength(1))
+  arrive!()
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect(moves()).toHaveLength(1)
+  expect(moves()[0][1].fields).toEqual({ start: '2026-12-18T23:00', end: '2026-12-19T00:00' })
+})
+
+test('a superseded openOccurrence lookup does not replace a popover opened by hand', async () => {
+  localStorage.setItem('tca.showWeekend', 'false')
+  const elsewhere = timed('Elsewhere', '2026-12-19T12:00:00Z', '2026-12-19T13:00:00Z')
+  const detail = (occurrence: OccurrenceView) => ({
+    occurrence,
+    calendarName: 'Work',
+    location: null,
+    originalZone: null,
+    organizer: null,
+    attendees: [],
+    replyState: null,
+  })
+  let resolveElsewhere: ((value: unknown) => void) | null = null
+  serve(() => [friday()], {
+    get_occurrence: (args) =>
+      (args.id as OccurrenceView['id']).uid === 'Elsewhere'
+        ? new Promise((resolve) => {
+            resolveElsewhere = resolve
+          })
+        : detail(friday()),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+
+  await emit('openOccurrence', elsewhere.id)
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  await screen.findByRole('dialog', { name: 'Review' })
+
+  resolveElsewhere!(detail(elsewhere))
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect(screen.getByRole('dialog', { name: 'Review' })).toBeTruthy()
+  expect(screen.queryByRole('dialog', { name: 'Elsewhere' })).toBeNull()
+  // The superseded request must not have revealed the weekend either.
+  expect(screen.getAllByRole('columnheader')).toHaveLength(5)
 })

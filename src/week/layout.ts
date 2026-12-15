@@ -405,10 +405,14 @@ export function touchesDays(occurrence: OccurrenceView, days: IsoDate[], zone: s
       const end = occurrence.end > occurrence.start ? occurrence.end : addDays(occurrence.start, 1)
       return occurrence.start < addDays(day, 1) && end > day
     }
-    return (
-      wallAt(occurrence.start.instantUtc, zone) < `${addDays(day, 1)}T00:00` &&
-      wallAt(occurrence.end.instantUtc, zone) > `${day}T00:00`
-    )
+    // Seconds count: compare instants with the day's own bounds in the
+    // zone, so a seconds-long Occurrence inside the day still touches
+    // it — and a single point touches the day it falls in, as drawn.
+    const from = Date.parse(occurrence.start.instantUtc)
+    const to = Date.parse(occurrence.end.instantUtc)
+    const dayStart = Date.parse(zonedInstant(`${day}T00:00`, zone))
+    const dayEnd = Date.parse(zonedInstant(`${addDays(day, 1)}T00:00`, zone))
+    return to > from ? from < dayEnd && to > dayStart : from >= dayStart && from < dayEnd
   })
 }
 

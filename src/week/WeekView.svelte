@@ -168,9 +168,11 @@
   }
   /** A weekend shown for this week only, unsaved (openOccurrence). */
   let weekendRevealed = $state(false)
+  const weekStartDay = $derived(days[0])
   $effect(() => {
-    // A new visible week starts from the saved choice again.
-    void days[0]
+    // A new visible week starts from the saved choice again; picking
+    // another date in the same week keeps a reveal.
+    void weekStartDay
     weekendRevealed = false
   })
   let weekendAnnouncement = $state('')
@@ -669,8 +671,12 @@
   // Each opening (and close) is a new generation: a detail request
   // answering an older one, even of the same Event, is dropped.
   let opening = 0
+  /** Bumped by every open request, so a pending lookup that a newer
+   * open has overtaken stops instead of replacing it. */
+  let openRequests = 0
 
   async function openPopover(occurrence: OccurrenceView) {
+    openRequests++
     const mine = ++opening
     select(occurrence)
     const times = span(occurrence) ?? {
@@ -832,8 +838,10 @@
 
   function commitMove(occurrence: OccurrenceView, start: WallTime, end: WallTime, scope?: Scope) {
     // A drop never lands its start on a day that isn't drawn.
-    if (!weekendDrawn && isWeekendDay(weekRule, start.slice(0, 10) as IsoDate))
+    if (!weekendDrawn && isWeekendDay(weekRule, start.slice(0, 10) as IsoDate)) {
+      unmove(occurrence)
       return say('Show the weekend first') ?? Promise.resolve()
+    }
     // A Series asks its scope at the card first (decision #8); the
     // preview stays drawn until the scope lands or is taken back.
     if (occurrence.isSeries && !scope) {
@@ -930,7 +938,13 @@
   // Event after the last.
   let nudging: Promise<unknown> = Promise.resolve()
 
-  function nudge(occurrence: OccurrenceView, startBy: number, endBy: number) {
+  /** Whether a nudge's landing would put it on an undrawn day. */
+  const landsHidden = (start: WallTime, end: WallTime, resize: boolean) =>
+    !weekendDrawn &&
+    (isWeekendDay(weekRule, start.slice(0, 10) as IsoDate) ||
+      (resize && isWeekendDay(weekRule, end.slice(0, 10) as IsoDate) && end.slice(11) !== '00:00'))
+
+  function nudge(occurrence: OccurrenceView, startBy: number, endBy: number, dayDir?: 1 | -1) {
     if (!movable(occurrence)) return say(unmovable(occurrence))
     const now = shown.find((one) => key(one) === key(occurrence))
     const times = now && span(now)
@@ -941,14 +955,7 @@
     const end = startBy === endBy ? shiftWall(start, times.length) : shiftWall(times.end, endBy)
     // A nudge never puts the Event on a day that isn't drawn; showing
     // the weekend first is the way there.
-    if (
-      !weekendDrawn &&
-      (isWeekendDay(weekRule, start.slice(0, 10) as IsoDate) ||
-        (startBy !== endBy &&
-          isWeekendDay(weekRule, end.slice(0, 10) as IsoDate) &&
-          end.slice(11) !== '00:00'))
-    )
-      return say('Show the weekend first')
+    if (landsHidden(start, end, startBy !== endBy)) return say('Show the weekend first')
     // Series staging reads the shown card now; a one-off's resize is
     // validated again inside its chain, from where the last save
     // landed — the shown span here may still be the previous commit's.
@@ -975,8 +982,22 @@
       const now = shown.find((one) => key(one) === key(occurrence))
       const times = now && span(now)
       if (!times) return
-      const start = shiftWall(times.start, startBy)
-      const end = startBy === endBy ? shiftWall(start, times.length) : shiftWall(times.end, endBy)
+      let start = shiftWall(times.start, startBy)
+      let end = startBy === endBy ? shiftWall(start, times.length) : shiftWall(times.end, endBy)
+      // A hidden-weekend day move steps from where the last save landed,
+      // not from where this keypress found the Event.
+      if (dayDir && !weekendDrawn) {
+        const { day, minutes } = splitWall(times.start)
+        let target: IsoDate = day
+        for (let skipped = 0; skipped < 7; skipped++) {
+          target = addDays(target, dayDir)
+          if (!isWeekendDay(weekRule, target)) break
+        }
+        if (isWeekendDay(weekRule, target)) return
+        start = wallTime(target, minutes)
+        end = shiftWall(start, times.length)
+      }
+      if (landsHidden(start, end, startBy !== endBy)) return
       if (end > start) await commitMove(occurrence, start, end)
     })
   }
@@ -1162,10 +1183,11 @@
     if (event.altKey && event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
       nudge(occurrence, 0, event.key === 'ArrowUp' ? -SNAP : SNAP)
     } else if (event.altKey && arrows[event.key]) {
-      if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !weekendDrawn) {
+      const times = span(occurrence)
+      if (times && (event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !weekendDrawn) {
         // A day move lands on the next drawn day, never a hidden one.
         const dir = event.key === 'ArrowRight' ? 1 : -1
-        const from = splitWall(span(occurrence)?.start ?? '').day
+        const from = splitWall(times.start).day
         let day = from
         for (let skipped = 0; skipped < 7; skipped++) {
           day = addDays(day, dir)
@@ -1173,7 +1195,7 @@
         }
         if (!isWeekendDay(weekRule, day)) {
           const delta = (Date.parse(day) - Date.parse(from)) / 60_000
-          nudge(occurrence, delta, delta)
+          nudge(occurrence, delta, delta, dir)
         }
       } else {
         nudge(occurrence, ...arrows[event.key])
@@ -1356,6 +1378,7 @@
     const followSystem = () => (theme = currentTheme())
     system?.addEventListener?.('change', followSystem)
     const stopOpen = onCoreEvent<OccurrenceId>(CoreEvent.openOccurrence, async (id) => {
+      const mine = ++openRequests
       // Asked to open an Occurrence: go to its week, show its weekend if
       // that is all it falls on (for this week only, unsaved), and open
       // its popover there.
@@ -1371,6 +1394,9 @@
         } catch {
           return
         }
+        // A newer open (or one by hand) has taken over since the lookup
+        // started: leave its popover, week and reveal alone.
+        if (mine !== openRequests) return
       }
       const startDay =
         typeof target.start === 'string'
@@ -1386,6 +1412,7 @@
       )
         weekendRevealed = true
       await tick()
+      if (mine !== openRequests) return
       void openPopover(target)
     })
     const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, () => load())
