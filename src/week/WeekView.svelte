@@ -350,7 +350,7 @@
   let undone = $state<Entry[]>([])
 
   /** The core's answer, shown until the next pull brings the same. */
-  function absorb(result: MutationResult) {
+  function absorb(result: MutationResult, selectStart?: string) {
     const gone = (id: OccurrenceId) => (occurrence: OccurrenceView) =>
       occurrence.id.calendarId === id.calendarId &&
       occurrence.id.uid === id.uid &&
@@ -379,8 +379,16 @@
       // recurrence match exists (identities shifted) fall back to a
       // UID match that is unambiguous.
       const sameUid = result.upserted.filter((view) => view.id.uid === wasSelected.id.uid)
+      const byStart = selectStart
+        ? sameUid.filter(
+            (view) =>
+              typeof view.start === 'object' &&
+              (view.start.local === selectStart || view.start.instantUtc.startsWith(selectStart)),
+          )
+        : []
       const moved =
         sameUid.find((view) => view.id.recurrenceId === wasSelected.id.recurrenceId) ??
+        (byStart.length === 1 ? byStart[0] : undefined) ??
         (sameUid.length === 1 && sameUid[0].id.calendarId !== wasSelected.id.calendarId
           ? sameUid[0]
           : undefined)
@@ -390,13 +398,13 @@
   }
 
   /** Runs a change, records it for Undo and says what it did. */
-  async function change(label: string, apply: () => Promise<MutationResult>) {
+  async function change(label: string, apply: () => Promise<MutationResult>, selectStart?: string) {
     try {
       const result = await apply()
       const entry: Entry = { label, apply, changeId: result.changeId }
       done = [...done, entry]
       undone = []
-      absorb(result)
+      absorb(result, selectStart)
       say(label, result.changeId === null ? null : entry)
       return result
     } catch (err) {
@@ -558,7 +566,11 @@
     }
     const id = current.occurrence.id
     const title = saved.fields.title ?? current.occurrence.title
-    await change(`Saved “${title}”`, () => updateEvent(id, saved.fields, saved.scope, zone))
+    await change(
+      `Saved “${title}”`,
+      () => updateEvent(id, saved.fields, saved.scope, zone),
+      saved.fields.start,
+    )
   }
 
   // Scope asked at a card before a Series is deleted.
@@ -634,8 +646,10 @@
     }
     const fields: EventFields = { start, end }
     const sent = moving.then(() =>
-      change(`Moved “${occurrence.title}”`, () =>
-        updateEvent(occurrence.id, fields, scope ?? 'all', zone),
+      change(
+        `Moved “${occurrence.title}”`,
+        () => updateEvent(occurrence.id, fields, scope ?? 'all', zone),
+        start,
       ).finally(() => {
         // A later drag may have put its own preview there since.
         const preview = moved.get(key(occurrence))

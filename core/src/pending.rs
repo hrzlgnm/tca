@@ -573,7 +573,19 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
                         && href.as_str() == found.target.href.as_str()
                     )
             });
-            let restore_raw = match (&source_row, source_has_create || source_has_move) {
+            // A pending Split whose tail this source is owns its
+            // creation too (the Split intent targets the head).
+            let source_is_split_tail = pending_changes.iter().any(|change| {
+                change.target.calendar == found.target.calendar
+                    && matches!(
+                        Intent::from_stored(&change.kind, &change.intent),
+                        Some(Intent::Split { href, .. }) if href.as_str() == found.target.href.as_str()
+                    )
+            });
+            let restore_raw = match (
+                &source_row,
+                source_has_create || source_has_move || source_is_split_tail,
+            ) {
                 (Some(row), false) if row.local => Some(row.raw.clone()),
                 (None, _) => store
                     .server_copy(target_calendar, &target_href)?

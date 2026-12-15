@@ -601,14 +601,18 @@ pub fn update_event(
                     ApiError::validation("that Occurrence's times can't be rewritten")
                 })?;
                 let (start, end) = adjusted_times(fields, (start, end), was, &clock)?;
-                changes.times = Some((
-                    master_start + (start - was.0),
-                    // The selected occurrence's duration change —
-                    // not its duration — applies to the master:
-                    // dragging a shorter Override must not shrink
-                    // every ordinary occurrence.
-                    master_end + (start - was.0) + ((end - start) - (was.1 - was.0)),
-                ));
+                // The selected occurrence's duration change — not
+                // its duration — applies to the master: dragging a
+                // shorter Override must not shrink every ordinary
+                // occurrence, and must never invert the master.
+                let derived_end = master_end + (start - was.0) + ((end - start) - (was.1 - was.0));
+                let derived_start = master_start + (start - was.0);
+                if derived_end <= derived_start {
+                    return Err(ApiError::validation(
+                        "that resize would invert the Series itself",
+                    ));
+                }
+                changes.times = Some((derived_start, derived_end));
             }
             Scope::All => {
                 if let Some(was) = local.event.times() {

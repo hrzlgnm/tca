@@ -997,9 +997,9 @@ impl Sync {
                         EditError::AttendeeGone | EditError::OccurrenceGone => {
                             pending::OCCURRENCE_GONE.into()
                         }
-                        EditError::NotTimed | EditError::NotSeries => {
-                            pending::EDIT_NO_LONGER_APPLIES.into()
-                        }
+                        EditError::NotTimed
+                        | EditError::NotSeries
+                        | EditError::UnsupportedRuleShift => pending::EDIT_NO_LONGER_APPLIES.into(),
                     },
                 };
                 return Ok(Outcome::Conflict(reason));
@@ -1046,21 +1046,6 @@ impl Sync {
             }
         }
         Ok(Outcome::RetryLater)
-    }
-
-    /// The admitted version really is the one copied, not merely an
-    /// older URL-squatter: servers re-fold/reorder property lines on
-    /// read-back, so equality is over the line multiset, not bytes.
-    fn same_resource_lines(a: &[u8], b: &[u8]) -> bool {
-        fn lines(bytes: &[u8]) -> Vec<String> {
-            let mut lines: Vec<String> = String::from_utf8_lossy(bytes)
-                .lines()
-                .map(|line| line.trim().to_owned())
-                .collect();
-            lines.sort();
-            lines
-        }
-        lines(a) == lines(b)
     }
 
     /// Pushes a cross-Calendar Move ("Move to calendar …"): create the
@@ -1113,11 +1098,11 @@ impl Sync {
                         }) if from == calendar.id.raw() && to.as_str() == change.target.href.as_str()
                     )
             });
-            if source_pending
-                && !store
-                    .server_copy(calendar.id, &change.target.href)?
-                    .is_some_and(|row| !row.local)
-            {
+            // Until the upstream Move settles entirely (not just its
+            // create leg): deleting this destination while the
+            // upstream source-delete is outstanding would let the
+            // upstream retry recreate it afterwards.
+            if source_pending {
                 return Ok(Outcome::RetryLater);
             }
         }
@@ -1389,7 +1374,12 @@ impl Sync {
                     // landed version must not be treated as the source
                     // version about to be deleted.
                     match self.read_resource(creds, &target_url) {
-                        Ok(Some(stored)) if Self::same_resource_lines(&stored.raw, &put_raw) => {
+                        Ok(Some(stored))
+                            if EventResource::parse(&stored.raw).is_ok_and(|landed| {
+                                EventResource::parse(&put_raw)
+                                    .is_ok_and(|intended| landed.same_components(&intended))
+                            }) =>
+                        {
                             lock(store).record_server_copy_keeping_delete(
                                 target_calendar.id,
                                 target_href,

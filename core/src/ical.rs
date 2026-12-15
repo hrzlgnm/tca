@@ -165,6 +165,9 @@ pub enum EditError {
     /// The Occurrence no longer stands (excluded meanwhile): an edit
     /// scoped to it must not resurrect it with a fresh Override.
     OccurrenceGone,
+    /// A time shift this Series' rule shape cannot be translated
+    /// through (an ordinal BYDAY with a day-moving shift).
+    UnsupportedRuleShift,
 }
 
 impl fmt::Display for EditError {
@@ -174,6 +177,9 @@ impl fmt::Display for EditError {
             Self::NotTimed => f.write_str("the Event's times can't be rewritten"),
             Self::NotSeries => f.write_str("that Event is not a Series"),
             Self::OccurrenceGone => f.write_str("that Occurrence no longer exists"),
+            Self::UnsupportedRuleShift => f.write_str(
+                "moving this Series across days isn't supported for its recurrence rule",
+            ),
         }
     }
 }
@@ -627,8 +633,29 @@ impl EventResource {
                         Some(start_instant + span_total_seconds(&span))
                     }
                     Some(end) => {
-                        let end_identity = identity_of(end.trim(), tzid.as_deref(), clock)?;
-                        Some(series_instant(end_identity, clock))
+                        // Resolve the end on its written clock: a UTC
+                        // end names its instant directly (series-clock
+                        // conversion loses the repeated-hour pass).
+                        let end = end.trim();
+                        if end.ends_with(['Z', 'z']) {
+                            Some(
+                                IcalRecurDateTime::parse(end.trim_end_matches(['Z', 'z']))
+                                    .ok()?
+                                    .seconds(),
+                            )
+                        } else {
+                            let written_line = master.items.iter().find_map(|item| match item {
+                                IcalItem::Prop(line)
+                                    if line.name.get().eq_ignore_ascii_case("RDATE") =>
+                                {
+                                    Some(line.clone())
+                                }
+                                _ => None,
+                            })?;
+                            let written_civil =
+                                IcalRecurDateTime::parse(end.trim_end_matches(['Z', 'z'])).ok()?;
+                            instant_of_civil(written_civil, &written_line, clock)
+                        }
                     }
                     None => {
                         let (_, master_end) = self.times()?;
@@ -851,12 +878,51 @@ impl EventResource {
         let clock = self.clock_for(at).map_err(|_| EditError::NotTimed)?;
         let cut = cut_identity(at, &clock).ok_or(EditError::NotTimed)?;
         let cut_instant = series_instant(cut, &clock);
+        // The shift is measured from where the selected occurrence
+        // actually sits: a moved Override's placed start, not its
+        // recurrence identity (which the tail's rule alone would use).
+        let placed_start = self
+            .vevents()
+            .filter_map(|event| {
+                let line = prop_line(event, "RECURRENCE-ID")?;
+                let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
+                (identity_of(line.raw_value_str().as_ref(), tzid.as_deref(), &clock) == Some(cut))
+                    .then(|| prop_line(event, "DTSTART"))
+                    .flatten()
+                    .and_then(|line| instant_of(line, &clock))
+            })
+            .next()
+            .unwrap_or(cut_instant);
         let (tail_start, _) = tail.times().ok_or(EditError::NotTimed)?;
-        let shifted_start = tail_start + (new_start - cut_instant);
+        let shifted_start = tail_start + (new_start - placed_start);
         tail.try_apply(&Edit::Update(Changes {
             times: Some((shifted_start, shifted_start + (new_end - new_start))),
             ..changes.clone()
-        }))
+        }))?;
+        // The selected Override in the tail keeps its own time through
+        // the shift above (it does not mirror its identity): put it
+        // where the drag asked.
+        if placed_start != cut_instant {
+            for component in tail.overrides_mut() {
+                let at_placed = prop_line(component, "DTSTART")
+                    .and_then(|line| instant_of(line, &clock))
+                    .is_some_and(|start| start == placed_start);
+                if at_placed {
+                    set_line_instant(component, "DTSTART", new_start, &clock)?;
+                    if prop_line(component, "DTEND").is_some() {
+                        set_line_instant(component, "DTEND", new_end, &clock)?;
+                    } else if prop_line(component, "DURATION").is_some() {
+                        set_prop(
+                            component,
+                            "DURATION",
+                            &format!("PT{}S", (new_end - new_start).max(0)),
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The master's SUMMARY text, if it has one.
@@ -1100,6 +1166,59 @@ impl EventResource {
                 continue;
             };
             if name.eq_ignore_ascii_case("RRULE") {
+                // A day-moving shift must carry weekday selectors with
+                // it (DTSTART moved weekdays too), or the rule and the
+                // shifted identities describe different schedules.
+                // Ordinal selectors (1MO) cannot be translated safely.
+                let day_shift = match (changes.times, was_times) {
+                    (Some((new_start, _)), Some((was_start, _))) => {
+                        let ordinal = |instant: i64| {
+                            let civil = match &clock.zone {
+                                Some(zone) => zone.local(instant).seconds(),
+                                None => instant,
+                            };
+                            civil.div_euclid(86_400)
+                        };
+                        ordinal(new_start) - ordinal(was_start)
+                    }
+                    _ => 0,
+                };
+                if day_shift.rem_euclid(7) != 0
+                    && let Some(at) = line.raw_value_str().to_ascii_uppercase().find("BYDAY=")
+                {
+                    let raw_now = line.raw_value_str().into_owned();
+                    let start = at + "BYDAY=".len();
+                    let end = raw_now[start..]
+                        .find(';')
+                        .map(|offset| start + offset)
+                        .unwrap_or(raw_now.len());
+                    const WEEKDAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+                    let mut translated = Vec::new();
+                    for code in raw_now[start..end].split(',') {
+                        let code = code.trim();
+                        let split_at = code
+                            .find(|c: char| c.is_ascii_alphabetic())
+                            .unwrap_or(code.len());
+                        let (ordinal, weekday) = code.split_at(split_at);
+                        if !ordinal.is_empty() {
+                            return Err(EditError::UnsupportedRuleShift);
+                        }
+                        let Some(index) = WEEKDAYS.iter().position(|day| *day == weekday) else {
+                            return Err(EditError::UnsupportedRuleShift);
+                        };
+                        let shifted = WEEKDAYS[(index as i64 + day_shift).rem_euclid(7) as usize];
+                        translated.push(shifted.to_owned());
+                    }
+                    let replaced = format!(
+                        "{}{}{}",
+                        &raw_now[..start],
+                        translated.join(","),
+                        &raw_now[end..]
+                    );
+                    let parts: Vec<String> = replaced.split(';').map(str::to_owned).collect();
+                    set_rule_value(line, &parts);
+                }
+                let raw = line.raw_value_str().into_owned();
                 if let Some(at) = raw.to_ascii_uppercase().find("UNTIL=") {
                     let start = at + "UNTIL=".len();
                     let end = raw[start..]
@@ -1472,6 +1591,30 @@ impl EventResource {
             _ => true,
         });
         Ok(())
+    }
+
+    /// Whether both resources carry the same components: keyed by
+    /// RECURRENCE-ID (the master under an empty key), each component's
+    /// property lines compared as a sorted set — folding and property
+    /// order within a component are irrelevant, but values moved
+    /// between components are a different resource.
+    pub fn same_components(&self, other: &EventResource) -> bool {
+        fn keyed(event: &EventResource) -> std::collections::HashMap<String, Vec<String>> {
+            let mut map = std::collections::HashMap::new();
+            for component in event.vevents() {
+                let key = prop_line(component, "RECURRENCE-ID")
+                    .map(|line| line.raw_value_str().into_owned())
+                    .unwrap_or_default();
+                let mut lines: Vec<String> = String::from_utf8_lossy(&component.to_bytes())
+                    .lines()
+                    .map(|line| line.trim().to_owned())
+                    .collect();
+                lines.sort();
+                map.insert(key, lines);
+            }
+            map
+        }
+        keyed(self) == keyed(other)
     }
 
     /// Whether the master excludes `recurrence_id`'s Occurrence.

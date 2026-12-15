@@ -995,3 +995,43 @@ test('a Series Calendar move keeps the selection on the same Occurrence, not the
     expect(current.getAttribute('aria-label')).toContain('11:00')
   })
 })
+
+test('a Calendar move with a time change selects the occurrence at the new time', async () => {
+  const weekly = (calendarId: number, recurrenceId: string, start: string, end: string) =>
+    timed('Weekly', start, end, {
+      id: { calendarId, uid: 'Weekly', recurrenceId },
+      isSeries: true,
+    })
+  const first = weekly(1, '20261216T090000Z', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z')
+  const second = weekly(1, '20261217T110000Z', '2026-12-17T11:00:00Z', '2026-12-17T12:00:00Z')
+  // Moving All by a day: destination identities start a day later.
+  const movedFirst = weekly(2, '20261217T090000Z', '2026-12-17T09:00:00Z', '2026-12-17T10:00:00Z')
+  const movedSecond = weekly(2, '20261218T110000Z', '2026-12-18T11:00:00Z', '2026-12-18T12:00:00Z')
+  let inTarget = false
+  serve([first, second], {
+    get_range: () => ({ occurrences: inTarget ? [movedFirst, movedSecond] : [first, second] }),
+    update_event: () => {
+      inTarget = true
+      return {
+        changeId: 7,
+        upserted: [movedFirst, movedSecond],
+        removed: [{ calendarId: 1, uid: 'Weekly', recurrenceId: null }],
+      }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findAllByRole('article', { name: /Weekly/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Weekly' })
+  await fireEvent.change(within(popover).getByLabelText('Calendar'), { target: { value: '2' } })
+  const day = within(popover).getByLabelText('Day') as HTMLInputElement
+  await fireEvent.input(day, { target: { value: '2026-12-18' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await findToast()
+  await waitFor(() => {
+    const current = screen.getByRole('article', { current: true })
+    expect(current.getAttribute('aria-label')).toContain('11:00')
+  })
+})
