@@ -24,10 +24,10 @@ use std::{
 
 use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
 use tca_core::{
-    contract::{SyncStatusChanged, events},
+    contract::{SyncOutcome, SyncStatusChanged, events},
     pending,
     store::{AccountId, CalendarId, Store},
-    sync::{Credentials, Sync, SyncError},
+    sync::{AccountSyncReport, CalendarChange, CalendarChangeView, Credentials, Sync, SyncError},
 };
 
 use crate::{
@@ -327,15 +327,64 @@ impl BackgroundSync {
         if !still_there {
             return;
         }
-        match self
-            .engine
-            .sync_account_now(store, &credentials, trigger.force_reconcile)
-        {
-            Ok(reports) => {
-                let ids = reports.iter().map(|report| report.calendar.raw()).collect();
-                self.announce(ids);
-            }
+        let mut outcome_accounts = Vec::new();
+        match self.engine.refresh_account(store, &credentials) {
+            Ok(report) => outcome_accounts.push(report),
             Err(SyncError::Unauthorized) => {
+                let password_changed = matches!(
+                    self.accounts.setup.password(&stored.account),
+                    Ok(Some(current)) if current != credentials.password
+                );
+                if password_changed {
+                    self.clear_needs_login(store, account);
+                }
+                self.announce(account_calendar_ids(store, account));
+                return;
+            }
+            Err(SyncError::Store(err)) => {
+                eprintln!("tca: Calendar refresh of Account {account:?} failed: {err}");
+                self.announce(account_calendar_ids(store, account));
+                return;
+            }
+            Err(err) => {
+                eprintln!("tca: Calendar refresh of Account {account:?} failed: {err}");
+            }
+        }
+        let (reports, sync_error) =
+            self.engine
+                .sync_account_now_detailed(store, &credentials, trigger.force_reconcile);
+        let ids = reports.iter().map(|report| report.calendar.raw()).collect();
+        let mut calendars = outcome_accounts
+            .first()
+            .map(|report| report.calendars.clone())
+            .unwrap_or_default();
+        for report in &reports {
+            calendars.extend(report.lifecycle.iter().cloned());
+            if let Some(message) = &report.failed {
+                calendars.push(CalendarChangeView {
+                    calendar_id: report.calendar.raw(),
+                    name: lock(store)
+                        .calendars(account)
+                        .ok()
+                        .and_then(|found| {
+                            found
+                                .into_iter()
+                                .find(|calendar| calendar.id == report.calendar)
+                                .map(|calendar| calendar.display_name)
+                        })
+                        .unwrap_or_else(|| "Calendar".into()),
+                    change: CalendarChange::Failed,
+                    message: Some(message.clone()),
+                });
+            }
+        }
+        self.emit_outcome(vec![AccountSyncReport {
+            account: account.raw(),
+            calendars,
+        }]);
+        match sync_error {
+            None => self.announce(ids),
+            Some(SyncError::Unauthorized) => {
                 // `sync_account` already marked the Account needs login.
                 // But `log_in_again` may have succeeded with a new password
                 // while this run was in flight; undo the stale mark so the
@@ -351,7 +400,7 @@ impl BackgroundSync {
                 }
                 self.announce(account_calendar_ids(store, account));
             }
-            Err(err) => {
+            Some(err) => {
                 eprintln!("tca: sync of Account {account:?} failed: {err}");
                 self.announce(account_calendar_ids(store, account));
             }
@@ -378,6 +427,14 @@ impl BackgroundSync {
     fn announce(&self, calendar_ids: Vec<i64>) {
         announce(&self.app, calendar_ids);
         self.emit_activity();
+    }
+
+    fn emit_outcome(&self, accounts: Vec<AccountSyncReport>) {
+        if accounts.iter().any(|account| !account.calendars.is_empty()) {
+            let _ = self
+                .app
+                .emit(events::SYNC_OUTCOME, SyncOutcome { accounts });
+        }
     }
 
     /// Emits the activity flag while holding the lock, so read and emit are

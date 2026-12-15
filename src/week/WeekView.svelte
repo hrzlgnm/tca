@@ -26,6 +26,7 @@
     getSyncActivity,
     listCalendars,
     onCoreEvent,
+    removeCalendar,
     syncNow,
     undoChange,
     updateEvent,
@@ -37,6 +38,7 @@
     type OccurrenceId,
     type OccurrenceView,
     type Scope,
+    type SyncOutcome,
     type SyncStatusChanged,
   } from '../api'
   import {
@@ -102,9 +104,12 @@
   const cols = $derived(columns(days, today))
 
   let calendars = $state<CalendarView[]>([])
+  const writableCalendars = $derived(calendars.filter((calendar) => !calendar.gone))
   let occurrences = $state<OccurrenceView[]>([])
   let error = $state<string | null>(null)
   let syncing = $state(false)
+  let outcomeStatus = $state<string | null>(null)
+  let outcomeTimer: ReturnType<typeof setTimeout> | undefined
 
   const colorOf = $derived(
     new Map(calendars.map((calendar, index) => [calendar.id, calendarColor(index)])),
@@ -279,11 +284,15 @@
   }
 
   // A Series moves with Series editing (#37), All-day Events with #38.
+  const calendarGone = (occurrence: OccurrenceView) =>
+    calendars.some((calendar) => calendar.id === occurrence.id.calendarId && calendar.gone)
   const movable = (occurrence: OccurrenceView) =>
     !occurrence.allDay && !occurrence.readOnly && !occurrence.isSeries && !isGhost(occurrence)
   const unmovable = (occurrence: OccurrenceView) =>
     occurrence.readOnly
-      ? 'Only a Reply can change it'
+      ? calendarGone(occurrence)
+        ? 'Its Calendar is gone from the server'
+        : 'Only a Reply can change it'
       : occurrence.isSeries
         ? 'Moving a Series comes with Series editing'
         : 'All-day Events can’t be moved yet'
@@ -448,9 +457,9 @@
 
   /** Opens a new Event's popover on the ghost. */
   function openNew(start: WallTime, end: WallTime, title = '', calendarId?: number) {
-    if (calendars.length === 0) {
+    if (writableCalendars.length === 0) {
       ghost = null
-      return say('Add an Account first')
+      return say(calendars.length ? 'No writable Calendar is available' : 'Add an Account first')
     }
     ghost = { title, start, end }
     opening++
@@ -463,7 +472,11 @@
         location: '',
         start,
         end,
-        calendarId: calendarId ?? calendars[0].id,
+        calendarId:
+          calendarId !== undefined &&
+          writableCalendars.some((calendar) => calendar.id === calendarId)
+            ? calendarId
+            : writableCalendars[0].id,
       },
     }
     // The ghost card is drawn after this tick.
@@ -531,7 +544,12 @@
   }
 
   function remove(occurrence: OccurrenceView) {
-    if (occurrence.readOnly) return say('Only a Reply can change an Invitation')
+    if (occurrence.readOnly)
+      return say(
+        calendarGone(occurrence)
+          ? 'Its Calendar is gone from the server'
+          : 'Only a Reply can change an Invitation',
+      )
     const run = (scope: Scope) =>
       change(`Deleted “${occurrence.title}”`, () => deleteEvent(occurrence.id, scope, zone))
     closePopover()
@@ -708,7 +726,14 @@
 
   // Quick create from the palette's text.
   let paletteQuery = $state('')
-  const quick = $derived(palette ? parseQuick(paletteQuery, today, calendars) : null)
+  const quickDraft = (query: string) => {
+    const draft = parseQuick(query, today, calendars)
+    if (draft?.calendarId != null) {
+      return writableCalendars.some((calendar) => calendar.id === draft.calendarId) ? draft : null
+    }
+    return calendars.length && writableCalendars.length === 0 ? null : draft
+  }
+  const quick = $derived(palette ? quickDraft(paletteQuery) : null)
   $effect(() => {
     const draft = quick
     untrack(() => {
@@ -718,9 +743,9 @@
     })
   })
   const createFromPalette = (query: string): Command | null => {
-    const draft = parseQuick(query, today, calendars)
+    const draft = quickDraft(query)
     if (!draft) return null
-    const calendarId = draft.calendarId ?? calendars[0]?.id
+    const calendarId = draft.calendarId ?? writableCalendars[0]?.id
     const name = calendars.find((calendar) => calendar.id === calendarId)?.name
     return {
       label: `Create “${draft.title}”, ${date(draft.start.slice(0, 10), { weekday: 'short' })} ${draft.start.slice(11)}–${draft.end.slice(11)}${name ? ` in ${name}` : ''}`,
@@ -808,6 +833,18 @@
       run: () => void syncNow(),
     },
     ...(onaccounts ? [{ label: 'Accounts…', run: onaccounts }] : []),
+    ...calendars
+      .filter((calendar) => calendar.gone)
+      .map((calendar) => ({
+        label: `Remove gone Calendar: ${calendar.name}`,
+        run: async () => {
+          try {
+            await removeCalendar(calendar.id)
+          } catch (cause) {
+            say(apiError(cause).message)
+          }
+        },
+      })),
     ...(done.at(-1)?.changeId != null
       ? [{ label: `Undo: ${done.at(-1)?.label}`, run: () => undo() }]
       : []),
@@ -865,6 +902,30 @@
     // before this view mounted turned the note on before we could hear it.
     // An event arriving in between wins over the fetched value.
     let syncEventSeen = false
+    const stopOutcome = onCoreEvent<SyncOutcome>(CoreEvent.syncOutcome, (outcome) => {
+      const changes = outcome.accounts.flatMap((account) => account.calendars)
+      const removed = changes.filter(
+        (change) => change.change === 'removed' || change.change === 'gone',
+      )
+      const failed = changes.filter((change) => change.change === 'failed')
+      const parts: string[] = []
+      if (removed.length) {
+        parts.push(
+          `Calendar ${removed.map((change) => `“${change.name}”`).join(', ')} was deleted on the server`,
+        )
+      }
+      if (failed.length) {
+        parts.push(`${failed.length} Calendar${failed.length === 1 ? '' : 's'} could not sync`)
+      }
+      if (!parts.length) return
+      outcomeStatus = parts.join('; ')
+      clearTimeout(outcomeTimer)
+      outcomeTimer = outcomeStatus
+        ? setTimeout(() => {
+            outcomeStatus = null
+          }, 8000)
+        : undefined
+    })
     const stopSync = onCoreEvent<SyncStatusChanged>(CoreEvent.syncStatusChanged, (status) => {
       syncEventSeen = true
       syncing = status.active
@@ -880,9 +941,11 @@
     return () => {
       clearInterval(tick)
       clearTimeout(toastTimer)
+      clearTimeout(outcomeTimer)
       system?.removeEventListener?.('change', followSystem)
       stopCalendar.then((unlisten) => unlisten())
       stopSync.then((unlisten) => unlisten())
+      stopOutcome.then((unlisten) => unlisten())
     }
   })
 </script>
@@ -934,7 +997,13 @@
     {/if}
     <ul class="legend" aria-label="Calendars">
       {#each calendars as calendar (calendar.id)}
-        <li style="--c:{colorOf.get(calendar.id)}">{calendar.name}</li>
+        <li
+          style="--c:{colorOf.get(calendar.id)}"
+          class:gone={calendar.gone}
+          title={calendar.gone ? 'Gone from the server' : undefined}
+        >
+          {calendar.name}{calendar.gone ? ' — gone from server' : ''}
+        </li>
       {/each}
     </ul>
     <button class="cmd" onclick={openPalette}><kbd>Ctrl K</kbd> Commands</button>
@@ -942,6 +1011,7 @@
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if syncing}<p class="syncing" role="status">Syncing…</p>{/if}
+  {#if outcomeStatus}<p class="syncoutcome" role="status">{outcomeStatus}</p>{/if}
 
   <div class="heads" role="row">
     <div class="gutter"></div>
@@ -1083,7 +1153,12 @@
     <p class="status" aria-live="polite">
       <b>{selected.title}</b>
       {#if selected.readOnly}
-        <span>read-only: only a Reply can change it</span><kbd>Enter</kbd> details
+        <span>
+          read-only:
+          {calendarGone(selected)
+            ? 'its Calendar is gone from the server'
+            : 'only a Reply can change it'}
+        </span><kbd>Enter</kbd> details
       {:else}
         {#if movable(selected)}<kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length{/if}
         <kbd>Enter</kbd> edit <kbd>r</kbd> rename <kbd>Del</kbd> delete
@@ -1109,7 +1184,7 @@
         occurrence={editing.occurrence}
         detail={editing.detail}
         draft={editing.draft}
-        {calendars}
+        calendars={writableCalendars}
         onsave={saveEdit}
         ondelete={() => editing?.occurrence && remove(editing.occurrence)}
         onclose={closePopover}
@@ -1271,6 +1346,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .legend li.gone {
+    text-decoration: line-through;
+  }
   .legend li::before {
     content: '';
     display: inline-block;
@@ -1312,6 +1390,7 @@
     margin: 0 24px;
     color: #d9473f;
   }
+  .syncoutcome,
   .syncing {
     margin: 0 24px;
     color: var(--muted);

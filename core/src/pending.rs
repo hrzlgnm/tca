@@ -329,9 +329,10 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
         return Err(PendingError::InFlight);
     }
     let found = find_change(store, change)?;
+    let calendar_gone = store.is_calendar_gone(found.target.calendar)?;
     match Intent::from_stored(&found.kind, &found.intent) {
         Some(Intent::Create { claimed, .. }) => {
-            if claimed {
+            if claimed && !calendar_gone {
                 // The PUT may already be on the wire or landed: removing
                 // the row here would let the landing response resurrect
                 // it with no intent left. A queued Delete reconciles.
@@ -353,7 +354,7 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
             store.apply_cancellation(found.target.calendar, &delete_rows, &creates, None)?;
         }
         Some(Intent::Split { href, phase, .. }) => {
-            if phase != crate::intent::SplitPhase::None {
+            if phase != crate::intent::SplitPhase::None && !calendar_gone {
                 // A truncate was attempted (and may have landed): dropping
                 // the tail now could discard Occurrences only it still
                 // holds. Complete the Split (retry) instead — a

@@ -26,7 +26,7 @@ function serve(accounts: unknown[], more: Record<string, () => unknown> = {}) {
         case 'list_accounts':
           return accounts
         case 'list_calendars':
-          return [{ id: 1, accountId: 1, name: 'Work' }]
+          return [{ id: 1, accountId: 1, name: 'Work', gone: false }]
         case 'get_range':
           return { occurrences: [] }
       }

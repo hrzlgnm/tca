@@ -11,8 +11,8 @@ import WeekView from './WeekView.svelte'
 type Args = Record<string, unknown>
 
 const calendars = [
-  { id: 1, accountId: 1, name: 'Work' },
-  { id: 2, accountId: 1, name: 'Home' },
+  { id: 1, accountId: 1, name: 'Work', gone: false },
+  { id: 2, accountId: 1, name: 'Home', gone: false },
 ]
 
 function timed(title: string, startUtc: string, endUtc: string, calendarId = 1): OccurrenceView {
@@ -44,7 +44,10 @@ function serve(
   mockIPC(
     (cmd, args) => {
       calls.push(cmd)
-      if (cmd === 'list_calendars') return calendars
+      if (cmd === 'list_calendars') {
+        const handler = more[cmd]
+        return handler ? handler(args as Args) : calendars
+      }
       if (cmd === 'get_range') {
         const query = (args as { query: RangeQuery }).query
         queries.push(query)
@@ -194,6 +197,58 @@ test('Sync now in the palette asks the core to sync', async () => {
   expect(calls).toContain('sync_now')
 })
 
+test('a gone Calendar is struck through and named in the legend', async () => {
+  serve(() => [], {
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const legend = await screen.findByRole('list', { name: 'Calendars' })
+  const gone = await screen.findByText(/Work.*gone from server/i)
+  expect(legend.contains(gone)).toBe(true)
+  expect(gone.classList.contains('gone')).toBe(true)
+  expect(gone.getAttribute('title')).toBe('Gone from the server')
+})
+
+test('gone Calendars are excluded from quick-create defaults', async () => {
+  const { calls } = serve(() => [], {
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByText(/Work.*gone from server/i)
+  await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {
+    target: { value: 'Standup today at 9' },
+  })
+  await fireEvent.keyDown(screen.getByRole('combobox', { name: 'Command' }), { key: 'Enter' })
+
+  expect(screen.queryByRole('dialog', { name: 'New Event' })).toBeNull()
+  expect(calls).not.toContain('create_event')
+})
+
+test('quick-create rejects an explicit gone Calendar name', async () => {
+  const { calls } = serve(() => [], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Old Work', gone: true },
+      { id: 2, accountId: 1, name: 'Home', gone: false },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByText(/Old Work.*gone from server/i)
+  await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {
+    target: { value: 'Standup today at 9 #Old' },
+  })
+  await fireEvent.keyDown(screen.getByRole('combobox', { name: 'Command' }), { key: 'Enter' })
+
+  expect(screen.queryByRole('option', { name: /Create/ })).toBeNull()
+  expect(calls).not.toContain('create_event')
+})
+
 test('a syncStatusChanged event shows and clears the syncing note', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })
@@ -206,6 +261,55 @@ test('a syncStatusChanged event shows and clears the syncing note', async () => 
   await emit('syncStatusChanged', { active: false })
   expect(await screen.findByRole('button', { name: /W51/ })).toBeTruthy()
   expect(screen.queryByText('Syncing…')).toBeNull()
+})
+
+test('a sync outcome reports both a deleted Calendar and a failed Calendar', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await emit('syncOutcome', {
+    accounts: [
+      {
+        account: 1,
+        calendars: [
+          { calendarId: 1, name: 'Work', change: 'removed', message: null },
+          { calendarId: 2, name: 'Home', change: 'failed', message: 'offline' },
+        ],
+      },
+    ],
+  })
+
+  expect(
+    await screen.findByText(/Calendar “Work” was deleted on the server; 1 Calendar could not sync/),
+  ).toBeTruthy()
+})
+
+test('an informational sync outcome does not clear another Account failure', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await emit('syncOutcome', {
+    accounts: [
+      {
+        account: 1,
+        calendars: [{ calendarId: 1, name: 'Work', change: 'failed', message: 'offline' }],
+      },
+    ],
+  })
+  expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
+
+  await emit('syncOutcome', {
+    accounts: [
+      {
+        account: 2,
+        calendars: [{ calendarId: 2, name: 'Home', change: 'added', message: null }],
+      },
+    ],
+  })
+
+  expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
 })
 
 test('a view mounting mid-sync asks for the current activity', async () => {
@@ -224,6 +328,23 @@ test('a calendarChanged event re-pulls the week', async () => {
   await emit('calendarChanged', { calendarIds: [1] })
   expect(await screen.findByRole('article', { name: /Daily/ })).toBeTruthy()
   expect(queries).toHaveLength(2)
+})
+
+test('a rejected gone-Calendar removal shows a message', async () => {
+  serve(() => [], {
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+    remove_calendar: () => {
+      throw new Error('Calendar still has Pending changes')
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  await fireEvent.click(await screen.findByRole('option', { name: 'Remove gone Calendar: Work' }))
+
+  expect(await screen.findByRole('status')).toBeTruthy()
+  expect(await screen.findByText(/Calendar still has Pending changes/)).toBeTruthy()
 })
 
 test('d switches between light and dark, and the choice is kept', async () => {

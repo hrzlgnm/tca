@@ -10,7 +10,10 @@
 //! intent payloads. An Occurrence is addressed by [`OccurrenceId`], and the
 //! core resolves it to the resource it lives in.
 
-use std::{collections::HashMap, fmt};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+};
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
@@ -33,6 +36,7 @@ const OVERRIDE_REACH_DAYS: i64 = 400;
 pub mod events {
     pub const CALENDAR_CHANGED: &str = "calendarChanged";
     pub const SYNC_STATUS_CHANGED: &str = "syncStatusChanged";
+    pub const SYNC_OUTCOME: &str = "syncOutcome";
     pub const PENDING_CHANGED: &str = "pendingChanged";
     pub const TIME_ENTRIES_CHANGED: &str = "timeEntriesChanged";
     pub const CLOCKODO_CHANGED: &str = "clockodoChanged";
@@ -50,9 +54,16 @@ pub struct CalendarChanged {
 
 /// `syncStatusChanged`'s payload: whether any Account is syncing right now,
 /// so the UI can show a syncing note while a run is in flight.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SyncStatusChanged {
     pub active: bool,
+}
+
+/// `syncOutcome`'s payload: Calendar lifecycle changes and failures from one Account sync.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncOutcome {
+    pub accounts: Vec<crate::sync::AccountSyncReport>,
 }
 
 /// What every failed command answers with: a kind to branch on and a
@@ -281,6 +292,7 @@ pub struct CalendarView {
     pub id: i64,
     pub account_id: i64,
     pub name: String,
+    pub gone: bool,
 }
 
 /// A Pending change, as the status list shows it.
@@ -474,6 +486,12 @@ pub fn create_event(
         .into_iter()
         .find(|calendar| calendar.id.raw() == new.calendar_id)
         .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
+    if calendar.gone {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            "that Calendar is gone from the server and can't accept new Events",
+        ));
+    }
     let name = match new.uid.as_deref() {
         None => fresh_name(),
         // Only a UID tca made, so it doubles as the resource's name.
@@ -816,6 +834,17 @@ pub fn get_sync_status(store: &Store) -> Result<SyncStatus, ApiError> {
 }
 
 /// Every Calendar of every Account.
+pub fn remove_calendar(store: &mut Store, calendar_id: i64) -> Result<(), ApiError> {
+    let calendar = CalendarId::from_raw(calendar_id);
+    let removed = store
+        .remove_gone_calendar(calendar)
+        .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?;
+    if !removed {
+        return Err(ApiError::validation("only a gone Calendar can be removed"));
+    }
+    Ok(())
+}
+
 pub fn list_calendars(store: &Store) -> Result<Vec<CalendarView>, ApiError> {
     Ok(store
         .all_calendars()?
@@ -824,6 +853,7 @@ pub fn list_calendars(store: &Store) -> Result<Vec<CalendarView>, ApiError> {
             id: calendar.id.raw(),
             account_id: calendar.account.raw(),
             name: calendar.display_name,
+            gone: calendar.gone,
         })
         .collect())
 }
@@ -888,6 +918,12 @@ fn editable(store: &Store, id: &OccurrenceId, scope: Scope) -> Result<LocalEvent
         ));
     }
     let local = find_event(store, id)?;
+    if store.is_calendar_gone(local.calendar)? {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            "the Calendar is gone from the server and can't be changed",
+        ));
+    }
     // A stale identity must not reach the whole Event it was part of.
     if id.recurrence_id.is_some() && find_placed(&local, id, &TimeZone::UTC).is_none() {
         return Err(ApiError::not_found("that Occurrence no longer exists"));
@@ -920,6 +956,7 @@ fn pending_error(err: PendingError) -> ApiError {
 /// What the store knows around an Event: whose Calendar it is in.
 struct Context {
     calendar_names: HashMap<i64, String>,
+    gone_calendars: HashSet<i64>,
     /// The user's address per Calendar, from the Account's login when it
     /// is one.
     me_by_calendar: HashMap<i64, Option<String>>,
@@ -941,6 +978,7 @@ impl Context {
             .collect();
         let mut context = Self {
             calendar_names: HashMap::new(),
+            gone_calendars: HashSet::new(),
             me_by_calendar: HashMap::new(),
         };
         for calendar in store.all_calendars()? {
@@ -951,6 +989,9 @@ impl Context {
             context
                 .calendar_names
                 .insert(calendar.id.raw(), calendar.display_name);
+            if calendar.gone {
+                context.gone_calendars.insert(calendar.id.raw());
+            }
             context.me_by_calendar.insert(calendar.id.raw(), me);
         }
         Ok(context)
@@ -975,7 +1016,8 @@ impl Context {
         Facts {
             series: local.event.is_series(),
             invitation,
-            read_only: local.event.organizer_with_attendees(),
+            read_only: local.event.organizer_with_attendees()
+                || self.gone_calendars.contains(&local.calendar.raw()),
         }
     }
 }

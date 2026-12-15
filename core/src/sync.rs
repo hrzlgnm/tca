@@ -92,9 +92,37 @@ pub enum DeleteConfirmation {
     Uncertain(Url),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CalendarChange {
+    Added,
+    Renamed,
+    Removed,
+    Gone,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarChangeView {
+    pub calendar_id: i64,
+    pub name: String,
+    pub change: CalendarChange,
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSyncReport {
+    pub account: i64,
+    pub calendars: Vec<CalendarChangeView>,
+}
+
 /// What one Calendar's sync did.
 pub struct SyncReport {
     pub calendar: CalendarId,
+    pub failed: Option<String>,
+    pub lifecycle: Vec<CalendarChangeView>,
     pub fetched: u32,
     pub removed: u32,
     /// Whether the full ETag reconcile ran this time.
@@ -233,11 +261,35 @@ impl Sync {
         now: Timestamp,
         force_reconcile: bool,
     ) -> Result<Vec<SyncReport>, SyncError> {
-        let base = checked_url(&creds.base_url).map_err(|err| SyncError::Setup(err.to_string()))?;
-        let calendars = lock(store).calendars(creds.account)?;
+        let (reports, error) = self.sync_account_detailed(store, creds, now, force_reconcile);
+        match error {
+            Some(err) => Err(err),
+            None => Ok(reports),
+        }
+    }
+
+    pub fn sync_account_detailed(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        now: Timestamp,
+        force_reconcile: bool,
+    ) -> (Vec<SyncReport>, Option<SyncError>) {
+        let base = match checked_url(&creds.base_url) {
+            Ok(base) => base,
+            Err(err) => return (Vec::new(), Some(SyncError::Setup(err.to_string()))),
+        };
+        let calendars = match lock(store).calendars(creds.account) {
+            Ok(calendars) => calendars,
+            Err(err) => return (Vec::new(), Some(err.into())),
+        };
         let mut reports = Vec::with_capacity(calendars.len());
         let started = std::time::Instant::now();
+        let mut refresh_checked = false;
         for calendar in &calendars {
+            if calendar.gone {
+                continue;
+            }
             // Push first, then pull (issue #7): the pull's fresh copies are
             // what a replay that lost its race lands on, and a landed push
             // leaves nothing for the pull to fetch back.
@@ -248,6 +300,18 @@ impl Sync {
                 if !calendar_exists(store, creds.account, calendar.id)? {
                     return Ok(SyncReport {
                         calendar: calendar.id,
+                        failed: None,
+                        lifecycle: Vec::new(),
+                        fetched: 0,
+                        removed: 0,
+                        reconciled: false,
+                    });
+                }
+                if lock(store).is_calendar_gone(calendar.id)? {
+                    return Ok(SyncReport {
+                        calendar: calendar.id,
+                        failed: None,
+                        lifecycle: Vec::new(),
                         fetched: 0,
                         removed: 0,
                         reconciled: false,
@@ -258,16 +322,188 @@ impl Sync {
             });
             match report {
                 Ok(report) => reports.push(report),
+                Err(SyncError::NotFound) if !refresh_checked => {
+                    refresh_checked = true;
+                    // The collection disappeared after discovery. Re-list once;
+                    // a contradiction (still listed) is a passing failure.
+                    match self.refresh_account(store, creds) {
+                        Ok(report) => {
+                            let still_listed = match lock(store).calendars(creds.account) {
+                                Ok(calendars) => calendars
+                                    .iter()
+                                    .any(|current| current.id == calendar.id && !current.gone),
+                                Err(err) => return (reports, Some(err.into())),
+                            };
+                            reports.push(SyncReport {
+                                calendar: calendar.id,
+                                failed: still_listed.then(|| {
+                                    "Calendar collection 404 contradicted the Calendar list".into()
+                                }),
+                                lifecycle: report.calendars,
+                                fetched: 0,
+                                removed: 0,
+                                reconciled: false,
+                            });
+                        }
+                        Err(SyncError::Unauthorized) => {
+                            if let Err(err) = lock(store).set_needs_login(creds.account, true) {
+                                return (reports, Some(err.into()));
+                            }
+                            return (reports, Some(SyncError::Unauthorized));
+                        }
+                        Err(SyncError::Store(err)) => {
+                            return (reports, Some(SyncError::Store(err)));
+                        }
+                        Err(SyncError::Setup(err)) => {
+                            return (reports, Some(SyncError::Setup(err)));
+                        }
+                        Err(err) => {
+                            reports.push(SyncReport {
+                                calendar: calendar.id,
+                                failed: Some(err.to_string()),
+                                lifecycle: Vec::new(),
+                                fetched: 0,
+                                removed: 0,
+                                reconciled: false,
+                            });
+                        }
+                    }
+                }
                 Err(SyncError::Unauthorized) => {
                     // Marked here, once, whichever path refused the login,
                     // so callers never retry blindly (issue #104).
-                    lock(store).set_needs_login(creds.account, true)?;
-                    return Err(SyncError::Unauthorized);
+                    if let Err(err) = lock(store).set_needs_login(creds.account, true) {
+                        return (reports, Some(err.into()));
+                    }
+                    return (reports, Some(SyncError::Unauthorized));
                 }
-                Err(err) => return Err(err),
+                Err(SyncError::Store(err)) => return (reports, Some(SyncError::Store(err))),
+                Err(SyncError::Setup(err)) => return (reports, Some(SyncError::Setup(err))),
+                Err(err) => {
+                    // One broken Calendar must not prevent later Calendars
+                    // of this Account from pushing or pulling.
+                    eprintln!("tca: sync skipped Calendar {:?}: {err}", calendar.id);
+                    reports.push(SyncReport {
+                        calendar: calendar.id,
+                        failed: Some(err.to_string()),
+                        lifecycle: Vec::new(),
+                        fetched: 0,
+                        removed: 0,
+                        reconciled: false,
+                    });
+                }
             }
         }
-        Ok(reports)
+        (reports, None)
+    }
+
+    pub fn refresh_account(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+    ) -> Result<AccountSyncReport, SyncError> {
+        let base = checked_url(&creds.base_url).map_err(|err| SyncError::Setup(err.to_string()))?;
+        let before = lock(store).calendars(creds.account)?;
+        match dav::calendars(
+            &self.client,
+            &base,
+            &dav::Login {
+                username: &creds.username,
+                password: &creds.password,
+            },
+        ) {
+            Ok(remote) => {
+                let changes = self.refresh_calendars(store, creds.account, &remote)?;
+                let mut calendar_changes = changes;
+                for old in &before {
+                    if old.gone || remote.iter().any(|current| current.href == old.href) {
+                        continue;
+                    }
+                    let current = lock(store).is_calendar_gone(old.id)?;
+                    calendar_changes.push(CalendarChangeView {
+                        calendar_id: old.id.raw(),
+                        name: old.display_name.clone(),
+                        change: if current {
+                            CalendarChange::Gone
+                        } else {
+                            CalendarChange::Removed
+                        },
+                        message: None,
+                    });
+                }
+                Ok(AccountSyncReport {
+                    account: creds.account.raw(),
+                    calendars: calendar_changes,
+                })
+            }
+            Err(DavError::Unauthorized) => {
+                lock(store).set_needs_login(creds.account, true)?;
+                Err(SyncError::Unauthorized)
+            }
+            Err(err) => Err(SyncError::Server(err.to_string())),
+        }
+    }
+
+    fn refresh_calendars(
+        &self,
+        store: &Mutex<Store>,
+        account: AccountId,
+        remote: &[dav::RemoteCalendar],
+    ) -> Result<Vec<CalendarChangeView>, SyncError> {
+        let mut guard = lock(store);
+        let local = guard.calendars(account)?;
+        let remote_hrefs: HashSet<String> = remote
+            .iter()
+            .map(|calendar| calendar.href.clone())
+            .collect();
+
+        for calendar in &local {
+            if !remote_hrefs.contains(&calendar.href) {
+                let unsynced = guard.pending_changes()?.into_iter().any(|change| {
+                    change.target.calendar == calendar.id
+                        && matches!(
+                            change.state,
+                            ChangeState::Pending | ChangeState::Conflict(_)
+                        )
+                });
+                if unsynced {
+                    guard.mark_calendar_gone(calendar.id)?;
+                } else if !calendar.gone {
+                    guard.remove_calendar(calendar.id)?;
+                }
+            }
+        }
+
+        let mut changes = Vec::new();
+        for calendar in remote {
+            let existed = local.iter().find(|old| old.href == calendar.href);
+            match existed {
+                Some(old) if old.display_name != calendar.display_name => {
+                    let id =
+                        guard.refresh_calendar(account, &calendar.href, &calendar.display_name)?;
+                    changes.push(CalendarChangeView {
+                        calendar_id: id.raw(),
+                        name: calendar.display_name.clone(),
+                        change: CalendarChange::Renamed,
+                        message: None,
+                    });
+                }
+                Some(_) => {
+                    guard.refresh_calendar(account, &calendar.href, &calendar.display_name)?;
+                }
+                None => {
+                    let id =
+                        guard.refresh_calendar(account, &calendar.href, &calendar.display_name)?;
+                    changes.push(CalendarChangeView {
+                        calendar_id: id.raw(),
+                        name: calendar.display_name.clone(),
+                        change: CalendarChange::Added,
+                        message: None,
+                    });
+                }
+            }
+        }
+        Ok(changes)
     }
 
     /// [`Sync::sync_account`] at the current time, for app-layer callers
@@ -279,6 +515,15 @@ impl Sync {
         force_reconcile: bool,
     ) -> Result<Vec<SyncReport>, SyncError> {
         self.sync_account(store, creds, Timestamp::now(), force_reconcile)
+    }
+
+    pub fn sync_account_now_detailed(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        force_reconcile: bool,
+    ) -> (Vec<SyncReport>, Option<SyncError>) {
+        self.sync_account_detailed(store, creds, Timestamp::now(), force_reconcile)
     }
 
     /// Pushes every Pending change of the Account, in the order they were
@@ -294,6 +539,9 @@ impl Sync {
         let mut total = PushReport::default();
         let started = std::time::Instant::now();
         for calendar in &calendars {
+            if calendar.gone {
+                continue;
+            }
             let report = exclusive(store, calendar.id, elapsed_since(now, started), |now| {
                 self.push_calendar(store, creds, calendar, now)
             })?;
@@ -1419,6 +1667,8 @@ impl Sync {
         )?;
         Ok(SyncReport {
             calendar: calendar.id,
+            failed: None,
+            lifecycle: Vec::new(),
             fetched,
             removed,
             reconciled,

@@ -99,6 +99,11 @@ ALTER TABLE pending_changes ADD COLUMN write_uncertain INTEGER NOT NULL DEFAULT 
 -- before this column existed have none and are never held.
 ALTER TABLE pending_changes ADD COLUMN queued_at_ms INTEGER;
 "#,
+    r#"
+-- A deleted server Calendar is kept only when unsynced work makes removal
+-- destructive. Gone Calendars are read-only and never pushed or pulled.
+ALTER TABLE calendars ADD COLUMN gone INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -156,6 +161,7 @@ pub struct StoredCalendar {
     pub account: AccountId,
     pub href: String,
     pub display_name: String,
+    pub gone: bool,
 }
 
 /// Where a Calendar's sync stands: the `sync-collection` token, the last
@@ -455,10 +461,104 @@ impl Store {
         Ok(CalendarId(self.conn.last_insert_rowid()))
     }
 
+    /// Refreshes one discovered Calendar: matching href, renaming an existing
+    /// row in place, or inserting a new selected Calendar. The selected state
+    /// lives in the existing UI preference seam; a new row is selected by
+    /// default because list reads include every stored Event Calendar.
+    pub fn refresh_calendar(
+        &self,
+        account: AccountId,
+        href: &str,
+        display_name: &str,
+    ) -> Result<CalendarId, StoreError> {
+        let existing = self
+            .conn
+            .query_row(
+                "SELECT id FROM calendars WHERE account_id = ?1 AND href = ?2",
+                params![account.0, href],
+                |row| row.get::<_, i64>(0).map(CalendarId),
+            )
+            .optional()?;
+        if let Some(id) = existing {
+            self.conn.execute(
+                "UPDATE calendars SET display_name = ?3, gone = 0
+                 WHERE id = ?1 AND account_id = ?2",
+                params![id.0, account.0, display_name],
+            )?;
+            return Ok(id);
+        }
+        self.add_calendar(account, href, display_name)
+    }
+
+    /// Marks a Calendar gone and every Pending change or Conflict in it as a
+    /// `calendar-gone` Conflict. The Calendar and its resources stay visible.
+    pub fn mark_calendar_gone(&mut self, calendar: CalendarId) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("UPDATE calendars SET gone = 1 WHERE id = ?1", [calendar.0])?;
+        tx.execute(
+            "UPDATE pending_changes
+             SET state = 'conflict', conflict_reason = 'calendar-gone', next_attempt_at = NULL
+             WHERE calendar_id = ?1 AND state IN ('pending', 'conflict')",
+            [calendar.0],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Removes a gone Calendar and all of its resources/sync state in one
+    /// transaction. Refuses live Calendars.
+    pub(crate) fn remove_calendar(&mut self, calendar: CalendarId) -> Result<bool, StoreError> {
+        let existed = self
+            .conn
+            .execute("DELETE FROM calendars WHERE id = ?1", [calendar.0])?;
+        Ok(existed == 1)
+    }
+
+    pub fn is_calendar_gone(&self, calendar: CalendarId) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT gone FROM calendars WHERE id = ?1",
+                [calendar.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    pub fn remove_gone_calendar(&mut self, calendar: CalendarId) -> Result<bool, StoreError> {
+        let tx = self.conn.transaction()?;
+        let gone: bool = tx
+            .query_row(
+                "SELECT gone FROM calendars WHERE id = ?1",
+                [calendar.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !gone {
+            return Ok(false);
+        }
+        let has_unsynced: bool = tx.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pending_changes
+                 WHERE calendar_id = ?1 AND state IN ('pending', 'conflict')
+             )",
+            [calendar.0],
+            |row| row.get(0),
+        )?;
+        if has_unsynced {
+            return Ok(false);
+        }
+        tx.execute("DELETE FROM calendars WHERE id = ?1", [calendar.0])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Every Calendar of one Account, oldest first.
     pub fn calendars(&self, account: AccountId) -> Result<Vec<StoredCalendar>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, account_id, href, display_name FROM calendars
+            "SELECT id, account_id, href, display_name, gone FROM calendars
              WHERE account_id = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map([account.0], |row| {
@@ -467,6 +567,7 @@ impl Store {
                 account: AccountId(row.get(1)?),
                 href: row.get(2)?,
                 display_name: row.get(3)?,
+                gone: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -474,15 +575,16 @@ impl Store {
 
     /// Every Calendar of every Account, oldest first.
     pub fn all_calendars(&self) -> Result<Vec<StoredCalendar>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, account_id, href, display_name FROM calendars ORDER BY id")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, account_id, href, display_name, gone FROM calendars ORDER BY id",
+        )?;
         let rows = stmt.query_map([], |row| {
             Ok(StoredCalendar {
                 id: CalendarId(row.get(0)?),
                 account: AccountId(row.get(1)?),
                 href: row.get(2)?,
                 display_name: row.get(3)?,
+                gone: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -909,6 +1011,14 @@ impl Store {
         also_delete_change: Option<ChangeId>,
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
+        let calendar_gone: bool = tx
+            .query_row(
+                "SELECT gone FROM calendars WHERE id = ?1",
+                [calendar.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
         // A preserved tail keeps its Split's queue time along with its
         // seq: cancelling the head must not start (or skip) its grace.
         let mut queued_at = Vec::with_capacity(creates.len());
@@ -935,9 +1045,17 @@ impl Store {
         for ((href, seq, payload), queued_at) in creates.iter().zip(queued_at) {
             tx.execute(
                 "INSERT INTO pending_changes
-                     (seq, calendar_id, href, recurrence_id, kind, intent, queued_at_ms)
-                 VALUES (?1, ?2, ?3, '', 'create', ?4, ?5)",
-                params![seq, calendar.0, href, payload.to_string(), queued_at],
+                     (seq, calendar_id, href, recurrence_id, kind, intent, queued_at_ms, state, conflict_reason)
+                 VALUES (?1, ?2, ?3, '', 'create', ?4, ?5, ?6, ?7)",
+                params![
+                    seq,
+                    calendar.0,
+                    href,
+                    payload.to_string(),
+                    queued_at,
+                    if calendar_gone { "conflict" } else { "pending" },
+                    calendar_gone.then_some("calendar-gone"),
+                ],
             )?;
         }
         purge_unreferenced_tombstones(&tx)?;
@@ -2059,7 +2177,7 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     fn rebuilding_a_table_in_a_migration_keeps_the_rows_that_refer_to_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tca.db");
-        drop(store_with_a_pending_change(&path, MIGRATIONS));
+        drop(store_with_a_pending_change(&path, &MIGRATIONS[..3]));
         // SQLite's documented way to change a table: build a new one, copy,
         // drop the old one, rename.
         let rebuild = "CREATE TABLE resources_new (

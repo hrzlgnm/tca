@@ -403,6 +403,38 @@ fn a_truncated_split_cannot_be_discarded_away() {
 }
 
 #[test]
+fn a_confirmed_split_in_a_gone_calendar_can_be_retired() {
+    let (_dir, mut store, cal) = store_with(SERIES.as_bytes(), SERIES_HREF);
+    let change = pending::queue_split(
+        &mut store,
+        &target(cal, SERIES_HREF),
+        "20270126T090000",
+        "tail@tca",
+        "/dav/calendars/me/work/tail.ics",
+    )
+    .unwrap();
+    store
+        .set_intent(
+            change,
+            &json!({
+                "v": 1, "at": "20270126T090000", "uid": "tail@tca",
+                "href": "/dav/calendars/me/work/tail.ics", "phase": "confirmed"
+            }),
+        )
+        .unwrap();
+    store.mark_calendar_gone(cal).unwrap();
+
+    pending::discard_change(&mut store, change).unwrap();
+    assert!(
+        store
+            .server_copy(cal, "/dav/calendars/me/work/tail.ics")
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.pending_changes().unwrap().is_empty());
+}
+
+#[test]
 fn a_split_cannot_be_restored_as_only_its_head() {
     let (_dir, mut store, cal) = store_with(SERIES.as_bytes(), SERIES_HREF);
     let change = pending::queue_split(
@@ -798,6 +830,59 @@ fn a_claimed_create_cannot_be_discarded_mid_flight() {
     ));
     assert!(store.server_copy(cal, href).unwrap().is_some());
     assert_eq!(store.pending_changes().unwrap().len(), 1);
+}
+
+#[test]
+fn a_claimed_create_in_a_gone_calendar_can_be_retired() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let href = "/dav/calendars/me/work/fresh.ics";
+    let fresh = STANDUP.replace("standup@tca", "fresh@tca");
+    let create = pending::queue_create(&mut store, cal, href, fresh.as_bytes()).unwrap();
+    store
+        .set_intent(
+            create,
+            &json!({"v": 1, "uid": "fresh@tca", "claimed": true}),
+        )
+        .unwrap();
+    store.mark_calendar_gone(cal).unwrap();
+
+    pending::discard_change(&mut store, create).unwrap();
+    assert!(store.server_copy(cal, href).unwrap().is_none());
+    assert!(store.pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn retiring_a_claimed_create_in_a_gone_calendar_keeps_its_tail_as_a_gone_conflict() {
+    let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
+    let head_href = "/dav/calendars/me/work/fresh-series.ics";
+    let tail_href = "/dav/calendars/me/work/fresh-tail.ics";
+    let create = pending::queue_create(&mut store, cal, head_href, SERIES.as_bytes()).unwrap();
+    pending::queue_split(
+        &mut store,
+        &target(cal, head_href),
+        "20270126T090000",
+        "tail@tca",
+        tail_href,
+    )
+    .unwrap();
+    store
+        .set_intent(
+            create,
+            &json!({"v": 1, "uid": "weekly@tca", "claimed": true}),
+        )
+        .unwrap();
+    store.mark_calendar_gone(cal).unwrap();
+
+    pending::discard_change(&mut store, create).unwrap();
+
+    let changes = store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, "create");
+    assert_eq!(changes[0].target.href, tail_href);
+    assert!(matches!(
+        changes[0].state,
+        ChangeState::Conflict(ref reason) if reason == "calendar-gone"
+    ));
 }
 
 #[test]

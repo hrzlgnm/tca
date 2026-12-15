@@ -639,8 +639,71 @@ fn list_calendars_names_every_calendar_with_its_account() {
     assert_eq!(calendars[0]["id"], f.cal.raw());
     assert_eq!(calendars[0]["name"], "Work");
     assert!(calendars[0]["accountId"].is_i64());
+    assert_eq!(calendars[0]["gone"], false);
     // Hrefs stay inside the core.
     assert_eq!(calendars[0].get("href"), None);
+}
+
+#[test]
+fn gone_calendar_contract_is_read_only_and_only_its_removal_is_allowed() {
+    let mut f = fixture();
+    f.store.mark_calendar_gone(f.cal).unwrap();
+
+    let calendars = json_of(contract::list_calendars(&f.store).unwrap());
+    assert_eq!(calendars[0]["gone"], true);
+
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
+    assert!(
+        range["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|occurrence| occurrence["readOnly"] == true)
+    );
+
+    assert!(
+        contract::update_event(
+            &mut f.store,
+            &id(f.cal, "standup@tca", None),
+            &EventFields {
+                title: Some("Changed".into()),
+                ..EventFields::default()
+            },
+            Scope::All,
+            "Europe/Berlin",
+        )
+        .is_err()
+    );
+
+    assert!(contract::remove_calendar(&mut f.store, f.cal.raw()).is_ok());
+    assert!(contract::list_calendars(&f.store).unwrap().is_empty());
+}
+
+#[test]
+fn create_event_refuses_a_gone_calendar() {
+    let mut f = fixture();
+    f.store.mark_calendar_gone(f.cal).unwrap();
+    let err = contract::create_event(
+        &mut f.store,
+        &NewEvent {
+            calendar_id: f.cal.raw(),
+            title: "Not sent".into(),
+            location: None,
+            start: "2026-12-14T09:00".into(),
+            end: "2026-12-14T10:00".into(),
+            uid: None,
+        },
+        "Europe/Berlin",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+}
+
+#[test]
+fn remove_calendar_refuses_a_live_calendar() {
+    let mut f = fixture();
+    let err = contract::remove_calendar(&mut f.store, f.cal.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
 }
 
 #[test]
