@@ -16,6 +16,13 @@ use crate::{
     store::{CalendarId, ChangeId, ChangeState, Store, StoreError, Target},
 };
 
+/// How long a newly queued change waits before its first push, so Undo
+/// can still drop it before anything reached the server (issue #110).
+/// The UI's undo toast ends a second earlier (`TOAST_MS` in `WeekView.svelte`).
+/// Only the first push waits: retries back off as before, and amending
+/// a still-pending intent does not restart the window.
+pub const UNDO_GRACE_SECS: i64 = 10;
+
 /// A Conflict's machine-readable reason, stored beside the row and mapped
 /// to the actions the UI offers: what the user can still decide.
 pub const EVENT_GONE: &str = "event-gone";

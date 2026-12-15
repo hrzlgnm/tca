@@ -92,6 +92,13 @@ CREATE INDEX pending_changes_target ON pending_changes (calendar_id, href);
 -- evidence is never reset while the change lives, so undo stays refused.
 ALTER TABLE pending_changes ADD COLUMN write_uncertain INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- When the change was queued, in Unix milliseconds: its first push waits
+-- out the undo grace window from here (issue #110). Amending an intent
+-- keeps it, so repeated amends never postpone the push. Rows queued
+-- before this column existed have none and are never held.
+ALTER TABLE pending_changes ADD COLUMN queued_at_ms INTEGER;
+"#,
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -241,6 +248,10 @@ pub struct PendingChange {
     /// `attempts` (retry bookkeeping, reset on amend/retry), this
     /// evidence is never reset while the change lives.
     pub write_uncertain: bool,
+    /// When the change was queued: its first push waits out the undo
+    /// grace window from here (issue #110). Amends keep it. `None` for a
+    /// change queued before tca recorded it, which is never held.
+    pub queued_at: Option<Timestamp>,
 }
 
 /// How many of an Account's changes are in each state. Reverted ones count
@@ -787,14 +798,15 @@ impl Store {
             params![calendar.0, href, uid, raw],
         )?;
         tx.execute(
-            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent, queued_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 target.calendar.0,
                 target.href,
                 target.recurrence_id,
                 kind,
-                intent.to_string()
+                intent.to_string(),
+                now_ms()
             ],
         )?;
         let id = ChangeId(tx.last_insert_rowid());
@@ -815,14 +827,15 @@ impl Store {
     ) -> Result<ChangeId, StoreError> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent, queued_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 target.calendar.0,
                 target.href,
                 target.recurrence_id,
                 kind,
-                intent.to_string()
+                intent.to_string(),
+                now_ms()
             ],
         )?;
         let id = ChangeId(tx.last_insert_rowid());
@@ -896,6 +909,20 @@ impl Store {
         also_delete_change: Option<ChangeId>,
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
+        // A preserved tail keeps its Split's queue time along with its
+        // seq: cancelling the head must not start (or skip) its grace.
+        let mut queued_at = Vec::with_capacity(creates.len());
+        for (_, seq, _) in creates {
+            queued_at.push(
+                tx.query_row(
+                    "SELECT queued_at_ms FROM pending_changes WHERE seq = ?1",
+                    [seq],
+                    |row| row.get::<_, Option<i64>>(0),
+                )
+                .optional()?
+                .flatten(),
+            );
+        }
         for href in delete_rows {
             tx.execute(
                 "DELETE FROM resources WHERE calendar_id = ?1 AND href = ?2",
@@ -905,11 +932,12 @@ impl Store {
         if let Some(change) = also_delete_change {
             tx.execute("DELETE FROM pending_changes WHERE seq = ?1", [change.0])?;
         }
-        for (href, seq, payload) in creates {
+        for ((href, seq, payload), queued_at) in creates.iter().zip(queued_at) {
             tx.execute(
-                "INSERT INTO pending_changes (seq, calendar_id, href, recurrence_id, kind, intent)
-                 VALUES (?1, ?2, ?3, '', 'create', ?4)",
-                params![seq, calendar.0, href, payload.to_string()],
+                "INSERT INTO pending_changes
+                     (seq, calendar_id, href, recurrence_id, kind, intent, queued_at_ms)
+                 VALUES (?1, ?2, ?3, '', 'create', ?4, ?5)",
+                params![seq, calendar.0, href, payload.to_string(), queued_at],
             )?;
         }
         purge_unreferenced_tombstones(&tx)?;
@@ -1136,14 +1164,15 @@ impl Store {
         intent: &serde_json::Value,
     ) -> Result<ChangeId, StoreError> {
         self.conn.execute(
-            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent, queued_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 target.calendar.0,
                 target.href,
                 target.recurrence_id,
                 kind,
-                intent.to_string()
+                intent.to_string(),
+                now_ms()
             ],
         )?;
         Ok(ChangeId(self.conn.last_insert_rowid()))
@@ -1195,7 +1224,8 @@ impl Store {
     pub fn pending_changes(&self) -> Result<Vec<PendingChange>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT seq, calendar_id, href, recurrence_id, kind, intent, state,
-                    conflict_reason, attempts, next_attempt_at, revision, write_uncertain
+                    conflict_reason, attempts, next_attempt_at, revision, write_uncertain,
+                    queued_at_ms
              FROM pending_changes ORDER BY seq",
         )?;
         let mut rows = stmt.query([])?;
@@ -1207,6 +1237,7 @@ impl Store {
                 _ => ChangeState::Pending,
             };
             let next_attempt_at: Option<i64> = row.get(9)?;
+            let queued_at_ms: Option<i64> = row.get(12)?;
             changes.push(PendingChange {
                 id: ChangeId(row.get(0)?),
                 target: Target {
@@ -1220,6 +1251,16 @@ impl Store {
                 attempts: u32::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
                 revision: u32::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
                 write_uncertain: row.get::<_, i64>(11)? != 0,
+                queued_at: queued_at_ms
+                    .map(Timestamp::from_millisecond)
+                    .transpose()
+                    .map_err(|err| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            12,
+                            rusqlite::types::Type::Integer,
+                            Box::new(err),
+                        )
+                    })?,
                 next_attempt_at: next_attempt_at
                     .map(Timestamp::from_second)
                     .transpose()
@@ -1939,6 +1980,13 @@ impl fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+/// The current time in Unix milliseconds, the precision of a Pending
+/// change's queue time: whole seconds would cut its undo grace window
+/// short by up to one.
+fn now_ms() -> i64 {
+    Timestamp::now().as_millisecond()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2023,7 +2071,9 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
             INSERT INTO resources_new SELECT * FROM resources;
             DROP TABLE resources;
             ALTER TABLE resources_new RENAME TO resources;";
-        let store = Store::open_with(&path, &[MIGRATIONS[0], rebuild]).unwrap();
+        // Appended after every shipped migration, so it really runs.
+        let upgraded: Vec<&str> = MIGRATIONS.iter().copied().chain([rebuild]).collect();
+        let store = Store::open_with(&path, &upgraded).unwrap();
         assert_eq!(store.pending_changes().unwrap().len(), 1);
     }
 

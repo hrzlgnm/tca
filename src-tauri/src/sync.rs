@@ -3,9 +3,11 @@
 
 //! Background sync (issue #104, ADR 0004): runs the core's CalDAV sync engine
 //! off the UI thread — on app start (with the full ETag reconcile), every
-//! five minutes while running, when the window regains focus, right after a
-//! local mutation queues a Pending change, right after an Account is added
-//! or logs in again, and on demand from the command palette. Each run pushes
+//! five minutes while running, when the window regains focus, once a local
+//! mutation's Pending change is past its undo grace window (issue #110),
+//! right after a retried change is put back to pending, right after an
+//! Account is added or logs in again, and on demand from the command
+//! palette. Each run pushes
 //! Pending changes first, then pulls (the engine's `sync_account` order).
 //! Outcomes are announced with `calendarChanged`, `pendingChanged` and
 //! `syncStatusChanged` (ADR 0007) so the UI re-pulls and can show whether
@@ -23,6 +25,7 @@ use std::{
 use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
 use tca_core::{
     contract::{SyncStatusChanged, events},
+    pending,
     store::{AccountId, CalendarId, Store},
     sync::{Credentials, Sync, SyncError},
 };
@@ -37,6 +40,12 @@ const PERIOD: Duration = Duration::from_secs(5 * 60);
 /// Focus-triggered syncs closer than this after the last one are dropped:
 /// regaining focus is a freshness hint, not a retry loop.
 const FOCUS_QUIET: Duration = Duration::from_secs(60);
+
+/// The core's undo grace window: a newly queued change's first push waits
+/// this long (issue #110).
+const UNDO_GRACE: Duration = Duration::from_secs(pending::UNDO_GRACE_SECS.unsigned_abs());
+/// Slack past the window, so the run never lands a hair inside it.
+const GRACE_MARGIN: Duration = Duration::from_millis(250);
 
 pub(crate) type SharedSync<'a> = State<'a, Arc<BackgroundSync>>;
 
@@ -139,6 +148,15 @@ impl BackgroundSync {
     /// engine itself decides when the 24 h reconcile is due.
     pub fn start(self: &Arc<Self>) {
         self.queue_all(true);
+        // A change made just before tca last quit may still be inside its
+        // undo grace window (issue #110), so the start run holds it and
+        // the wake-up its mutation scheduled died with the old process:
+        // sync once more when any such window has surely passed.
+        let after_grace = Arc::clone(self);
+        spawn_detached(move || {
+            std::thread::sleep(UNDO_GRACE + GRACE_MARGIN);
+            after_grace.queue_all(false);
+        });
         let this = Arc::clone(self);
         match std::thread::Builder::new()
             .name("tca-sync-schedule".into())
@@ -212,6 +230,20 @@ impl BackgroundSync {
                 }
                 Err(err) => eprintln!("tca: sync could not resolve Calendar {calendar:?}: {err}"),
             }
+        });
+    }
+
+    /// Queues a sync of the Account owning `calendar` once the undo grace
+    /// window of a change it just queued has passed (issue #110). The core
+    /// holds the change's first push until then whichever run asks, so a
+    /// run right away would send nothing; this one is what sends it, about
+    /// [`pending::UNDO_GRACE_SECS`] after the edit instead of at the next
+    /// periodic run.
+    pub fn queue_calendar_after_undo_grace(self: &Arc<Self>, calendar: CalendarId) {
+        let this = Arc::clone(self);
+        spawn_detached(move || {
+            std::thread::sleep(UNDO_GRACE + GRACE_MARGIN);
+            this.queue_calendar(calendar);
         });
     }
 
