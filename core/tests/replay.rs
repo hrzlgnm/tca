@@ -4121,10 +4121,11 @@ fn dismissing_a_reverted_change_refuses_while_it_is_being_sent() {
 }
 
 #[test]
-fn a_refused_login_on_the_read_back_keeps_the_claim() {
+fn a_refused_login_on_the_read_back_releases_the_claim_keeps_the_attempt() {
     // The retitle's PUT lands; its read-back answers 401. The write may
-    // be live, so the claim stays and the attempt is counted: undo
-    // refuses, now and after a restart.
+    // be live, so the attempt is counted (undo refuses, now and after a
+    // restart), but the claim is released once the push has ended: a
+    // later push can retry instead of deferring forever.
     let body: &'static str = Box::leak(FAKE_EVENT.into());
     let (base, _requests, _extra, _guard) = scripted(vec![
         Exchange {
@@ -4156,8 +4157,13 @@ fn a_refused_login_on_the_read_back_keeps_the_claim() {
     let err = Sync::new().push_pending(&store, &creds, now()).unwrap_err();
     assert!(matches!(err, SyncError::Unauthorized));
     assert!(lock(&store).accounts().unwrap()[0].needs_login);
-    assert!(lock(&store).is_in_flight(change));
+    assert!(!lock(&store).is_in_flight(change), "the claim is released");
     assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 1);
+    assert!(matches!(
+        lock(&store).begin_push(change).unwrap(),
+        tca_core::store::PushClaim::Claimed
+    ));
+    lock(&store).end_push(change);
     let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::AlreadySynced);
 }
@@ -4168,7 +4174,8 @@ fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
     // read-back 401 is held. Push B, on the same Sync, starts a change
     // on the first Calendar meanwhile (its GET held too, so it has
     // begun before A hears back). A must still know its own write went
-    // out: the claim stays and undo refuses once A's 401 comes back.
+    // out: undo refuses once A's 401 comes back, on the recorded
+    // attempt, once A's claim is released.
     let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
         held_step("GET /cal2/a.ics", "200 OK", FAKE_EVENT, "\"1\""),
         held_step("PUT /cal2/a.ics", "204 No Content", "", "\"2\""),
@@ -4228,7 +4235,10 @@ fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
         first.join().unwrap(),
         Err(SyncError::Unauthorized)
     ));
-    assert!(lock(&store).is_in_flight(change), "A's write may be live");
+    assert!(
+        !lock(&store).is_in_flight(change),
+        "A's claim is released once its push ended"
+    );
     let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::AlreadySynced);
     let _ = release_tx.send(());

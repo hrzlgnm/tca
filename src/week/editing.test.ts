@@ -287,6 +287,8 @@ test('typing an Event in the palette previews it and Enter creates it', async ()
   const sent = serve([])
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
+  // The #home preview resolves against the loaded Calendars.
+  await screen.findByText('Home')
   await fireEvent.keyDown(window, { key: 'n' })
   const input = screen.getByRole('combobox', { name: 'Command' })
   await fireEvent.input(input, { target: { value: 'Lunch with Ana fri 13-14 @Café Lotte #home' } })

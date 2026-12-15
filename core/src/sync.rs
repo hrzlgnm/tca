@@ -191,10 +191,10 @@ impl From<dav::Fetched> for Resource {
 }
 
 /// A push's claim on one Pending change. Dropped once `settled` (its
-/// outcome recorded, or a 401 before any write proving nothing landed),
-/// it releases the claim. A push that stops without a verdict, maybe
-/// after its write landed, keeps it for the session so undo cannot
-/// treat it as unsent.
+/// outcome recorded — an error after a write still records the attempt,
+/// which is what stops undo durably), it releases the claim so the next
+/// push can retry. Unsettled it stays claimed: a push that stops without
+/// recording anything, maybe after its write landed.
 struct InFlight<'a> {
     store: &'a Mutex<Store>,
     change: ChangeId,
@@ -368,6 +368,7 @@ impl Sync {
             // the claimed row with it, and the change must not upload
             // after its Account is gone.
             if !calendar_exists(store, creds.account, calendar.id)? {
+                lock(store).end_push(change.id);
                 continue;
             }
             let mut claim = InFlight {
@@ -419,21 +420,22 @@ impl Sync {
                     let _ = lock(store).set_needs_login(creds.account, true);
                     if wrote.get() {
                         // Refused after a write went out (on its
-                        // read-back): the write may have landed.
+                        // read-back): the write may have landed. Record
+                        // the attempt (undo refuses durably on it), then
+                        // release the claim so a later push can retry.
                         let _ =
                             lock(store).note_attempt_at_revision(change.id, change.revision, None);
-                    } else {
-                        // Refused before anything was written.
-                        claim.settled = true;
                     }
+                    claim.settled = true;
                     return Err(SyncError::Unauthorized);
                 }
                 Err(err) => {
                     // The push stopped without a verdict, maybe after its
                     // write landed (a store failure saving the read-back,
-                    // say). The claim stays unsettled, and the attempt is
-                    // recorded so undo refuses after a restart too.
+                    // say). Record the attempt so undo refuses after a
+                    // restart too, then release the claim for a retry.
                     let _ = lock(store).note_attempt_at_revision(change.id, change.revision, None);
+                    claim.settled = true;
                     return Err(err);
                 }
             }
