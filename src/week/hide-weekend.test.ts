@@ -3,7 +3,7 @@
 
 import { emit } from '@tauri-apps/api/event'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { MutationResult, OccurrenceView, RangeQuery } from '../api'
 import WeekView from './WeekView.svelte'
@@ -201,18 +201,51 @@ test('with today on a hidden Saturday the weekend stays hidden and no now line i
   expect(container.querySelector('.nowall')).toBeNull()
 })
 
-test('openOccurrence reveals the weekend for that week only, not the saved choice', async () => {
+test('openOccurrence reveals the weekend for that week only and opens the popover', async () => {
   localStorage.setItem('tca.showWeekend', 'false')
-  serve((query) => (query.fromDate === '2026-12-14' ? [friday(), saturday()] : [friday()]))
+  const detail = (occurrence: OccurrenceView) => ({
+    occurrence,
+    calendarName: 'Work',
+    location: null,
+    originalZone: null,
+    organizer: null,
+    attendees: [],
+    replyState: null,
+  })
+  serve((query) => (query.fromDate === '2026-12-14' ? [friday(), saturday()] : [friday()]), {
+    get_occurrence: () => detail(saturday()),
+  })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Review/ })
   expect(screen.queryByRole('article', { name: /Market/ })).toBeNull()
 
   await emit('openOccurrence', saturday().id)
   expect(await screen.findByRole('article', { name: /Market/ })).toBeTruthy()
+  const dialog = await screen.findByRole('dialog', { name: 'Market' })
   expect(localStorage.getItem('tca.showWeekend')).toBe('false')
 
+  await fireEvent.keyDown(within(dialog).getByRole('textbox', { name: /Title/ }), {
+    key: 'Escape',
+  })
   await fireEvent.keyDown(window, { key: 'l' })
   await waitFor(() => expect(screen.getAllByRole('columnheader')).toHaveLength(5))
   expect(localStorage.getItem('tca.showWeekend')).toBe('false')
+})
+
+test('the pull is the same full week whether the weekend is hidden or shown', async () => {
+  const rangeArgs = (calls: [string, Args][]) =>
+    calls.filter(([cmd]) => cmd === 'get_range').map(([, args]) => args)
+
+  const shown = serve(() => [friday()])
+  const first = render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+  const shownArgs = rangeArgs(shown)
+  first.unmount()
+
+  localStorage.setItem('tca.showWeekend', 'false')
+  const hidden = serve(() => [friday()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+  expect(screen.getAllByRole('columnheader')).toHaveLength(5)
+  expect(rangeArgs(hidden)).toEqual(shownArgs)
 })

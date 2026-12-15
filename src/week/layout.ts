@@ -163,6 +163,10 @@ export interface Column {
 const TODAY_WEIGHT = 1.5
 const WEEKEND_WEIGHT = 0.72
 
+/** Whether `day` is one of the rule's weekend days. */
+export const isWeekendDay = (rule: WeekRule, day: IsoDate) =>
+  rule.weekend.includes(weekday(day) + 1)
+
 /** Each day's column: today 1.5× wide, the rule's weekend days 0.72×. */
 export function columns(
   days: IsoDate[],
@@ -170,7 +174,7 @@ export function columns(
   rule: WeekRule = FALLBACK_WEEK_RULE,
 ): Column[] {
   const weights = days.map((day) =>
-    day === today ? TODAY_WEIGHT : rule.weekend.includes(weekday(day) + 1) ? WEEKEND_WEIGHT : 1,
+    day === today ? TODAY_WEIGHT : isWeekendDay(rule, day) ? WEEKEND_WEIGHT : 1,
   )
   const total = weights.reduce((sum, weight) => sum + weight, 0)
   let left = 0
@@ -389,6 +393,23 @@ export function placeAllDay(occurrences: OccurrenceView[], days: IsoDate[]): All
     bar.row = row
   }
   return bars
+}
+
+/** The given week's days an Occurrence touches, timed by wall time in
+ * the Display zone and All-day by its own dates (end exclusive, with an
+ * end no later than the start meaning the one day). */
+export function touchesDays(occurrence: OccurrenceView, days: IsoDate[], zone: string): IsoDate[] {
+  return days.filter((day) => {
+    if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string') {
+      if (typeof occurrence.start !== 'string' || typeof occurrence.end !== 'string') return false
+      const end = occurrence.end > occurrence.start ? occurrence.end : addDays(occurrence.start, 1)
+      return occurrence.start < addDays(day, 1) && end > day
+    }
+    return (
+      wallAt(occurrence.start.instantUtc, zone) < `${addDays(day, 1)}T00:00` &&
+      wallAt(occurrence.end.instantUtc, zone) > `${day}T00:00`
+    )
+  })
 }
 
 /** The mini-month's 42 days: six weeks from the rule's first day on or

@@ -51,6 +51,7 @@
     calendarColor,
     clockText,
     columns,
+    isWeekendDay,
     localeWeekRule,
     MIN_CARD_HOURS,
     monthGrid,
@@ -64,6 +65,7 @@
     wallClock,
     wallMinutes,
     wallTime,
+    touchesDays,
     weekday,
     weekDays,
     weekStartChoice,
@@ -155,7 +157,7 @@
   // across starts. Hiding them is presentation only: the full week is
   // still fetched, so Reminders and sync don't see the option.
   const WEEKEND_KEY = 'tca.showWeekend'
-  let showWeekend = $state(savedWeekend())
+  let weekendPreference = $state(savedWeekend())
   function savedWeekend() {
     try {
       return localStorage.getItem(WEEKEND_KEY) !== 'false'
@@ -173,8 +175,15 @@
   })
   let weekendAnnouncement = $state('')
   function setWeekend(shown: boolean) {
-    showWeekend = shown
+    weekendPreference = shown
     weekendRevealed = false
+    // Hiding must not leave a card selected that no longer shows.
+    if (
+      !shown &&
+      selected &&
+      touchesDays(selected, days, zone).every((day) => isWeekendDay(weekRule, day))
+    )
+      select(null)
     weekendAnnouncement = shown ? 'Weekend shown' : 'Weekend hidden'
     try {
       localStorage.setItem(WEEKEND_KEY, String(shown))
@@ -182,10 +191,11 @@
       // Storage refused: the choice lasts for this run.
     }
   }
-  const weekendDrawn = $derived(showWeekend || weekendRevealed)
-  const isWeekendDay = (day: IsoDate) => weekRule.weekend.includes(weekday(day) + 1)
+  const weekendDrawn = $derived(weekendPreference || weekendRevealed)
   /** The days actually drawn: the whole week, or it without its weekend. */
-  const visibleDays = $derived(weekendDrawn ? days : days.filter((day) => !isWeekendDay(day)))
+  const visibleDays = $derived(
+    weekendDrawn ? days : days.filter((day) => !isWeekendDay(weekRule, day)),
+  )
   const visibleDaySet = $derived(new Set(visibleDays))
   const cols = $derived(columns(visibleDays, today, weekRule))
   /** The shown week's Thursday with its ISO year and week: the title. */
@@ -395,26 +405,13 @@
    * ghost. */
   const shown = $derived(occurrences.map((occurrence) => moved.get(key(occurrence)) ?? occurrence))
 
-  /** The shown week's days an Occurrence touches, timed by wall time in
-   * the Display zone and All-day by its own dates. */
-  const touchesDays = (occurrence: OccurrenceView) => {
-    const times = span(occurrence)
-    return days.filter((day) =>
-      times
-        ? times.start < `${addDays(day, 1)}T00:00` && times.end > `${day}T00:00`
-        : typeof occurrence.start === 'string' &&
-          typeof occurrence.end === 'string' &&
-          occurrence.start < addDays(day, 1) &&
-          occurrence.end > day,
-    )
-  }
   const hiddenDaySet = $derived(new Set(days.filter((day) => !visibleDaySet.has(day))))
   /** Occurrences with a part on a hidden day and none on a drawn one. */
   const hiddenOnly = $derived(
     weekendDrawn
       ? []
       : shown.filter((occurrence) => {
-          const touched = touchesDays(occurrence)
+          const touched = touchesDays(occurrence, days, zone)
           return (
             touched.some((day) => hiddenDaySet.has(day)) &&
             !touched.some((day) => visibleDaySet.has(day))
@@ -834,6 +831,9 @@
   }
 
   function commitMove(occurrence: OccurrenceView, start: WallTime, end: WallTime, scope?: Scope) {
+    // A drop never lands its start on a day that isn't drawn.
+    if (!weekendDrawn && isWeekendDay(weekRule, start.slice(0, 10) as IsoDate))
+      return say('Show the weekend first') ?? Promise.resolve()
     // A Series asks its scope at the card first (decision #8); the
     // preview stays drawn until the scope lands or is taken back.
     if (occurrence.isSeries && !scope) {
@@ -943,12 +943,12 @@
     // the weekend first is the way there.
     if (
       !weekendDrawn &&
-      (isWeekendDay(start.slice(0, 10) as IsoDate) ||
+      (isWeekendDay(weekRule, start.slice(0, 10) as IsoDate) ||
         (startBy !== endBy &&
-          isWeekendDay(end.slice(0, 10) as IsoDate) &&
+          isWeekendDay(weekRule, end.slice(0, 10) as IsoDate) &&
           end.slice(11) !== '00:00'))
     )
-      return
+      return say('Show the weekend first')
     // Series staging reads the shown card now; a one-off's resize is
     // validated again inside its chain, from where the last save
     // landed — the shown span here may still be the previous commit's.
@@ -1135,7 +1135,7 @@
   /** Every Occurrence in time order, for Tab: only those on drawn days. */
   function step(by: 1 | -1) {
     const tabbable = shown.filter((occurrence) =>
-      touchesDays(occurrence).some((day) => visibleDaySet.has(day)),
+      touchesDays(occurrence, days, zone).some((day) => visibleDaySet.has(day)),
     )
     if (tabbable.length === 0) return
     const index = tabbable.findIndex((occurrence) => key(occurrence) === selectedKey)
@@ -1169,9 +1169,9 @@
         let day = from
         for (let skipped = 0; skipped < 7; skipped++) {
           day = addDays(day, dir)
-          if (!isWeekendDay(day)) break
+          if (!isWeekendDay(weekRule, day)) break
         }
-        if (!isWeekendDay(day)) {
+        if (!isWeekendDay(weekRule, day)) {
           const delta = (Date.parse(day) - Date.parse(from)) / 60_000
           nudge(occurrence, delta, delta)
         }
@@ -1244,9 +1244,9 @@
       ? [{ label: laneOn ? 'Hide Time entries' : 'Show Time entries', key: 'w', run: toggleLane }]
       : []),
     {
-      label: showWeekend ? 'Hide weekend' : 'Show weekend',
+      label: weekendDrawn ? 'Hide weekend' : 'Show weekend',
       key: 'W',
-      run: () => setWeekend(!showWeekend),
+      run: () => setWeekend(!weekendDrawn),
     },
     // From the first run, Tab and Shift+Tab move between runs.
     ...(runs.length ? [{ label: 'Go to Time entries', run: focusRuns }] : []),
@@ -1350,22 +1350,43 @@
 
   onMount(() => {
     if (scroller) scroller.scrollTop = HOUR * 7.5
-    const tick = setInterval(() => (now = Date.now()), 30_000)
+    const clock = setInterval(() => (now = Date.now()), 30_000)
     // Until the user picks a theme, the label follows the system's.
     const system = window.matchMedia?.('(prefers-color-scheme: dark)')
     const followSystem = () => (theme = currentTheme())
     system?.addEventListener?.('change', followSystem)
-    const stopOpen = onCoreEvent<OccurrenceId>(CoreEvent.openOccurrence, (id) => {
-      // Asked to open an Occurrence that only falls on hidden days: show
-      // them for this week, without touching the saved choice.
-      const target = occurrences.find(
+    const stopOpen = onCoreEvent<OccurrenceId>(CoreEvent.openOccurrence, async (id) => {
+      // Asked to open an Occurrence: go to its week, show its weekend if
+      // that is all it falls on (for this week only, unsaved), and open
+      // its popover there.
+      let target = shown.find(
         (occurrence) =>
           occurrence.id.calendarId === id.calendarId &&
           occurrence.id.uid === id.uid &&
           occurrence.id.recurrenceId === id.recurrenceId,
       )
-      if (target && hiddenOnly.some((occurrence) => key(occurrence) === key(target)))
+      if (!target) {
+        try {
+          target = (await getOccurrence(id)).occurrence
+        } catch {
+          return
+        }
+      }
+      const startDay =
+        typeof target.start === 'string'
+          ? target.start
+          : splitWall(wallAt(target.start.instantUtc, zone)).day
+      if (!days.includes(startDay)) anchor = startDay
+      await tick()
+      const touched = touchesDays(target, weekDays(startDay, weekRule), zone)
+      if (
+        !weekendPreference &&
+        touched.length > 0 &&
+        touched.every((day) => isWeekendDay(weekRule, day))
+      )
         weekendRevealed = true
+      await tick()
+      void openPopover(target)
     })
     const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, () => load())
     const stopEntries = onCoreEvent(CoreEvent.timeEntriesChanged, () => load())
@@ -1423,7 +1444,7 @@
       })
       .catch(() => {})
     return () => {
-      clearInterval(tick)
+      clearInterval(clock)
       clearInterval(every)
       window.removeEventListener('focus', refreshEntries)
       stopEntries.then((unlisten) => unlisten())
@@ -1512,9 +1533,10 @@
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if outcomeStatus}<p class="syncoutcome" role="status">{outcomeStatus}</p>{/if}
-  {#if !showWeekend && hiddenOnly.length}
+  {#if !weekendDrawn && hiddenOnly.length}
     <button class="weekendhint" onclick={() => setWeekend(true)}>
-      {hiddenOnly.length} on the hidden weekend
+      {hiddenOnly.length}
+      {hiddenOnly.length === 1 ? 'Occurrence' : 'Occurrences'} on the hidden weekend, show weekend
     </button>
   {/if}
   <p class="sronly" role="status">{weekendAnnouncement}</p>
