@@ -71,7 +71,9 @@ const dayNumber = (value: unknown): number | null => {
   return null
 }
 
-/** The week rule a locale source reports, or the fallback when it has none. */
+/** The week rule a locale source reports. Each part falls back on its own
+ * when the source cannot read it: no accessor at all, a throw, or a
+ * missing or unreadable field. */
 export function weekRuleOf(source: WeekInfoSource | null | undefined): WeekRule {
   try {
     const info = source?.getWeekInfo?.() ?? source?.weekInfo
@@ -79,11 +81,14 @@ export function weekRuleOf(source: WeekInfoSource | null | undefined): WeekRule 
     const weekend = Array.isArray(info?.weekend)
       ? info.weekend.map(dayNumber).filter((day): day is number => day !== null)
       : []
-    if (firstDay !== null && weekend.length > 0) return { firstDay, weekend }
+    return {
+      firstDay: firstDay ?? FALLBACK_WEEK_RULE.firstDay,
+      weekend: weekend.length > 0 ? weekend : FALLBACK_WEEK_RULE.weekend,
+    }
   } catch {
-    // No usable locale week data: the fallback below.
+    // No usable locale week data: the fallback.
+    return FALLBACK_WEEK_RULE
   }
-  return FALLBACK_WEEK_RULE
 }
 
 /** The WebView locale’s week rule (`navigator.language`, region included).
@@ -107,7 +112,7 @@ const WEEK_START_DAYS: Partial<Record<WeekStartChoice, number>> = {
 
 /** A stored week-start value, or `auto` for anything unrecognized. */
 export function weekStartChoice(stored: string | null): WeekStartChoice {
-  return stored === 'monday' || stored === 'sunday' || stored === 'saturday' ? stored : 'auto'
+  return stored !== null && stored in WEEK_START_DAYS ? (stored as WeekStartChoice) : 'auto'
 }
 
 /** The locale rule with the chosen first day put in its place, if any. */
@@ -158,10 +163,10 @@ const WEEKEND_WEIGHT = 0.72
 export function columns(
   days: IsoDate[],
   today: IsoDate,
-  weekend: number[] = FALLBACK_WEEK_RULE.weekend,
+  rule: WeekRule = FALLBACK_WEEK_RULE,
 ): Column[] {
   const weights = days.map((day) =>
-    day === today ? TODAY_WEIGHT : weekend.includes(weekday(day) + 1) ? WEEKEND_WEIGHT : 1,
+    day === today ? TODAY_WEIGHT : rule.weekend.includes(weekday(day) + 1) ? WEEKEND_WEIGHT : 1,
   )
   const total = weights.reduce((sum, weight) => sum + weight, 0)
   let left = 0
@@ -369,9 +374,9 @@ export function placeAllDay(occurrences: OccurrenceView[], days: IsoDate[]): All
 
 /** The mini-month's 42 days: six weeks from the rule's first day on or
  * before the 1st of `day`'s month. */
-export function monthGrid(day: IsoDate, firstDay: number = FALLBACK_WEEK_RULE.firstDay): IsoDate[] {
+export function monthGrid(day: IsoDate, rule: WeekRule = FALLBACK_WEEK_RULE): IsoDate[] {
   const first = `${day.slice(0, 7)}-01`
-  const back = (weekday(first) - (firstDay - 1) + 7) % 7
+  const back = (weekday(first) - (rule.firstDay - 1) + 7) % 7
   const start = addDays(first, -back)
   return Array.from({ length: 42 }, (_, i) => addDays(start, i))
 }

@@ -70,6 +70,7 @@
     zonedInstant,
     type IsoDate,
     type WallTime,
+    type WeekRule,
     type WeekStartChoice,
   } from './layout'
   import EventPopover, { type Draft, type Saved } from './EventPopover.svelte'
@@ -94,12 +95,15 @@
     zone,
     paused = false,
     onaccounts,
+    localeRule = localeWeekRule(),
   }: {
     zone: string
     /** Another screen (Accounts) is on top: keys are its own. */
     paused?: boolean
     /** Opens Account setup, from the palette. */
     onaccounts?: () => void
+    /** The locale's week rule; tests pin one instead of the WebView locale. */
+    localeRule?: WeekRule
   } = $props()
 
   const HOUR = 60
@@ -108,7 +112,6 @@
   // from the palette and remembered across starts (ADR 0007: view state
   // stays in the frontend). The weekend always stays the locale's.
   const WEEK_START_KEY = 'tca.weekStart'
-  const localeRule = localeWeekRule()
   let weekStart = $state<WeekStartChoice>(savedWeekStart())
   const weekRule = $derived(resolveWeekRule(localeRule, weekStart))
   /** The palette is showing the week-start choices rather than the commands. */
@@ -147,7 +150,7 @@
     })
   })
   const days = $derived(weekDays(anchor, weekRule))
-  const cols = $derived(columns(days, today, weekRule.weekend))
+  const cols = $derived(columns(days, today, weekRule))
   /** The Thursday of the shown week: the title's month and ISO week. */
   const thursday = $derived(thursdayInWeek(days))
 
@@ -287,7 +290,7 @@
   // The mini-month: open, and which month it shows (any day of it).
   let picking = $state(false)
   let pickMonth = $state<IsoDate>('')
-  const pickDays = $derived(monthGrid(pickMonth || thursday, weekRule.firstDay))
+  const pickDays = $derived(monthGrid(pickMonth || thursday, weekRule))
   /** The mini-month's weekday initials, from its own first row. */
   const pickInitials = $derived(pickDays.slice(0, 7).map((day) => date(day, { weekday: 'narrow' })))
   function togglePicker() {

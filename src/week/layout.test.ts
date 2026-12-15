@@ -92,7 +92,7 @@ test('the ISO week of a Sunday-first week is its Thursday’s, not its Sunday’
 })
 
 test('a mini-month grid starts on the first day of its rule', () => {
-  const grid = monthGrid('2026-12-16', 7)
+  const grid = monthGrid('2026-12-16', { firstDay: 7, weekend: [6, 7] })
   expect(grid).toHaveLength(42)
   // December 1st, 2026 is a Tuesday; the Sunday on or before it is November 29th.
   expect(grid[0]).toBe('2026-11-29')
@@ -102,7 +102,7 @@ test('a mini-month grid starts on the first day of its rule', () => {
 test('column weights narrow the rule’s weekend days, and today wins over the weekend', () => {
   // Saturday-first with a Friday–Saturday weekend: days run Sat 12th … Fri 18th.
   const days = weekDays('2026-12-16', { firstDay: 6, weekend: [5, 6] })
-  const cols = columns(days, '2026-12-12', [5, 6])
+  const cols = columns(days, '2026-12-12', { firstDay: 6, weekend: [5, 6] })
   // Today is the Saturday: 1.5×, not the weekend’s 0.72×.
   expect(cols[0].width / cols[1].width).toBeCloseTo(1.5)
   // Friday (last column) is weekend-narrow against an ordinary day.
@@ -145,6 +145,12 @@ test('the locale week rule comes from getWeekInfo, from weekInfo alone, or the f
   expect(weekRuleOf({ weekInfo: { firstDay: 'sat', weekend: ['fri', 'sat'] } })).toEqual({
     firstDay: 6,
     weekend: [5, 6],
+  })
+  // A usable first day survives a missing weekend (and the other way round):
+  // only the unreadable part falls back.
+  expect(weekRuleOf({ getWeekInfo: () => ({ firstDay: 'sun' }) })).toEqual({
+    firstDay: 7,
+    weekend: [6, 7],
   })
   const fallback = { firstDay: 1, weekend: [6, 7] }
   expect(weekRuleOf({})).toEqual(fallback)

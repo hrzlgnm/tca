@@ -245,6 +245,58 @@ test('“Week starts on…” in the palette applies a choice at once, keeping t
   localStorage.removeItem('tca.weekStart')
 })
 
+test('an injected Sunday-first locale shows Sunday first, and navigation and the mini-month follow it', async () => {
+  localStorage.clear()
+  const { queries } = serve(() => [])
+  render(WeekView, { zone: 'UTC', localeRule: { firstDay: 7, weekend: [6, 7] } })
+
+  await vi.waitFor(() => expect(queries[0]?.fromDate).toBe('2026-12-13'))
+  expect(queries[0]?.toDate).toBe('2026-12-19')
+  const heads = screen.getAllByRole('columnheader').map((head) => head.textContent?.trim())
+  expect(heads[0]).toContain('13')
+  expect(heads[0]).toContain('Sun')
+  expect(heads[6]).toContain('19')
+  expect(heads[6]).toContain('Sat')
+
+  // Next week opens on the following Sunday; t returns to today's week.
+  await fireEvent.keyDown(window, { key: 'l' })
+  await vi.waitFor(() => expect(queries.at(-1)?.fromDate).toBe('2026-12-20'))
+  await fireEvent.keyDown(window, { key: 't' })
+  await vi.waitFor(() => expect(queries.at(-1)?.fromDate).toBe('2026-12-13'))
+
+  // The mini-month's initials run Sunday-first too.
+  await fireEvent.keyDown(window, { key: 'm' })
+  const initials = [...document.querySelectorAll('.dow')].map((dow) => dow.textContent?.trim())
+  expect(initials).toEqual(['S', 'M', 'T', 'W', 'T', 'F', 'S'])
+})
+
+test('under a Sunday-first locale, choosing Monday re-queries Monday-first and survives a restart', async () => {
+  localStorage.clear()
+  const { queries } = serve(() => [])
+  const localeRule = { firstDay: 7, weekend: [6, 7] }
+  render(WeekView, { zone: 'UTC', localeRule })
+  await vi.waitFor(() => expect(queries[0]?.fromDate).toBe('2026-12-13'))
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.click(screen.getByRole('option', { name: /Week starts on…/ }))
+  const options = screen.getAllByRole('option')
+  // Automatic names the locale's own first day, Sunday here.
+  expect(options[0]?.textContent?.trim()).toBe('✓ Automatic (Sunday, from your locale)')
+  const monday = options.find((option) => (option.textContent ?? '').trim().endsWith('Monday'))
+  await fireEvent.click(monday!)
+  await vi.waitFor(() => expect(queries.at(-1)?.fromDate).toBe('2026-12-14'))
+  expect(queries.at(-1)?.toDate).toBe('2026-12-20')
+  expect(localStorage.getItem('tca.weekStart')).toBe('monday')
+
+  // A fresh mount asks Monday-first again: the choice was remembered.
+  const asked = queries.length
+  cleanup()
+  render(WeekView, { zone: 'UTC', localeRule })
+  await vi.waitFor(() => expect(queries.length).toBeGreaterThan(asked))
+  expect(queries.at(-1)?.fromDate).toBe('2026-12-14')
+  localStorage.removeItem('tca.weekStart')
+})
+
 test('a gone Calendar is struck through and named in the legend', async () => {
   serve(() => [], {
     list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
