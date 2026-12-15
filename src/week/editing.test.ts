@@ -215,11 +215,11 @@ test('a Series nudge stages on the card and asks its scope once, this one first'
   await fireEvent.keyDown(window, { key: 'Enter' })
   const scope = await screen.findByRole('listbox', { name: /Move: which/ })
   expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('This one')
-  expect(within(scope).getAllByRole('option').map((option) => option.textContent)).toEqual([
-    'This one1',
-    'This and following2',
-    'All3',
-  ])
+  expect(
+    within(scope)
+      .getAllByRole('option')
+      .map((option) => option.textContent),
+  ).toEqual(['This one1', 'This and following2', 'All3'])
   await fireEvent.keyDown(scope, { key: '1' })
   await fireEvent.keyDown(scope, { key: 'Enter' })
   await waitFor(() =>
