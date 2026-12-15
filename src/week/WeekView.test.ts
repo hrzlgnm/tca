@@ -459,6 +459,58 @@ test('a click elsewhere closes the colour picker', async () => {
   await fireEvent.click(screen.getByRole('banner'))
 
   expect(screen.queryByRole('button', { name: 'Use colour #d9473f for Work' })).toBeNull()
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Colour of Work' }))
+})
+
+test('Tab and Enter keep their native meaning while the colour picker is open', async () => {
+  serve(() => [], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: 'Colour of Work' }))
+  const swatch = await screen.findByRole('button', { name: 'Use colour #d63f8c for Work' })
+  swatch.focus()
+  const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+  swatch.dispatchEvent(tab)
+  expect(tab.defaultPrevented).toBe(false)
+  await fireEvent.keyDown(swatch, { key: 'Enter' })
+  expect(screen.queryByRole('dialog', { name: 'Edit Event' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Use colour #d63f8c for Work' })).toBeTruthy()
+})
+
+test('the picker stays shut while its colour change is in flight', async () => {
+  let settle: (value: unknown) => void = () => {}
+  serve(() => [], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
+    ],
+    set_calendar_color: () =>
+      new Promise((resolve) => {
+        settle = resolve
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const dot = await screen.findByRole('button', { name: 'Colour of Work' })
+  await fireEvent.click(dot)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Use colour #d63f8c for Work' }))
+  // Still in flight: reopening is refused, so the pending pink cannot be
+  // discarded by re-picking the displayed red.
+  await fireEvent.click(dot)
+  expect(screen.queryByRole('button', { name: 'Use colour #d9473f for Work' })).toBeNull()
+
+  settle(null)
+  await vi.waitFor(() =>
+    expect(screen.getByText('Work').closest('li')?.getAttribute('style')).toMatch(/--c:\s*#d63f8c/),
+  )
+  await fireEvent.click(dot)
+  const current = await screen.findByRole('button', {
+    name: 'Use colour #d63f8c for Work',
+  })
+  expect(current.getAttribute('aria-pressed')).toBe('true')
 })
 
 test('quick-create rejects an explicit gone Calendar name', async () => {

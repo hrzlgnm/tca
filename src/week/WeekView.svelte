@@ -231,35 +231,45 @@
 
   const colorOf = $derived(new Map(calendars.map((calendar) => [calendar.id, calendar.color])))
 
-  // The legend's colour picker: which Calendar's swatches are open, and
-  // where (relative to the header) the panel hangs below its dot.
-  let colorFor = $state<CalendarView | null>(null)
+  // The legend's colour picker: which Calendar's swatches are open (by id,
+  // so reloads and completions are always read back through `calendars`),
+  // and where (relative to the header) the panel hangs below its dot.
+  let colorForId = $state<number | null>(null)
+  const colorFor = $derived(calendars.find((c) => c.id === colorForId) ?? null)
   let colorAt = $state<{ x: number; y: number }>({ x: 0, y: 0 })
+  // The Calendar whose colour change is in flight: its picker stays shut
+  // until the core answer lands, so a second pick can't be silently
+  // discarded by comparing against the pre-change colour.
+  let colorPendingId = $state<number | null>(null)
   function toggleColorPicker(calendar: CalendarView, event: MouseEvent) {
-    if (colorFor?.id === calendar.id) {
-      colorFor = null
+    if (colorForId === calendar.id) {
+      colorForId = null
       return
     }
+    if (colorPendingId === calendar.id) return
     const target = event.currentTarget as HTMLElement
     const dot = target.getBoundingClientRect()
     const head = target.closest('header')!.getBoundingClientRect()
     colorAt = { x: dot.left - head.left, y: dot.bottom - head.top + 6 }
-    colorFor = calendar
+    colorForId = calendar.id
   }
   function focusDot(calendarId: number) {
     document.querySelector<HTMLElement>(`[data-color-for="${calendarId}"]`)?.focus()
   }
   async function pickColor(calendar: CalendarView, color: string) {
-    colorFor = null
+    colorForId = null
     if (color === calendar.color) {
       focusDot(calendar.id)
       return
     }
+    colorPendingId = calendar.id
     try {
       await setCalendarColor(calendar.id, color)
       calendars = calendars.map((c) => (c.id === calendar.id ? { ...c, color } : c))
     } catch (cause) {
       say(apiError(cause).message)
+    } finally {
+      colorPendingId = null
     }
     focusDot(calendar.id)
   }
@@ -389,7 +399,11 @@
   function onclick(event: MouseEvent) {
     if (!(event.target instanceof Element)) return
     if (picking && !event.target.closest('.mm, .month')) picking = false
-    if (colorFor && !event.target.closest('.legend, .swatches')) colorFor = null
+    if (colorForId !== null && !event.target.closest('.legend, .swatches')) {
+      const id = colorForId
+      colorForId = null
+      focusDot(id)
+    }
   }
 
   function pickWeek(day: IsoDate) {
@@ -1351,8 +1365,13 @@
   function onkeydown(event: KeyboardEvent) {
     if (event.key === 'Escape' && colorFor) {
       const id = colorFor.id
-      colorFor = null
+      colorForId = null
       focusDot(id)
+      return
+    }
+    // The picker's own buttons keep their native keys (Tab between
+    // swatches, Enter/Space to pick) while it is open.
+    if (colorFor && (event.target as Element | null)?.closest?.('.cdot, .swatches')) {
       return
     }
     if (laneOpen) {

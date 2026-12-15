@@ -426,7 +426,7 @@ impl Store {
             back_up(&conn, path, found)?;
         }
         migrate(&mut conn, migrations)?;
-        backfill_calendar_colors(&conn)?;
+        backfill_calendar_colors(&mut conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         Ok(Self {
             conn,
@@ -2490,7 +2490,7 @@ fn is_backup_of(name: &str, file: &str) -> bool {
 /// the palette in list order, so they keep the colours they had when colour
 /// was derived from position. A no-op on schemas without the column, which
 /// the truncated migration sets in tests open.
-fn backfill_calendar_colors(conn: &Connection) -> rusqlite::Result<()> {
+fn backfill_calendar_colors(conn: &mut Connection) -> rusqlite::Result<()> {
     let has_color: bool = {
         let mut stmt = conn.prepare("PRAGMA table_info(calendars)")?;
         let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -2505,8 +2505,12 @@ fn backfill_calendar_colors(conn: &Connection) -> rusqlite::Result<()> {
     if !has_color {
         return Ok(());
     }
+    // One transaction: an interrupted upgrade must not persist a partial
+    // assignment, or the retry's blank enumeration would colour the
+    // remaining Calendars differently than an uninterrupted run.
+    let tx = conn.transaction()?;
     let rows: Vec<(i64, String)> = {
-        let mut stmt = conn.prepare("SELECT id, color FROM calendars ORDER BY id")?;
+        let mut stmt = tx.prepare("SELECT id, color FROM calendars ORDER BY id")?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.collect::<Result<_, _>>()?
     };
@@ -2521,13 +2525,13 @@ fn backfill_calendar_colors(conn: &Connection) -> rusqlite::Result<()> {
             .find(|hex| !used.contains(hex))
             .copied()
             .unwrap_or(CALENDAR_COLORS[blank % CALENDAR_COLORS.len()]);
-        conn.execute(
+        tx.execute(
             "UPDATE calendars SET color = ?2 WHERE id = ?1",
             params![id, assigned],
         )?;
         used.push(assigned);
     }
-    Ok(())
+    tx.commit()
 }
 
 /// The colour a newly inserted Calendar receives: the first palette colour
