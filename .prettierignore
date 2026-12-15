@@ -12,3 +12,8 @@ pnpm-lock.yaml
 *.md
 *.yaml
 *.yml
+# Rewritten by release-please on every version bump (release-please-config.json);
+# it re-serializes them in its own style, so checking them could turn a bump
+# into a reformat. (src-tauri/tauri.conf.json is already covered by src-tauri/.)
+package.json
+.release-please-manifest.json
