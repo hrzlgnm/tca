@@ -105,7 +105,7 @@ A span of work recorded in the Time tracker, shown next to Events but never one 
 _Avoid_: Clock entry, tracked event, booking
 
 **Absence**:
-A period of booked time off for the connected login in the Time tracker (e.g. vacation or sick leave). A day with an Absence has no **Coffee break**.
+A period of time off requested for the connected login in the Time tracker (e.g. vacation or sick leave), whether approved or still pending approval; a declined or rejected request is not an Absence. A day with an Absence has no **Coffee break**.
 _Avoid_: Holiday, day off
 
 **Customer**:
