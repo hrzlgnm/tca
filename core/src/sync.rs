@@ -414,7 +414,16 @@ impl Sync {
                     let next = now
                         .checked_add(backoff(change.attempts))
                         .unwrap_or(Timestamp::MAX);
-                    lock(store).note_attempt_at_revision(change.id, outcome_rev, Some(next))?;
+                    if wrote.get() {
+                        // A write went out but no verdict came back (a
+                        // 500 read-back, a missing validator): durable
+                        // uncertain-write evidence, not just the
+                        // resettable attempt bookkeeping — a later
+                        // retry reset must not re-enable undo.
+                        lock(store).note_uncertain_attempt(change.id, Some(next))?;
+                    } else {
+                        lock(store).note_attempt_at_revision(change.id, outcome_rev, Some(next))?;
+                    }
                     report.deferred += 1;
                     blocked.extend(hrefs);
                 }
@@ -436,7 +445,7 @@ impl Sync {
                         // retry. If recording fails the claim stays, as
                         // undo would otherwise allow discarding a
                         // landed write.
-                        claim.settled = lock(store).note_uncertain_attempt(change.id).is_ok();
+                        claim.settled = lock(store).note_uncertain_attempt(change.id, None).is_ok();
                     } else {
                         // Refused before anything was written.
                         claim.settled = true;
@@ -450,7 +459,7 @@ impl Sync {
                     // refuses after a restart too, then release the claim
                     // for a retry — unless recording failed, when the
                     // claim stays.
-                    claim.settled = lock(store).note_uncertain_attempt(change.id).is_ok();
+                    claim.settled = lock(store).note_uncertain_attempt(change.id, None).is_ok();
                     return Err(err);
                 }
             }

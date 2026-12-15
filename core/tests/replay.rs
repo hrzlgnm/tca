@@ -4169,6 +4169,58 @@ fn a_refused_login_on_the_read_back_releases_the_claim_keeps_the_attempt() {
 }
 
 #[test]
+fn a_retryable_read_back_failure_keeps_uncertain_write_evidence() {
+    // The retitle's PUT lands; its read-back answers 500, classified
+    // RetryLater. The attempt bookkeeping alone would be reset by a
+    // later retry, re-enabling undo on a write that may have landed:
+    // the write-uncertain evidence must survive that reset.
+    let body: &'static str = Box::leak(FAKE_EVENT.into());
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/a.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![("ETag", "\"2\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "500 Internal Server Error",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(report.deferred, 1);
+    let stored = lock(&store).pending_changes().unwrap()[0].clone();
+    assert_eq!(stored.attempts, 1);
+    assert!(stored.write_uncertain, "the uncertain write is evidenced");
+    assert!(
+        stored.next_attempt_at.is_some(),
+        "the retry deadline stands"
+    );
+
+    // The reset a Conflict retry performs (mark_pending): attempts and
+    // the deadline clear, the write-uncertain evidence must not.
+    lock(&store).mark_pending(change).unwrap();
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 0);
+    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+}
+
+#[test]
 fn a_revision_mismatch_recording_the_attempt_keeps_the_evidence() {
     // The retitle's read-back is held; meanwhile the intent is amended
     // (revision bumped). The 401 records the attempt unconditionally,

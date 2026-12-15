@@ -1330,12 +1330,16 @@ impl Store {
     /// Counts one more failed push of a change whose write may have
     /// landed unconfirmed, and marks the write-uncertain evidence that
     /// amendments and retries never reset (see `write_uncertain`).
-    pub fn note_uncertain_attempt(&self, change: ChangeId) -> Result<(), StoreError> {
+    pub fn note_uncertain_attempt(
+        &self,
+        change: ChangeId,
+        next_attempt_at: Option<Timestamp>,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE pending_changes
-              SET attempts = attempts + 1, write_uncertain = 1, next_attempt_at = NULL
+              SET attempts = attempts + 1, write_uncertain = 1, next_attempt_at = ?2
               WHERE seq = ?1",
-            [change.0],
+            params![change.0, next_attempt_at.map(|next| next.as_second())],
         )?;
         Ok(())
     }
