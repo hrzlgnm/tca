@@ -93,6 +93,7 @@ export interface OccurrenceView {
   start: Moment
   end: Moment
   isSeries: boolean
+  isFirst: boolean
   isOverride: boolean
   isInvitation: boolean
   foreignZone: boolean

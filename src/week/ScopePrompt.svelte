@@ -32,25 +32,15 @@
     oncancel: () => void
   } = $props()
 
-  const usable = (i: number) => available.includes(SCOPES[i].scope)
-  let chosen = $state(
-    untrack(() =>
-      Math.max(
-        0,
-        SCOPES.findIndex(({ scope }) => available.includes(scope)),
-      ),
-    ),
-  )
-  /** The next usable option from `i`, `by` steps at a time. */
+  // Only the offered scopes render, numbered as offered: on a Series'
+  // first Occurrence there is no "this and following" to number past.
+  const shown = SCOPES.filter(({ scope }) => available.includes(scope))
+  let chosen = $state(untrack(() => 0))
   function next(i: number, by: 1 | -1) {
-    for (let step = 1; step <= SCOPES.length; step++) {
-      const at = (i + by * step + SCOPES.length * step) % SCOPES.length
-      if (usable(at)) return at
-    }
-    return i
+    return (i + by + shown.length) % shown.length
   }
   function pick(i: number) {
-    if (usable(i)) onpick(SCOPES[i].scope)
+    if (shown[i]) onpick(shown[i].scope)
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -61,7 +51,7 @@
     else if (event.key === 'ArrowDown') chosen = next(chosen, 1)
     else if (event.key === 'ArrowUp') chosen = next(chosen, -1)
     else if (event.key === 'Enter') pick(chosen)
-    else if (SCOPES[digit]) pick(digit)
+    else if (shown[digit]) pick(digit)
     else if (event.key !== 'Tab') return
     event.preventDefault()
   }
@@ -79,21 +69,18 @@
   {@attach focus}
 >
   <div class="title">{title}</div>
-  {#each SCOPES as { scope, label }, i (scope)}
+  {#each shown as { scope, label }, i (scope)}
     <div
       id="scope-{i}"
       role="option"
       tabindex="-1"
       aria-selected={i === chosen}
-      aria-disabled={!usable(i)}
       class:chosen={i === chosen}
-      onmouseenter={() => usable(i) && (chosen = i)}
+      onmouseenter={() => (chosen = i)}
       onclick={() => pick(i)}
       onkeydown={() => {}}
     >
-      <span>
-        {label}{#if !usable(i)}<small> · with Series editing</small>{/if}
-      </span><kbd>{i + 1}</kbd>
+      <span>{label}</span><kbd>{i + 1}</kbd>
     </div>
   {/each}
   <div class="keys"><kbd>Enter</kbd> apply · <kbd>Esc</kbd> take back</div>
@@ -116,13 +103,6 @@
     border-radius: 8px;
     font-size: 13px;
     cursor: pointer;
-  }
-  [aria-disabled='true'] {
-    opacity: 0.45;
-    cursor: default;
-  }
-  small {
-    font-size: 11px;
   }
   .chosen {
     background: color-mix(in srgb, var(--accent) 14%, transparent);

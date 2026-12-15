@@ -388,6 +388,7 @@ pub fn queue_move(
     target_calendar: crate::store::CalendarId,
     target_href: &str,
     raw: &[u8],
+    changes: Option<crate::ical::Changes>,
 ) -> Result<ChangeId, PendingError> {
     let uid = EventResource::parse(raw)?.uid().to_owned();
     let row = store
@@ -395,6 +396,10 @@ pub fn queue_move(
         .ok_or_else(|| {
             PendingError::WrongState(format!("no stored copy to move at {}", target.href))
         })?;
+    // An unclaimed local Create is cancelled inside the move's own
+    // transaction (see queue_move_local): nothing of it reached the
+    // server, and the move then only creates in the target.
+    let mut cancel: Option<crate::store::OwnedCancellation> = None;
     let (base_etag, await_create) = if row.local {
         let unclaimed_create = store.pending_changes()?.into_iter().any(|change| {
             change.target == *target
@@ -409,7 +414,7 @@ pub fn queue_move(
                 split_descendants(store, target.calendar, &target.href, &all_changes)?;
             let mut delete_rows = drops;
             delete_rows.push(target.href.clone());
-            store.apply_cancellation(target.calendar, &delete_rows, &creates, None)?;
+            cancel = Some((delete_rows, creates));
             (None, false)
         } else {
             (None, true)
@@ -424,9 +429,20 @@ pub fn queue_move(
         phase: crate::intent::SplitPhase::None,
         base_etag,
         await_create,
+        changes,
     };
     let (kind, payload) = intent.to_stored();
-    Ok(store.queue_move_local(target_calendar, target_href, raw, target, kind, &payload)?)
+    Ok(store.queue_move_local(
+        target_calendar,
+        target_href,
+        raw,
+        target,
+        kind,
+        &payload,
+        cancel
+            .as_ref()
+            .map(|(rows, creates)| (rows.as_slice(), creates.as_slice())),
+    )?)
 }
 
 /// Drops a change: the user discarded it, or undo while it was still
@@ -505,27 +521,39 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
             let target_calendar = crate::store::CalendarId::from_raw(calendar_id);
             // A source cancelled away when the move was queued (it was
             // an unclaimed local Create) is restored as one, from the
-            // target row's bytes, before the move itself goes.
-            if store
-                .server_copy(found.target.calendar, &found.target.href)?
-                .is_none()
-            {
-                if let Some(row) = store.server_copy(target_calendar, &target_href)? {
-                    let raw = row.raw.clone();
-                    queue_create(store, found.target.calendar, &found.target.href, &raw)?;
-                }
-            } else {
-                store.untombstone(found.target.calendar, &found.target.href)?;
-            }
-            // The target row goes with the move (its Split descendants
-            // preserved as Creates in the target Calendar, as for a
-            // discarded Create), and the move intent with them.
+            // target row's bytes. The restore, the target cancellation
+            // and removing the move are one transaction (discard_move).
+            // Restore-as-Create when the source row is a local one
+            // whose Create was cancelled (no Create intent stands for
+            // it any more); a server row just untombstones.
+            let source_row = store.server_copy(found.target.calendar, &found.target.href)?;
+            let source_has_create = store.pending_changes()?.iter().any(|change| {
+                change.target == found.target
+                    && matches!(
+                        Intent::from_stored(&change.kind, &change.intent),
+                        Some(Intent::Create { .. })
+                    )
+            });
+            let restore_raw = match (&source_row, source_has_create) {
+                (Some(row), false) if row.local => Some(row.raw.clone()),
+                (None, _) => store
+                    .server_copy(target_calendar, &target_href)?
+                    .map(|row| row.raw.clone()),
+                _ => None,
+            };
             let all_changes = store.pending_changes()?;
             let (creates, drops) =
                 split_descendants(store, target_calendar, &target_href, &all_changes)?;
             let mut delete_rows = drops;
             delete_rows.push(target_href.clone());
-            store.apply_cancellation(target_calendar, &delete_rows, &creates, Some(change))?;
+            store.discard_move(
+                &found.target,
+                target_calendar,
+                &delete_rows,
+                &creates,
+                restore_raw.as_deref(),
+                change,
+            )?;
         }
         Some(Intent::Delete { .. }) => {
             // The user's delete is undone: the server copy stands again.

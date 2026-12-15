@@ -176,6 +176,7 @@ fn get_range_joins_a_week_in_time_order_with_zoned_times() {
                 "instantUtc": "2026-12-14T08:15:00Z",
             },
             "isSeries": false,
+            "isFirst": false,
             "isOverride": false,
             "isInvitation": false,
             "foreignZone": false,
@@ -203,8 +204,10 @@ fn series_occurrences_are_addressed_by_their_recurrence_identity() {
     assert_eq!(weekly.len(), 2);
     assert_eq!(weekly[0]["id"]["recurrenceId"], "20261215T100000Z");
     assert_eq!(weekly[0]["isSeries"], true);
+    assert_eq!(weekly[0]["isFirst"], true);
     assert_eq!(weekly[0]["isOverride"], false);
     assert_eq!(weekly[1]["id"]["recurrenceId"], "20261222T100000Z");
+    assert_eq!(weekly[1]["isFirst"], false);
     assert_eq!(weekly[1]["title"], "Weekly (moved)");
     assert_eq!(weekly[1]["isOverride"], true);
     // UTC is how the Event was written, not a zone the user chose.
@@ -1647,4 +1650,44 @@ fn moving_to_another_calendar_is_refused_across_accounts_and_scopes() {
     move_fields.calendar_id = Some(f.cal.raw());
     let same = contract::update_event(&mut f.store, &weekly, &move_fields, Scope::ThisOne, "UTC");
     assert_eq!(same.unwrap_err().kind, ErrorKind::Validation);
+}
+
+#[test]
+fn moving_a_not_yet_synced_event_still_moves_and_undoes() {
+    let mut f = fixture();
+    let other = f
+        .store
+        .add_calendar(f.account, "/dav/calendars/me/other2/", "Other2")
+        .unwrap();
+    let created = contract::create_event(
+        &mut f.store,
+        &NewEvent {
+            calendar_id: f.cal.raw(),
+            title: "Draft".into(),
+            location: None,
+            start: "2026-12-17T13:00".into(),
+            end: "2026-12-17T14:00".into(),
+            uid: Some("abc123@tca".into()),
+        },
+        "UTC",
+    )
+    .unwrap();
+    let draft = id(f.cal, "abc123@tca", None);
+    let mut move_fields = fields(None, None, None);
+    move_fields.calendar_id = Some(other.raw());
+    contract::update_event(&mut f.store, &draft, &move_fields, Scope::All, "UTC").unwrap();
+    assert!(f.store.local_event(other, "abc123@tca").unwrap().is_some());
+    assert!(f.store.local_event(f.cal, "abc123@tca").unwrap().is_none());
+    let pending = f.store.pending_changes().unwrap();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].kind, "move");
+
+    contract::undo_change(&mut f.store, created.change_id.unwrap()).unwrap_err();
+    let move_change = pending[0].id;
+    contract::undo_change(&mut f.store, move_change.raw()).unwrap();
+    // Restored as the local Create it was cancelled from.
+    assert!(f.store.local_event(f.cal, "abc123@tca").unwrap().is_some());
+    assert!(f.store.local_event(other, "abc123@tca").unwrap().is_none());
+    assert_eq!(f.store.pending_changes().unwrap().len(), 1);
+    assert_eq!(f.store.pending_changes().unwrap()[0].kind, "create");
 }

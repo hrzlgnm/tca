@@ -596,6 +596,27 @@ impl EventResource {
     /// Whether nothing in this resource happens at or after `at`:
     /// the standing shape of a completed truncation, including a
     /// one-off head a Split left behind.
+    /// Whether `recurrence_id` names the Series' first Occurrence: a
+    /// Split there would be identical to editing all of it (decision #8).
+    pub fn is_first_occurrence(&self, recurrence_id: Option<&str>) -> bool {
+        let Some(recurrence_id) = recurrence_id else {
+            return false;
+        };
+        let Ok(clock) = self.clock_for(recurrence_id) else {
+            return false;
+        };
+        let Some(want) = identity_of(recurrence_id, None, &clock) else {
+            return false;
+        };
+        let Some(line) = self
+            .master()
+            .and_then(|master| prop_line(master, "DTSTART"))
+        else {
+            return false;
+        };
+        instant_of_civil(want, line, &clock) == Some(self.series_start())
+    }
+
     pub fn ends_before(&self, at: &str) -> Result<bool, SplitError> {
         let clock = self.clock_for(at)?;
         if clock.unresolved {
@@ -970,6 +991,19 @@ impl EventResource {
                     .and_then(|line| instant_of(line, clock))
                     .ok_or(EditError::NotTimed)?;
                 set_line_instant(component, "DTEND", end_instant + end_delta, clock)?;
+            } else if let Some(line) = prop_line(component, "DURATION") {
+                // A DURATION mirroring the master's follows its change;
+                // the Override's own length keeps it.
+                let text = line.raw_value_str();
+                if let Ok(span) = text.parse::<jiff::Span>()
+                    && span.get_seconds() == was_duration
+                {
+                    set_prop(
+                        component,
+                        "DURATION",
+                        &format!("PT{}S", was_duration + delta_dur),
+                    );
+                }
             }
         }
         Ok(())
@@ -1076,17 +1110,13 @@ impl EventResource {
                 .clock_for(recurrence_id)
                 .map_err(|_| EditError::NotTimed)?,
         };
-        if self.override_index(&clock, want).is_some() {
-            let component = self
-                .overrides_mut()
-                .into_iter()
-                .find(|component| {
-                    prop_line(component, "RECURRENCE-ID").is_some_and(|line| {
-                        let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
-                        identity_of(&line.raw_value_str(), tzid.as_deref(), &clock) == Some(want)
-                    })
-                })
-                .expect("the index just found it");
+        let existing = self.overrides_mut().into_iter().find(|component| {
+            prop_line(component, "RECURRENCE-ID").is_some_and(|line| {
+                let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
+                identity_of(&line.raw_value_str(), tzid.as_deref(), &clock) == Some(want)
+            })
+        });
+        if let Some(component) = existing {
             return Self::apply_to_component(&comp_clock, component, changes);
         }
         let (master_start, master_end) = self.times().ok_or(EditError::NotTimed)?;
@@ -1141,6 +1171,27 @@ impl EventResource {
         Ok(())
     }
 
+    /// Whether the master excludes `recurrence_id`'s Occurrence.
+    pub fn excludes_occurrence(&self, recurrence_id: &str) -> bool {
+        let Ok(clock) = self.clock_for(recurrence_id) else {
+            return false;
+        };
+        let Some(want) = identity_of(recurrence_id, None, &clock) else {
+            return false;
+        };
+        self.master().is_some_and(|master| {
+            master.items.iter().any(|item| match item {
+                IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case("EXDATE") => {
+                    let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
+                    line.raw_value_str().split(',').any(|value| {
+                        identity_of(value.trim(), tzid.as_deref(), &clock) == Some(want)
+                    })
+                }
+                _ => false,
+            })
+        })
+    }
+
     /// "This one" deleted (decision #8): any Override for the Occurrence
     /// goes and the master excludes it. Excluding twice adds one EXDATE.
     pub fn exclude_occurrence(&mut self, recurrence_id: &str) -> Result<(), EditError> {
@@ -1193,16 +1244,6 @@ impl EventResource {
         }
         self.master_mut().push_line(line);
         Ok(())
-    }
-
-    /// The position of the Override naming `want`, if there is one.
-    fn override_index(&self, clock: &Clock, want: IcalRecurDateTime) -> Option<usize> {
-        self.vevents().position(|event| {
-            prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
-                let tzid = line.param::<TZID>().map(|tzid| tzid.into_owned());
-                identity_of(&line.raw_value_str(), tzid.as_deref(), clock) == Some(want)
-            })
-        })
     }
 
     /// The master's new DTSTART and end texts for `start`..`end`, each in

@@ -265,6 +265,7 @@
       start: at(start),
       end: at(end),
       isSeries: false,
+      isFirst: false,
       isOverride: false,
       isInvitation: false,
       foreignZone: false,
@@ -567,13 +568,13 @@
       title: 'Move',
       apply: (scope) => {
         asking = null
-        staged = null
+        if (staged === pending) staged = null
         if (stagedTimer) clearTimeout(stagedTimer)
         void commitMove(pending.occurrence, pending.start, pending.end, scope)
       },
       revert: () => {
         asking = null
-        staged = null
+        if (staged === pending) staged = null
         unmove(pending.occurrence)
       },
     }
@@ -583,6 +584,12 @@
     // A Series asks its scope at the card first (decision #8); the
     // preview stays drawn until the scope lands or is taken back.
     if (occurrence.isSeries && !scope) {
+      // One question at a time: a drop while another move's scope is
+      // being asked takes its own preview back instead of replacing it.
+      if (asking) {
+        unmove(occurrence)
+        return Promise.resolve()
+      }
       staged = { occurrence, start, end }
       askStaged()
       return Promise.resolve()
@@ -665,6 +672,14 @@
     const end = startBy === endBy ? shiftWall(start, times.length) : shiftWall(times.end, endBy)
     if (end <= start) return
     if (occurrence.isSeries) {
+      if (asking) return
+      // Staging a different card settles the previous card's question
+      // first, so no staged preview is ever silently replaced.
+      if (staged && key(staged.occurrence) !== key(occurrence)) {
+        if (stagedTimer) clearTimeout(stagedTimer)
+        askStaged()
+        return
+      }
       // Staged on the card: several nudges are one change and one
       // question, asked when the nudging settles (or on Enter).
       show(occurrence, start, end)
@@ -887,7 +902,7 @@
       ? [
           { label: `Edit “${selected.title}”`, run: () => selected && openPopover(selected) },
           {
-            label: `Move “${selected.title}” to calendar…`,
+            label: 'Move to calendar…',
             run: () => selected && openPopover(selected),
           },
           ...(selected.allDay
@@ -1297,6 +1312,7 @@
     >
       <ScopePrompt
         title="{prompt.title}: which Occurrences?"
+        available={prompt.occurrence.isFirst ? ['thisOne', 'all'] : undefined}
         onpick={prompt.apply}
         oncancel={prompt.revert}
       />

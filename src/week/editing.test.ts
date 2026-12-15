@@ -33,6 +33,7 @@ function timed(
     start: at(startUtc),
     end: at(endUtc),
     isSeries: false,
+    isFirst: false,
     isOverride: false,
     isInvitation: false,
     foreignZone: false,
@@ -214,11 +215,11 @@ test('a Series nudge stages on the card and asks its scope once, this one first'
   await fireEvent.keyDown(window, { key: 'Enter' })
   const scope = await screen.findByRole('listbox', { name: /Move: which/ })
   expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('This one')
-  expect(
-    within(scope)
-      .getAllByRole('option')
-      .map((option) => option.getAttribute('aria-disabled')),
-  ).toEqual(['false', 'false', 'false'])
+  expect(within(scope).getAllByRole('option').map((option) => option.textContent)).toEqual([
+    'This one1',
+    'This and following2',
+    'All3',
+  ])
   await fireEvent.keyDown(scope, { key: '1' })
   await fireEvent.keyDown(scope, { key: 'Enter' })
   await waitFor(() =>
@@ -884,4 +885,37 @@ test('a fall-back Event duplicated to tomorrow keeps its real length', async () 
   await waitFor(() => expect(sent.filter(([cmd]) => cmd === 'create_event')).toHaveLength(1))
   const [, args] = sent.find(([cmd]) => cmd === 'create_event')!
   expect(args.event).toMatchObject({ start: '2026-10-26T02:30', end: '2026-10-26T03:15' })
+})
+
+test('on a Series first Occurrence only this one and all are offered', async () => {
+  const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+    isFirst: true,
+  })
+  const sent = serve([weekly])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Weekly' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Weekly sync' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  const scope = await screen.findByRole('listbox', { name: /Save changes/ })
+  expect(
+    within(scope)
+      .getAllByRole('option')
+      .map((option) => option.textContent),
+  ).toEqual(['This one1', 'All2'])
+  await fireEvent.keyDown(scope, { key: '2' })
+  await fireEvent.keyDown(scope, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'update_event',
+        { id: weekly.id, fields: { title: 'Weekly sync' }, scope: 'all', displayZone: 'UTC' },
+      ],
+    ]),
+  )
 })

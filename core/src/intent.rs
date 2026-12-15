@@ -117,6 +117,9 @@ pub enum Intent {
         phase: SplitPhase,
         base_etag: Option<String>,
         await_create: bool,
+        /// The edit the move carries, replayed over the freshest source
+        /// copy at push time (ADR 0005) before creating in the target.
+        changes: Option<Changes>,
     },
 }
 
@@ -181,6 +184,18 @@ impl Intent {
                 calendar_id: intent.get("calendar_id").and_then(Value::as_i64)?,
                 href: text("href")?,
                 uid: text("uid")?,
+                changes: {
+                    let instant = |name: &str| intent.get(name).and_then(Value::as_i64);
+                    let changes = Changes {
+                        summary: text("summary"),
+                        location: text("location"),
+                        times: instant("start").zip(instant("end")),
+                    };
+                    (changes.summary.is_some()
+                        || changes.location.is_some()
+                        || changes.times.is_some())
+                    .then_some(changes)
+                },
                 phase: match intent.get("phase").and_then(Value::as_str) {
                     Some("attempted") => SplitPhase::Attempted,
                     Some("confirmed") => SplitPhase::Confirmed,
@@ -281,16 +296,29 @@ impl Intent {
                 phase,
                 base_etag,
                 await_create,
-            } => (
-                "move",
-                json!({"v": 1, "calendar_id": calendar_id, "href": href, "uid": uid,
+                changes,
+            } => ("move", {
+                let mut payload = json!({"v": 1, "calendar_id": calendar_id, "href": href, "uid": uid,
                 "etag": base_etag, "await_create": await_create,
                 "phase": match phase {
                     SplitPhase::None => "none",
                     SplitPhase::Attempted => "attempted",
                     SplitPhase::Confirmed => "confirmed",
-                }}),
-            ),
+                }});
+                if let Some(changes) = changes {
+                    if let Some(summary) = &changes.summary {
+                        payload["summary"] = json!(summary);
+                    }
+                    if let Some(location) = &changes.location {
+                        payload["location"] = json!(location);
+                    }
+                    if let Some((start, end)) = changes.times {
+                        payload["start"] = json!(start);
+                        payload["end"] = json!(end);
+                    }
+                }
+                payload
+            }),
             Self::Split {
                 at,
                 uid,
@@ -349,18 +377,14 @@ impl Intent {
                 event.summary().is_some_and(|found| &found == summary)
             }
             Self::Edit(Edit::Update(changes)) => {
-                changes
-                    .summary
-                    .as_ref()
-                    .is_none_or(|summary| event.summary().as_ref() == Some(summary))
-                    && changes
-                        .location
-                        .as_ref()
-                        .is_none_or(|location| event.location("").unwrap_or_default() == *location)
-                    && changes
-                        .times
-                        .is_none_or(|times| event.times() == Some(times))
+                // The whole effect (master fields, shifted Overrides and
+                // EXDATEs) must already stand: applying it again to the
+                // copy changes nothing.
+                let mut probe = event.clone();
+                probe.try_apply(&Edit::Update(changes.clone())).is_ok()
+                    && probe.to_bytes() == event.to_bytes()
             }
+            Self::Exclude { recurrence_id } => event.excludes_occurrence(recurrence_id),
             Self::Edit(Edit::SetPartstat {
                 attendee,
                 partstat,

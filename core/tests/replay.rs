@@ -4993,6 +4993,10 @@ fn a_move_pushes_a_create_in_the_target_and_a_delete_in_the_source() {
         target_cal.cal,
         &target_href,
         moved.as_bytes(),
+        Some(Changes {
+            summary: Some("Moved".into()),
+            ..Changes::default()
+        }),
     )
     .unwrap();
     // Locally the Event already lives in the target Calendar only.

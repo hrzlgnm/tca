@@ -1016,7 +1016,8 @@ impl Sync {
     ) -> Result<Outcome, SyncError> {
         let Intent::Move {
             calendar_id,
-            href: tail_href,
+            href: target_href,
+            changes: move_changes,
             uid,
             phase: start_phase,
             base_etag,
@@ -1038,11 +1039,12 @@ impl Sync {
          -> Result<Option<u32>, SyncError> {
             let move_intent = Intent::Move {
                 calendar_id: *calendar_id,
-                href: tail_href.clone(),
+                href: target_href.clone(),
                 uid: uid.clone(),
                 phase,
                 base_etag: base_etag.clone(),
                 await_create: *await_create,
+                changes: move_changes.clone(),
             };
             Ok(lock(store).set_intent_at_revision(
                 change.id,
@@ -1050,9 +1052,15 @@ impl Sync {
                 &move_intent.to_stored().1,
             )?)
         };
-        let target_url = resource_url_for(creds, &target_calendar, tail_href)?;
+        // Releases a definitive create-leg outcome's claim, so the move
+        // can be discarded again: a rejected target can never land.
+        let release = |store: &Mutex<Store>, expect_rev: u32| -> Result<Option<u32>, SyncError> {
+            persist(store, expect_rev, SplitPhase::None)
+        };
+        let target_url = resource_url_for(creds, &target_calendar, target_href)?;
+        let mut replayed_etag: Option<String> = None;
         if phase != SplitPhase::Confirmed {
-            let row = lock(store).server_copy(target_calendar.id, tail_href)?;
+            let row = lock(store).server_copy(target_calendar.id, target_href)?;
             let landed = row.as_ref().is_some_and(|row| {
                 !row.local
                     && EventResource::parse(&row.raw).is_ok_and(|event| event.uid() == uid.as_str())
@@ -1079,8 +1087,41 @@ impl Sync {
                         None => return Ok(Outcome::Discarded),
                     }
                 }
+                // Replay the move's edit over the freshest source copy
+                // (ADR 0005): server-side edits since the move was
+                // queued ride into the target instead of being lost to
+                // the delete leg's race check. A source that has none
+                // (still owing its first PUT, or cancelled away when
+                // the move was queued) creates from the stored row.
+                let source_url = resource_url_for(creds, calendar, &change.target.href)?;
+                let put_raw = match self.read_resource(creds, &source_url) {
+                    Ok(Some(fresh)) => {
+                        replayed_etag = fresh.etag.clone();
+                        match EventResource::parse(&fresh.raw) {
+                            Ok(mut fresh_event) => {
+                                if let Some(changes) = move_changes
+                                    && fresh_event
+                                        .try_apply(&crate::ical::Edit::Update(changes.clone()))
+                                        .is_err()
+                                {
+                                    match release(store, outcome_rev.get())? {
+                                        Some(rev) => outcome_rev.set(rev),
+                                        None => return Ok(Outcome::Discarded),
+                                    }
+                                    return Ok(Outcome::Conflict(
+                                        pending::EDIT_NO_LONGER_APPLIES.into(),
+                                    ));
+                                }
+                                fresh_event.to_bytes()
+                            }
+                            Err(_) => fresh.raw.clone(),
+                        }
+                    }
+                    Ok(None) => row.raw.clone(),
+                    Err(err) => return classify(err),
+                };
                 wrote.set(true);
-                match self.create_resource(creds, &target_url, &row.raw) {
+                match self.create_resource(creds, &target_url, &put_raw) {
                     Ok(stored) => {
                         let landed_uid = EventResource::parse(&stored.raw)
                             .map(|event| event.uid().to_owned())
@@ -1088,12 +1129,15 @@ impl Sync {
                         if landed_uid != *uid {
                             // Release the claim: the PUT definitively
                             // did not land ours at this href.
-                            let _ = persist(store, outcome_rev.get(), SplitPhase::None);
+                            match release(store, outcome_rev.get())? {
+                                Some(rev) => outcome_rev.set(rev),
+                                None => return Ok(Outcome::Discarded),
+                            }
                             return Ok(Outcome::Conflict(pending::MOVE_TARGET_TAKEN.into()));
                         }
                         lock(store).record_server_copy_keeping_delete(
                             target_calendar.id,
-                            tail_href,
+                            target_href,
                             stored.etag.as_deref(),
                             &stored.raw,
                             None,
@@ -1114,7 +1158,7 @@ impl Sync {
                             {
                                 lock(store).record_server_copy_keeping_delete(
                                     target_calendar.id,
-                                    tail_href,
+                                    target_href,
                                     stored.etag.as_deref(),
                                     &stored.raw,
                                     None,
@@ -1126,13 +1170,25 @@ impl Sync {
                                 phase = SplitPhase::Confirmed;
                             }
                             Ok(_) => {
-                                let _ = persist(store, outcome_rev.get(), SplitPhase::None);
+                                match release(store, outcome_rev.get())? {
+                                    Some(rev) => outcome_rev.set(rev),
+                                    None => return Ok(Outcome::Discarded),
+                                }
                                 return Ok(Outcome::Conflict(pending::MOVE_TARGET_TAKEN.into()));
                             }
                             Err(err) => return classify(err),
                         }
                     }
-                    Err(err) => return classify(err),
+                    Err(err) => {
+                        let outcome = classify(err)?;
+                        if matches!(outcome, Outcome::Conflict(_) | Outcome::ReadOnlyCalendar) {
+                            match release(store, outcome_rev.get())? {
+                                Some(rev) => outcome_rev.set(rev),
+                                None => return Ok(Outcome::Discarded),
+                            }
+                        }
+                        return Ok(outcome);
+                    }
                 }
             }
         }
@@ -1151,21 +1207,31 @@ impl Sync {
                 lock(store).remove_change_at_revision(change.id, outcome_rev.get())?;
                 Ok(Outcome::Pushed)
             }
-            Some(row) if row.local => {
+            Some(row) if row.local && *await_create => {
                 // The source's own Create lands earlier in this push
                 // (changes go in queue order); until it does, wait.
+                let _ = row;
                 Ok(Outcome::RetryLater)
+            }
+            Some(row) if row.local => {
+                // A local-only source cancelled when the move was
+                // queued: nothing of it stands on the server, and the
+                // target copy above is the Event now. (Its tombstone
+                // row stays as the Move's anchor until settlement
+                // purges it.)
+                lock(store).remove_change_at_revision(change.id, outcome_rev.get())?;
+                Ok(Outcome::Pushed)
             }
             Some(row) => match self.read_resource(creds, &url) {
                 Ok(Some(fresh)) => {
                     // A source that owed its first PUT when the move was
                     // queued is verified against the copy that PUT
                     // recorded, not a baseline from queue time.
-                    let baseline = if *await_create {
+                    let baseline = replayed_etag.as_ref().or(if *await_create {
                         row.etag.as_ref()
                     } else {
                         base_etag.as_ref()
-                    };
+                    });
                     let verified = matches!((baseline, &fresh.etag), (Some(a), Some(b)) if a == b);
                     if !verified {
                         return Ok(Outcome::Conflict(pending::DELETE_RACES_EDIT.into()));

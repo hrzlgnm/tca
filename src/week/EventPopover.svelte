@@ -200,6 +200,7 @@
   {#if asking}
     <ScopePrompt
       title="Save changes to"
+      available={occurrence?.isFirst ? ['thisOne', 'all'] : undefined}
       onpick={(scope) => asking && onsave({ ...asking, scope })}
       oncancel={() => (asking = null)}
     />

@@ -179,6 +179,9 @@ pub struct OccurrenceView {
     pub start: Moment,
     pub end: Moment,
     pub is_series: bool,
+    /// The Series' first Occurrence: "this and following" would be
+    /// identical to "all" there, so it is not offered (decision #8).
+    pub is_first: bool,
     pub is_override: bool,
     pub is_invitation: bool,
     /// Written in a zone other than the Display zone.
@@ -591,93 +594,58 @@ pub fn update_event(
     if let Some((start, end)) = changes.times {
         match scope {
             Scope::All if local.event.is_series() && id.recurrence_id.is_some() => {
-                if let (Some((was_start, was_end)), Some((master_start, _))) =
-                    (occurrence_times, local.event.times())
-                {
-                    let start = if shown_as(&fields.start, was_start, &clock) {
-                        was_start
-                    } else {
-                        start
-                    };
-                    let end = if shown_as(&fields.end, was_end, &clock) {
-                        was_end
-                    } else {
-                        end
-                    };
-                    if end <= start {
-                        return Err(ApiError::validation("an Event must end after it starts"));
-                    }
-                    changes.times = Some((
-                        master_start + (start - was_start),
-                        master_start + (end - was_start),
-                    ));
-                }
+                let was = occurrence_times.ok_or_else(|| {
+                    ApiError::validation("that Occurrence's times can't be rewritten")
+                })?;
+                let (master_start, _) = local.event.times().ok_or_else(|| {
+                    ApiError::validation("that Occurrence's times can't be rewritten")
+                })?;
+                let (start, end) = adjusted_times(fields, (start, end), was, &clock)?;
+                changes.times =
+                    Some((master_start + (start - was.0), master_start + (end - was.0)));
             }
             Scope::All => {
-                if let Some((was_start, was_end)) = local.event.times() {
-                    let start = if shown_as(&fields.start, was_start, &clock) {
-                        was_start
-                    } else {
-                        start
-                    };
-                    let end = if shown_as(&fields.end, was_end, &clock) {
-                        was_end
-                    } else {
-                        end
-                    };
-                    if end <= start {
-                        return Err(ApiError::validation("an Event must end after it starts"));
-                    }
-                    changes.times = Some((start, end));
+                if let Some(was) = local.event.times() {
+                    changes.times = Some(adjusted_times(fields, (start, end), was, &clock)?);
                 }
             }
             Scope::ThisOne | Scope::ThisAndFollowing => {
-                if let Some((was_start, was_end)) = occurrence_times {
-                    let start = if shown_as(&fields.start, was_start, &clock) {
-                        was_start
-                    } else {
-                        start
-                    };
-                    let end = if shown_as(&fields.end, was_end, &clock) {
-                        was_end
-                    } else {
-                        end
-                    };
-                    if end <= start {
-                        return Err(ApiError::validation("an Event must end after it starts"));
-                    }
-                    changes.times = Some((start, end));
+                if let Some(was) = occurrence_times {
+                    changes.times = Some(adjusted_times(fields, (start, end), was, &clock)?);
                 }
             }
         }
     }
     // Tried on a copy first: an edit that can't apply is refused before
-    // anything is queued.
+    // anything is queued. A move skips this: move_event applies the
+    // edit once, to the bytes it queues.
     let recurrence_id = id.recurrence_id.clone().unwrap_or_default();
-    match scope {
-        Scope::All => local
-            .event
-            .clone()
-            .try_apply(&Edit::Update(changes.clone()))
-            .map_err(|err| ApiError::validation(err.to_string()))?,
-        Scope::ThisOne => local
-            .event
-            .clone()
-            .try_apply(&Edit::Occurrence {
-                recurrence_id: recurrence_id.clone(),
-                changes: changes.clone(),
-            })
-            .map_err(|err| ApiError::validation(err.to_string()))?,
-        Scope::ThisAndFollowing => {
-            let probe = local.event.clone();
-            let tail = probe
-                .split_tail(&recurrence_id, &format!("{}@tca", fresh_name()))
-                .map_err(|err| ApiError::validation(err.to_string()))?;
-            if changes != Changes::default() {
-                let mut tail = crate::ical::EventResource::parse(&tail)
+    if moving_to.is_none() {
+        match scope {
+            Scope::All => local
+                .event
+                .clone()
+                .try_apply(&Edit::Update(changes.clone()))
+                .map_err(|err| ApiError::validation(err.to_string()))?,
+            Scope::ThisOne => local
+                .event
+                .clone()
+                .try_apply(&Edit::Occurrence {
+                    recurrence_id: recurrence_id.clone(),
+                    changes: changes.clone(),
+                })
+                .map_err(|err| ApiError::validation(err.to_string()))?,
+            Scope::ThisAndFollowing => {
+                let probe = local.event.clone();
+                let tail = probe
+                    .split_tail(&recurrence_id, &format!("{}@tca", fresh_name()))
                     .map_err(|err| ApiError::validation(err.to_string()))?;
-                tail.try_apply(&Edit::Update(changes.clone()))
-                    .map_err(|err| ApiError::validation(err.to_string()))?;
+                if changes != Changes::default() {
+                    let mut tail = crate::ical::EventResource::parse(&tail)
+                        .map_err(|err| ApiError::validation(err.to_string()))?;
+                    tail.try_apply(&Edit::Update(changes.clone()))
+                        .map_err(|err| ApiError::validation(err.to_string()))?;
+                }
             }
         }
     }
@@ -735,6 +703,30 @@ fn upserted(
         .map(|one| view(&local, &one, &facts, display))
         .into_iter()
         .collect()
+}
+
+/// The told start/end with any time shown as it was kept at its instant
+/// (see `shown_as`), refused where the end reads before the start.
+fn adjusted_times(
+    fields: &EventFields,
+    told: (i64, i64),
+    was: (i64, i64),
+    clock: &TimeZone,
+) -> Result<(i64, i64), ApiError> {
+    let start = if shown_as(&fields.start, was.0, clock) {
+        was.0
+    } else {
+        told.0
+    };
+    let end = if shown_as(&fields.end, was.1, clock) {
+        was.1
+    } else {
+        told.1
+    };
+    if end <= start {
+        return Err(ApiError::validation("an Event must end after it starts"));
+    }
+    Ok((start, end))
 }
 
 /// Whether `told` is the wall clock `was` shows on `clock`.
@@ -821,6 +813,7 @@ fn move_event(
         target_calendar,
         &target_href,
         &moved.to_bytes(),
+        Some(changes.clone()),
     )
     .map_err(pending_error)?;
     let target_id = OccurrenceId {
@@ -1332,6 +1325,9 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
         start,
         end,
         is_series: facts.series,
+        is_first: local
+            .event
+            .is_first_occurrence(one.recurrence_id.as_deref()),
         is_override: one.occurrence.overridden,
         is_invitation: facts.invitation,
         foreign_zone: foreign(one, display),
