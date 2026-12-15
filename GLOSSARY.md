@@ -96,6 +96,18 @@ _Avoid_: Clockodo account, integration
 A span of work recorded in the Time tracker, shown next to Events but never one of them.
 _Avoid_: Clock entry, tracked event, booking
 
+**Customer**:
+One of the active customers in the Time tracker's picker lists, scoped to what the connected login may book; its service assignment narrows the **Services** a booking for it may use.
+_Avoid_: Client
+
+**Project**:
+One of the active, still-open projects in the Time tracker's picker lists for a **Customer**, likewise scoped to the connected login; a **Subproject** is such a project-level entry under one Project. A project's (or subproject's) service assignment overrides the Customer's outright when it names any.
+_Avoid_: Job
+
+**Service**:
+One of the active services in the Time tracker's picker lists the connected login may book, that a **Time entry** is booked against — or, when exactly one is available for the chosen Customer, Project and Subproject, the one preselected for the booking. Lump-sum entries are not Services.
+_Avoid_: Category, activity
+
 **Tracking mapping**:
 The customer, project, service and billable choice remembered for an Event, so tracking it again books the same way.
 _Avoid_: Assignment, rule, template

@@ -607,3 +607,23 @@ fn a_lost_answer_never_takes_an_entry_that_was_there_before_the_post() {
     assert_eq!(kind, ErrorKind::Network);
     assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
 }
+
+#[test]
+fn the_picker_lists_are_cached_for_display_but_booking_refetches_them() {
+    // First the dialog's lists, then the booking's fresh fetch (and the
+    // span check and the entry itself). The second dialog read must be
+    // served from the cache: with no replies left for it, a refetch would
+    // fail — and the booking would then misalign every reply after it.
+    let mut replies: Vec<(&str, &str)> = PICKERS[..4].to_vec();
+    replies.extend(PICKERS);
+    replies.push(("200 OK", CREATED));
+    let f = fixture(replies);
+
+    let listed = tracking::pickers(&f.tracker, &f.store).unwrap();
+    for _ in 0..4 {
+        f.requests.recv().unwrap();
+    }
+    assert_eq!(tracking::pickers(&f.tracker, &f.store).unwrap(), listed);
+
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+}

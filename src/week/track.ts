@@ -5,7 +5,7 @@
 // offers at each step, and how the overlap warning and the booked toast
 // read.
 
-import type { Booked, PickService, Pickers, TimeEntryView } from '../api'
+import type { Booked, Choice, PickService, Pickers, TimeEntryView } from '../api'
 import { duration } from './lane'
 
 export type Step = 'customer' | 'project' | 'subproject' | 'service'
@@ -32,6 +32,54 @@ export function allowedServices(
   ]
   const allowed = levels.find((level) => level?.serviceAssignments.length)?.serviceAssignments
   return allowed ? pickers.services.filter((one) => allowed.includes(one.id)) : pickers.services
+}
+
+/** The one service to preselect for a choice, when exactly one is available
+ * (#127): the picker lists are already active- and access-filtered, so an
+ * assignment naming an inactive service never counts towards the one. */
+export function singletonService(
+  pickers: Pickers,
+  customerId: number,
+  projectId: number | null,
+  subprojectId: number | null,
+): PickService | null {
+  const allowed = allowedServices(pickers, customerId, projectId, subprojectId)
+  return allowed.length === 1 ? allowed[0] : null
+}
+
+/** The parts of a remembered choice the pickers still offer, level by level:
+ * a customer, project, subproject or service Clockodo no longer lists (or no
+ * longer assigns) drops out with everything below it, so booking re-asks
+ * instead of booking a stale service. Absent keys are not (re)chosen yet. */
+export function usableChoice(pickers: Pickers, choice: Choice): Partial<Choice> {
+  if (!pickers.customers.some((one) => one.id === choice.customerId)) return {}
+  const usable: Partial<Choice> = { customerId: choice.customerId }
+  if (
+    choice.projectId !== null &&
+    !pickers.projects.some(
+      (one) => one.id === choice.projectId && one.customerId === choice.customerId,
+    )
+  ) {
+    return usable
+  }
+  usable.projectId = choice.projectId
+  if (
+    choice.subprojectId !== null &&
+    !pickers.subprojects.some(
+      (one) => one.id === choice.subprojectId && one.projectId === choice.projectId,
+    )
+  ) {
+    return usable
+  }
+  usable.subprojectId = choice.subprojectId
+  if (
+    allowedServices(pickers, choice.customerId, choice.projectId, choice.subprojectId).some(
+      (one) => one.id === choice.serviceId,
+    )
+  ) {
+    usable.serviceId = choice.serviceId
+  }
+  return usable
 }
 
 const label = (entry: TimeEntryView) =>

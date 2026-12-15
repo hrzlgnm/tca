@@ -523,6 +523,13 @@ pub struct TimeTracker {
     /// read before a booking can't write over it (dropping its entry, and
     /// with it the Occurrence's link).
     pub(crate) refreshing: Mutex<()>,
+    /// The picker lists last fetched, keyed by the Clockodo user they were
+    /// fetched for (#127): the booking dialog reads these without a refetch,
+    /// while the pre-booking recheck always fetches fresh (and reseeds).
+    /// No TTL — picker configuration changes are rare, and Clockodo's own
+    /// rejection of a stale choice remains the backstop. Cleared when the
+    /// tracker connects or disconnects.
+    picker_cache: Mutex<Option<(i64, Pickers)>>,
 }
 
 impl TimeTracker {
@@ -534,6 +541,7 @@ impl TimeTracker {
             keyring,
             api: Api::new(base, app_id),
             refreshing: Mutex::new(()),
+            picker_cache: Mutex::new(None),
         }
     }
 
@@ -579,6 +587,8 @@ impl TimeTracker {
         store.set_time_tracker_then(&connected, other_user, || {
             key_entry.set_password(api_key).map_err(TrackerError::from)
         })?;
+        // The picker lists were fetched for the previous connection.
+        *lock(&self.picker_cache) = None;
         if let Some(before) = before.filter(|before| before.email != email) {
             // Best effort: the old key is unreachable from tca either way,
             // and the connection has already succeeded.
@@ -709,10 +719,39 @@ impl TimeTracker {
         }
     }
 
-    /// The customers, projects, subprojects and services to book on, as
-    /// Clockodo lists them now.
+    /// The customers, projects, subprojects and services to book on: the
+    /// lists cached for the connected user when they were fetched, else
+    /// fetched now (and cached). Display and preselection read these; the
+    /// pre-booking recheck uses [`Self::fresh_pickers`] instead.
     pub fn pickers(&self, store: &Mutex<Store>) -> Result<Pickers, TrackerError> {
-        self.with_login(store, |login, _| self.api.pickers(login))
+        let current = lock(store).time_tracker()?;
+        if let Some((user_id, cached)) = lock(&self.picker_cache).as_ref()
+            && current
+                .as_ref()
+                .is_some_and(|tracker| !tracker.needs_login && tracker.user_id == *user_id)
+        {
+            return Ok(cached.clone());
+        }
+        self.fresh_pickers(store)
+    }
+
+    /// The picker lists fetched fresh from Clockodo, reseeding the cache.
+    pub fn fresh_pickers(&self, store: &Mutex<Store>) -> Result<Pickers, TrackerError> {
+        let fetched = self.with_login(store, |login, tracker| {
+            self.api
+                .pickers(login)
+                .map(|lists| (tracker.user_id, lists))
+        })?;
+        *lock(&self.picker_cache) = Some(fetched.clone());
+        Ok(fetched.1)
+    }
+
+    /// Populates the picker cache if it is empty, so the booking dialog
+    /// preselects without fetching (#127). Best effort: a failure (no login,
+    /// Clockodo unreachable) leaves the dialog to fetch on open as before.
+    pub fn prefetch_pickers(&self, store: &Mutex<Store>) -> Result<(), TrackerError> {
+        self.pickers(store)?;
+        Ok(())
     }
 
     /// Books `entry` once. Its POST isn't idempotent, so an unanswered one
@@ -801,6 +840,7 @@ impl TimeTracker {
             Err(err) => return Err(err.into()),
         }
         store.remove_time_tracker()?;
+        *lock(&self.picker_cache) = None;
         Ok(())
     }
 

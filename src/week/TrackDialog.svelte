@@ -6,7 +6,9 @@
      one-line confirm: Enter books, e changes. Without one, or on change, a
      stepper walks customer → project → (subproject) → service with one
      search field; Backspace steps back and a chip jumps to its step. The
-     last step edits start, end, text and billable (Alt B). -->
+     last step edits start, end, text and billable (Alt B). When exactly one
+     service is available (#127) the service step collapses on forward
+     arrival and that service is preselected, shown in the confirm. -->
 <script lang="ts">
   import { untrack } from 'svelte'
   import {
@@ -25,7 +27,14 @@
   import { duration } from './lane'
   import { shiftWall, splitWall, wallAt, wallMinutes, zonedInstant, type WallTime } from './layout'
   import Popover from './Popover.svelte'
-  import { allowedServices, overlapText, stepsFor, type Step } from './track'
+  import {
+    allowedServices,
+    overlapText,
+    singletonService,
+    stepsFor,
+    usableChoice,
+    type Step,
+  } from './track'
 
   let {
     anchor,
@@ -100,7 +109,7 @@
       ])
       suggestion = found
       pickers = lists
-      if (found) fill(found.choice)
+      if (found) seedFrom(found.choice)
     } catch (err) {
       error = apiError(err).message
     } finally {
@@ -108,12 +117,56 @@
     }
   })()
 
-  function fill(choice: Choice) {
-    customerId = choice.customerId
-    projectId = choice.projectId
-    subprojectId = choice.subprojectId
-    serviceId = choice.serviceId
-    billable = choice.billable
+  /** Where the stepper stands relative to what is still unchosen: the index
+   * of the first step without a value, or past the last step (confirm). */
+  function firstMissingStep(): number {
+    if (!pickers) return 0
+    const missing = {
+      customer: customerId === undefined,
+      project: projectId === undefined,
+      subproject: subprojectId === undefined,
+      service: serviceId === undefined,
+    }
+    const seq = stepsFor(pickers, projectId ?? null)
+    const at = seq.findIndex((each) => missing[each])
+    return at < 0 ? seq.length : at
+  }
+
+  /** The singleton collapse (#127): with exactly one available service, the
+   * service step is skipped by selecting it — but only once every earlier
+   * step is chosen, and never on a backward arrival (jump/Backspace never
+   * call this), so stepping back shows it selected instead of bouncing. */
+  function preselectSingleton() {
+    if (!pickers || customerId === undefined) return
+    const seq = stepsFor(pickers, projectId ?? null)
+    if (firstMissingStep() !== seq.indexOf('service')) return
+    const only = singletonService(pickers, customerId, projectId ?? null, subprojectId ?? null)
+    if (only) {
+      serviceId = only.id
+      billable = defaultBillable()
+    }
+  }
+
+  /** Fill from a remembered choice as far as Clockodo still offers it: a
+   * deselected service drops out (and the one remaining service, if any, is
+   * preselected instead), then the dialog opens at the first missing step —
+   * or, when nothing is missing, as the one-line confirm. */
+  function seedFrom(remembered: Choice) {
+    const usable = pickers ? usableChoice(pickers, remembered) : {}
+    customerId = usable.customerId
+    projectId = usable.projectId
+    subprojectId = usable.subprojectId
+    serviceId = usable.serviceId
+    billable = remembered.billable
+    preselectSingleton()
+    const seq = pickers ? stepsFor(pickers, projectId ?? null) : []
+    const at = firstMissingStep()
+    if (at >= seq.length) {
+      changing = false
+    } else {
+      changing = true
+      stepAt = at
+    }
   }
 
   const steps = $derived(pickers ? stepsFor(pickers, projectId ?? null) : [])
@@ -160,15 +213,36 @@
     id: number | null | undefined,
   ) => list?.find((one) => one.id === id)?.name
   const names = $derived({
-    customer: nameOf(pickers?.customers, customerId) ?? suggestion?.customer,
+    customer:
+      nameOf(pickers?.customers, customerId) ??
+      (suggestion && customerId === suggestion.choice.customerId ? suggestion.customer : undefined),
     project:
-      projectId === null ? null : (nameOf(pickers?.projects, projectId) ?? suggestion?.project),
+      projectId === null
+        ? null
+        : (nameOf(pickers?.projects, projectId) ??
+          (suggestion && projectId === suggestion.choice.projectId
+            ? suggestion.project
+            : undefined)),
     subproject:
       subprojectId == null
         ? null
-        : (nameOf(pickers?.subprojects, subprojectId) ?? suggestion?.subproject),
-    service: nameOf(pickers?.services, serviceId) ?? suggestion?.service,
+        : (nameOf(pickers?.subprojects, subprojectId) ??
+          (suggestion && subprojectId === suggestion.choice.subprojectId
+            ? suggestion.subproject
+            : undefined)),
+    service:
+      nameOf(pickers?.services, serviceId) ??
+      (suggestion && serviceId === suggestion.choice.serviceId ? suggestion.service : undefined),
   })
+
+  /** The service step with nothing available under the winning assignment:
+   * booking is blocked for this combination, said plainly. */
+  const noService = $derived(
+    step === 'service' &&
+      !!pickers &&
+      customerId !== undefined &&
+      allowedServices(pickers, customerId, projectId ?? null, subprojectId ?? null).length === 0,
+  )
 
   /** The billable default of the most specific level picked. */
   function defaultBillable() {
@@ -182,6 +256,7 @@
 
   function pick(id: number | null) {
     query = ''
+    const from = step
     if (step === 'customer') {
       customerId = id!
       projectId = subprojectId = serviceId = undefined
@@ -196,6 +271,15 @@
       billable = defaultBillable()
     }
     stepAt++
+    // Forward arrival at the service step (#127): a singleton service is
+    // selected and the dialog advances straight to confirm.
+    if (from !== 'service' && pickers && customerId !== undefined) {
+      const seq = stepsFor(pickers, projectId ?? null)
+      if (seq[stepAt] === 'service') {
+        preselectSingleton()
+        if (serviceId !== undefined) stepAt++
+      }
+    }
   }
 
   function jump(to: number) {
@@ -227,10 +311,21 @@
       const failed = apiError(err)
       error = failed.message
       if (failed.kind === 'bookingUncertain') uncertain = true
-      // A mapping Clockodo no longer offers: choose again.
+      // A mapping Clockodo no longer offers: refetch the pickers and refill
+      // from what remains (#127), opening at the first step still missing.
       if (failed.kind === 'staleMapping') {
-        changing = true
-        stepAt = 0
+        const remembered = choice
+        try {
+          pickers = await getClockodoPickers()
+        } catch {
+          // Keep the lists already shown; the stepper re-asks from the top.
+        }
+        if (remembered && pickers) {
+          seedFrom(remembered)
+        } else {
+          changing = true
+          stepAt = 0
+        }
       }
     } finally {
       busy = false
@@ -263,6 +358,11 @@
       if (event.key === 'Enter' && (event.target as HTMLElement).tagName !== 'BUTTON') {
         event.preventDefault()
         void book()
+      } else if (event.key === 'Backspace' && !typing && stepAt > 0) {
+        // Backward arrival at the service step shows the preselected
+        // singleton selected instead of bouncing forward again (#127).
+        event.preventDefault()
+        jump(stepAt - 1)
       }
       return
     }
@@ -296,7 +396,11 @@
           ? 'billable'
           : 'not billable'} · {text}
       </p>
-      <p class="muted">Mapping from {suggestion.via === 'series' ? 'this series' : 'same title'}</p>
+      <p class="muted">
+        {changed
+          ? 'Only available service'
+          : `Mapping from ${suggestion.via === 'series' ? 'this series' : 'same title'}`}
+      </p>
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
       <div class="actions">
         <button type="button" onclick={change}>Change…<kbd>e</kbd></button>
@@ -334,7 +438,14 @@
               </button>
             </li>
           {:else}
-            <li class="muted">Nothing matches</li>
+            {#if noService}
+              <li class="muted">
+                No service is available for this choice — assign one in Clockodo or pick another
+                customer.
+              </li>
+            {:else}
+              <li class="muted">Nothing matches</li>
+            {/if}
           {/each}
         </ul>
       {:else}

@@ -63,6 +63,8 @@ interface Served {
   booked?: unknown
   /** What `get_tracking_suggestion` answers. */
   suggestion?: unknown
+  /** What `get_clockodo_pickers` answers, instead of the one-service lists. */
+  pickers?: unknown
   /** What `book_tracking` rejects with, instead of answering. */
   bookError?: unknown
 }
@@ -99,12 +101,14 @@ function serve(served: Served) {
         case 'get_tracking_suggestion':
           return served.suggestion ?? null
         case 'get_clockodo_pickers':
-          return {
-            customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
-            projects: [],
-            subprojects: [],
-            services: [{ id: 5, name: 'Meetings' }],
-          }
+          return (
+            served.pickers ?? {
+              customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+              projects: [],
+              subprojects: [],
+              services: [{ id: 5, name: 'Meetings' }],
+            }
+          )
         case 'book_tracking':
           if (served.bookError) throw served.bookError
           return served.booked
@@ -154,10 +158,21 @@ test('c on a selected Event books it through the stepper, says what Clockodo sto
   await screen.findByRole('article', { name: /Planning/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  // Customer, project (none), service, then confirm.
+  // Customer, project (none), then confirm: with one service in the lists
+  // the service step collapses (#127) and Meetings is preselected, shown.
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
-  await fireEvent.click(await screen.findByRole('button', { name: 'Meetings' }))
+  const book = await screen.findByRole('button', { name: /^Book/ })
+  expect(screen.getByText('Meetings')).toBeTruthy()
+  // Backspace back to the service step shows it selected, without bouncing
+  // forward again; picking it re-advances to confirm.
+  await fireEvent.keyDown(book.closest('.track') as HTMLElement, { key: 'Backspace' })
+  expect(screen.queryByRole('button', { name: /^Book/ })).toBeNull()
+  await fireEvent.click(
+    within(within(screen.getByRole('dialog')).getByRole('list')).getByRole('button', {
+      name: 'Meetings',
+    }),
+  )
   await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
@@ -175,6 +190,35 @@ test('c on a selected Event books it through the stepper, says what Clockodo sto
 
   await fireEvent.click(screen.getByRole('button', { name: /Undo/ }))
   await waitFor(() => expect(calls).toContainEqual(['undo_tracking', { entryId: 900 }]))
+})
+
+test('with several services available the picker still lists them all (#127)', async () => {
+  serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+    pickers: {
+      customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+      projects: [],
+      subprojects: [],
+      services: [
+        { id: 5, name: 'Meetings' },
+        { id: 6, name: 'Support' },
+      ],
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  // No preselection and no collapse: both services are offered to pick from.
+  expect(await screen.findByRole('button', { name: 'Meetings' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Support' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /^Book/ })).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Support' }))
+  await screen.findByRole('button', { name: /^Book/ })
 })
 
 test('a tracked Event shows its check and c opens its entry instead of booking twice', async () => {
@@ -228,7 +272,8 @@ test('a cleared time field disables booking instead of breaking the dialog', asy
   await fireEvent.keyDown(window, { key: 'c' })
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
-  await fireEvent.click(await screen.findByRole('button', { name: 'Meetings' }))
+  // The only service is preselected (#127): already at confirm.
+  await screen.findByRole('button', { name: /^Book/ })
   await fireEvent.input(await screen.findByLabelText('Start'), { target: { value: '' } })
   expect(screen.getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', true)
 })
