@@ -449,6 +449,9 @@ pub fn get_occurrence(
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventFields {
+    /// Another Calendar (same Account): move the whole Event there.
+    #[serde(default)]
+    pub calendar_id: Option<i64>,
     pub title: Option<String>,
     /// Empty removes the location.
     pub location: Option<String>,
@@ -482,6 +485,7 @@ pub fn create_event(
     let display = self::display_zone(display_zone)?;
     let changes = changes_of(
         &EventFields {
+            calendar_id: None,
             title: Some(new.title.clone()),
             location: new.location.clone(),
             start: Some(new.start.clone()),
@@ -531,9 +535,11 @@ pub fn create_event(
     })
 }
 
-/// Changes an Event's title, location or times. Only scope `all` exists
-/// until Series editing lands: a Series' Overrides keep fields changed
-/// individually, and a Series can't be moved yet.
+/// Changes an Event's title, location or times, at the asked scope
+/// (decision #8): "this one" an Override, "this and following" a Split,
+/// "all" the master (with its Overrides and EXDATEs following the rules
+/// in `ical`). A different `calendarId` moves the whole Event to that
+/// Calendar (same Account), as the same change.
 pub fn update_event(
     store: &mut Store,
     id: &OccurrenceId,
@@ -542,7 +548,20 @@ pub fn update_event(
     display_zone: &str,
 ) -> Result<MutationResult, ApiError> {
     let display = self::display_zone(display_zone)?;
-    if *fields == EventFields::default() {
+    let moving_to = fields
+        .calendar_id
+        .filter(|calendar_id| *calendar_id != id.calendar_id);
+    if moving_to.is_some() && scope != Scope::All {
+        return Err(ApiError::validation(
+            "moving to another Calendar moves the whole Event, all its Occurrences",
+        ));
+    }
+    if fields.title.is_none()
+        && fields.location.is_none()
+        && fields.start.is_none()
+        && fields.end.is_none()
+        && moving_to.is_none()
+    {
         return Err(ApiError::validation("the edit changes nothing"));
     }
     let local = editable(store, id, scope)?;
@@ -555,45 +574,145 @@ pub fn update_event(
         display.clone()
     };
     let mut changes = changes_of(fields, &clock)?;
+    if moving_to.is_none() && changes == Changes::default() {
+        return Err(ApiError::validation("the edit changes nothing"));
+    }
     // A time sent back as it shows keeps the instant it has: in a
     // fall-back's repeated hour the wall clock alone names the first pass,
-    // and resizing only the end must not move the start.
-    if let (Some((start, end)), Some((was_start, was_end))) = (changes.times, local.event.times()) {
-        let unchanged = |told: &Option<String>, was: i64| {
-            let shown = Timestamp::from_second(was).ok().map(|at| {
-                at.to_zoned_datetime(clock.clone())
-                    .strftime("%Y-%m-%dT%H:%M")
-                    .to_string()
-            });
-            told.as_deref()
-                .is_some_and(|told| Some(told) == shown.as_deref())
-        };
-        let start = if unchanged(&fields.start, was_start) {
-            was_start
-        } else {
-            start
-        };
-        let end = if unchanged(&fields.end, was_end) {
-            was_end
-        } else {
-            end
-        };
-        if end <= start {
-            return Err(ApiError::validation("an Event must end after it starts"));
+    // and resizing only the end must not move the start. Which "was"
+    // depends on the scope: the master's for "all" (an Occurrence's told
+    // times converted by the same shift), the Occurrence's own for the
+    // other two.
+    let occurrence_times =
+        find_placed(&local, id, &clock).and_then(|placed| match placed.occurrence.when {
+            When::Timed { start, end } => Some((start.as_second(), end.as_second())),
+            When::AllDay { .. } => None,
+        });
+    if let Some((start, end)) = changes.times {
+        match scope {
+            Scope::All if local.event.is_series() && id.recurrence_id.is_some() => {
+                if let (Some((was_start, was_end)), Some((master_start, _))) =
+                    (occurrence_times, local.event.times())
+                {
+                    let start = if shown_as(&fields.start, was_start, &clock) {
+                        was_start
+                    } else {
+                        start
+                    };
+                    let end = if shown_as(&fields.end, was_end, &clock) {
+                        was_end
+                    } else {
+                        end
+                    };
+                    if end <= start {
+                        return Err(ApiError::validation("an Event must end after it starts"));
+                    }
+                    changes.times = Some((
+                        master_start + (start - was_start),
+                        master_start + (end - was_start),
+                    ));
+                }
+            }
+            Scope::All => {
+                if let Some((was_start, was_end)) = local.event.times() {
+                    let start = if shown_as(&fields.start, was_start, &clock) {
+                        was_start
+                    } else {
+                        start
+                    };
+                    let end = if shown_as(&fields.end, was_end, &clock) {
+                        was_end
+                    } else {
+                        end
+                    };
+                    if end <= start {
+                        return Err(ApiError::validation("an Event must end after it starts"));
+                    }
+                    changes.times = Some((start, end));
+                }
+            }
+            Scope::ThisOne | Scope::ThisAndFollowing => {
+                if let Some((was_start, was_end)) = occurrence_times {
+                    let start = if shown_as(&fields.start, was_start, &clock) {
+                        was_start
+                    } else {
+                        start
+                    };
+                    let end = if shown_as(&fields.end, was_end, &clock) {
+                        was_end
+                    } else {
+                        end
+                    };
+                    if end <= start {
+                        return Err(ApiError::validation("an Event must end after it starts"));
+                    }
+                    changes.times = Some((start, end));
+                }
+            }
         }
-        changes.times = Some((start, end));
     }
     // Tried on a copy first: an edit that can't apply is refused before
     // anything is queued.
-    local
-        .event
-        .clone()
-        .try_apply(&Edit::Update(changes.clone()))
-        .map_err(|err| ApiError::validation(err.to_string()))?;
+    let recurrence_id = id.recurrence_id.clone().unwrap_or_default();
+    match scope {
+        Scope::All => local
+            .event
+            .clone()
+            .try_apply(&Edit::Update(changes.clone()))
+            .map_err(|err| ApiError::validation(err.to_string()))?,
+        Scope::ThisOne => local
+            .event
+            .clone()
+            .try_apply(&Edit::Occurrence {
+                recurrence_id: recurrence_id.clone(),
+                changes: changes.clone(),
+            })
+            .map_err(|err| ApiError::validation(err.to_string()))?,
+        Scope::ThisAndFollowing => {
+            let probe = local.event.clone();
+            let tail = probe
+                .split_tail(&recurrence_id, &format!("{}@tca", fresh_name()))
+                .map_err(|err| ApiError::validation(err.to_string()))?;
+            if changes != Changes::default() {
+                let mut tail = crate::ical::EventResource::parse(&tail)
+                    .map_err(|err| ApiError::validation(err.to_string()))?;
+                tail.try_apply(&Edit::Update(changes.clone()))
+                    .map_err(|err| ApiError::validation(err.to_string()))?;
+            }
+        }
+    }
     // Every fallible read before the write: once the intent is queued,
     // the caller must get its change id back.
     let context = Context::of(store)?;
-    let change = pending::queue_edit(store, &whole(&local), changes).map_err(pending_error)?;
+    if let Some(target_calendar_id) = moving_to {
+        return move_event(
+            store,
+            &context,
+            &local,
+            id,
+            target_calendar_id,
+            &changes,
+            &display,
+        );
+    }
+    let target = whole(&local);
+    let change = match scope {
+        Scope::All => pending::queue_edit(store, &target, changes),
+        Scope::ThisOne => pending::queue_override(store, &target, &recurrence_id, changes),
+        Scope::ThisAndFollowing => {
+            let tail_href = tail_href_for(store, &local)?;
+            let uid = format!("{}@tca", fresh_name());
+            pending::queue_split(
+                store,
+                &target,
+                &recurrence_id,
+                &uid,
+                &tail_href,
+                Some(changes),
+            )
+        }
+    }
+    .map_err(pending_error)?;
     Ok(MutationResult {
         change_id: Some(change.raw()),
         upserted: upserted(store, &context, id, &display),
@@ -616,6 +735,108 @@ fn upserted(
         .map(|one| view(&local, &one, &facts, display))
         .into_iter()
         .collect()
+}
+
+/// Whether `told` is the wall clock `was` shows on `clock`.
+fn shown_as(told: &Option<String>, was: i64, clock: &TimeZone) -> bool {
+    let shown = Timestamp::from_second(was).ok().map(|at| {
+        at.to_zoned_datetime(clock.clone())
+            .strftime("%Y-%m-%dT%H:%M")
+            .to_string()
+    });
+    told.as_deref()
+        .is_some_and(|told| Some(told) == shown.as_deref())
+}
+
+/// The href a fresh Series tail gets in `local`'s Calendar: the Event's
+/// own name with a counter until it is free, as a create's would be.
+fn tail_href_for(store: &Store, local: &LocalEvent) -> Result<String, ApiError> {
+    let calendar = store
+        .calendar(local.calendar)?
+        .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
+    let base = local
+        .href
+        .rsplit('/')
+        .next()
+        .unwrap_or("event")
+        .trim_end_matches(".ics");
+    for n in 1..1000 {
+        let name = if n == 1 {
+            format!("{base}-2")
+        } else {
+            format!("{base}-{n}")
+        };
+        let href = format!("{}/{name}.ics", calendar.href.trim_end_matches('/'));
+        if store.server_copy(local.calendar, &href)?.is_none() {
+            return Ok(href);
+        }
+    }
+    Err(ApiError::validation(
+        "no free name for the new Series in this Calendar",
+    ))
+}
+
+/// Moves the whole Event `local` (with `changes` applied) to another
+/// Calendar of the same Account and queues the move as one change.
+#[allow(clippy::too_many_arguments)]
+fn move_event(
+    store: &mut Store,
+    context: &Context,
+    local: &LocalEvent,
+    id: &OccurrenceId,
+    target_calendar_id: i64,
+    changes: &Changes,
+    display: &TimeZone,
+) -> Result<MutationResult, ApiError> {
+    let target_calendar = CalendarId::from_raw(target_calendar_id);
+    let target = store
+        .calendar(target_calendar)?
+        .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
+    writable(&target)?;
+    let source = store
+        .calendar(local.calendar)?
+        .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
+    if target.account != source.account {
+        return Err(ApiError::validation(
+            "moving to another Calendar works within the same Account",
+        ));
+    }
+    let file = local.href.rsplit('/').next().unwrap_or("event.ics");
+    let target_href = format!("{}/{}", target.href.trim_end_matches('/'), file);
+    if store.server_copy(target_calendar, &target_href)?.is_some() {
+        return Err(ApiError::validation(
+            "that Calendar already has an Event with this name",
+        ));
+    }
+    if store.local_event(target_calendar, &id.uid)?.is_some() {
+        return Err(ApiError::validation("that Calendar already has this Event"));
+    }
+    let mut moved = local.event.clone();
+    moved
+        .try_apply(&Edit::Update(changes.clone()))
+        .map_err(|err| ApiError::validation(err.to_string()))?;
+    let change = pending::queue_move(
+        store,
+        &whole(local),
+        target_calendar,
+        &target_href,
+        &moved.to_bytes(),
+    )
+    .map_err(pending_error)?;
+    let target_id = OccurrenceId {
+        calendar_id: target_calendar_id,
+        uid: id.uid.clone(),
+        recurrence_id: None,
+    };
+    Ok(MutationResult {
+        change_id: Some(change.raw()),
+        upserted: upserted(store, context, &target_id, display),
+        removed: vec![OccurrenceId {
+            calendar_id: id.calendar_id,
+            uid: id.uid.clone(),
+            recurrence_id: None,
+        }],
+    })
 }
 
 /// Reads [`EventFields`] into the seam's [`Changes`], validating them;
@@ -672,8 +893,9 @@ fn fresh_name() -> String {
     )
 }
 
-/// Deletes an Event, every Occurrence of it. Only scope `all` exists until
-/// Series editing lands.
+/// Deletes at the asked scope (decision #8): "this one" excludes the
+/// Occurrence (its Override goes), "this and following" ends the Series
+/// before it, "all" deletes the Event whole.
 pub fn delete_event(
     store: &mut Store,
     id: &OccurrenceId,
@@ -682,14 +904,28 @@ pub fn delete_event(
 ) -> Result<MutationResult, ApiError> {
     self::display_zone(display_zone)?;
     let local = editable(store, id, scope)?;
-    let change = pending::queue_delete(store, &whole(&local)).map_err(pending_error)?;
+    let target = whole(&local);
+    let change = match scope {
+        Scope::All => pending::queue_delete(store, &target).map_err(pending_error)?,
+        Scope::ThisOne => {
+            let recurrence_id = id.recurrence_id.clone().unwrap_or_default();
+            Some(pending::queue_exclude(store, &target, &recurrence_id).map_err(pending_error)?)
+        }
+        Scope::ThisAndFollowing => {
+            let recurrence_id = id.recurrence_id.clone().unwrap_or_default();
+            Some(pending::queue_truncate(store, &target, &recurrence_id).map_err(pending_error)?)
+        }
+    };
     Ok(MutationResult {
         change_id: change.map(|change| change.raw()),
         upserted: vec![],
         removed: vec![OccurrenceId {
             calendar_id: id.calendar_id,
             uid: id.uid.clone(),
-            recurrence_id: None,
+            recurrence_id: match scope {
+                Scope::All => None,
+                _ => id.recurrence_id.clone(),
+            },
         }],
     })
 }
@@ -911,11 +1147,6 @@ fn find_placed(local: &LocalEvent, id: &OccurrenceId, display: &TimeZone) -> Opt
 
 /// The Event a whole-Event edit may change, or why it may not.
 fn editable(store: &Store, id: &OccurrenceId, scope: Scope) -> Result<LocalEvent, ApiError> {
-    if scope != Scope::All {
-        return Err(ApiError::validation(
-            "only a whole Event, all its Occurrences, can be changed for now",
-        ));
-    }
     let calendar = CalendarId::from_raw(id.calendar_id);
     if store.live_resources_with_uid(calendar, &id.uid)? > 1 {
         // Mid-sync (a renamed resource stored before the old one's
@@ -938,6 +1169,11 @@ fn editable(store: &Store, id: &OccurrenceId, scope: Scope) -> Result<LocalEvent
         return Err(ApiError::new(
             ErrorKind::ReadOnly,
             "an Event with attendees can't be changed in tca yet, only answered",
+        ));
+    }
+    if scope != Scope::All && (id.recurrence_id.is_none() || !local.event.is_series()) {
+        return Err(ApiError::validation(
+            "that scope applies to one Occurrence of a Series",
         ));
     }
     Ok(local)

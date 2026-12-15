@@ -14,9 +14,8 @@
     { scope: 'all', label: 'All' },
   ]
 
-  /** The scopes the core applies: only a whole Event until Series
-   * editing (#37) lands. */
-  export const AVAILABLE: Scope[] = ['all']
+  /** Every scope the core applies (decision #8). */
+  export const AVAILABLE: Scope[] = ['thisOne', 'thisAndFollowing', 'all']
 </script>
 
 <script lang="ts">

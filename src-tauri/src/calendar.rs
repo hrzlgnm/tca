@@ -118,12 +118,23 @@ pub async fn update_event(
     display_zone: String,
 ) -> Result<MutationResult, ApiError> {
     let calendar = id.calendar_id;
+    // A move changes two Calendars: both are told, and both are queued
+    // for a push after the undo grace (the Move's own push creates in
+    // the target and deletes in the source, in either order).
+    let mut calendars = vec![calendar];
+    if let Some(target) = fields.calendar_id
+        && target != calendar
+    {
+        calendars.push(target);
+    }
     let result = with_store(&accounts, move |store| {
         contract::update_event(store, &id, &fields, scope, &display_zone)
     })
     .await?;
-    announce(&app, vec![calendar]);
-    background.queue_calendar_after_undo_grace(CalendarId::from_raw(calendar));
+    announce(&app, calendars.clone());
+    for calendar in calendars {
+        background.queue_calendar_after_undo_grace(CalendarId::from_raw(calendar));
+    }
     Ok(result)
 }
 

@@ -234,6 +234,8 @@ export type WallTime = string
 /** What an edit sets; a field left out stays as it is. An empty
  * location removes it. */
 export interface EventFields {
+  /** Another Calendar of the same Account: move the whole Event there. */
+  calendarId?: number
   title?: string
   location?: string
   start?: WallTime

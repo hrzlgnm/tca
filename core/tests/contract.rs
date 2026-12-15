@@ -84,6 +84,7 @@ struct Fixture {
     _dir: tempfile::TempDir,
     store: Store,
     cal: CalendarId,
+    account: tca_core::store::AccountId,
 }
 
 fn fixture() -> Fixture {
@@ -113,6 +114,7 @@ fn fixture() -> Fixture {
         _dir: dir,
         store,
         cal,
+        account,
     }
 }
 
@@ -451,21 +453,8 @@ fn mutations_validate_before_queueing_anything() {
     let err = contract::delete_event(&mut f.store, &invite, Scope::All, "UTC").unwrap_err();
     assert_eq!(err.kind, ErrorKind::ReadOnly);
 
-    // This one and this-and-following come with Series editing.
-    let weekly = id(f.cal, "weekly@tca", Some("20261215T100000Z"));
-    for scope in [Scope::ThisOne, Scope::ThisAndFollowing] {
-        let err = contract::update_event(
-            &mut f.store,
-            &weekly,
-            &fields(Some("X"), None, None),
-            scope,
-            "UTC",
-        )
-        .unwrap_err();
-        assert_eq!(err.kind, ErrorKind::Validation);
-    }
-
-    // ...and are refused for a one-off too, not widened to the whole Event.
+    // This one and this-and-following are refused for a one-off, not
+    // widened to the whole Event.
     for scope in [Scope::ThisOne, Scope::ThisAndFollowing] {
         let err = contract::update_event(
             &mut f.store,
@@ -667,6 +656,7 @@ fn gone_calendar_contract_is_read_only_and_only_its_removal_is_allowed() {
             &mut f.store,
             &id(f.cal, "standup@tca", None),
             &EventFields {
+                calendar_id: None,
                 title: Some("Changed".into()),
                 ..EventFields::default()
             },
@@ -1071,6 +1061,7 @@ fn an_id_held_past_its_accounts_removal_never_names_a_newer_calendar() {
 
 fn fields(title: Option<&str>, location: Option<&str>, times: Option<(&str, &str)>) -> EventFields {
     EventFields {
+        calendar_id: None,
         title: title.map(Into::into),
         location: location.map(Into::into),
         start: times.map(|(start, _)| start.into()),
@@ -1201,20 +1192,17 @@ fn update_event_sets_and_clears_the_location() {
 fn update_event_refuses_moves_it_cannot_make_yet() {
     let mut f = fixture();
     let times = Some(("2026-12-15T10:00", "2026-12-15T11:00"));
-    // A Series moves with Series editing; All-day times with #38.
-    let weekly = id(f.cal, "weekly@tca", Some("20261215T100000Z"));
+    // All-day times come with #38.
     let allday = id(f.cal, "allday@tca", None);
-    for target in [weekly, allday] {
-        let err = contract::update_event(
-            &mut f.store,
-            &target,
-            &fields(None, None, times),
-            Scope::All,
-            "UTC",
-        )
-        .unwrap_err();
-        assert_eq!(err.kind, ErrorKind::Validation);
-    }
+    let err = contract::update_event(
+        &mut f.store,
+        &allday,
+        &fields(None, None, times),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
     let standup = id(f.cal, "standup@tca", None);
     let backwards = Some(("2026-12-15T11:00", "2026-12-15T10:00"));
     let err = contract::update_event(
@@ -1476,4 +1464,187 @@ fn changes_queued_before_a_calendar_turned_read_only_can_still_be_undone_or_disc
     let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
     assert!(titles(&range).contains(&"Standup"));
     assert!(titles(&range).contains(&"Offsite"));
+}
+
+fn weekly_titles(f: &Fixture, cal: CalendarId) -> Vec<(String, String)> {
+    let query = RangeQuery {
+        from_date: "2026-12-14".into(),
+        to_date: "2027-01-10".into(),
+        calendar_ids: vec![cal.raw()],
+        display_zone: "UTC".into(),
+        include_time_entries: false,
+    };
+    let range = json_of(contract::get_range(&f.store, &query).unwrap());
+    range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|occurrence| {
+            matches!(
+                occurrence["title"].as_str(),
+                Some("Weekly" | "Weekly (moved)" | "From here" | "Only this")
+            )
+        })
+        .map(|occurrence| {
+            (
+                occurrence["id"]["recurrenceId"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+                occurrence["title"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn this_one_edit_lands_on_an_override_only_for_that_occurrence() {
+    let mut f = fixture();
+    let occurrence = id(f.cal, "weekly@tca", Some("20261229T100000Z"));
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &fields(Some("Only this"), None, None),
+        Scope::ThisOne,
+        "UTC",
+    )
+    .unwrap();
+    let titles = weekly_titles(&f, f.cal);
+    assert_eq!(
+        titles,
+        vec![
+            ("20261215T100000Z".into(), "Weekly".into()),
+            ("20261222T100000Z".into(), "Weekly (moved)".into()),
+            ("20261229T100000Z".into(), "Only this".into()),
+            ("20270105T100000Z".into(), "Weekly".into()),
+        ]
+    );
+}
+
+#[test]
+fn this_one_delete_excludes_the_occurrence_and_drops_its_override() {
+    let mut f = fixture();
+    // The Dec 22 Occurrence carries an Override; excluding it drops both.
+    let occurrence = id(f.cal, "weekly@tca", Some("20261222T100000Z"));
+    contract::delete_event(&mut f.store, &occurrence, Scope::ThisOne, "UTC").unwrap();
+    let detail = contract::get_occurrence(&f.store, &occurrence, "UTC").unwrap_err();
+    assert_eq!(detail.kind, ErrorKind::NotFound);
+    assert_eq!(weekly_titles(&f, f.cal).len(), 3);
+}
+
+#[test]
+fn this_and_following_edit_splits_the_series_at_the_occurrence() {
+    let mut f = fixture();
+    let occurrence = id(f.cal, "weekly@tca", Some("20261229T100000Z"));
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &fields(Some("From here"), None, None),
+        Scope::ThisAndFollowing,
+        "UTC",
+    )
+    .unwrap();
+    let mut titles = weekly_titles(&f, f.cal);
+    titles.sort();
+    assert_eq!(
+        titles,
+        vec![
+            ("20261215T100000Z".into(), "Weekly".into()),
+            ("20261222T100000Z".into(), "Weekly (moved)".into()),
+            ("20261229T100000Z".into(), "From here".into()),
+            ("20270105T100000Z".into(), "From here".into()),
+        ]
+    );
+}
+
+#[test]
+fn this_and_following_delete_ends_the_series_before_the_occurrence() {
+    let mut f = fixture();
+    let occurrence = id(f.cal, "weekly@tca", Some("20261229T100000Z"));
+    contract::delete_event(&mut f.store, &occurrence, Scope::ThisAndFollowing, "UTC").unwrap();
+    assert_eq!(
+        weekly_titles(&f, f.cal),
+        vec![
+            ("20261215T100000Z".into(), "Weekly".into()),
+            ("20261222T100000Z".into(), "Weekly (moved)".into()),
+        ]
+    );
+}
+
+#[test]
+fn moving_to_another_calendar_shows_the_event_there_and_undoes_as_one() {
+    let mut f = fixture();
+    let other = f
+        .store
+        .add_calendar(f.account, "/dav/calendars/me/other/", "Other")
+        .unwrap();
+    let standup = id(f.cal, "standup@tca", None);
+    let mut move_fields = fields(None, None, None);
+    move_fields.calendar_id = Some(other.raw());
+    let result = contract::update_event(
+        &mut f.store,
+        &standup,
+        &move_fields,
+        Scope::All,
+        "Europe/Berlin",
+    )
+    .unwrap();
+    let pending = f.store.pending_changes().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].kind, "move");
+    let in_other = json_of(contract::get_range(&f.store, &week(other, "Europe/Berlin")).unwrap());
+    assert!(
+        in_other["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|occurrence| occurrence["title"] == "Standup")
+    );
+    contract::undo_change(&mut f.store, result.change_id.unwrap()).unwrap();
+    let in_source = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
+    assert!(
+        in_source["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|occurrence| occurrence["title"] == "Standup")
+    );
+    let in_other = json_of(contract::get_range(&f.store, &week(other, "Europe/Berlin")).unwrap());
+    assert!(
+        in_other["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|occurrence| occurrence["title"] != "Standup")
+    );
+}
+
+#[test]
+fn moving_to_another_calendar_is_refused_across_accounts_and_scopes() {
+    let mut f = fixture();
+    let foreign_account = f
+        .store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "other@example.org".into(),
+            label: "Foreign".into(),
+        })
+        .unwrap();
+    let foreign = f
+        .store
+        .add_calendar(foreign_account, "/dav/calendars/other/family/", "Family")
+        .unwrap();
+    let standup = id(f.cal, "standup@tca", None);
+    let mut move_fields = fields(None, None, None);
+    move_fields.calendar_id = Some(foreign.raw());
+    let err = contract::update_event(&mut f.store, &standup, &move_fields, Scope::All, "UTC")
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+
+    // A Series Occurrence can only move calendars whole.
+    let weekly = id(f.cal, "weekly@tca", Some("20261229T100000Z"));
+    let mut move_fields = fields(None, None, None);
+    move_fields.calendar_id = Some(f.cal.raw());
+    let same = contract::update_event(&mut f.store, &weekly, &move_fields, Scope::ThisOne, "UTC");
+    assert_eq!(same.unwrap_err().kind, ErrorKind::Validation);
 }

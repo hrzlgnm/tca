@@ -1574,3 +1574,103 @@ DTEND:20261216T110000Z\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     let read_back = EventResource::parse(std::str::from_utf8(&event.to_bytes()).unwrap()).unwrap();
     assert!(Intent::Edit(edit).holds_in(&read_back));
 }
+
+#[test]
+fn a_this_one_edit_creates_an_override_at_the_occurrences_own_times() {
+    let mut event = fixture("weekly-timed-series.ics");
+    event
+        .try_apply(&Edit::Occurrence {
+            recurrence_id: "20270126T100000".into(),
+            changes: Changes {
+                summary: Some("Only this".into()),
+                ..Changes::default()
+            },
+        })
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(
+        text.contains("RECURRENCE-ID;TZID=Europe/Berlin:20270126T100000\r\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("DTSTART;TZID=Europe/Berlin:20270126T100000\r\n"),
+        "{text}"
+    );
+    assert!(text.contains("SUMMARY:Only this\r\n"), "{text}");
+    // The Occurrence itself is excluded at its old time by an EXDATE in
+    // the fixture and now overridden: the override wins in expansion.
+    let window = ts("2027-01-25T00:00Z")..ts("2027-01-27T00:00Z");
+    let shown = event.occurrences(window, &zone("Europe/Berlin"));
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].summary.as_str(), "Only this");
+}
+
+#[test]
+fn excluding_an_occurrence_drops_its_override_and_adds_one_exdate() {
+    let mut event = fixture("weekly-timed-series.ics");
+    event.exclude_occurrence("20270112T100000").unwrap();
+    event.exclude_occurrence("20270112T100000").unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(!text.contains("RECURRENCE-ID:20270112"), "{text}");
+    assert_eq!(text.matches("EXDATE").count(), 2, "{text}");
+    let window = ts("2027-01-10T00:00Z")..ts("2027-02-01T00:00Z");
+    let starts: Vec<String> = event
+        .occurrences(window, &zone("Europe/Berlin"))
+        .iter()
+        .map(|occurrence| match occurrence.when {
+            When::Timed { start, .. } => start.to_string(),
+            When::AllDay { .. } => "all-day".into(),
+        })
+        .collect();
+    assert!(
+        !starts.iter().any(|start| start.contains("01-12")),
+        "{starts:?}"
+    );
+}
+
+#[test]
+fn an_all_edit_moves_the_series_and_only_unedited_overrides_follow() {
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    let mut event = wrap(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Weekly\r\nEXDATE:20261229T100000Z\r\n\
+         END:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T100000Z\r\n\
+         DTEND:20261222T110000Z\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         RECURRENCE-ID:20270105T100000Z\r\nDTSTART:20270105T130000Z\r\n\
+         DTEND:20270105T140000Z\r\nSUMMARY:Special\r\nEND:VEVENT\r\n",
+    );
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    event
+        .try_apply(&Edit::Update(Changes {
+            summary: Some("Renamed".into()),
+            times: Some((at("2026-12-15T12:00:00Z"), at("2026-12-15T13:30:00Z"))),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    // EXDATE and RECURRENCE-IDs shifted by the two hours; the mirroring
+    // Override renamed and moved (with the new duration), the custom-timed
+    // one renamed not, kept its own times.
+    for line in [
+        "DTSTART:20261215T120000Z",
+        "EXDATE:20261229T120000Z",
+        "RECURRENCE-ID:20261222T120000Z",
+        "DTSTART:20261222T120000Z",
+        "DTEND:20261222T133000Z",
+        "SUMMARY:Renamed",
+        "RECURRENCE-ID:20270105T120000Z",
+        "DTSTART:20270105T130000Z",
+        "SUMMARY:Special",
+    ] {
+        assert!(text.contains(line), "{line} in {text}");
+    }
+}

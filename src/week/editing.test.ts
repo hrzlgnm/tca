@@ -198,7 +198,7 @@ test('Tab selects in time order, and Alt+arrows move a one-off on each nudge', a
   expect(screen.queryByRole('article', { current: true })).toBeNull()
 })
 
-test('a Series stays put, and a save on it asks the scope the core can apply', async () => {
+test('a Series nudge stages on the card and asks its scope once, this one first', async () => {
   const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
     id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
     isSeries: true,
@@ -208,29 +208,98 @@ test('a Series stays put, and a save on it asks the scope the core can apply', a
   await screen.findByRole('article', { name: /Weekly/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
-  expect((await findToast()).textContent).toContain('Series editing')
+  await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+  // Staged, not sent: the card shows the new time and nothing has moved yet.
+  expect(sent).toEqual([])
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const scope = await screen.findByRole('listbox', { name: /Move: which/ })
+  expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('This one')
+  expect(
+    within(scope)
+      .getAllByRole('option')
+      .map((option) => option.getAttribute('aria-disabled')),
+  ).toEqual(['false', 'false', 'false'])
+  await fireEvent.keyDown(scope, { key: '1' })
+  await fireEvent.keyDown(scope, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'update_event',
+        {
+          id: weekly.id,
+          fields: { start: '2026-12-16T09:30', end: '2026-12-16T10:30' },
+          scope: 'thisOne',
+          displayZone: 'UTC',
+        },
+      ],
+    ]),
+  )
+})
 
+test('dragging a Series asks the scope at the card, and Esc takes it back', async () => {
+  const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  const sent = serve([weekly])
+  render(WeekView, { zone: 'UTC' })
+  sizeGrid()
+  const card = await screen.findByRole('article', { name: /Weekly/ })
+  await drag(card, point(2, 9.1), point(2, 10.6))
+  const scope = await screen.findByRole('listbox', { name: /Move: which/ })
+  expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('This one')
+  await fireEvent.keyDown(scope, { key: 'Escape' })
+  expect(screen.queryByRole('listbox')).toBeNull()
+  expect(sent).toEqual([])
+})
+
+test('a save on a Series asks the scope, this one preselected', async () => {
+  const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  const sent = serve([weekly])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Weekly' })
   const title = within(popover).getByRole('textbox', { name: 'Title' })
   await fireEvent.input(title, { target: { value: 'Weekly sync' } })
   await fireEvent.keyDown(title, { key: 'Enter' })
   const scope = await screen.findByRole('listbox', { name: /Save changes/ })
-  // Until Series editing lands only All applies: the others show, disabled.
-  expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('All')
-  expect(
-    within(scope)
-      .getAllByRole('option')
-      .map((option) => option.getAttribute('aria-disabled')),
-  ).toEqual(['true', 'true', 'false'])
-  await fireEvent.keyDown(scope, { key: '1' })
-  expect(sent).toEqual([])
+  expect(within(scope).getByRole('option', { selected: true }).textContent).toContain('This one')
+  await fireEvent.keyDown(scope, { key: '3' })
   await fireEvent.keyDown(scope, { key: 'Enter' })
   await waitFor(() =>
     expect(sent).toEqual([
       [
         'update_event',
         { id: weekly.id, fields: { title: 'Weekly sync' }, scope: 'all', displayZone: 'UTC' },
+      ],
+    ]),
+  )
+})
+
+test('choosing another Calendar in the popover moves the Event whole, without a scope question', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const select = within(popover).getByLabelText('Calendar') as HTMLSelectElement
+  await fireEvent.change(select, { target: { value: '2' } })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'update_event',
+        {
+          id: standup().id,
+          fields: { calendarId: 2 },
+          scope: 'all',
+          displayZone: 'UTC',
+        },
       ],
     ]),
   )
@@ -637,7 +706,7 @@ test('a read-only popover takes focus, and Escape closes it', async () => {
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
-test('a Series popover keeps its times fixed until Series editing', async () => {
+test('a Series popover lets its day and times be edited', async () => {
   serve([
     standup({
       isSeries: true,
@@ -648,7 +717,7 @@ test('a Series popover keeps its times fixed until Series editing', async () => 
   await screen.findByRole('article', { name: /Standup/ })
   const popover = await openFirst('Standup')
   for (const name of ['Day', 'Start', 'End']) {
-    expect((within(popover).getByLabelText(name) as HTMLInputElement).disabled).toBe(true)
+    expect((within(popover).getByLabelText(name) as HTMLInputElement).disabled).toBe(false)
   }
   expect(
     (within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement).disabled,

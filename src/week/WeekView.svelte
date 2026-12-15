@@ -312,13 +312,9 @@
         ? 'Its Calendar is read-only'
         : 'Only a Reply can change it'
   const movable = (occurrence: OccurrenceView) =>
-    !occurrence.allDay && !occurrence.readOnly && !occurrence.isSeries && !isGhost(occurrence)
+    !occurrence.allDay && !occurrence.readOnly && !isGhost(occurrence)
   const unmovable = (occurrence: OccurrenceView) =>
-    occurrence.readOnly
-      ? readOnlyReason(occurrence)
-      : occurrence.isSeries
-        ? 'Moving a Series comes with Series editing'
-        : 'All-day Events can’t be moved yet'
+    occurrence.readOnly ? readOnlyReason(occurrence) : 'All-day Events can’t be moved yet'
 
   // Selection: an Occurrence by its key, kept across re-pulls.
   let selectedKey = $state<string | null>(null)
@@ -556,11 +552,45 @@
   // core has answered, so a drag started meanwhile starts where it shows.
   let moving: Promise<unknown> = Promise.resolve()
 
-  function commitMove(occurrence: OccurrenceView, start: WallTime, end: WallTime) {
+  /** A Series move staged on its card, scope not yet asked: keyboard
+   * nudges accumulate here (one question for several), a drop lands
+   * here too. The card shows the staged times via `moved`. */
+  let staged: { occurrence: OccurrenceView; start: WallTime; end: WallTime } | null = null
+  let stagedTimer: ReturnType<typeof setTimeout> | null = null
+
+  function askStaged() {
+    if (!staged) return
+    const pending = staged
+    anchorOf = cardElement(pending.occurrence)
+    asking = {
+      occurrence: pending.occurrence,
+      title: 'Move',
+      apply: (scope) => {
+        asking = null
+        staged = null
+        if (stagedTimer) clearTimeout(stagedTimer)
+        void commitMove(pending.occurrence, pending.start, pending.end, scope)
+      },
+      revert: () => {
+        asking = null
+        staged = null
+        unmove(pending.occurrence)
+      },
+    }
+  }
+
+  function commitMove(occurrence: OccurrenceView, start: WallTime, end: WallTime, scope?: Scope) {
+    // A Series asks its scope at the card first (decision #8); the
+    // preview stays drawn until the scope lands or is taken back.
+    if (occurrence.isSeries && !scope) {
+      staged = { occurrence, start, end }
+      askStaged()
+      return Promise.resolve()
+    }
     const fields: EventFields = { start, end }
     const sent = moving.then(() =>
       change(`Moved “${occurrence.title}”`, () =>
-        updateEvent(occurrence.id, fields, 'all', zone),
+        updateEvent(occurrence.id, fields, scope ?? 'all', zone),
       ).finally(() => {
         // A later drag may have put its own preview there since.
         const preview = moved.get(key(occurrence))
@@ -626,15 +656,31 @@
 
   function nudge(occurrence: OccurrenceView, startBy: number, endBy: number) {
     if (!movable(occurrence)) return say(unmovable(occurrence))
-    nudging = nudging.then(() => {
+    const now = shown.find((one) => key(one) === key(occurrence))
+    const times = now && span(now)
+    if (!times) return
+    const start = shiftWall(times.start, startBy)
+    // A move keeps its real length; a resize goes by the shown end,
+    // and is refused where that reads before the start (a fall-back).
+    const end = startBy === endBy ? shiftWall(start, times.length) : shiftWall(times.end, endBy)
+    if (end <= start) return
+    if (occurrence.isSeries) {
+      // Staged on the card: several nudges are one change and one
+      // question, asked when the nudging settles (or on Enter).
+      show(occurrence, start, end)
+      staged = { occurrence, start, end }
+      if (stagedTimer) clearTimeout(stagedTimer)
+      stagedTimer = setTimeout(askStaged, 600)
+      return
+    }
+    // One-offs save one by one, each from where the last one landed.
+    nudging = nudging.then(async () => {
       const now = shown.find((one) => key(one) === key(occurrence))
       const times = now && span(now)
       if (!times) return
       const start = shiftWall(times.start, startBy)
-      // A move keeps its real length; a resize goes by the shown end,
-      // and is refused where that reads before the start (a fall-back).
       const end = startBy === endBy ? shiftWall(start, times.length) : shiftWall(times.end, endBy)
-      if (end > start) return commitMove(occurrence, start, end)
+      if (end > start) await commitMove(occurrence, start, end)
     })
   }
 
@@ -810,6 +856,13 @@
       nudge(occurrence, ...arrows[event.key])
     } else if (event.altKey || event.ctrlKey || event.metaKey) {
       return false
+    } else if (event.key === 'Enter' && staged && key(staged.occurrence) === key(occurrence)) {
+      if (stagedTimer) clearTimeout(stagedTimer)
+      askStaged()
+    } else if (event.key === 'Escape' && staged) {
+      if (stagedTimer) clearTimeout(stagedTimer)
+      unmove(staged.occurrence)
+      staged = null
     } else if (event.key === 'Enter') {
       openPopover(occurrence)
     } else if (event.key === 'r') {
@@ -833,6 +886,10 @@
     ...(selected && !selected.readOnly
       ? [
           { label: `Edit “${selected.title}”`, run: () => selected && openPopover(selected) },
+          {
+            label: `Move “${selected.title}” to calendar…`,
+            run: () => selected && openPopover(selected),
+          },
           ...(selected.allDay
             ? []
             : [
@@ -889,7 +946,11 @@
       return
     }
     if (event.key === 'Escape') {
-      if (picking) picking = false
+      if (staged && selected && key(staged.occurrence) === key(selected)) {
+        if (stagedTimer) clearTimeout(stagedTimer)
+        unmove(staged.occurrence)
+        staged = null
+      } else if (picking) picking = false
       else select(null)
       return
     }

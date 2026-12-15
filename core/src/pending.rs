@@ -33,6 +33,8 @@ pub const DELETE_RACES_EDIT: &str = "delete-races-edit";
 pub const SPLIT_RACED: &str = "split-raced";
 pub const UNREADABLE_INTENT: &str = "unreadable-intent";
 pub const UNREADABLE_COPY: &str = "unreadable-copy";
+/// A Move's target href already holds a different Event.
+pub const MOVE_TARGET_TAKEN: &str = "move-target-taken";
 /// The server changed the Event so that the edit no longer applies: a
 /// move of one it made All-day or a Series.
 pub const EDIT_NO_LONGER_APPLIES: &str = "edit-no-longer-applies";
@@ -214,6 +216,42 @@ pub fn queue_edit(
     Ok(store.queue_change(target, kind, &payload)?)
 }
 
+/// Queues a "this one" edit: the intent replays over the server copy at
+/// push time, so the Override is composed there and here alike.
+pub fn queue_override(
+    store: &Store,
+    target: &Target,
+    recurrence_id: &str,
+    changes: crate::ical::Changes,
+) -> Result<ChangeId, PendingError> {
+    let intent = Intent::Edit(crate::ical::Edit::Occurrence {
+        recurrence_id: recurrence_id.into(),
+        changes,
+    });
+    let (kind, payload) = intent.to_stored();
+    Ok(store.queue_change(target, kind, &payload)?)
+}
+
+/// Queues a "this one" delete: exclusion of one Occurrence.
+pub fn queue_exclude(
+    store: &Store,
+    target: &Target,
+    recurrence_id: &str,
+) -> Result<ChangeId, PendingError> {
+    let intent = Intent::Exclude {
+        recurrence_id: recurrence_id.into(),
+    };
+    let (kind, payload) = intent.to_stored();
+    Ok(store.queue_change(target, kind, &payload)?)
+}
+
+/// Queues a "this and following" delete: the Series ends before `at`.
+pub fn queue_truncate(store: &Store, target: &Target, at: &str) -> Result<ChangeId, PendingError> {
+    let intent = Intent::Truncate { at: at.into() };
+    let (kind, payload) = intent.to_stored();
+    Ok(store.queue_change(target, kind, &payload)?)
+}
+
 /// Queues a Reply, amending the pending or conflicted one on the same
 /// Invitation: an offline Reply is one intent the user may keep changing
 /// until it reaches the organizer.
@@ -290,6 +328,7 @@ pub fn queue_split(
     at: &str,
     uid: &str,
     tail_href: &str,
+    changes: Option<crate::ical::Changes>,
 ) -> Result<ChangeId, PendingError> {
     let row = store
         .server_copy(target.calendar, &target.href)?
@@ -310,14 +349,84 @@ pub fn queue_split(
         }
     }
     let tail = series.split_tail(at, uid)?;
+    // The "this and following" edit lands on the tail's master, exactly
+    // as the push composes it from the server copy.
+    let tail = match &changes {
+        Some(changes) => {
+            let mut parsed = EventResource::parse(&tail)?;
+            parsed
+                .try_apply(&crate::ical::Edit::Update(changes.clone()))
+                .map_err(|err| PendingError::WrongState(err.to_string()))?;
+            parsed.to_bytes()
+        }
+        None => tail,
+    };
     let intent = Intent::Split {
         at: at.into(),
         uid: uid.into(),
         href: tail_href.into(),
         phase: crate::intent::SplitPhase::None,
+        changes,
     };
     let (kind, payload) = intent.to_stored();
     Ok(store.queue_local_row(target.calendar, tail_href, &tail, target, kind, &payload)?)
+}
+
+/// Queues moving the target Event to another Calendar: the moved bytes
+/// become a local row in the target Calendar, the source row is
+/// tombstoned at once, and one Move intent carries both server writes
+/// (create in the target, then delete in the source) so the move is
+/// undoable as one change while it is still pending.
+///
+/// A not-yet-claimed local Create in the source is cancelled whole
+/// first — nothing of it reached the server — and the move then only
+/// creates in the target. A claimed one lands at its own push first
+/// (queue order), and the move's delete leg waits for that landing.
+pub fn queue_move(
+    store: &mut Store,
+    target: &Target,
+    target_calendar: crate::store::CalendarId,
+    target_href: &str,
+    raw: &[u8],
+) -> Result<ChangeId, PendingError> {
+    let uid = EventResource::parse(raw)?.uid().to_owned();
+    let row = store
+        .server_copy(target.calendar, &target.href)?
+        .ok_or_else(|| {
+            PendingError::WrongState(format!("no stored copy to move at {}", target.href))
+        })?;
+    let (base_etag, await_create) = if row.local {
+        let unclaimed_create = store.pending_changes()?.into_iter().any(|change| {
+            change.target == *target
+                && matches!(
+                    Intent::from_stored(&change.kind, &change.intent),
+                    Some(Intent::Create { claimed: false, .. })
+                )
+        });
+        if unclaimed_create {
+            let all_changes = store.pending_changes()?;
+            let (creates, drops) =
+                split_descendants(store, target.calendar, &target.href, &all_changes)?;
+            let mut delete_rows = drops;
+            delete_rows.push(target.href.clone());
+            store.apply_cancellation(target.calendar, &delete_rows, &creates, None)?;
+            (None, false)
+        } else {
+            (None, true)
+        }
+    } else {
+        (row.etag.clone(), false)
+    };
+    let intent = Intent::Move {
+        calendar_id: target_calendar.raw(),
+        href: target_href.into(),
+        uid,
+        phase: crate::intent::SplitPhase::None,
+        base_etag,
+        await_create,
+    };
+    let (kind, payload) = intent.to_stored();
+    Ok(store.queue_move_local(target_calendar, target_href, raw, target, kind, &payload)?)
 }
 
 /// Drops a change: the user discarded it, or undo while it was still
@@ -378,6 +487,45 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
                 &creates,
                 Some(change),
             )?;
+        }
+        Some(Intent::Move {
+            calendar_id,
+            href: target_href,
+            phase,
+            ..
+        }) => {
+            if phase != crate::intent::SplitPhase::None && !calendar_gone {
+                // The create in the target may already have landed:
+                // dropping the move could strand that copy. Complete
+                // the move (retry) instead.
+                return Err(PendingError::WrongState(
+                    "this Move's create is in flight on the server; retry it to finish".into(),
+                ));
+            }
+            let target_calendar = crate::store::CalendarId::from_raw(calendar_id);
+            // A source cancelled away when the move was queued (it was
+            // an unclaimed local Create) is restored as one, from the
+            // target row's bytes, before the move itself goes.
+            if store
+                .server_copy(found.target.calendar, &found.target.href)?
+                .is_none()
+            {
+                if let Some(row) = store.server_copy(target_calendar, &target_href)? {
+                    let raw = row.raw.clone();
+                    queue_create(store, found.target.calendar, &found.target.href, &raw)?;
+                }
+            } else {
+                store.untombstone(found.target.calendar, &found.target.href)?;
+            }
+            // The target row goes with the move (its Split descendants
+            // preserved as Creates in the target Calendar, as for a
+            // discarded Create), and the move intent with them.
+            let all_changes = store.pending_changes()?;
+            let (creates, drops) =
+                split_descendants(store, target_calendar, &target_href, &all_changes)?;
+            let mut delete_rows = drops;
+            delete_rows.push(target_href.clone());
+            store.apply_cancellation(target_calendar, &delete_rows, &creates, Some(change))?;
         }
         Some(Intent::Delete { .. }) => {
             // The user's delete is undone: the server copy stands again.
@@ -531,6 +679,7 @@ pub fn resolve_confirm_truncate(store: &Store, change: ChangeId) -> Result<(), P
         uid,
         href,
         phase,
+        changes,
     } = intent
     else {
         return Err(PendingError::WrongState(
@@ -547,6 +696,7 @@ pub fn resolve_confirm_truncate(store: &Store, change: ChangeId) -> Result<(), P
         uid,
         href,
         phase: crate::intent::SplitPhase::Confirmed,
+        changes,
     };
     if !store.set_intent_checked(change, &confirmed.to_stored().1)? {
         return Err(PendingError::WrongState("no such Pending change".into()));

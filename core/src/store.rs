@@ -957,6 +957,64 @@ impl Store {
         Ok(id)
     }
 
+    /// Queues a cross-Calendar Move in one transaction: the moved bytes
+    /// become a local row in the target Calendar, the source row is
+    /// tombstoned, and the Move intent (targeted at the source) is the
+    /// one change that pushes both writes.
+    pub fn queue_move_local(
+        &mut self,
+        calendar: CalendarId,
+        href: &str,
+        raw: &[u8],
+        target: &Target,
+        kind: &str,
+        intent: &serde_json::Value,
+    ) -> Result<ChangeId, StoreError> {
+        let uid = EventResource::parse(raw)?.uid().to_owned();
+        let tx = self.conn.transaction()?;
+        let server_origin: Option<bool> = tx
+            .query_row(
+                "SELECT origin = 'server' FROM resources
+                  WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, href],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?;
+        if server_origin == Some(true) {
+            return Err(StoreError::NotALocalRow(format!(
+                "{href} has a server copy; a local compose cannot overwrite it"
+            )));
+        }
+        tx.execute(
+            "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
+             VALUES (?1, ?2, ?3, NULL, ?4, 'local')
+             ON CONFLICT (calendar_id, href) DO UPDATE
+             SET uid = excluded.uid, raw = excluded.raw, deleted_at = NULL,
+                 version = resources.version + 1",
+            params![calendar.0, href, uid, raw],
+        )?;
+        tx.execute(
+            "UPDATE resources SET deleted_at = ?3
+             WHERE calendar_id = ?1 AND href = ?2",
+            params![target.calendar.0, target.href, Timestamp::now().as_second()],
+        )?;
+        tx.execute(
+            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent, queued_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                target.calendar.0,
+                target.href,
+                target.recurrence_id,
+                kind,
+                intent.to_string(),
+                now_ms()
+            ],
+        )?;
+        let id = ChangeId(tx.last_insert_rowid());
+        tx.commit()?;
+        Ok(id)
+    }
+
     /// Queues a delete and tombstones its row in one transaction: a crash
     /// must never leave a runnable delete intent with the Event still
     /// showing, nor a hidden Event with nothing to delete it server-side.
