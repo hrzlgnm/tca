@@ -268,6 +268,8 @@ export interface CalendarView {
   readOnly: boolean
   /** The Calendar's stored colour, one of the picker's swatches. */
   color: string
+  /** Hidden from the week view; a display preference only. */
+  hidden: boolean
 }
 
 export interface PendingChangeView {
@@ -329,6 +331,8 @@ export const displayZone = () => Intl.DateTimeFormat().resolvedOptions().timeZon
 export const listCalendars = () => invoke<CalendarView[]>('list_calendars')
 export const setCalendarColor = (calendarId: number, color: string) =>
   invoke<null>('set_calendar_color', { calendarId, color })
+export const setCalendarHidden = (calendarId: number, hidden: boolean) =>
+  invoke<null>('set_calendar_hidden', { calendarId, hidden })
 export const removeCalendar = (calendarId: number) =>
   invoke<null>('remove_calendar', { calendarId })
 export const getRange = (query: RangeQuery) => invoke<RangeView>('get_range', { query })

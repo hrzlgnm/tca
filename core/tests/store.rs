@@ -130,6 +130,26 @@ fn new_calendars_get_the_first_unused_colours_and_a_chosen_colour_persists() {
 }
 
 #[test]
+fn a_calendar_starts_shown_and_a_hidden_choice_survives_reopening() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tca.db");
+    {
+        let store = Store::open(&path).unwrap();
+        let work = calendar(&store);
+        assert!(!store.all_calendars().unwrap()[0].hidden);
+
+        assert!(store.set_calendar_hidden(work, true).unwrap());
+        assert!(!store.set_calendar_hidden(work, true).unwrap());
+    }
+    let store = Store::open(&path).unwrap();
+    let work = store.all_calendars().unwrap()[0].id;
+    assert!(store.all_calendars().unwrap()[0].hidden);
+
+    assert!(store.set_calendar_hidden(work, false).unwrap());
+    assert!(!store.all_calendars().unwrap()[0].hidden);
+}
+
+#[test]
 fn colour_assignment_reuses_a_freed_colour_and_cycles_when_the_palette_is_exhausted() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
@@ -450,6 +470,7 @@ fn calendars_lists_the_calendars_of_one_account_only() {
             gone: false,
             read_only: false,
             color: "#6e56cf".into(),
+            hidden: false,
         }]
     );
 }

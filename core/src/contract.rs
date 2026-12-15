@@ -320,6 +320,8 @@ pub struct CalendarView {
     pub read_only: bool,
     /// The Calendar's stored colour, one of the picker's swatches.
     pub color: String,
+    /// The user hid it from the week view.
+    pub hidden: bool,
 }
 
 /// A Pending change, as the status list shows it.
@@ -1259,6 +1261,23 @@ pub fn set_calendar_color(store: &Store, calendar_id: i64, color: &str) -> Resul
             "that colour is not one of the Calendar colours",
         ));
     }
+    let calendar = live_calendar(store, calendar_id)?;
+    store.set_calendar_color(calendar, color)?;
+    Ok(())
+}
+
+/// Hides a Calendar from the week view, or shows it again. Visibility is
+/// view-only: sync, Reminders, search and the Calendar pickers ignore it.
+/// A read-only Calendar may be hidden; a gone one can't change.
+pub fn set_calendar_hidden(store: &Store, calendar_id: i64, hidden: bool) -> Result<(), ApiError> {
+    let calendar = live_calendar(store, calendar_id)?;
+    store.set_calendar_hidden(calendar, hidden)?;
+    Ok(())
+}
+
+/// A Calendar whose display preferences may change: one that exists and
+/// is not gone from the server.
+fn live_calendar(store: &Store, calendar_id: i64) -> Result<CalendarId, ApiError> {
     let calendar = CalendarId::from_raw(calendar_id);
     let stored = store
         .calendar(calendar)?
@@ -1272,8 +1291,7 @@ pub fn set_calendar_color(store: &Store, calendar_id: i64, color: &str) -> Resul
             ),
         ));
     }
-    store.set_calendar_color(calendar, color)?;
-    Ok(())
+    Ok(calendar)
 }
 
 /// Every Calendar of every Account.
@@ -1299,6 +1317,7 @@ pub fn list_calendars(store: &Store) -> Result<Vec<CalendarView>, ApiError> {
             gone: calendar.gone,
             read_only: calendar.read_only,
             color: calendar.color,
+            hidden: calendar.hidden,
         })
         .collect())
 }

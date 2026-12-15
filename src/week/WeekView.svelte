@@ -30,6 +30,7 @@
     refreshTimeEntries,
     removeCalendar,
     setCalendarColor,
+    setCalendarHidden,
     syncNow,
     undoChange,
     undoTracking,
@@ -212,6 +213,10 @@
   const writableCalendars = $derived(
     calendars.filter((calendar) => !calendar.gone && !calendar.readOnly),
   )
+  /** Where a new Event goes unless a Calendar is named: the writable ones
+   * the user has not hidden. The popover's picker still offers every
+   * writable Calendar. */
+  const defaultCalendars = $derived(writableCalendars.filter((calendar) => !calendar.hidden))
   let occurrences = $state<OccurrenceView[]>([])
   let timeEntries = $state<TimeEntryView[]>([])
   /** The Clockodo Time tracker, `null` when none is connected. */
@@ -257,6 +262,32 @@
     colorAt = { x: dot.left - head.left, y: dot.bottom - head.top + 6 }
     colorForId = calendar.id
   }
+  /** Calendars the user hid from the week view. Hiding is view-only:
+   * sync, Reminders, search and the explicit Calendar pickers ignore it. */
+  const hiddenIds = $derived(new Set(calendars.filter((c) => c.hidden).map((c) => c.id)))
+  const allHidden = $derived(
+    calendars.some((c) => !c.gone) && calendars.every((c) => c.gone || c.hidden),
+  )
+  /** Shows or hides Calendars at once, putting them back if the store refuses. */
+  async function setHidden(ids: number[], hidden: boolean) {
+    const before = calendars
+    calendars = calendars.map((c) => (ids.includes(c.id) ? { ...c, hidden } : c))
+    try {
+      await Promise.all(ids.map((id) => setCalendarHidden(id, hidden)))
+    } catch (cause) {
+      calendars = calendars.map((c) => {
+        const was = before.find((b) => b.id === c.id)
+        return was && ids.includes(c.id) ? { ...c, hidden: was.hidden } : c
+      })
+      say(apiError(cause).message)
+    }
+  }
+  const toggleHidden = (calendar: CalendarView) => setHidden([calendar.id], !calendar.hidden)
+  const showAll = () =>
+    setHidden(
+      calendars.filter((c) => c.hidden && !c.gone).map((c) => c.id),
+      false,
+    )
   function focusDot(calendarId: number) {
     document.querySelector<HTMLElement>(`[data-color-for="${calendarId}"]`)?.focus()
   }
@@ -459,7 +490,11 @@
 
   /** What the grid draws: the core's Occurrences as moved here, and the
    * ghost. */
-  const shown = $derived(occurrences.map((occurrence) => moved.get(key(occurrence)) ?? occurrence))
+  const shown = $derived(
+    occurrences
+      .filter((occurrence) => !hiddenIds.has(occurrence.id.calendarId))
+      .map((occurrence) => moved.get(key(occurrence)) ?? occurrence),
+  )
 
   const hiddenDaySet = $derived(new Set(days.filter((day) => !visibleDaySet.has(day))))
   /** Occurrences with a part on a hidden day and none on a drawn one. */
@@ -818,9 +853,16 @@
 
   /** Opens a new Event's popover on the ghost. */
   function openNew(start: WallTime, end: WallTime, title = '', calendarId?: number) {
-    if (writableCalendars.length === 0) {
+    const chosen = writableCalendars.some((calendar) => calendar.id === calendarId)
+    if (!chosen && defaultCalendars.length === 0) {
       ghost = null
-      return say(calendars.length ? 'No writable Calendar is available' : 'Add an Account first')
+      return say(
+        writableCalendars.length
+          ? 'No writable Calendar is shown'
+          : calendars.length
+            ? 'No writable Calendar is available'
+            : 'Add an Account first',
+      )
     }
     ghost = { title, start, end }
     opening++
@@ -833,11 +875,7 @@
         location: '',
         start,
         end,
-        calendarId:
-          calendarId !== undefined &&
-          writableCalendars.some((calendar) => calendar.id === calendarId)
-            ? calendarId
-            : writableCalendars[0].id,
+        calendarId: chosen ? calendarId! : defaultCalendars[0].id,
       },
     }
     // The ghost card is drawn after this tick.
@@ -1231,7 +1269,7 @@
     if (draft?.calendarId != null) {
       return writableCalendars.some((calendar) => calendar.id === draft.calendarId) ? draft : null
     }
-    return calendars.length && writableCalendars.length === 0 ? null : draft
+    return calendars.length && defaultCalendars.length === 0 ? null : draft
   }
   const quick = $derived(palette ? quickDraft(paletteQuery) : null)
   $effect(() => {
@@ -1245,7 +1283,7 @@
   const createFromPalette = (query: string): Command | null => {
     const draft = quickDraft(query)
     if (!draft) return null
-    const calendarId = draft.calendarId ?? writableCalendars[0]?.id
+    const calendarId = draft.calendarId ?? defaultCalendars[0]?.id
     const name = calendars.find((calendar) => calendar.id === calendarId)?.name
     return {
       label: `Create “${draft.title}”, ${date(draft.start.slice(0, 10), { weekday: 'short' })} ${draft.start.slice(11)}–${draft.end.slice(11)}${name ? ` in ${name}` : ''}`,
@@ -1665,6 +1703,7 @@
         <li
           style="--c:{colorOf.get(calendar.id)}"
           class:gone={calendar.gone}
+          class:hidden={!calendar.gone && calendar.hidden}
           title={calendar.gone
             ? 'Gone from the server'
             : calendar.readOnly
@@ -1682,9 +1721,13 @@
               aria-expanded={colorFor?.id === calendar.id}
               onclick={(event) => toggleColorPicker(calendar, event)}
             ></button>
-          {/if}{!calendar.gone && calendar.readOnly ? '🔒 ' : ''}{calendar.name}{calendar.gone
-            ? ' — gone from server'
-            : ''}
+          {/if}{#if calendar.gone}{calendar.name} — gone from server{:else}<button
+              class="cname"
+              aria-pressed={!calendar.hidden}
+              onclick={() => toggleHidden(calendar)}
+            >
+              {calendar.readOnly ? '🔒 ' : ''}{calendar.name}
+            </button>{/if}
         </li>
       {/each}
     </ul>
@@ -1721,6 +1764,11 @@
       {hiddenOnly.length}
       {hiddenOnly.length === 1 ? 'Occurrence' : 'Occurrences'} on the hidden weekend, show weekend
     </button>
+  {/if}
+  {#if allHidden}
+    <p class="allhidden">
+      All Calendars hidden <button onclick={showAll}>Show all</button>
+    </p>
   {/if}
   <p class="sronly" role="status">{weekendAnnouncement}</p>
 
@@ -2153,9 +2201,10 @@
        gives up its width before the syncing indicator does. */
     flex: 1 1 0;
     display: flex;
+    /* Wraps onto more rows rather than hiding names: each one is a toggle. */
+    flex-wrap: wrap;
     min-width: 0;
-    overflow: hidden;
-    gap: 14px;
+    gap: 4px 14px;
     font-size: 12px;
     color: var(--muted);
     list-style: none;
@@ -2164,12 +2213,38 @@
   }
   .legend li {
     min-width: 0;
+    max-width: 100%;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .legend li.gone {
     text-decoration: line-through;
+  }
+  .legend li.hidden {
+    opacity: 0.45;
+  }
+  .legend .cname {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+  }
+  .allhidden {
+    margin: 0 24px;
+    color: var(--muted);
+    font-size: 0.85em;
+  }
+  .allhidden button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: none;
+    padding: 0;
+    text-decoration: underline;
+    cursor: pointer;
   }
   .legend .cdot {
     display: inline-block;
