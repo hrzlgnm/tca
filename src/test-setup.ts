@@ -1,6 +1,10 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
+// The week view follows the locale's first day; tests run under a
+// Monday-first locale unless they store a week-start choice of their own.
+Object.defineProperty(navigator, 'language', { value: 'en-GB', configurable: true })
+
 // jsdom has no Web Animations API, which Svelte's transitions run on: an
 // animation that finishes at once keeps them working in tests.
 if (!Element.prototype.animate) {
