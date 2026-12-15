@@ -87,7 +87,7 @@ pub async fn create_event(
     })
     .await?;
     announce(&app, vec![calendar]);
-    background.queue_calendar(CalendarId::from_raw(calendar));
+    background.queue_calendar_after_undo_grace(CalendarId::from_raw(calendar));
     Ok(result)
 }
 
@@ -107,7 +107,7 @@ pub async fn update_event(
     })
     .await?;
     announce(&app, vec![calendar]);
-    background.queue_calendar(CalendarId::from_raw(calendar));
+    background.queue_calendar_after_undo_grace(CalendarId::from_raw(calendar));
     Ok(result)
 }
 
@@ -126,7 +126,7 @@ pub async fn delete_event(
     })
     .await?;
     announce(&app, vec![calendar]);
-    background.queue_calendar(CalendarId::from_raw(calendar));
+    background.queue_calendar_after_undo_grace(CalendarId::from_raw(calendar));
     Ok(result)
 }
 

@@ -338,7 +338,7 @@ impl Sync {
                 }
                 continue;
             }
-            if change.next_attempt_at.is_some_and(|next| next > now) {
+            if change.next_attempt_at.is_some_and(|next| next > now) || in_undo_grace(change, now) {
                 report.deferred += 1;
                 blocked.extend(hrefs);
                 continue;
@@ -1752,6 +1752,24 @@ fn classify(err: SyncError) -> Result<Outcome, SyncError> {
         SyncError::AlreadyExists => Outcome::Conflict(pending::rejected(412)),
         SyncError::PreconditionFailed | SyncError::NotFound => Outcome::RetryLater,
         SyncError::Server(_) => Outcome::RetryLater,
+    })
+}
+
+/// Whether a change still waits out its undo grace window (issue #110):
+/// never attempted, never possibly written, and queued less than
+/// [`pending::UNDO_GRACE_SECS`] before `now`. Every trigger pushes
+/// through here, so none of them can send it early. A queue time ahead
+/// of `now` (the clock was set back) holds nothing, so a change can
+/// never wait longer than the window.
+fn in_undo_grace(change: &PendingChange, now: Timestamp) -> bool {
+    if change.attempts > 0 || change.write_uncertain {
+        return false;
+    }
+    change.queued_at.is_some_and(|queued| {
+        queued <= now
+            && queued
+                .checked_add(jiff::SignedDuration::from_secs(pending::UNDO_GRACE_SECS))
+                .is_ok_and(|ends| now < ends)
     })
 }
 

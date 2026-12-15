@@ -55,8 +55,15 @@ fn creds(account: AccountId) -> Credentials {
     }
 }
 
+/// When the tests push: past the undo grace window (issue #110) of any
+/// change queued just before, so a push sends it as it would after the
+/// window. The tests of the hold itself push at explicit times instead.
 fn now() -> Timestamp {
     Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(
+            tca_core::pending::UNDO_GRACE_SECS,
+        ))
+        .unwrap()
 }
 
 fn event(uid: &str) -> Vec<u8> {
@@ -4369,4 +4376,173 @@ fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
     assert_eq!(err.kind, ErrorKind::AlreadySynced);
     let _ = release_tx.send(());
     let _ = second.join().unwrap();
+}
+
+/// The end of a change's undo grace window (issue #110): the first push
+/// may go out from here on, not a moment before.
+fn grace_ends(store: &Mutex<Store>, change: tca_core::store::ChangeId) -> Timestamp {
+    let queued = lock(store)
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .find(|stored| stored.id == change)
+        .unwrap()
+        .queued_at
+        .expect("a change queued now carries its queue time");
+    queued
+        .checked_add(jiff::SignedDuration::from_secs(pending::UNDO_GRACE_SECS))
+        .unwrap()
+}
+
+#[test]
+fn a_new_change_is_held_for_the_undo_grace_window() {
+    // Issue #110: inside the window no push sends the change, whatever
+    // triggered it; it counts as deferred, and undo still drops it
+    // before anything reached the server.
+    let (base, _requests, extra, _guard) = scripted(vec![]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    let just_before = grace_ends(&store, change)
+        .checked_sub(jiff::SignedDuration::from_millis(1))
+        .unwrap();
+
+    let report = Sync::new()
+        .push_pending(&store, &creds, just_before)
+        .unwrap();
+    assert_eq!((report.pushed, report.deferred), (0, 1));
+    assert!(
+        extra
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err(),
+        "the server was never asked"
+    );
+    contract::undo_change(&mut lock(&store), change.raw()).unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn the_first_push_goes_out_when_the_grace_window_ends_and_retries_back_off_as_before() {
+    // Issue #110: at the deadline the change is sent like any other. A
+    // failed attempt then backs off as before (no second grace), and
+    // undo refuses it from then on, as it did before the window existed.
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "500 Internal Server Error",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    let deadline = grace_ends(&store, change);
+
+    let report = Sync::new().push_pending(&store, &creds, deadline).unwrap();
+    assert_eq!(
+        (report.pushed, report.deferred),
+        (0, 1),
+        "sent, then backing off"
+    );
+    let stored = lock(&store).pending_changes().unwrap()[0].clone();
+    assert_eq!(stored.attempts, 1, "the server was asked once");
+    // The backoff is stored to the second, as it always was.
+    assert_eq!(
+        stored.next_attempt_at.map(|at| at.as_second()),
+        Some(deadline.as_second() + 30),
+        "the usual first backoff, counted from the attempt"
+    );
+    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+}
+
+#[test]
+fn the_hold_outlasts_a_restart_inside_the_window() {
+    // Issue #110: the queue time is stored, so a store reopened inside
+    // the window still holds the change, and undo still drops it.
+    let (base, _requests, extra, _guard) = scripted(vec![]);
+    let (dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    let inside = grace_ends(&store, change)
+        .checked_sub(jiff::SignedDuration::from_secs(1))
+        .unwrap();
+    drop(store);
+
+    let reopened = other_process(&dir);
+    let report = Sync::new().push_pending(&reopened, &creds, inside).unwrap();
+    assert_eq!((report.pushed, report.deferred), (0, 1));
+    assert!(
+        extra
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err(),
+        "the server was never asked"
+    );
+    contract::undo_change(&mut lock(&reopened), change.raw()).unwrap();
+}
+
+#[test]
+fn amending_a_held_change_keeps_its_deadline() {
+    // Issue #110: an offline Reply changing its mind replaces the intent
+    // in place, but the window still runs from the first queueing:
+    // repeated amends must not postpone the push forever.
+    let (base, _requests, _extra, _guard) = scripted(vec![]);
+    let (_dir, store, _creds, cal) = fake_store(&base);
+    let invite = target(cal, "/cal/a.ics");
+    let first = lock(&store)
+        .queue_change_amending(
+            &invite,
+            "reply",
+            &serde_json::json!({"v": 1, "partstat": "ACCEPTED"}),
+        )
+        .unwrap();
+    let deadline = grace_ends(&store, first);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+
+    let amended = lock(&store)
+        .queue_change_amending(
+            &invite,
+            "reply",
+            &serde_json::json!({"v": 1, "partstat": "DECLINED"}),
+        )
+        .unwrap();
+    assert_eq!(amended, first, "the amend replaced the change in place");
+    assert_eq!(grace_ends(&store, amended), deadline);
+}
+
+#[test]
+fn a_held_change_blocks_later_changes_to_its_event_but_no_other() {
+    // Issue #110: like a change backing off, a held one keeps later
+    // changes to the same Event behind it; other Events push freely.
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/b.ics",
+        status: "500 Internal Server Error",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/b.ics", Some("\"1\""), &event("b@tca"))
+        .unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/b.ics"), "Old enough").unwrap();
+    let older = lock(&store).pending_changes().unwrap()[0].id;
+    let push_at = grace_ends(&store, older);
+    // Queued later, so still inside its window at `push_at`.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "First").unwrap();
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Second").unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, push_at).unwrap();
+    assert_eq!(
+        report.deferred, 3,
+        "b backing off, a's two held behind the first"
+    );
+    let attempts: Vec<u32> = lock(&store)
+        .pending_changes()
+        .unwrap()
+        .iter()
+        .map(|change| change.attempts)
+        .collect();
+    assert_eq!(attempts, vec![1, 0, 0], "only b was sent");
 }

@@ -293,12 +293,17 @@
   const select = (occurrence: OccurrenceView | null) =>
     (selectedKey = occurrence ? key(occurrence) : null)
 
+  /** How long a toast, and so its Undo button, stays up: the core's undo
+   * grace window (`UNDO_GRACE_SECS` in `core/src/pending.rs`, issue #110),
+   * during which a new change is held back from the server so Undo can
+   * still drop it. */
+  const TOAST_MS = 10_000
   let toast = $state<{ message: string; undo: Entry | null } | null>(null)
   let toastTimer: ReturnType<typeof setTimeout> | undefined
   function say(message: string, undo: Entry | null = null) {
     clearTimeout(toastTimer)
     toast = { message, undo }
-    toastTimer = setTimeout(() => (toast = null), 6000)
+    toastTimer = setTimeout(() => (toast = null), TOAST_MS)
   }
   const fail = (err: unknown) => say(apiError(err).message)
 
