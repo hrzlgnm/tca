@@ -4076,6 +4076,84 @@ fn a_push_after_reopen_settles_a_claim_left_by_a_crash() {
 }
 
 #[test]
+fn a_refused_login_preserves_a_claim_left_by_a_crash() {
+    // The 401 proves this push wrote nothing — not that the crashed
+    // push left by the previous run wrote nothing. Its inherited
+    // claim survives the settled release, and undo stays refused
+    // until a push records an outcome for the change.
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "401 Unauthorized",
+        body: "",
+        headers: vec![],
+    }]);
+    let (dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    assert!(matches!(
+        lock(&store).begin_push(change).unwrap(),
+        tca_core::store::PushClaim::Claimed
+    ));
+    drop(store);
+
+    let reopened = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
+    let err = Sync::new()
+        .push_pending(&reopened, &creds, now())
+        .unwrap_err();
+    assert!(matches!(err, SyncError::Unauthorized));
+    assert!(!lock(&reopened).is_in_flight(change));
+    let stored = lock(&reopened).pending_changes().unwrap()[0].clone();
+    assert!(
+        stored.push_claimed_at.is_some(),
+        "the inherited claim survives"
+    );
+    assert_eq!(stored.attempts, 0);
+    let err = contract::undo_change(&mut lock(&reopened), change.raw()).unwrap_err();
+    assert_eq!(
+        err.kind,
+        ErrorKind::AlreadySynced,
+        "undo still refuses on the inherited claim"
+    );
+    contract::discard_pending_change(&mut lock(&reopened), change.raw()).unwrap();
+    assert!(lock(&reopened).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn retry_preserves_a_claim_left_by_a_crash() {
+    // Retry sends no request, so it settles nothing: the calendar-gone
+    // path can put a claimed change into Conflict without clearing
+    // its claim, and retrying that Conflict must not hand undo back
+    // before a push records an outcome.
+    let (base, _requests, _extra, _guard) = scripted(vec![]);
+    let (dir, store, _creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    assert!(matches!(
+        lock(&store).begin_push(change).unwrap(),
+        tca_core::store::PushClaim::Claimed
+    ));
+    drop(store);
+
+    let mut reopened = Store::open(&dir.path().join("tca.db")).unwrap();
+    reopened.mark_calendar_gone(cal).unwrap();
+    contract::retry_pending_change(&reopened, change.raw()).unwrap();
+    let stored = reopened.pending_changes().unwrap()[0].clone();
+    assert_eq!(stored.state, tca_core::store::ChangeState::Pending);
+    assert!(
+        stored.push_claimed_at.is_some(),
+        "retry keeps the outstanding claim"
+    );
+    assert_eq!(stored.attempts, 0);
+    let err = contract::undo_change(&mut reopened, change.raw()).unwrap_err();
+    assert_eq!(
+        err.kind,
+        ErrorKind::AlreadySynced,
+        "undo still refuses after retry"
+    );
+}
+
+#[test]
 fn a_refused_login_releases_the_claim() {
     // A 401 proves the write never landed: the claim goes, nothing is
     // counted, and undo works as before.
