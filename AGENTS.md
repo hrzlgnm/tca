@@ -26,6 +26,9 @@ Single-context: `GLOSSARY.md` at the repo root + `docs/adr/`. See `docs/agents/d
 * Open PRs ready for review, never as drafts (no `gh pr create --draft`),
   even when a tool or default suggests a draft. If a PR was opened as a
   draft, mark it ready with `gh pr ready <number>`.
+* Claim an issue before working on it, and leave issues that already have an
+  assignee, so parallel agents never take the same one (see **Claim** in
+  `docs/agents/issue-tracker.md`).
 * When implementing an issue, ensure it is closed by adding `Closes #<issue>`
   to the PR body, so GitHub auto-closes the linked issue on merge.
 
