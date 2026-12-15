@@ -2278,7 +2278,8 @@ fn shift_datelist_value(
     clock: &Clock,
     delta: i64,
 ) -> Result<(String, bool), EditError> {
-    let shift_one = |text: &str| -> Result<(String, bool), EditError> {
+    // Returns (text, instant, needs_utc_fallback).
+    let shift_one = |text: &str| -> Result<(String, i64, bool), EditError> {
         // Identities live on the Series' clock and the rule generates
         // occurrences by civil time, so the shift is civil: a weekly
         // 09:00 stays 09:00-shaped across a DST transition even though
@@ -2286,19 +2287,40 @@ fn shift_datelist_value(
         let identity = identity_of(text, tzid, clock).ok_or(EditError::NotTimed)?;
         let shifted = IcalRecurDateTime::from_seconds(identity.seconds() + delta);
         let instant = series_instant(shifted, clock);
-        format_instant(instant, line, clock).ok_or(EditError::NotTimed)
+        let (text, drop) = format_instant(instant, line, clock).ok_or(EditError::NotTimed)?;
+        Ok((text, instant, drop))
+    };
+    let utc_text = |instant: i64| {
+        let utc = IcalRecurDateTime::from_seconds(instant);
+        format!(
+            "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+            utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second
+        )
     };
     match value.split_once('/') {
         Some((start, end)) if !end.starts_with(['P', 'p']) => {
-            let (start, drop_start) = shift_one(start.trim())?;
-            let (end, drop_end) = shift_one(end.trim())?;
-            Ok((format!("{start}/{end}"), drop_start || drop_end))
+            let (start_text, start_instant, drop_start) = shift_one(start.trim())?;
+            let (end_text, end_instant, drop_end) = shift_one(end.trim())?;
+            if drop_start || drop_end {
+                // One clock for the whole period: a sibling line
+                // without TZID must not leave the local endpoint
+                // zoneless, so both endpoints read in UTC.
+                Ok((
+                    format!("{}/{}", utc_text(start_instant), utc_text(end_instant)),
+                    true,
+                ))
+            } else {
+                Ok((format!("{start_text}/{end_text}"), false))
+            }
         }
         Some((start, duration)) => {
-            let (start, drop) = shift_one(start.trim())?;
-            Ok((format!("{start}/{duration}"), drop))
+            let (start_text, _instant, drop) = shift_one(start.trim())?;
+            Ok((format!("{start_text}/{duration}"), drop))
         }
-        None => shift_one(value),
+        None => {
+            let (text, _instant, drop) = shift_one(value)?;
+            Ok((text, drop))
+        }
     }
 }
 

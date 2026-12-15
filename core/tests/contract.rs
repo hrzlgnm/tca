@@ -1764,3 +1764,35 @@ fn an_all_drag_of_a_shorter_override_keeps_the_masters_duration() {
         "{spans:?}"
     );
 }
+
+#[test]
+fn discarding_a_move_whose_destination_feeds_a_later_move_is_refused_until_reversed() {
+    let mut f = fixture();
+    let b = f
+        .store
+        .add_calendar(f.account, "/dav/calendars/me/chain-b/", "ChainB")
+        .unwrap();
+    let c = f
+        .store
+        .add_calendar(f.account, "/dav/calendars/me/chain-c/", "ChainC")
+        .unwrap();
+    let standup = id(f.cal, "standup@tca", None);
+    let mut to_b = fields(None, None, None);
+    to_b.calendar_id = Some(b.raw());
+    let first = contract::update_event(&mut f.store, &standup, &to_b, Scope::All, "UTC").unwrap();
+    let in_b = id(b, "standup@tca", None);
+    let mut to_c = fields(None, None, None);
+    to_c.calendar_id = Some(c.raw());
+    let second = contract::update_event(&mut f.store, &in_b, &to_c, Scope::All, "UTC").unwrap();
+
+    // A->B cannot be discarded while B->C stands on it.
+    let err = contract::discard_pending_change(&mut f.store, first.change_id.unwrap()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+
+    // Reverse order works: discard B->C, then A->B restores the source.
+    contract::discard_pending_change(&mut f.store, second.change_id.unwrap()).unwrap();
+    contract::discard_pending_change(&mut f.store, first.change_id.unwrap()).unwrap();
+    assert!(f.store.local_event(f.cal, "standup@tca").unwrap().is_some());
+    assert!(f.store.local_event(b, "standup@tca").unwrap().is_none());
+    assert!(f.store.local_event(c, "standup@tca").unwrap().is_none());
+}

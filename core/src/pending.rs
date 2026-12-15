@@ -537,7 +537,7 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
                         Some(Intent::Move { .. })
                     )
             });
-            if downstream && !calendar_gone {
+            if downstream {
                 return Err(PendingError::WrongState(
                     "a later Move starts at this move's destination; undo that one first".into(),
                 ));
