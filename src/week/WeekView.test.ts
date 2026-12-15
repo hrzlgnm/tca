@@ -3,7 +3,7 @@
 
 import { emit } from '@tauri-apps/api/event'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { OccurrenceView, RangeQuery } from '../api'
 import WeekView from './WeekView.svelte'
@@ -249,14 +249,15 @@ test('quick-create rejects an explicit gone Calendar name', async () => {
   expect(calls).not.toContain('create_event')
 })
 
-test('a syncStatusChanged event shows and clears the syncing note', async () => {
+test('a syncStatusChanged event shows and clears the syncing note in the header', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
   expect(screen.queryByText('Syncing…')).toBeNull()
 
   await emit('syncStatusChanged', { active: true })
-  expect(await screen.findByText('Syncing…')).toBeTruthy()
+  const header = screen.getByRole('banner')
+  expect(await within(header).findByText('Syncing…')).toBeTruthy()
 
   await emit('syncStatusChanged', { active: false })
   expect(await screen.findByRole('button', { name: /W51/ })).toBeTruthy()
@@ -312,10 +313,27 @@ test('an informational sync outcome does not clear another Account failure', asy
   expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
 })
 
+test('the header keeps a live status region for sync, empty while idle', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const header = screen.getByRole('banner')
+  const status = within(header).getByRole('status')
+  expect(status.textContent).toBe('')
+
+  await emit('syncStatusChanged', { active: true })
+  expect(await within(header).findByText('Syncing…')).toBe(status)
+
+  await emit('syncStatusChanged', { active: false })
+  await screen.findByRole('button', { name: /W51/ })
+  expect(within(header).getByRole('status')).toBe(status)
+  expect(status.textContent).toBe('')
+})
+
 test('a view mounting mid-sync asks for the current activity', async () => {
   serve(() => [], { sync_activity: () => true })
   render(WeekView, { zone: 'UTC' })
-  expect(await screen.findByText('Syncing…')).toBeTruthy()
+  expect(await within(screen.getByRole('banner')).findByText('Syncing…')).toBeTruthy()
 })
 
 test('a calendarChanged event re-pulls the week', async () => {
@@ -343,8 +361,8 @@ test('a rejected gone-Calendar removal shows a message', async () => {
   await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
   await fireEvent.click(await screen.findByRole('option', { name: 'Remove gone Calendar: Work' }))
 
-  expect(await screen.findByRole('status')).toBeTruthy()
-  expect(await screen.findByText(/Calendar still has Pending changes/)).toBeTruthy()
+  const message = await screen.findByText(/Calendar still has Pending changes/)
+  expect(message.closest('[role="status"]')).toBeTruthy()
 })
 
 test('d switches between light and dark, and the choice is kept', async () => {

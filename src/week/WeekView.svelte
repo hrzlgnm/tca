@@ -1006,11 +1006,14 @@
         </li>
       {/each}
     </ul>
+    <!-- Always mounted so the live region announces reliably, and inside the
+         header so a sync never shifts the grid. Its auto margin pins the
+         Commands button to the right edge whether it's empty or not. -->
+    <span class="syncing" role="status">{syncing ? 'Syncing…' : ''}</span>
     <button class="cmd" onclick={openPalette}><kbd>Ctrl K</kbd> Commands</button>
   </header>
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if syncing}<p class="syncing" role="status">Syncing…</p>{/if}
   {#if outcomeStatus}<p class="syncoutcome" role="status">{outcomeStatus}</p>{/if}
 
   <div class="heads" role="row">
@@ -1360,7 +1363,6 @@
     vertical-align: 1px;
   }
   .cmd {
-    margin-left: auto;
     flex: none;
     white-space: nowrap;
     display: flex;
@@ -1390,11 +1392,20 @@
     margin: 0 24px;
     color: #d9473f;
   }
-  .syncoutcome,
-  .syncing {
+  .syncoutcome {
     margin: 0 24px;
     color: var(--muted);
     font-size: 0.85em;
+  }
+  .syncing {
+    margin-left: auto;
+    flex: none;
+    /* Room for "Syncing…" even while empty, so the legend never reflows. */
+    min-width: 5em;
+    text-align: end;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: 12px;
   }
 
   .heads,
