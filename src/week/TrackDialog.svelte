@@ -45,11 +45,13 @@
   import Popover from './Popover.svelte'
   import {
     allowedServices,
+    choiceOfEntry,
     overlapText,
     singletonService,
     stepsFor,
     usableChoice,
     type Step,
+    type TrackTarget,
   } from './track'
 
   let {
@@ -60,22 +62,13 @@
     onbooked,
     onedited,
     ondeleted,
+    onfailed,
     onclose,
   }: {
     anchor: Element | null
     /** The Event being tracked, a manual span with no Event, or an
-     * existing Time entry being edited or copied (#126). `apply` is
-     * what saving does: replace the entry, or create a copy of it. */
-    target:
-      | { kind: 'event'; occurrence: OccurrenceView }
-      | { kind: 'manual'; span: { start: string; end: string } }
-      | {
-          kind: 'entry'
-          entry: TimeEntryView
-          apply: 'update' | 'create'
-          /** Why this entry is read-only, when it is. */
-          reason: string | null
-        }
+     * existing Time entry being edited or copied (#126). */
+    target: TrackTarget
     /** The lane's Time entries, for the overlap warning. */
     entries: TimeEntryView[]
     zone: string
@@ -84,6 +77,9 @@
     onedited?: (booked: Booked, prior: EntryEdit | null) => void
     /** The entry was deleted; `prior` recreates it on Undo (#126). */
     ondeleted?: (prior: Booking | null) => void
+    /** A save failed in a way the lane must resync for (#126): an
+     * uncertain update, or an entry deleted elsewhere meanwhile. */
+    onfailed?: () => void
     onclose: () => void
   } = $props()
 
@@ -91,20 +87,9 @@
   const occurrence = untrack(() => (target.kind === 'event' ? target.occurrence : null))
   const manualSpan = untrack(() => (target.kind === 'manual' ? target.span : null))
   const entryTarget = untrack(() => (target.kind === 'entry' ? target : null))
-  /** The entry's own booked choice, when Clockodo listed its ids: the
-   * editor pre-fills from the entry itself, never the last-used. */
-  const entryChoice = untrack((): Choice | null => {
-    const entry = entryTarget?.entry
-    return entry && entry.customerId !== null && entry.serviceId !== null
-      ? {
-          customerId: entry.customerId,
-          projectId: entry.projectId,
-          subprojectId: entry.subprojectId,
-          serviceId: entry.serviceId,
-          billable: entry.billable,
-        }
-      : null
-  })
+  /** The entry's own booked choice: the editor pre-fills from the
+   * entry itself, never the last-used. */
+  const entryChoice = untrack(() => (entryTarget ? choiceOfEntry(entryTarget.entry) : null))
 
   let pickers = $state<Pickers | null>(null)
   let suggestion = $state<Suggestion | null>(null)
@@ -152,8 +137,9 @@
   }))
   const { startWall, endWall } = seed
   const span = wallMinutes(startWall, endWall)
-  /** The Day the times sit on: editable when editing an entry (#126),
-   * moving start and end together; fixed by the span otherwise. */
+  /** The Day the times sit on (the stepper's Day field): moving it
+   * shifts start and end together, which is how an entry is edited
+   * onto another day (#126); seeded from the span or entry. */
   let day = $state(startWall.slice(0, 10))
   let from = $state(startWall.slice(11, 16))
   let to = $state(endWall.slice(11, 16))
@@ -435,8 +421,8 @@
   }
 
   /** The entry's fields as they were, in the shape Undo writes back:
-   * an edit through `updateTimeEntry`, a delete through a fresh booking
-   * with a new id (#126). Null when the entry's ids were never listed. */
+   * an edit through `updateTimeEntry`, a delete through a fresh Time
+   * entry with a new id (#126). Null when the entry's ids were never listed. */
   const priorEdit = (): EntryEdit | null =>
     entryChoice && entryTarget
       ? {
@@ -471,6 +457,7 @@
     } catch (err) {
       error = apiError(err).message
       busy = false
+      onfailed?.()
     }
   }
 
@@ -505,6 +492,9 @@
       const failed = apiError(err)
       error = failed.message
       if (failed.kind === 'bookingUncertain') uncertain = true
+      // An uncertain outcome, or an entry edited here that was deleted
+      // elsewhere meanwhile: the lane behind must resync (#126).
+      if (failed.kind === 'bookingUncertain' || entryTarget) onfailed?.()
       // A mapping Clockodo no longer offers: refetch the pickers and refill
       // from what remains (#127), opening at the first step still missing.
       if (failed.kind === 'staleMapping') {
@@ -575,6 +565,12 @@
   const clock = (instant: string) => wallAt(instant, zone).slice(11, 16)
 </script>
 
+{#snippet deleteEntryButton()}
+  {#if entryTarget?.apply === 'update'}
+    <button type="button" class="delete" onclick={remove}>Delete</button>
+  {/if}
+{/snippet}
+
 <Popover
   {anchor}
   label={occurrence
@@ -620,9 +616,7 @@
       {#if confirmNote}<p class="muted">{confirmNote}</p>{/if}
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
       <div class="actions">
-        {#if entryTarget?.apply === 'update'}
-          <button type="button" class="delete" onclick={remove}>Delete</button>
-        {/if}
+        {@render deleteEntryButton()}
         <button type="button" onclick={change}>Change…<kbd>e</kbd></button>
         <button type="button" class="book" disabled={!bookable} onclick={book}>
           {entryTarget?.apply === 'update' ? 'Save' : 'Book'}<kbd>Enter</kbd>
@@ -689,9 +683,7 @@
         {/if}
         {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
         <div class="actions">
-          {#if entryTarget?.apply === 'update'}
-            <button type="button" class="delete" onclick={remove}>Delete</button>
-          {/if}
+          {@render deleteEntryButton()}
           <button type="button" class="book" disabled={!bookable} onclick={book}>
             {entryTarget?.apply === 'update' ? 'Save' : 'Book'}<kbd>Enter</kbd>
           </button>

@@ -217,13 +217,14 @@ pub fn book(
         }
         None => (None, Vec::new()),
     };
-    let instant = |text: &str| {
-        text.parse::<Timestamp>()
-            .map_err(|_| ApiError::validation(format!("{text:?} is not a time")))
-    };
-    let (since, until) = (instant(&booking.start)?, instant(&booking.end)?);
-    if until <= since {
-        return Err(ApiError::validation("the entry must end after it starts"));
+    let (since, until) = span_of(&booking.start, &booking.end)?;
+    // A manual Time entry is single-day: never created into a span of
+    // a day or more (#126). An Event's own overnight span books as it
+    // always has.
+    if booking.occurrence_id.is_none() && (until - since).as_secs() >= 86_400 {
+        return Err(ApiError::validation(
+            "a Time entry cannot span more than a day",
+        ));
     }
     // A manual Time entry is single-day: never created into a span of
     // a day or more (#126 review). An Event's overnight span books as
@@ -323,18 +324,39 @@ pub fn book(
     })
 }
 
+/// A booking's or edit's instants, parsed and ordered: the one span
+/// validation the write paths share.
+fn span_of(start: &str, end: &str) -> Result<(Timestamp, Timestamp), ApiError> {
+    let instant = |text: &str| {
+        text.parse::<Timestamp>()
+            .map_err(|_| ApiError::validation(format!("{text:?} is not a time")))
+    };
+    let (since, until) = (instant(start)?, instant(end)?);
+    if until <= since {
+        return Err(ApiError::validation("the entry must end after it starts"));
+    }
+    Ok((since, until))
+}
+
 /// The UTC day (`YYYY-MM-DD`) an instant falls on; ISO dates compare
-/// lexicographically, which is all the lock and multi-day checks need.
+/// lexicographically, which is all the lock checks need.
 fn day_of(seconds: i64) -> String {
     Timestamp::from_second(seconds)
         .map(|at| at.strftime("%Y-%m-%d").to_string())
         .unwrap_or_default()
 }
 
+/// Whether a `YYYY-MM-DD` day falls before the edit lock, when known.
+fn before_lock(day: &str, lock: Option<&str>) -> bool {
+    lock.is_some_and(|lock| day < lock)
+}
+
 /// Refuses a write starting before the edit lock, when one is known.
 fn locked_out(store: &Mutex<Store>, at: Timestamp) -> Result<(), ApiError> {
     let lock = lock(store).edit_lock()?;
-    if let Some(lock) = lock.filter(|lock| at.strftime("%Y-%m-%d").to_string() < *lock) {
+    if let Some(lock) =
+        lock.filter(|lock| before_lock(&at.strftime("%Y-%m-%d").to_string(), Some(lock)))
+    {
         return Err(ApiError::validation(format!(
             "entries before {lock} are locked by the edit lock"
         )));
@@ -347,17 +369,44 @@ fn locked_out(store: &Mutex<Store>, at: Timestamp) -> Result<(), ApiError> {
 /// refused edits and deletes alike — the UI shows the same reasons
 /// read-only, but the invariant must not depend on the popover.
 fn editable(entry: &StoredTimeEntry, edit_lock: Option<&str>) -> Result<(), ApiError> {
-    if day_of(entry.since) != day_of(entry.until) {
+    // A span of a day or more is multi-day wherever midnight falls;
+    // shorter spans that straddle a *local* midnight are read-only in
+    // the UI's zone-aware check, which is stricter than this core one.
+    if entry.until - entry.since >= 86_400 {
         return Err(ApiError::validation(
             "multi-day Time entries cannot be edited or deleted in tca",
         ));
     }
-    if let Some(lock) = edit_lock.filter(|lock| day_of(entry.since).as_str() < *lock) {
+    if before_lock(&day_of(entry.since), edit_lock) {
         return Err(ApiError::validation(format!(
-            "this entry is before the edit lock ({lock})"
+            "this entry is before the edit lock ({})",
+            edit_lock.unwrap_or_default()
         )));
     }
+    if entry.service_id.is_none() || entry.customer_id.is_none() {
+        return Err(ApiError::validation(
+            "this kind of Time entry cannot be edited or deleted in tca",
+        ));
+    }
     Ok(())
+}
+
+/// A store-tracked Occurrence in contract terms.
+fn occurrence_id_of(occurrence: TrackedOccurrence) -> OccurrenceId {
+    OccurrenceId {
+        calendar_id: occurrence.calendar.raw(),
+        uid: occurrence.uid,
+        recurrence_id: Some(occurrence.recurrence_id).filter(|rid| !rid.is_empty()),
+    }
+}
+
+/// The Occurrence tracked into `entry_id`, in contract terms.
+fn occurrence_of(store: &Store, entry_id: i64) -> Result<Option<OccurrenceId>, ApiError> {
+    Ok(store
+        .tracked_occurrences()?
+        .into_iter()
+        .find(|(_, tracked)| *tracked == entry_id)
+        .map(|(occurrence, _)| occurrence_id_of(occurrence)))
 }
 
 /// The cached entry `id`, if the lane holds it.
@@ -379,13 +428,13 @@ pub fn update_time_entry(
     edit: &EntryEdit,
 ) -> Result<Booked, ApiError> {
     let _one_at_a_time = lock(&tracker.refreshing);
-    let instant = |text: &str| {
-        text.parse::<Timestamp>()
-            .map_err(|_| ApiError::validation(format!("{text:?} is not a time")))
-    };
-    let (since, until) = (instant(&edit.start)?, instant(&edit.end)?);
-    if until <= since {
-        return Err(ApiError::validation("the entry must end after it starts"));
+    let (since, until) = span_of(&edit.start, &edit.end)?;
+    // The single-day invariant binds the new span, not only the entry
+    // being edited: an edit never creates a multi-day entry (#126).
+    if (until - since).as_secs() >= 86_400 {
+        return Err(ApiError::validation(
+            "a Time entry cannot span more than a day",
+        ));
     }
     let current = cached(store, edit.entry_id)?
         .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
@@ -426,15 +475,7 @@ pub fn update_time_entry(
     };
     let mut store = lock(store);
     store.record_update(&entry)?;
-    let occurrence_id = store
-        .tracked_occurrences()?
-        .into_iter()
-        .find(|(_, entry_id)| *entry_id == edit.entry_id)
-        .map(|(occurrence, _)| OccurrenceId {
-            calendar_id: occurrence.calendar.raw(),
-            uid: occurrence.uid,
-            recurrence_id: Some(occurrence.recurrence_id).filter(|rid| !rid.is_empty()),
-        });
+    let occurrence_id = occurrence_of(&store, edit.entry_id)?;
     Ok(Booked {
         entry: contract::time_entry_view(entry, i64::MIN..i64::MAX)?,
         occurrence_id,
@@ -444,7 +485,7 @@ pub fn update_time_entry(
 
 /// Deletes Time entry `entry_id` from the Time tracker and the lane
 /// (#126): the guarded counterpart of [`undo`], which retracts a
-/// just-made booking. Multi-day and locked entries refuse here as
+/// just-booked Time entry. Multi-day and locked entries refuse here as
 /// they do edits; deleting removes any Event's tracked marker.
 pub fn delete_time_entry(
     tracker: &TimeTracker,
@@ -459,11 +500,7 @@ pub fn delete_time_entry(
     tracker.delete(store, entry_id)?;
     let occurrence = lock(store).remove_time_entry(entry_id)?;
     Ok(Undone {
-        occurrence_id: occurrence.map(|occurrence| OccurrenceId {
-            calendar_id: occurrence.calendar.raw(),
-            uid: occurrence.uid,
-            recurrence_id: Some(occurrence.recurrence_id).filter(|rid| !rid.is_empty()),
-        }),
+        occurrence_id: occurrence.map(occurrence_id_of),
     })
 }
 
@@ -480,11 +517,7 @@ pub fn undo(
     tracker.delete(store, entry_id)?;
     let occurrence = lock(store).remove_time_entry(entry_id)?;
     Ok(Undone {
-        occurrence_id: occurrence.map(|occurrence| OccurrenceId {
-            calendar_id: occurrence.calendar.raw(),
-            uid: occurrence.uid,
-            recurrence_id: Some(occurrence.recurrence_id).filter(|rid| !rid.is_empty()),
-        }),
+        occurrence_id: occurrence.map(occurrence_id_of),
     })
 }
 

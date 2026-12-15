@@ -100,7 +100,7 @@
   import Popover from './Popover.svelte'
   import { parseQuick } from './quick'
   import ScopePrompt from './ScopePrompt.svelte'
-  import { bookedText, overlapText } from './track'
+  import { bookedText, choiceOfEntry, overlapText, type TrackTarget } from './track'
   import TrackDialog from './TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
 
@@ -808,17 +808,7 @@
   }
 
   // Booking a Time entry from an Event (#44): the dialog at its card.
-  /** What the tracking dialog books: an Event's Time entry, or a manual
-   * span with no Event involved (#126). */
-  type TrackTarget =
-    | { kind: 'event'; occurrence: OccurrenceView }
-    | { kind: 'manual'; span: { start: string; end: string } }
-    | {
-        kind: 'entry'
-        entry: TimeEntryView
-        apply: 'update' | 'create'
-        reason: string | null
-      }
+  /** What the tracking dialog books: see `TrackTarget` in TrackDialog. */
   let tracking = $state<{ target: TrackTarget; anchor: Element | null } | null>(null)
   /** Books a Time entry with no Event involved (#126). */
   function bookManual(span: { start: string; end: string }, anchor: Element | null) {
@@ -906,17 +896,7 @@
 
   const entryById = (id: number) => timeEntries.find((one) => one.id === id)
 
-  /** The choice an entry was booked with, when Clockodo listed its ids. */
-  const entryChoiceOf = (entry: TimeEntryView): Choice | null =>
-    entry.customerId !== null && entry.serviceId !== null
-      ? {
-          customerId: entry.customerId,
-          projectId: entry.projectId,
-          subprojectId: entry.subprojectId,
-          serviceId: entry.serviceId,
-          billable: entry.billable,
-        }
-      : null
+  const entryChoiceOf = choiceOfEntry
 
   /** Opens the editor on a lane entry, or a copy of it (#126). */
   function openEntry(
@@ -1359,6 +1339,9 @@
     return wallTime(visibleDays[column], Math.max(0, Math.min(24 * 60, minutes)))
   }
 
+  /** The `data-key` prefix lane entries carry in the grid. */
+  const LANE_PREFIX = 'lane:'
+
   /** A press on a lane entry (#126): drag to move or copy it, click to
    * edit. Read-only entries never start a drag. */
   let entryDrag: {
@@ -1378,13 +1361,13 @@
     const card = (event.target as Element).closest<HTMLElement>('[data-key]')
     // A lane entry's press owns the gesture before the card logic below
     // dismisses data-key elements that are not Occurrences (#126).
-    if (card?.dataset.key?.startsWith('lane:') && tracker && !tracker.needsLogin && !tracking) {
-      const pressed = entryById(Number(card.dataset.key.slice(5)))
-      const pressPoint = pressed ? pointAt(event.clientX, event.clientY) : null
-      if (pressed && pressPoint && !entryReason(pressed)) {
+    if (card?.dataset.key?.startsWith(LANE_PREFIX) && tracker && !tracker.needsLogin && !tracking) {
+      const entry = entryById(Number(card.dataset.key.slice(LANE_PREFIX.length)))
+      const pressPoint = entry ? pointAt(event.clientX, event.clientY) : null
+      if (entry && pressPoint && !entryReason(entry)) {
         entryDrag = {
-          entry: pressed,
-          offset: wallMinutes(wallAt(pressed.start, zone), pressPoint),
+          entry,
+          offset: wallMinutes(wallAt(entry.start, zone), pressPoint),
           x: event.clientX,
           y: event.clientY,
           travelled: false,
@@ -1469,12 +1452,17 @@
       end: entry.end,
       text: entry.text ?? '',
     }
-    const note = (excludeId?: number) =>
+    const overlapNote = (excludeId?: number) =>
       overlapText(
         timeEntries.filter((one) => one.id !== excludeId),
         span.start,
         span.end,
       )
+    const finish = (message: string, doneEntry: Entry) => {
+      done = [...done, doneEntry]
+      undone = []
+      say(message, doneEntry)
+    }
     try {
       if (event.ctrlKey) {
         const result = await bookTracking({
@@ -1484,24 +1472,19 @@
           end: span.end,
           text: entry.text ?? '',
         })
-        const doneEntry: Entry = {
+        finish(bookedText(result) + (overlapNote() ? ` · ${overlapNote()}` : ''), {
           label: 'Copy a Time entry',
           changeId: null,
           bookedEntryId: result.entry.id,
-        }
-        done = [...done, doneEntry]
-        undone = []
-        say(bookedText(result) + (note() ? ` · ${note()}` : ''), doneEntry)
+        })
       } else {
         const result = await updateTimeEntry({ ...prior, start: span.start, end: span.end })
-        const doneEntry: Entry = {
+        const note = overlapNote(entry.id)
+        finish(bookedText(result) + (note ? ` · ${note}` : ''), {
           label: `Move “${result.entry.text ?? 'Time entry'}”`,
           changeId: null,
           restoreEdit: prior,
-        }
-        done = [...done, doneEntry]
-        undone = []
-        say(bookedText(result) + (note(entry.id) ? ` · ${note(entry.id)}` : ''), doneEntry)
+        })
       }
     } catch (err) {
       fail(err)
@@ -2324,7 +2307,7 @@
             <button
               class="run"
               class:unbillable={!run.billable}
-              data-key="lane:{run.ids[0]}"
+              data-key="{LANE_PREFIX}{run.ids[0]}"
               aria-label="{label}, {clockText(run.start)}–{clockText(run.endLabel)}"
               title={tracker?.needsLogin
                 ? 'Clockodo needs login: these Time entries may be out of date'
@@ -2334,8 +2317,8 @@
                   suppressLaneClick = false
                   return
                 }
-                const pressed = entryById(run.ids[0])
-                if (pressed) openEntry(pressed, 'update', event.currentTarget)
+                const entry = entryById(run.ids[0])
+                if (entry) openEntry(entry, 'update', event.currentTarget)
               }}
             >
               <span class="t">{label || run.customer}</span>
@@ -2441,6 +2424,7 @@
         onbooked={booked}
         onedited={edited}
         ondeleted={deleted}
+        onfailed={() => void load()}
         onclose={() => (tracking = null)}
       />
     {/key}

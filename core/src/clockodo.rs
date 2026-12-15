@@ -935,10 +935,18 @@ impl TimeTracker {
             found
                 .into_iter()
                 .find(|edited| {
+                    // Every field that was sent must read back: matching
+                    // only the span would pass the pre-edit entry when
+                    // the PUT never landed.
                     edited.id == id
                         && edited.since == since.as_second()
                         && edited.until == until.as_second()
                         && edited.text.as_deref() == entry.text
+                        && edited.customer_id == Some(entry.customers_id)
+                        && edited.project_id == entry.projects_id
+                        && edited.subproject_id == entry.subprojects_id
+                        && edited.service_id == Some(entry.services_id)
+                        && edited.billable == (entry.billable >= 1)
                 })
                 .map(|edited| Created {
                     id: edited.id,

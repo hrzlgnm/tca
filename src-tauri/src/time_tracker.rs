@@ -263,7 +263,7 @@ pub async fn update_time_entry(
 }
 
 /// Deletes a Time entry the user is editing (#126), as opposed to
-/// [`undo_tracking`], which retracts a just-made booking: multi-day
+/// [`undo_tracking`], which retracts a just-booked Time entry: multi-day
 /// and edit-locked entries refuse here, core-side.
 #[tauri::command]
 pub async fn delete_time_entry(
