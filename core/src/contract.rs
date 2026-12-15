@@ -686,7 +686,7 @@ pub fn undo_change(store: &mut Store, change_id: i64) -> Result<i64, ApiError> {
             "this change is no longer pending: it waits for you to decide",
         ));
     }
-    if change.attempts > 0 {
+    if change.attempts > 0 || change.write_uncertain {
         return Err(too_late("this change may already have reached the server"));
     }
     pending::discard_change(store, change.id).map_err(|err| match err {

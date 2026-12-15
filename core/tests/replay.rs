@@ -4227,6 +4227,15 @@ fn a_revision_mismatch_recording_the_attempt_keeps_the_evidence() {
         "the claim is released: the attempt was recorded"
     );
     assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 1);
+    assert!(lock(&store).pending_changes().unwrap()[0].write_uncertain);
+    // Amending again and retrying both reset the attempt bookkeeping;
+    // the write-uncertain evidence must survive both, across a reopen.
+    let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
+    lock(&store)
+        .set_intent_bumping_revision(change, &intent)
+        .unwrap();
+    lock(&store).mark_pending(change).unwrap();
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 0);
     drop(store);
     let mut reopened = Store::open(&dir.path().join("tca.db")).unwrap();
     let err = contract::undo_change(&mut reopened, change.raw()).unwrap_err();

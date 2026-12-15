@@ -26,7 +26,8 @@ use crate::{
 
 /// Schema migrations, in order: the database's `user_version` counts how
 /// many have run. Never edit one that has shipped; append a new one.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 -- Account and Calendar ids cross to the UI, which can hold one past its
 -- removal: AUTOINCREMENT keeps a removed id from naming a newer row.
 CREATE TABLE accounts (
@@ -84,7 +85,14 @@ CREATE TABLE pending_changes (
 ) STRICT;
 
 CREATE INDEX pending_changes_target ON pending_changes (calendar_id, href);
-"#];
+"#,
+    r#"
+-- A push may have landed a write it could not confirm. Unlike attempts
+-- (retry bookkeeping, reset when an intent is amended or retried), this
+-- evidence is never reset while the change lives, so undo stays refused.
+ALTER TABLE pending_changes ADD COLUMN write_uncertain INTEGER NOT NULL DEFAULT 0;
+"#,
+];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,6 +237,10 @@ pub struct PendingChange {
     /// A push that lands the previous revision must not settle the new
     /// one: outcomes apply only to the revision that was sent.
     pub revision: u32,
+    /// A push may have landed a write it could not confirm. Unlike
+    /// `attempts` (retry bookkeeping, reset on amend/retry), this
+    /// evidence is never reset while the change lives.
+    pub write_uncertain: bool,
 }
 
 /// How many of an Account's changes are in each state. Reverted ones count
@@ -1183,7 +1195,7 @@ impl Store {
     pub fn pending_changes(&self) -> Result<Vec<PendingChange>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT seq, calendar_id, href, recurrence_id, kind, intent, state,
-                    conflict_reason, attempts, next_attempt_at, revision
+                    conflict_reason, attempts, next_attempt_at, revision, write_uncertain
              FROM pending_changes ORDER BY seq",
         )?;
         let mut rows = stmt.query([])?;
@@ -1207,6 +1219,7 @@ impl Store {
                 state,
                 attempts: u32::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
                 revision: u32::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
+                write_uncertain: row.get::<_, i64>(11)? != 0,
                 next_attempt_at: next_attempt_at
                     .map(Timestamp::from_second)
                     .transpose()
@@ -1310,6 +1323,19 @@ impl Store {
               SET attempts = attempts + 1, next_attempt_at = ?2
               WHERE seq = ?1",
             params![change.0, next_attempt_at.map(|at| at.as_second())],
+        )?;
+        Ok(())
+    }
+
+    /// Counts one more failed push of a change whose write may have
+    /// landed unconfirmed, and marks the write-uncertain evidence that
+    /// amendments and retries never reset (see `write_uncertain`).
+    pub fn note_uncertain_attempt(&self, change: ChangeId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE pending_changes
+              SET attempts = attempts + 1, write_uncertain = 1, next_attempt_at = NULL
+              WHERE seq = ?1",
+            [change.0],
         )?;
         Ok(())
     }

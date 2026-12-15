@@ -436,7 +436,7 @@ impl Sync {
                         // retry. If recording fails the claim stays, as
                         // undo would otherwise allow discarding a
                         // landed write.
-                        claim.settled = lock(store).note_attempt(change.id, None).is_ok();
+                        claim.settled = lock(store).note_uncertain_attempt(change.id).is_ok();
                     } else {
                         // Refused before anything was written.
                         claim.settled = true;
@@ -450,7 +450,7 @@ impl Sync {
                     // refuses after a restart too, then release the claim
                     // for a retry — unless recording failed, when the
                     // claim stays.
-                    claim.settled = lock(store).note_attempt(change.id, None).is_ok();
+                    claim.settled = lock(store).note_uncertain_attempt(change.id).is_ok();
                     return Err(err);
                 }
             }
