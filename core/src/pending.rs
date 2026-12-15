@@ -526,18 +526,16 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
             // destination row and orphan the later move's preview in
             // its calendar with nothing to push it. Undo in queue
             // order — the later move first.
+            // The downstream Move is the one whose *source* (its
+            // change target) is this move's destination.
             let downstream = store.pending_changes()?.iter().any(|other| {
                 other.id != change
-                    && matches!(
-                        Intent::from_stored(&other.kind, &other.intent),
-                        Some(Intent::Move {
-                            calendar_id: from,
-                            href: to,
-                            ..
-                        }) if from == calendar_id && to == target_href.as_str()
-                    )
                     && other.target.calendar == target_calendar
                     && other.target.href == target_href
+                    && matches!(
+                        Intent::from_stored(&other.kind, &other.intent),
+                        Some(Intent::Move { .. })
+                    )
             });
             if downstream && !calendar_gone {
                 return Err(PendingError::WrongState(

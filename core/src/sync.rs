@@ -1024,8 +1024,17 @@ impl Sync {
                     // when the read-back actually carries the edit;
                     // otherwise it may be the pre-write copy and the
                     // intent stays queued for a later sync.
+                    // Settle only on what we actually wrote: the
+                    // read-back, canonicalized by a parse round-trip
+                    // on both sides, must equal the bytes sent. Field
+                    // inference (`holds_in`) cannot tell a rightly
+                    // applied edit from a coincidentally matching
+                    // master with stale components.
                     let settled = stored.confirmed
-                        || parse_fresh(&stored.raw).is_ok_and(|event| intent.holds_in(&event));
+                        || parse_fresh(&stored.raw).is_ok_and(|read_back| {
+                            parse_fresh(&event.to_bytes())
+                                .is_ok_and(|written| written.to_bytes() == read_back.to_bytes())
+                        });
                     if !settled {
                         return Ok(Outcome::RetryLater);
                     }
@@ -1139,6 +1148,16 @@ impl Sync {
         // cached server row still in the store is stale, so this pass
         // must not adopt it as landed — it recreates by PUT instead.
         let mut bypass_cached = false;
+        // A retry whose earlier pass already found the destination
+        // gone (and persisted Attempted) re-derives the bypass from
+        // the missing cached row instead of trapping on the guard.
+        if *start_phase == SplitPhase::Attempted
+            && lock(store)
+                .server_copy(target_calendar.id, target_href)?
+                .is_none()
+        {
+            bypass_cached = true;
+        }
         // Create leg, re-entered only if a confirmed destination turns
         // out to have been removed by someone else meanwhile.
         loop {
@@ -1404,11 +1423,16 @@ impl Sync {
                     // A source that owed its first PUT when the move was
                     // queued is verified against the copy that PUT
                     // recorded, not a baseline from queue time.
-                    let baseline = copied_etag.as_ref().or(if *await_create {
-                        row.etag.as_ref()
-                    } else {
-                        base_etag.as_ref()
-                    });
+                    // The persisted baseline is the copied version's
+                    // ETag; the cached Create ETag is only a fallback
+                    // before confirmation, never a substitute after it.
+                    let cached_fallback = (*await_create && *start_phase != SplitPhase::Confirmed)
+                        .then_some(row.etag.as_ref())
+                        .flatten();
+                    let baseline = copied_etag
+                        .as_ref()
+                        .or(base_etag.as_ref())
+                        .or(cached_fallback);
                     let verified = matches!((baseline, &fresh.etag), (Some(a), Some(b)) if a == b);
                     if !verified {
                         return Ok(Outcome::Conflict(pending::DELETE_RACES_EDIT.into()));

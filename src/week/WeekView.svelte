@@ -381,7 +381,10 @@
       const sameUid = result.upserted.filter((view) => view.id.uid === wasSelected.id.uid)
       const moved =
         sameUid.find((view) => view.id.recurrenceId === wasSelected.id.recurrenceId) ??
-        (sameUid.length === 1 ? sameUid[0] : undefined)
+        (sameUid.length === 1 &&
+        sameUid[0].id.calendarId !== wasSelected.id.calendarId
+          ? sameUid[0]
+          : undefined)
       if (moved) selectedKey = key(moved)
     }
     load()
@@ -584,7 +587,7 @@
     if (!staged) return
     // Never replace an open popover or another prompt (e.g. Delete):
     // ask again once that surface closes.
-    if (asking || editing || palette || drag) {
+    if (asking || editing || palette || drag || paused) {
       if (stagedTimer) clearTimeout(stagedTimer)
       stagedTimer = setTimeout(askStaged, 600)
       return
