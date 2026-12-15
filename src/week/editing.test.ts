@@ -666,3 +666,30 @@ test('a create drag released off the grid makes no Event', async () => {
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(screen.queryByRole('article', { name: /New Event/ })).toBeNull()
 })
+
+test('a fall-back Event nudged a day on keeps its real length', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  // 02:30 summer time to 02:15 winter time, Berlin: 45 minutes.
+  const sent = serve([timed('Shift', '2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Shift/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({ start: '2026-10-26T02:30', end: '2026-10-26T03:15' })
+})
+
+test('a fall-back Event duplicated to tomorrow keeps its real length', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const sent = serve([timed('Shift', '2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Shift/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: '/' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'Duplicate' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(sent.filter(([cmd]) => cmd === 'create_event')).toHaveLength(1))
+  const [, args] = sent.find(([cmd]) => cmd === 'create_event')!
+  expect(args.event).toMatchObject({ start: '2026-10-26T02:30', end: '2026-10-26T03:15' })
+})
