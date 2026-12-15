@@ -257,7 +257,7 @@
       <input aria-label="Location" placeholder="Location" bind:value={location} />
       {#if isNew}
         <select aria-label="Calendar" bind:value={calendarId}>
-          {#each calendars as calendar (calendar.id)}
+          {#each calendars.filter((calendar) => !calendar.gone) as calendar (calendar.id)}
             <option value={calendar.id}>{calendar.name}</option>
           {/each}
         </select>

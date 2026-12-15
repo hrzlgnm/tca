@@ -486,6 +486,12 @@ pub fn create_event(
         .into_iter()
         .find(|calendar| calendar.id.raw() == new.calendar_id)
         .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
+    if calendar.gone {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            "that Calendar is gone from the server and can't accept new Events",
+        ));
+    }
     let name = match new.uid.as_deref() {
         None => fresh_name(),
         // Only a UID tca made, so it doubles as the resource's name.

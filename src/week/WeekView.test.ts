@@ -210,6 +210,25 @@ test('a gone Calendar is struck through and named in the legend', async () => {
   expect(gone.getAttribute('title')).toBe('Gone from the server')
 })
 
+test('gone Calendars are excluded from quick-create defaults', async () => {
+  render(WeekView, {
+    props: {
+      serve: serve(() => [], {
+        list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+      }),
+    },
+  })
+
+  await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {
+    target: { value: 'Standup today at 9' },
+  })
+  await fireEvent.keyDown(screen.getByRole('combobox', { name: 'Command' }), { key: 'Enter' })
+
+  expect(screen.queryByRole('dialog', { name: 'New Event' })).toBeNull()
+})
+
 test('a syncStatusChanged event shows and clears the syncing note', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })
@@ -240,6 +259,22 @@ test('a calendarChanged event re-pulls the week', async () => {
   await emit('calendarChanged', { calendarIds: [1] })
   expect(await screen.findByRole('article', { name: /Daily/ })).toBeTruthy()
   expect(queries).toHaveLength(2)
+})
+
+test('a rejected gone-Calendar removal shows a message', async () => {
+  const sent = serve(() => [], {
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+    remove_calendar: () => {
+      throw new Error('Calendar still has Pending changes')
+    },
+  })
+  render(WeekView, { props: { serve: sent.serve } })
+
+  await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  await fireEvent.click(await screen.findByRole('option', { name: 'Remove gone Calendar: Work' }))
+
+  expect(await screen.findByRole('alert')).toBeTruthy()
 })
 
 test('d switches between light and dark, and the choice is kept', async () => {

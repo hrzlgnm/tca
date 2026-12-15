@@ -104,10 +104,12 @@
   const cols = $derived(columns(days, today))
 
   let calendars = $state<CalendarView[]>([])
+  const writableCalendars = $derived(calendars.filter((calendar) => !calendar.gone))
   let occurrences = $state<OccurrenceView[]>([])
   let error = $state<string | null>(null)
   let syncing = $state(false)
   let outcomeStatus = $state<string | null>(null)
+  let outcomeTimer: ReturnType<typeof setTimeout> | undefined
 
   const colorOf = $derived(
     new Map(calendars.map((calendar, index) => [calendar.id, calendarColor(index)])),
@@ -466,7 +468,7 @@
         location: '',
         start,
         end,
-        calendarId: calendarId ?? calendars[0].id,
+        calendarId: calendarId ?? writableCalendars[0].id,
       },
     }
     // The ghost card is drawn after this tick.
@@ -711,7 +713,7 @@
 
   // Quick create from the palette's text.
   let paletteQuery = $state('')
-  const quick = $derived(palette ? parseQuick(paletteQuery, today, calendars) : null)
+  const quick = $derived(palette ? parseQuick(paletteQuery, today, writableCalendars) : null)
   $effect(() => {
     const draft = quick
     untrack(() => {
@@ -723,7 +725,7 @@
   const createFromPalette = (query: string): Command | null => {
     const draft = parseQuick(query, today, calendars)
     if (!draft) return null
-    const calendarId = draft.calendarId ?? calendars[0]?.id
+    const calendarId = draft.calendarId ?? writableCalendars[0]?.id
     const name = calendars.find((calendar) => calendar.id === calendarId)?.name
     return {
       label: `Create “${draft.title}”, ${date(draft.start.slice(0, 10), { weekday: 'short' })} ${draft.start.slice(11)}–${draft.end.slice(11)}${name ? ` in ${name}` : ''}`,
@@ -816,7 +818,11 @@
       .map((calendar) => ({
         label: `Remove gone Calendar: ${calendar.name}`,
         run: async () => {
-          await removeCalendar(calendar.id)
+          try {
+            await removeCalendar(calendar.id)
+          } catch (cause) {
+            say(apiError(cause).message)
+          }
         },
       })),
     ...(done.at(-1)?.changeId != null
@@ -885,6 +891,12 @@
         : failed.length
           ? `${failed.length} Calendar${failed.length === 1 ? '' : 's'} could not sync`
           : null
+      clearTimeout(outcomeTimer)
+      outcomeTimer = outcomeStatus
+        ? setTimeout(() => {
+            outcomeStatus = null
+          }, 8000)
+        : undefined
     })
     const stopSync = onCoreEvent<SyncStatusChanged>(CoreEvent.syncStatusChanged, (status) => {
       syncEventSeen = true
@@ -901,6 +913,7 @@
     return () => {
       clearInterval(tick)
       clearTimeout(toastTimer)
+      clearTimeout(outcomeTimer)
       system?.removeEventListener?.('change', followSystem)
       stopCalendar.then((unlisten) => unlisten())
       stopSync.then((unlisten) => unlisten())
@@ -1136,7 +1149,7 @@
         occurrence={editing.occurrence}
         detail={editing.detail}
         draft={editing.draft}
-        {calendars}
+        calendars={writableCalendars}
         onsave={saveEdit}
         ondelete={() => editing?.occurrence && remove(editing.occurrence)}
         onclose={closePopover}

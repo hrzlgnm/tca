@@ -498,7 +498,7 @@ impl Store {
         tx.execute(
             "UPDATE pending_changes
              SET state = 'conflict', conflict_reason = 'calendar-gone', next_attempt_at = NULL
-             WHERE calendar_id = ?1",
+             WHERE calendar_id = ?1 AND state IN ('pending', 'conflict')",
             [calendar.0],
         )?;
         tx.commit()?;

@@ -300,7 +300,18 @@ impl Sync {
                                 .calendars(creds.account)?
                                 .iter()
                                 .any(|current| current.id == calendar.id && !current.gone);
-                            if !still_listed {
+                            if still_listed {
+                                reports.push(SyncReport {
+                                    calendar: calendar.id,
+                                    failed: Some(
+                                        "Calendar collection 404 contradicted the Calendar list"
+                                            .into(),
+                                    ),
+                                    fetched: 0,
+                                    removed: 0,
+                                    reconciled: false,
+                                });
+                            } else {
                                 eprintln!(
                                     "tca: Calendar {:?} was removed on the server",
                                     calendar.id

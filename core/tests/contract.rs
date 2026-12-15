@@ -680,6 +680,26 @@ fn gone_calendar_contract_is_read_only_and_only_its_removal_is_allowed() {
 }
 
 #[test]
+fn create_event_refuses_a_gone_calendar() {
+    let mut f = fixture();
+    f.store.mark_calendar_gone(f.cal).unwrap();
+    let err = contract::create_event(
+        &mut f.store,
+        &NewEvent {
+            calendar_id: f.cal.raw(),
+            title: "Not sent".into(),
+            location: None,
+            start: "2026-12-14T09:00".into(),
+            end: "2026-12-14T10:00".into(),
+            uid: None,
+        },
+        "Europe/Berlin",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+}
+
+#[test]
 fn remove_calendar_refuses_a_live_calendar() {
     let mut f = fixture();
     let err = contract::remove_calendar(&mut f.store, f.cal.raw()).unwrap_err();

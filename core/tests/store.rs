@@ -494,6 +494,31 @@ fn removing_a_gone_calendar_refuses_pending_changes_too() {
 }
 
 #[test]
+fn marking_a_calendar_gone_preserves_reverted_notices() {
+    let (_dir, mut store, calendar) = store_with_standup();
+    store
+        .queue_change(
+            &Target {
+                calendar,
+                href: STANDUP_HREF.into(),
+                recurrence_id: String::new(),
+            },
+            "retitle",
+            &json!({"v": 1}),
+        )
+        .unwrap();
+    let change = store.pending_changes().unwrap()[0].id;
+    store.mark_reverted(change).unwrap();
+
+    store.mark_calendar_gone(calendar).unwrap();
+
+    assert!(matches!(
+        store.pending_changes().unwrap()[0].state,
+        ChangeState::Reverted
+    ));
+}
+
+#[test]
 fn sync_state_starts_empty_round_trips_and_survives_a_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tca.db");
