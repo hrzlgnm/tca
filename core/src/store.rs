@@ -9,7 +9,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fmt, fs, io,
     ops::Range,
     path::Path,
@@ -108,6 +108,14 @@ ALTER TABLE calendars ADD COLUMN gone INTEGER NOT NULL DEFAULT 0;
 -- A Calendar whose DAV:current-user-privilege-set grants no write. Writable
 -- until a sync or discovery says otherwise.
 ALTER TABLE calendars ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
+"#,
+    r#"
+-- A push has claimed this change. Set in begin_push before any request
+-- goes out and cleared when the push's outcome is recorded (issue
+-- #94): a leftover claim means the previous run died mid-push, so the
+-- write may have landed unrecorded and undo stays refused until a
+-- later push settles the change.
+ALTER TABLE pending_changes ADD COLUMN push_claimed_at_ms INTEGER;
 "#,
 ];
 
@@ -265,6 +273,10 @@ pub struct PendingChange {
     /// grace window from here (issue #110). Amends keep it. `None` for a
     /// change queued before tca recorded it, which is never held.
     pub queued_at: Option<Timestamp>,
+    /// When a push claimed this change, while its outcome is still
+    /// unrecorded (issue #94). Cleared as the outcome is recorded;
+    /// a leftover from a dead run refuses undo until a push settles it.
+    pub push_claimed_at: Option<Timestamp>,
 }
 
 /// How many of an Account's changes are in each state. Reverted ones count
@@ -307,7 +319,10 @@ pub struct Store {
     /// outcome for (issue #80): undo and discard refuse them, since the
     /// write may be on the wire. Kept in memory only, so a crash
     /// mid-push leaves no stale marker behind.
-    in_flight: RefCell<HashSet<ChangeId>>,
+    /// Changes a push is sending, by the claim timestamp this push
+    /// wrote — or `None` when the claim predates it (left by a crashed
+    /// run): such an inherited claim is not this push's to clear.
+    in_flight: RefCell<HashMap<ChangeId, Option<i64>>>,
     /// One lock per Calendar that sync runs hold while they push and pull
     /// it (issue #78), so overlapping runs take turns instead of storing
     /// an older fetched copy over a newer one.
@@ -1369,7 +1384,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT seq, calendar_id, href, recurrence_id, kind, intent, state,
                     conflict_reason, attempts, next_attempt_at, revision, write_uncertain,
-                    queued_at_ms
+                    queued_at_ms, push_claimed_at_ms
              FROM pending_changes ORDER BY seq",
         )?;
         let mut rows = stmt.query([])?;
@@ -1382,6 +1397,7 @@ impl Store {
             };
             let next_attempt_at: Option<i64> = row.get(9)?;
             let queued_at_ms: Option<i64> = row.get(12)?;
+            let push_claimed_at_ms: Option<i64> = row.get(13)?;
             changes.push(PendingChange {
                 id: ChangeId(row.get(0)?),
                 target: Target {
@@ -1401,6 +1417,16 @@ impl Store {
                     .map_err(|err| {
                         rusqlite::Error::FromSqlConversionFailure(
                             12,
+                            rusqlite::types::Type::Integer,
+                            Box::new(err),
+                        )
+                    })?,
+                push_claimed_at: push_claimed_at_ms
+                    .map(Timestamp::from_millisecond)
+                    .transpose()
+                    .map_err(|err| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            13,
                             rusqlite::types::Type::Integer,
                             Box::new(err),
                         )
@@ -1477,23 +1503,64 @@ impl Store {
             params![change.0],
             |row| row.get(0),
         )?;
-        Ok(if !pending {
-            PushClaim::Gone
-        } else if self.in_flight.borrow_mut().insert(change) {
-            PushClaim::Claimed
-        } else {
-            PushClaim::Busy
-        })
+        if !pending {
+            return Ok(PushClaim::Gone);
+        }
+        if self.in_flight.borrow().contains_key(&change) {
+            return Ok(PushClaim::Busy);
+        }
+        // The claim is durable before any request goes out (issue
+        // #94): cleared when the outcome is recorded, so a crash
+        // mid-push leaves evidence the write may have landed. A
+        // leftover claim refuses undo until a later push settles the
+        // change — and a push that finds one already there inherits
+        // it: it must not clear evidence of a write it never sent.
+        let inherited: Option<i64> = self.conn.query_row(
+            "SELECT push_claimed_at_ms FROM pending_changes WHERE seq = ?1",
+            params![change.0],
+            |row| row.get(0),
+        )?;
+        if inherited.is_some() {
+            self.in_flight.borrow_mut().insert(change, None);
+            return Ok(PushClaim::Claimed);
+        }
+        let token = now_ms();
+        match self.conn.execute(
+            "UPDATE pending_changes SET push_claimed_at_ms = ?2
+              WHERE seq = ?1 AND state = 'pending'",
+            params![change.0, token],
+        ) {
+            Ok(1) => {
+                self.in_flight.borrow_mut().insert(change, Some(token));
+                Ok(PushClaim::Claimed)
+            }
+            Ok(_) => Ok(PushClaim::Gone),
+            Err(err) => Err(err.into()),
+        }
     }
 
-    /// Clears the mark once the push recorded the change's outcome.
-    pub fn end_push(&self, change: ChangeId) {
-        self.in_flight.borrow_mut().remove(&change);
+    /// Clears the mark once the push recorded the change's outcome —
+    /// the durable claim too (issue #94), including settled pushes
+    /// that recorded no outcome because nothing was sent. A claim
+    /// this push inherited is kept: a pre-write failure now proves
+    /// nothing about the earlier push that left it. A failed clear
+    /// leaves a refusal a later settled push clears.
+    pub fn end_push(&self, change: ChangeId) -> Result<(), StoreError> {
+        let token = self.in_flight.borrow_mut().remove(&change);
+        if let Some(Some(token)) = token {
+            self.conn.execute(
+                "UPDATE pending_changes
+                  SET push_claimed_at_ms = NULL
+                  WHERE seq = ?1 AND push_claimed_at_ms = ?2",
+                params![change.0, token],
+            )?;
+        }
+        Ok(())
     }
 
     /// Whether a push is sending the change right now.
     pub fn is_in_flight(&self, change: ChangeId) -> bool {
-        self.in_flight.borrow().contains(&change)
+        self.in_flight.borrow().contains_key(&change)
     }
 
     /// Counts one more failed push of a change, and when the next one may
@@ -1505,7 +1572,8 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE pending_changes
-              SET attempts = attempts + 1, next_attempt_at = ?2
+              SET attempts = attempts + 1, next_attempt_at = ?2,
+                  push_claimed_at_ms = NULL
               WHERE seq = ?1",
             params![change.0, next_attempt_at.map(|at| at.as_second())],
         )?;
@@ -1522,7 +1590,8 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE pending_changes
-              SET attempts = attempts + 1, write_uncertain = 1, next_attempt_at = ?2
+              SET attempts = attempts + 1, write_uncertain = 1, next_attempt_at = ?2,
+                  push_claimed_at_ms = NULL
               WHERE seq = ?1",
             params![change.0, next_attempt_at.map(|next| next.as_second())],
         )?;
@@ -1540,7 +1609,8 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let gone = self.conn.execute(
             "UPDATE pending_changes
-              SET attempts = attempts + 1, next_attempt_at = ?3
+              SET attempts = attempts + 1, next_attempt_at = ?3,
+                  push_claimed_at_ms = NULL
               WHERE seq = ?1 AND revision = ?2",
             params![
                 change.0,
@@ -1561,7 +1631,8 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let gone = self.conn.execute(
             "UPDATE pending_changes
-              SET state = 'conflict', conflict_reason = ?3
+              SET state = 'conflict', conflict_reason = ?3,
+                  push_claimed_at_ms = NULL
               WHERE seq = ?1 AND revision = ?2",
             params![change.0, i64::from(revision), reason],
         )?;
@@ -1591,7 +1662,9 @@ impl Store {
     /// landed, its bookkeeping did not) is left standing: only the
     /// intent goes.
     /// Puts a change back to pending, fresh: the user retried it, or a
-    /// resolution amended it. Backoff and Conflict reason are forgotten.
+    /// resolution amended it. Backoff and Conflict reason are forgotten;
+    /// an outstanding durable claim is not — retry sent no request, so
+    /// it proves nothing about a possibly landed earlier write.
     pub fn mark_pending(&self, change: ChangeId) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE pending_changes
