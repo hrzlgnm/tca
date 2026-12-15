@@ -110,9 +110,13 @@ const WEEK_START_DAYS: Partial<Record<WeekStartChoice, number>> = {
   sunday: 7,
 }
 
-/** A stored week-start value, or `auto` for anything unrecognized. */
+/** A stored week-start value, or `auto` for anything unrecognized.
+ * Own properties only: `in` would also accept inherited names such as
+ * `"constructor"`, which are not choices. */
 export function weekStartChoice(stored: string | null): WeekStartChoice {
-  return stored !== null && stored in WEEK_START_DAYS ? (stored as WeekStartChoice) : 'auto'
+  return stored !== null && Object.hasOwn(WEEK_START_DAYS, stored)
+    ? (stored as WeekStartChoice)
+    : 'auto'
 }
 
 /** The locale rule with the chosen first day put in its place, if any. */

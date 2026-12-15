@@ -174,6 +174,10 @@ test('a saved week-start choice overrides only the first day; unknown means auto
   expect(weekStartChoice('tuesday')).toBe('auto')
   expect(weekStartChoice(null)).toBe('auto')
   expect(weekStartChoice('bogus')).toBe('auto')
+  // Inherited property names are not choices either.
+  expect(weekStartChoice('constructor')).toBe('auto')
+  expect(weekStartChoice('toString')).toBe('auto')
+  expect(weekStartChoice('__proto__')).toBe('auto')
 })
 
 test('today is half again as wide and weekends narrower, filling the width', () => {
