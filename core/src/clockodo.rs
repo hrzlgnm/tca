@@ -133,6 +133,37 @@ struct MeReply {
 struct Me {
     id: i64,
     name: String,
+    /// Fixed edit lock (`YYYY-MM-DD`): entries starting before it are
+    /// locked. Absent when the API version in use omits it.
+    #[serde(default)]
+    edit_lock: Option<String>,
+    /// Rolling edit lock in days: that many days back from today stay
+    /// editable, everything earlier is locked.
+    #[serde(default)]
+    edit_lock_dyn: Option<i64>,
+}
+
+/// The first locked-out day (`YYYY-MM-DD`) from a user's two edit-lock
+/// settings, whichever locks more (#126).
+fn edit_lock_date(me: &Me) -> Option<String> {
+    let fixed = me.edit_lock.as_deref().filter(|date| !date.is_empty());
+    let rolling = me.edit_lock_dyn.filter(|days| *days >= 1).map(|days| {
+        let today: jiff::civil::Date = jiff::Timestamp::now()
+            .strftime("%Y-%m-%d")
+            .to_string()
+            .parse()
+            .unwrap_or_else(|_| "1970-01-01".parse().unwrap());
+        (today
+            .checked_sub(jiff::Span::new().days(days - 1))
+            .unwrap_or(today))
+        .strftime("%Y-%m-%d")
+        .to_string()
+    });
+    match (fixed, rolling) {
+        (Some(fixed), Some(rolling)) => Some(fixed.to_owned().max(rolling)),
+        (Some(fixed), None) => Some(fixed.to_owned()),
+        (None, rolling) => rolling,
+    }
 }
 
 impl Api {
@@ -256,6 +287,29 @@ impl Api {
             id: reply.entry.id,
             billable: reply.entry.billable.is_some_and(|billable| billable >= 1),
             stopped_clock: reply.stopped.is_some_and(|stopped| !stopped.is_null()),
+        })
+    }
+
+    /// `PUT /v2/entries/{id}`: replaces the entry's fields wholesale.
+    fn update(
+        &self,
+        login: Login<'_>,
+        id: i64,
+        entry: &NewEntry<'_>,
+    ) -> Result<Created, TrackerError> {
+        let path = format!("v2/entries/{id}");
+        let body =
+            serde_json::to_vec(entry).map_err(|err| TrackerError::Server(err.to_string()))?;
+        let request = self
+            .client
+            .put(self.url(&path)?)
+            .header("Content-Type", "application/json")
+            .body(body);
+        let reply: CreateReply = self.send(request, &path, login)?;
+        Ok(Created {
+            id: reply.entry.id,
+            billable: reply.entry.billable.is_some_and(|billable| billable >= 1),
+            stopped_clock: false,
         })
     }
 
@@ -460,6 +514,10 @@ struct RawEntry {
     services_name: Option<String>,
     text: Option<String>,
     billable: Option<i64>,
+    customers_id: Option<i64>,
+    projects_id: Option<i64>,
+    subprojects_id: Option<i64>,
+    services_id: Option<i64>,
 }
 
 impl RawEntry {
@@ -487,6 +545,10 @@ impl RawEntry {
             text: self.text.filter(|text| !text.trim().is_empty()),
             // 1 Billable, 2 Billed; 0 not billable, -1 not available.
             billable: self.billable.is_some_and(|billable| billable >= 1),
+            customer_id: self.customers_id,
+            project_id: self.projects_id,
+            subproject_id: self.subprojects_id,
+            service_id: self.services_id,
         }))
     }
 }
@@ -580,8 +642,9 @@ impl TimeTracker {
         let connected = StoredTimeTracker {
             email: email.to_owned(),
             user_id: me.id,
-            user_name: me.name,
+            user_name: me.name.clone(),
             needs_login: false,
+            edit_lock: edit_lock_date(&me),
         };
         // Built before anything is stored, so its failure changes nothing.
         let key_entry = entry(keyring, &self.app_id, email)?;
@@ -839,6 +902,51 @@ impl TimeTracker {
                 })
                 .ok_or(TrackerError::Unreachable(lost))
         }
+    }
+
+    /// Replaces Time entry `id`'s fields once (#126). A PUT whose answer
+    /// is lost is never blindly resent: the span is read back and the
+    /// entry there, if it now matches what was sent, is the edit;
+    /// unconfirmed either way, [`TrackerError::Uncertain`].
+    pub fn update(
+        &self,
+        store: &Mutex<Store>,
+        id: i64,
+        entry: &NewEntry<'_>,
+    ) -> Result<Created, TrackerError> {
+        let span = |text: &str| {
+            text.parse::<Timestamp>()
+                .map_err(|err| TrackerError::Server(format!("{text:?}: {err}")))
+        };
+        let (since, until) = (span(entry.time_since)?, span(entry.time_until)?);
+        let (from, to) = (
+            since.saturating_sub(WIDEN).unwrap_or(since),
+            until.saturating_add(WIDEN).unwrap_or(until),
+        );
+        self.with_login(store, |login, tracker| {
+            let lost = match self.api.update(login, id, entry) {
+                Err(TrackerError::Unreachable(what) | TrackerError::Server(what)) => what,
+                other => return other,
+            };
+            let found = self
+                .api
+                .entries(login, tracker.user_id, from, to)
+                .map_err(|_| TrackerError::Uncertain(lost.clone()))?;
+            found
+                .into_iter()
+                .find(|edited| {
+                    edited.id == id
+                        && edited.since == since.as_second()
+                        && edited.until == until.as_second()
+                        && edited.text.as_deref() == entry.text
+                })
+                .map(|edited| Created {
+                    id: edited.id,
+                    billable: edited.billable,
+                    stopped_clock: false,
+                })
+                .ok_or(TrackerError::Uncertain(lost))
+        })
     }
 
     /// Re-reads `from..to` from Clockodo into the cache: the reconcile

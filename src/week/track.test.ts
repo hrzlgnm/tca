@@ -41,6 +41,10 @@ const entry = (start: string, end: string, project: string, service: string): Ti
   service,
   text: null,
   billable: true,
+  customerId: 1,
+  projectId: 10,
+  subprojectId: null,
+  serviceId: 5,
 })
 
 describe('the picker', () => {

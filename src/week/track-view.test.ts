@@ -14,7 +14,12 @@ import WeekView from './WeekView.svelte'
 type Args = Record<string, unknown>
 
 const calendars = [{ id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false }]
-const ada: TimeTrackerStatus = { email: 'ada@example.org', userName: 'Ada', needsLogin: false }
+const ada: TimeTrackerStatus = {
+  email: 'ada@example.org',
+  userName: 'Ada',
+  needsLogin: false,
+  editLock: null,
+}
 
 function timed(title: string, startUtc: string, endUtc: string): OccurrenceView {
   const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })
@@ -48,6 +53,10 @@ const mockups: TimeEntryView = {
   service: 'Design',
   text: 'Mockups',
   billable: true,
+  customerId: 1,
+  projectId: 10,
+  subprojectId: null,
+  serviceId: 5,
 }
 const review: TimeEntryView = {
   ...mockups,
@@ -106,6 +115,10 @@ function serve(served: Served) {
           return served.suggestion ?? null
         case 'get_last_used_choice':
           return served.lastUsed ?? null
+        case 'update_time_entry':
+          return { ...booked, occurrenceId: null }
+        case 'delete_time_entry':
+          return { occurrenceId: null }
         case 'get_clockodo_pickers':
           return (
             served.pickers ?? {
@@ -151,6 +164,10 @@ const booked = {
     service: 'Meetings',
     text: 'Planning',
     billable: false,
+    customerId: 1,
+    projectId: 10,
+    subprojectId: null,
+    serviceId: 5,
   },
   occurrenceId: { calendarId: 1, uid: 'Planning', recurrenceId: null },
   stoppedClock: false,
@@ -207,6 +224,23 @@ const lastUsed = {
 }
 
 const manualBooked = { ...booked, occurrenceId: null }
+
+/** Lists containing the lane entries' booked ids, so an editor pre-fills. */
+const entryPickers = {
+  customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+  projects: [
+    {
+      id: 10,
+      customerId: 1,
+      name: 'tca',
+      billableDefault: true,
+      countSubprojects: 0,
+      serviceAssignments: [],
+    },
+  ],
+  subprojects: [],
+  services: [{ id: 5, name: 'Meetings' }],
+}
 
 test('b books a Time entry without an Event, pre-filled from the last-used choice (#126)', async () => {
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
@@ -337,6 +371,125 @@ test('Undo after a manual booking deletes only the new Time entry (#126)', async
   await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
 
   await waitFor(() => expect(calls).toContainEqual(['undo_tracking', { entryId: 900 }]))
+})
+
+test('clicking a lane entry edits it, and Undo writes the old fields back (#126)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 1,
+    choice: { customerId: 1, projectId: 10, serviceId: 5, billable: true },
+    start: '2026-12-14T08:00:00Z',
+    end: '2026-12-14T09:00:00Z',
+    text: 'Mockups',
+  })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
+  await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'update_time_entry')).toHaveLength(2))
+})
+
+test('deleting from the editor removes the entry, and Undo re-books it (#126)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(calls).toContainEqual(['delete_time_entry', { entryId: 1 }]))
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    occurrenceId: null,
+    start: '2026-12-14T08:00:00Z',
+    end: '2026-12-14T09:00:00Z',
+    text: 'Mockups',
+  })
+})
+
+test('an entry before the edit lock opens read-only, with the reason (#126)', async () => {
+  serve({ tracker: { ...ada, editLock: '2026-12-15' }, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(dialog.textContent).toContain('before the edit lock')
+  expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
+})
+
+const lanePoint = async (hours: number) => {
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const column = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+  return { clientX: ((column.left + column.width * 0.82) / 100) * WIDTH, clientY: hours * HOUR }
+}
+
+test('dragging a lane entry moves it on drop, keeping its span (#126)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(10)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 1,
+    start: '2026-12-14T09:30:00Z',
+    end: '2026-12-14T10:30:00Z',
+  })
+})
+
+test('Ctrl+dragging a lane entry copies it on drop, unlinked (#126)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], booked: manualBooked })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(12)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, ctrlKey: true, pointerId: 1 })
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    occurrenceId: null,
+    start: '2026-12-14T11:30:00Z',
+    end: '2026-12-14T12:30:00Z',
+    text: 'Mockups',
+  })
+})
+
+test('Shift+drop opens the editor on the pending move; Esc applies nothing (#126)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(12)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, shiftKey: true, pointerId: 1 })
+
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(dialog.textContent).toContain('11:30–12:30')
+  await fireEvent.keyDown(dialog.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
 })
 
 test('editing a 23:30 manual span times stays on the same day (#126 review)', async () => {

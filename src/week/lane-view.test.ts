@@ -15,7 +15,12 @@ type Args = Record<string, unknown>
 const calendars = [
   { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#6e56cf' },
 ]
-const ada: TimeTrackerStatus = { email: 'ada@example.org', userName: 'Ada', needsLogin: false }
+const ada: TimeTrackerStatus = {
+  email: 'ada@example.org',
+  userName: 'Ada',
+  needsLogin: false,
+  editLock: null,
+}
 
 function timed(title: string, startUtc: string, endUtc: string): OccurrenceView {
   const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })
@@ -49,6 +54,10 @@ const mockups: TimeEntryView = {
   service: 'Design',
   text: 'Mockups',
   billable: true,
+  customerId: 1,
+  projectId: 10,
+  subprojectId: null,
+  serviceId: 5,
 }
 const review: TimeEntryView = {
   ...mockups,
@@ -80,6 +89,22 @@ function serve(served: Served) {
           return served.tracker ?? null
         case 'refresh_time_entries':
           return null
+        case 'get_clockodo_pickers':
+          return {
+            customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [5] }],
+            projects: [
+              {
+                id: 10,
+                customerId: 1,
+                name: 'Website',
+                billableDefault: true,
+                countSubprojects: 0,
+                serviceAssignments: [],
+              },
+            ],
+            subprojects: [],
+            services: [{ id: 5, name: 'Design' }],
+          }
       }
       throw new Error(`unexpected command ${cmd}`)
     },
@@ -128,24 +153,17 @@ test('Time entries run beside the day, merged back to back, with times, duration
   )
 })
 
-test('a run opens its read-only details', async () => {
+test('a run opens its editor, pre-filled from the entry (#126)', async () => {
   serve({ tracker: ada, entries: [mockups, review] })
   render(WeekView, { zone: 'UTC' })
   await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
 
-  const details = await screen.findByRole('dialog', { name: 'Time entry: Acme' })
-  for (const text of [
-    'Website · Design',
-    '08:00 – 09:45',
-    '1h 45m',
-    'Mockups',
-    'Review',
-    'Billable',
-  ]) {
-    expect(details.textContent).toContain(text)
+  const editor = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  for (const text of ['Acme', 'Website', 'Design', '08:00–09:00', 'Mockups']) {
+    expect(editor.textContent).toContain(text)
   }
-  expect(within(details).queryByRole('textbox')).toBeNull()
-  await fireEvent.keyDown(window, { key: 'Escape' })
+  expect(within(editor).getByRole('button', { name: /^Save/ })).toBeTruthy()
+  await fireEvent.keyDown(editor.querySelector('.track')!, { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 

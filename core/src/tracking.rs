@@ -46,6 +46,20 @@ pub struct Booking {
     pub text: String,
 }
 
+/// One edit to a booked Time entry (#126): the entry's id and its new
+/// fields. Carries no Occurrence — an edit never writes a link, a
+/// Tracking mapping or the last-used choice.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryEdit {
+    pub entry_id: i64,
+    pub choice: Choice,
+    /// RFC 3339 instants on one day.
+    pub start: String,
+    pub end: String,
+    pub text: String,
+}
+
 /// [`book`]'s answer: the Time entry as Clockodo stored it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -219,6 +233,10 @@ pub fn book(
             "a Time entry cannot span more than a day",
         ));
     }
+    // Entries before the edit lock refuse writes before any request
+    // goes out (#126); the lock as last read at connect lives in the
+    // store, so pre-flight needs no extra call.
+    locked_out(store, since)?;
     // The recheck bypasses the picker cache with a fresh fetch (#127),
     // which also reseeds it with what Clockodo offers now.
     let mapping = named(&booking.choice, &tracker.fresh_pickers(store)?)?;
@@ -247,6 +265,10 @@ pub fn book(
         service: mapping.service.clone(),
         text: text.map(str::to_owned),
         billable: created.billable,
+        customer_id: Some(mapping.customer_id),
+        project_id: mapping.project_id,
+        subproject_id: mapping.subproject_id,
+        service_id: Some(mapping.service_id),
     };
     let recorded = {
         let mut store = lock(store);
@@ -298,6 +320,150 @@ pub fn book(
         entry: contract::time_entry_view(entry, i64::MIN..i64::MAX)?,
         occurrence_id: booking.occurrence_id.clone(),
         stopped_clock: created.stopped_clock,
+    })
+}
+
+/// The UTC day (`YYYY-MM-DD`) an instant falls on; ISO dates compare
+/// lexicographically, which is all the lock and multi-day checks need.
+fn day_of(seconds: i64) -> String {
+    Timestamp::from_second(seconds)
+        .map(|at| at.strftime("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+/// Refuses a write starting before the edit lock, when one is known.
+fn locked_out(store: &Mutex<Store>, at: Timestamp) -> Result<(), ApiError> {
+    let lock = lock(store).edit_lock()?;
+    if let Some(lock) = lock.filter(|lock| at.strftime("%Y-%m-%d").to_string() < *lock) {
+        return Err(ApiError::validation(format!(
+            "entries before {lock} are locked by the edit lock"
+        )));
+    }
+    Ok(())
+}
+
+/// The core-side half of the single-day invariant (#126): a cached
+/// entry spanning two UTC days, or starting before the edit lock, is
+/// refused edits and deletes alike — the UI shows the same reasons
+/// read-only, but the invariant must not depend on the popover.
+fn editable(entry: &StoredTimeEntry, edit_lock: Option<&str>) -> Result<(), ApiError> {
+    if day_of(entry.since) != day_of(entry.until) {
+        return Err(ApiError::validation(
+            "multi-day Time entries cannot be edited or deleted in tca",
+        ));
+    }
+    if let Some(lock) = edit_lock.filter(|lock| day_of(entry.since).as_str() < *lock) {
+        return Err(ApiError::validation(format!(
+            "this entry is before the edit lock ({lock})"
+        )));
+    }
+    Ok(())
+}
+
+/// The cached entry `id`, if the lane holds it.
+fn cached(store: &Mutex<Store>, id: i64) -> Result<Option<StoredTimeEntry>, ApiError> {
+    Ok(lock(store)
+        .time_entries_overlapping(i64::MIN, i64::MAX)?
+        .into_iter()
+        .find(|entry| entry.id == id))
+}
+
+/// Replaces Time entry `entry_id`'s fields in Clockodo, once (#126):
+/// the same recheck, errors and lost-answer resync as booking, but no
+/// Occurrence link, Tracking mapping or last-used choice is written —
+/// editing is not booking. Undo is the caller writing the prior
+/// fields back through here.
+pub fn update_time_entry(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    edit: &EntryEdit,
+) -> Result<Booked, ApiError> {
+    let _one_at_a_time = lock(&tracker.refreshing);
+    let instant = |text: &str| {
+        text.parse::<Timestamp>()
+            .map_err(|_| ApiError::validation(format!("{text:?} is not a time")))
+    };
+    let (since, until) = (instant(&edit.start)?, instant(&edit.end)?);
+    if until <= since {
+        return Err(ApiError::validation("the entry must end after it starts"));
+    }
+    let current = cached(store, edit.entry_id)?
+        .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
+    let edit_lock = lock(store).edit_lock()?;
+    editable(&current, edit_lock.as_deref())?;
+    locked_out(store, since)?;
+    let mapping = named(&edit.choice, &tracker.fresh_pickers(store)?)?;
+    let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let (time_since, time_until) = (utc(since), utc(until));
+    let text = Some(edit.text.trim()).filter(|text| !text.is_empty());
+    let created = tracker.update(
+        store,
+        edit.entry_id,
+        &NewEntry {
+            customers_id: mapping.customer_id,
+            projects_id: mapping.project_id,
+            subprojects_id: mapping.subproject_id,
+            services_id: mapping.service_id,
+            billable: u8::from(mapping.billable),
+            time_since: &time_since,
+            time_until: &time_until,
+            text,
+        },
+    )?;
+    let entry = StoredTimeEntry {
+        id: edit.entry_id,
+        since: since.as_second(),
+        until: until.as_second(),
+        customer: mapping.customer.clone(),
+        project: mapping.project.clone(),
+        service: mapping.service.clone(),
+        text: text.map(str::to_owned),
+        billable: created.billable,
+        customer_id: Some(mapping.customer_id),
+        project_id: mapping.project_id,
+        subproject_id: mapping.subproject_id,
+        service_id: Some(mapping.service_id),
+    };
+    let mut store = lock(store);
+    store.record_update(&entry)?;
+    let occurrence_id = store
+        .tracked_occurrences()?
+        .into_iter()
+        .find(|(_, entry_id)| *entry_id == edit.entry_id)
+        .map(|(occurrence, _)| OccurrenceId {
+            calendar_id: occurrence.calendar.raw(),
+            uid: occurrence.uid,
+            recurrence_id: Some(occurrence.recurrence_id).filter(|rid| !rid.is_empty()),
+        });
+    Ok(Booked {
+        entry: contract::time_entry_view(entry, i64::MIN..i64::MAX)?,
+        occurrence_id,
+        stopped_clock: false,
+    })
+}
+
+/// Deletes Time entry `entry_id` from the Time tracker and the lane
+/// (#126): the guarded counterpart of [`undo`], which retracts a
+/// just-made booking. Multi-day and locked entries refuse here as
+/// they do edits; deleting removes any Event's tracked marker.
+pub fn delete_time_entry(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    entry_id: i64,
+) -> Result<Undone, ApiError> {
+    let _one_at_a_time = lock(&tracker.refreshing);
+    let current = cached(store, entry_id)?
+        .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
+    let edit_lock = lock(store).edit_lock()?;
+    editable(&current, edit_lock.as_deref())?;
+    tracker.delete(store, entry_id)?;
+    let occurrence = lock(store).remove_time_entry(entry_id)?;
+    Ok(Undone {
+        occurrence_id: occurrence.map(|occurrence| OccurrenceId {
+            calendar_id: occurrence.calendar.raw(),
+            uid: occurrence.uid,
+            recurrence_id: Some(occurrence.recurrence_id).filter(|rid| !rid.is_empty()),
+        }),
     })
 }
 

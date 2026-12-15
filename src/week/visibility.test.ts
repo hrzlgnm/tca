@@ -93,7 +93,7 @@ function serve(served: Served) {
           return false
         case 'get_clockodo_status':
           return served.tracked
-            ? { email: 'ada@example.org', userName: 'Ada', needsLogin: false }
+            ? { email: 'ada@example.org', userName: 'Ada', needsLogin: false, editLock: null }
             : null
         case 'refresh_time_entries':
           return null
@@ -206,6 +206,10 @@ test('a hidden Calendar counts in neither the lane’s untracked spans nor the d
     service: 'Design',
     text: 'Standup',
     billable: true,
+    customerId: 1,
+    projectId: 10,
+    subprojectId: null,
+    serviceId: 5,
   }
   serve({
     calendars: [calendar(1, 'Work'), calendar(2, 'Home', { hidden: true })],

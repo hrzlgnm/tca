@@ -229,6 +229,12 @@ pub struct TimeEntryView {
     pub service: String,
     pub text: Option<String>,
     pub billable: bool,
+    /// The ids it was booked with (#126), when Clockodo listed them;
+    /// the editor pre-fills from these.
+    pub customer_id: Option<i64>,
+    pub project_id: Option<i64>,
+    pub subproject_id: Option<i64>,
+    pub service_id: Option<i64>,
 }
 
 /// [`get_range`]'s answer.
@@ -469,6 +475,10 @@ pub(crate) fn time_entry_view(
         service: entry.service,
         text: entry.text,
         billable: entry.billable,
+        customer_id: entry.customer_id,
+        project_id: entry.project_id,
+        subproject_id: entry.subproject_id,
+        service_id: entry.service_id,
     })
 }
 

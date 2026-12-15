@@ -322,11 +322,13 @@ fn a_refresh_reads_every_page_of_the_users_time_entries_over_a_widened_window() 
         serde_json::json!([
             {"id": 1, "start": "2026-12-14T08:00:00Z", "end": "2026-12-14T09:30:00Z",
              "customer": "Acme", "project": "Website", "service": "Design",
-             "text": "Mockups", "billable": true},
+             "text": "Mockups", "billable": true,
+             "customerId": null, "projectId": null, "subprojectId": null, "serviceId": null},
             // Clipped to the range's end, the lump sum left out.
             {"id": 3, "start": "2026-12-15T23:00:00Z", "end": "2026-12-16T00:00:00Z",
              "customer": "Acme", "project": null, "service": "Support",
-             "text": null, "billable": false}
+             "text": null, "billable": false,
+             "customerId": null, "projectId": null, "subprojectId": null, "serviceId": null}
         ])
     );
 }

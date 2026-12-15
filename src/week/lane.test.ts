@@ -26,6 +26,10 @@ function entry(start: string, end: string, more: Partial<TimeEntryView> = {}): T
     service: 'Design',
     text: null,
     billable: true,
+    customerId: 1,
+    projectId: 10,
+    subprojectId: null,
+    serviceId: 5,
     ...more,
   }
 }
