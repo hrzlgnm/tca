@@ -990,8 +990,19 @@ impl EventResource {
                         .map(|offset| start + offset)
                         .unwrap_or(raw.len());
                     let token = raw[start..end].trim();
-                    let identity = identity_of(token, None, clock).ok_or(EditError::NotTimed)?;
-                    let instant = series_instant(identity, clock) + delta_start;
+                    // A UTC bound names its instant directly: resolving
+                    // it through the Series' clock would lose which
+                    // pass of a repeated DST hour it names.
+                    let instant = if token.ends_with(['Z', 'z']) {
+                        IcalRecurDateTime::parse(token.trim_end_matches(['Z', 'z']))
+                            .map_err(|_| EditError::NotTimed)?
+                            .seconds()
+                            + delta_start
+                    } else {
+                        let identity =
+                            identity_of(token, None, clock).ok_or(EditError::NotTimed)?;
+                        series_instant(identity, clock) + delta_start
+                    };
                     let shifted = match &clock.zone {
                         Some(zone) => zone.local(instant),
                         None => IcalRecurDateTime::from_seconds(instant),
@@ -1011,7 +1022,9 @@ impl EventResource {
                     if !token.contains(['T', 't']) {
                         text.truncate(8);
                     }
-                    set_rule_value(line, &[format!("{}{}{}", &raw[..start], text, &raw[end..])]);
+                    let replaced = format!("{}{}{}", &raw[..start], text, &raw[end..]);
+                    let parts: Vec<String> = replaced.split(';').map(str::to_owned).collect();
+                    set_rule_value(line, &parts);
                 }
             }
         }

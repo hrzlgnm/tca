@@ -5021,3 +5021,36 @@ fn a_move_pushes_a_create_in_the_target_and_a_delete_in_the_source() {
     assert!(on_server.contains("SUMMARY:Moved"), "{on_server}");
     assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
+
+#[test]
+fn a_delete_queued_on_a_moves_destination_settles_after_the_move_creates_it() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let source = scratch(&store, id, "move-delete-source");
+    let target_cal = scratch(&store, id, "move-delete-target");
+    let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
+    let source_target = target(source.cal, &href);
+    let target_href = format!("{}a.ics", target_cal.href);
+    pending::queue_move(
+        &mut lock(&store),
+        &source_target,
+        target_cal.cal,
+        &target_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    // Delete the moved Event before anything has synced.
+    pending::queue_delete(&mut lock(&store), &target(target_cal.cal, &target_href)).unwrap();
+
+    // Two pushes cover either Calendar order: the destination Delete
+    // either waits for the Move's create or settles against the
+    // validator the create recorded — but it must settle, not conflict.
+    let _ = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!(report.conflicts, 0, "{report:?}");
+    assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
+    assert!(rig_get(&format!("{}{target_href}", rig_url())).is_none());
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}

@@ -1794,3 +1794,32 @@ fn a_mirrored_duration_override_in_minutes_follows_a_resize() {
     assert!(text.contains("DURATION:PT2700S"), "{text}");
     assert!(text.contains("DURATION:PT20M"), "{text}");
 }
+
+#[test]
+fn a_utc_until_bound_in_the_repeated_dst_hour_shifts_as_an_instant() {
+    // America/New_York falls back on 2026-11-01: 01:30 happens twice,
+    // first at 05:30Z (EDT), then at 06:30Z (EST). A bound naming the
+    // second pass must shift to 07:30Z for a +1h move, not collapse
+    // back to the first pass.
+    let wrap = |body: &str| {
+        EventResource::parse(
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    let mut event = wrap(
+        "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261001T000000Z\r\n\
+         DTSTART;TZID=America/New_York:20261018T013000\r\nDTEND;TZID=America/New_York:20261018T023000\r\n\
+         RRULE:FREQ=WEEKLY;UNTIL=20261101T063000Z\r\nSUMMARY:Weekly\r\n\
+         END:VEVENT\r\n",
+    );
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    event
+        .try_apply(&Edit::Update(Changes {
+            times: Some((at("2026-10-18T06:30:00Z"), at("2026-10-18T07:30:00Z"))),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(text.contains("UNTIL=20261101T073000Z"), "{text}");
+}

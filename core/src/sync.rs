@@ -1209,7 +1209,9 @@ impl Sync {
                         target_href,
                         stored.etag.as_deref(),
                         &stored.raw,
-                        None,
+                        // The PUT's own validator settles a Delete queued
+                        // on the destination while the Move was pending.
+                        stored.etag.as_deref(),
                     )?;
                     match persist(
                         store,
@@ -1234,7 +1236,9 @@ impl Sync {
                                 target_href,
                                 stored.etag.as_deref(),
                                 &stored.raw,
-                                None,
+                                // The PUT's own validator settles a Delete queued
+                                // on the destination while the Move was pending.
+                                stored.etag.as_deref(),
                             )?;
                             match persist(
                                 store,
