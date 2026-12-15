@@ -191,6 +191,8 @@ export interface OccurrenceView {
   readOnly: boolean
   /** The read-only cause is a Read-only Calendar. */
   calendarReadOnly: boolean
+  /** The read-only cause is a Disabled (dormant) Calendar. */
+  calendarDisabled: boolean
   /** An Invitation the user declined: not planned time. */
   declined: boolean
   pending: boolean
@@ -262,8 +264,15 @@ export interface MutationResult {
 export interface CalendarView {
   id: number
   accountId: number
+  /** The name to show everywhere: the Display name when set, else the server name. */
   name: string
+  /** The server-given name, for when the two differ. */
+  serverName: string
+  /** The locally set Display name, or `null` to show the server name. */
+  displayNameOverride: string | null
   gone: boolean
+  /** Switched off: dormant, with Events and unsynced changes held. */
+  disabled: boolean
   /** The server grants no write to it. */
   readOnly: boolean
   /** The Calendar's stored colour, one of the picker's swatches. */
@@ -333,6 +342,10 @@ export const setCalendarColor = (calendarId: number, color: string) =>
   invoke<null>('set_calendar_color', { calendarId, color })
 export const setCalendarHidden = (calendarId: number, hidden: boolean) =>
   invoke<null>('set_calendar_hidden', { calendarId, hidden })
+export const setCalendarDisabled = (calendarId: number, disabled: boolean) =>
+  invoke<null>('set_calendar_disabled', { calendarId, disabled })
+export const setCalendarDisplayName = (calendarId: number, displayName: string) =>
+  invoke<null>('set_calendar_display_name', { calendarId, displayName })
 export const removeCalendar = (calendarId: number) =>
   invoke<null>('remove_calendar', { calendarId })
 export const getRange = (query: RangeQuery) => invoke<RangeView>('get_range', { query })

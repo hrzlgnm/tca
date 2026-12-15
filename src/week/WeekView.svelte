@@ -213,7 +213,7 @@
   /** Until the first load lands, no Calendars means "not known yet", not "no Account". */
   let calendarsLoaded = $state(false)
   const writableCalendars = $derived(
-    calendars.filter((calendar) => !calendar.gone && !calendar.readOnly),
+    calendars.filter((calendar) => !calendar.gone && !calendar.readOnly && !calendar.disabled),
   )
   /** Where a new Event goes unless a Calendar is named: the writable ones
    * the user has not hidden. The popover's picker still offers every
@@ -264,12 +264,21 @@
     colorAt = { x: dot.left - head.left, y: dot.bottom - head.top + 6 }
     colorForId = calendar.id
   }
-  /** Calendars the user hid from the week view. Hiding is view-only:
-   * sync, Reminders, search and the explicit Calendar pickers ignore it;
-   * only implicit defaults (defaultCalendars) skip hidden Calendars. */
-  const hiddenIds = $derived(new Set(calendars.filter((c) => c.hidden).map((c) => c.id)))
+  /** Calendars kept out of the grid: hidden ones (view-only: sync,
+   * Reminders, search and the explicit Calendar pickers ignore hiding;
+   * only implicit defaults skip them) and Disabled ones (dormant: nothing
+   * shows, syncs or is picked). */
+  const hiddenIds = $derived(
+    new Set(calendars.filter((c) => c.hidden || c.disabled).map((c) => c.id)),
+  )
+  /** Enabled Calendars: not switched off. */
+  const enabledCalendars = $derived(calendars.filter((c) => !c.disabled))
   const allHidden = $derived(
-    calendars.some((c) => !c.gone) && calendars.every((c) => c.gone || c.hidden),
+    enabledCalendars.some((c) => !c.gone) && enabledCalendars.every((c) => c.gone || c.hidden),
+  )
+  /** No enabled Calendar at all: every live Calendar is switched off. */
+  const allDisabled = $derived(
+    calendars.some((c) => c.disabled) && calendars.every((c) => c.gone || c.disabled),
   )
   /** Shows or hides Calendars at once; if the store refuses any, the
    * legend and grid are re-read from it, so overlapping refusals can't
@@ -287,7 +296,7 @@
   const toggleHidden = (calendar: CalendarView) => setHidden([calendar.id], !calendar.hidden)
   const showAll = () =>
     setHidden(
-      calendars.filter((c) => c.hidden && !c.gone).map((c) => c.id),
+      calendars.filter((c) => c.hidden && !c.gone && !c.disabled).map((c) => c.id),
       false,
     )
   function focusDot(calendarId: number) {
@@ -391,16 +400,38 @@
     if (!laneOn) laneOpen = null
   }
 
-  /** An open popover follows a reload's read-only state; its draft stays. */
+  /** An open popover follows a reload's read-only state; its draft stays.
+   * A Calendar that turns Disabled closes the popover and the tracking
+   * dialog for its Occurrences outright: dormant means not shown. */
   function refreshOpen(fresh: OccurrenceView[]) {
-    const open = editing?.occurrence
-    if (!editing || !open) return
-    const now = fresh.find((one) => key(one) === key(open))
-    if (!now) return
-    if (now.readOnly === open.readOnly && now.calendarReadOnly === open.calendarReadOnly) return
-    editing = {
-      ...editing,
-      occurrence: { ...open, readOnly: now.readOnly, calendarReadOnly: now.calendarReadOnly },
+    const current = editing
+    if (current?.occurrence) {
+      const open = current.occurrence
+      const now = fresh.find((one) => key(one) === key(open))
+      if (now?.calendarDisabled) {
+        // closePopover, not just `editing = null`: a detail request still
+        // pending from openPopover must not reopen the popover when it
+        // lands — closing bumps the opening generation it checks.
+        closePopover()
+      } else if (
+        now &&
+        (now.readOnly !== open.readOnly || now.calendarReadOnly !== open.calendarReadOnly)
+      ) {
+        editing = {
+          ...current,
+          occurrence: {
+            ...open,
+            readOnly: now.readOnly,
+            calendarReadOnly: now.calendarReadOnly,
+            calendarDisabled: now.calendarDisabled,
+          },
+        }
+      }
+    }
+    const trackedState = tracking
+    if (trackedState) {
+      const tracked = fresh.find((one) => key(one) === key(trackedState.occurrence))
+      if (tracked?.calendarDisabled) tracking = null
     }
   }
 
@@ -550,6 +581,7 @@
       foreignZone: false,
       readOnly: false,
       calendarReadOnly: false,
+      calendarDisabled: false,
       declined: false,
       pending: true,
       conflict: false,
@@ -589,9 +621,11 @@
   const readOnlyReason = (occurrence: OccurrenceView) =>
     calendarGone(occurrence)
       ? 'Its Calendar is gone from the server'
-      : occurrence.calendarReadOnly
-        ? 'Its Calendar is read-only'
-        : 'Only a Reply can change it'
+      : occurrence.calendarDisabled
+        ? 'Its Calendar is disabled'
+        : occurrence.calendarReadOnly
+          ? 'Its Calendar is read-only'
+          : 'Only a Reply can change it'
   const movable = (occurrence: OccurrenceView) =>
     !occurrence.allDay && !occurrence.readOnly && !isGhost(occurrence)
   const unmovable = (occurrence: OccurrenceView) =>
@@ -1271,7 +1305,12 @@
   const quickDraft = (query: string) => {
     const draft = parseQuick(query, today, calendars)
     if (draft?.calendarId != null) {
-      return writableCalendars.some((calendar) => calendar.id === draft.calendarId) ? draft : null
+      if (writableCalendars.some((calendar) => calendar.id === draft.calendarId)) return draft
+      // The name matched a Calendar that can't be written to (Disabled,
+      // read-only or gone) — an enabled same-prefix Calendar may still
+      // match. If none does, the explicit name stands and no draft is made.
+      const retry = parseQuick(query, today, writableCalendars)
+      return retry?.calendarId != null ? retry : null
     }
     return calendars.length && defaultCalendars.length === 0 ? null : draft
   }
@@ -1433,12 +1472,12 @@
     },
     // The legend's toggles, for the keyboard: Tab walks the grid, not the header.
     ...calendars
-      .filter((calendar) => !calendar.gone)
+      .filter((calendar) => !calendar.gone && !calendar.disabled)
       .map((calendar) => ({
         label: `${calendar.hidden ? 'Show' : 'Hide'} Calendar “${calendar.name}”`,
         run: () => toggleHidden(calendar),
       })),
-    ...(calendars.some((calendar) => calendar.hidden && !calendar.gone)
+    ...(calendars.some((calendar) => calendar.hidden && !calendar.gone && !calendar.disabled)
       ? [{ label: 'Show all Calendars', run: showAll }]
       : []),
     // From the first run, Tab and Shift+Tab move between runs.
@@ -1718,7 +1757,7 @@
       </div>
     {/if}
     <ul class="legend" aria-label="Calendars">
-      {#each calendars as calendar (calendar.id)}
+      {#each enabledCalendars as calendar (calendar.id)}
         <li
           style="--c:{colorOf.get(calendar.id)}"
           class:gone={calendar.gone}
@@ -1784,7 +1823,9 @@
       {hiddenOnly.length === 1 ? 'Occurrence' : 'Occurrences'} on the hidden weekend, show weekend
     </button>
   {/if}
-  {#if allHidden}
+  {#if allDisabled}
+    <p class="allhidden">All Calendars disabled — enable one in Accounts</p>
+  {:else if allHidden}
     <p class="allhidden">
       All Calendars hidden <button onclick={showAll}>Show all</button>
     </p>

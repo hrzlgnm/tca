@@ -182,6 +182,7 @@ fn get_range_joins_a_week_in_time_order_with_zoned_times() {
             "foreignZone": false,
             "readOnly": false,
             "calendarReadOnly": false,
+            "calendarDisabled": false,
             "declined": false,
             "pending": false,
             "conflict": false,
@@ -737,6 +738,137 @@ fn set_calendar_hidden_hides_and_shows_a_calendar_in_the_list() {
     assert_eq!(err.kind, ErrorKind::ReadOnly);
     let err = contract::set_calendar_hidden(&f.store, 9999, true).unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
+}
+
+#[test]
+fn disabling_a_calendar_is_independent_of_hidden_and_refuses_gone() {
+    let mut f = fixture();
+    contract::set_calendar_hidden(&f.store, f.cal.raw(), true).unwrap();
+    contract::set_calendar_disabled(&f.store, f.cal.raw(), true).unwrap();
+    let view = &contract::list_calendars(&f.store).unwrap()[0];
+    assert!(view.disabled);
+    assert!(view.hidden, "disabling leaves visibility untouched");
+    contract::set_calendar_disabled(&f.store, f.cal.raw(), false).unwrap();
+    let view = &contract::list_calendars(&f.store).unwrap()[0];
+    assert!(!view.disabled);
+    assert!(view.hidden, "re-enabling restores prior visibility");
+
+    f.store.mark_calendar_gone(f.cal).unwrap();
+    let err = contract::set_calendar_disabled(&f.store, f.cal.raw(), true).unwrap_err();
+    assert!(err.message.contains("gone from the server"), "{err:?}");
+    let err = contract::set_calendar_disabled(&f.store, 9999, true).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+}
+
+#[test]
+fn a_display_name_overrides_the_server_name_everywhere_it_is_named() {
+    let f = fixture();
+    contract::set_calendar_display_name(&f.store, f.cal.raw(), "  My Work  ").unwrap();
+    let view = &contract::list_calendars(&f.store).unwrap()[0];
+    assert_eq!(view.name, "My Work");
+    assert_eq!(view.server_name, "Work");
+    assert_eq!(view.display_name_override.as_deref(), Some("My Work"));
+
+    // A server-side rename neither clobbers the override nor the effective name.
+    f.store
+        .refresh_calendar(
+            f.account,
+            "/dav/calendars/me/work/",
+            "Renamed on server",
+            false,
+        )
+        .unwrap();
+    let view = &contract::list_calendars(&f.store).unwrap()[0];
+    assert_eq!(view.name, "My Work");
+    assert_eq!(view.server_name, "Renamed on server");
+
+    // Clearing (empty or blank) restores the server name.
+    contract::set_calendar_display_name(&f.store, f.cal.raw(), "   ").unwrap();
+    let view = &contract::list_calendars(&f.store).unwrap()[0];
+    assert_eq!(view.name, "Renamed on server");
+    assert_eq!(view.display_name_override, None);
+    assert_eq!(view.server_name, "Renamed on server");
+}
+
+#[test]
+fn a_display_name_is_allowed_on_disabled_and_read_only_but_not_gone() {
+    let mut f = fixture();
+    contract::set_calendar_disabled(&f.store, f.cal.raw(), true).unwrap();
+    contract::set_calendar_display_name(&f.store, f.cal.raw(), "Dormant").unwrap();
+    assert_eq!(
+        contract::list_calendars(&f.store).unwrap()[0].name,
+        "Dormant"
+    );
+
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_display_name(&f.store, f.cal.raw(), "Still dormant").unwrap();
+
+    f.store.mark_calendar_gone(f.cal).unwrap();
+    let err = contract::set_calendar_display_name(&f.store, f.cal.raw(), "Frozen").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+}
+
+#[test]
+fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
+    let mut f = fixture();
+    let occ = id(f.cal, "standup@tca", None);
+    contract::set_calendar_disabled(&f.store, f.cal.raw(), true).unwrap();
+
+    let err = contract::create_event(
+        &mut f.store,
+        &NewEvent {
+            calendar_id: f.cal.raw(),
+            title: "Not sent".into(),
+            location: None,
+            start: "2026-12-14T09:00".into(),
+            end: "2026-12-14T10:00".into(),
+            uid: None,
+        },
+        "Europe/Berlin",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+    assert!(err.message.contains("disabled"), "{err:?}");
+
+    let detail = json_of(contract::get_occurrence(&f.store, &occ, "Europe/Berlin").unwrap());
+    assert_eq!(detail["occurrence"]["readOnly"], json!(true));
+    assert_eq!(
+        detail["occurrence"]["calendarDisabled"],
+        json!(true),
+        "the cause is Disabled, not Read-only"
+    );
+}
+
+#[test]
+fn held_changes_on_a_disabled_calendar_leave_status_but_not_the_removal_count() {
+    let mut f = fixture();
+    contract::create_event(
+        &mut f.store,
+        &NewEvent {
+            calendar_id: f.cal.raw(),
+            title: "Held".into(),
+            location: None,
+            start: "2026-12-14T09:00".into(),
+            end: "2026-12-14T10:00".into(),
+            uid: None,
+        },
+        "Europe/Berlin",
+    )
+    .unwrap();
+    assert_eq!(contract::get_sync_status(&f.store).unwrap().pending, 1);
+
+    contract::set_calendar_disabled(&f.store, f.cal.raw(), true).unwrap();
+    let status = contract::get_sync_status(&f.store).unwrap();
+    assert_eq!(status.pending, 0, "held intents leave status reporting");
+    assert_eq!(status.accounts[0].pending, 0);
+    assert_eq!(
+        f.store.accounts().unwrap()[0].unsynced_changes,
+        1,
+        "but still count in the Account-removal warning"
+    );
+
+    contract::set_calendar_disabled(&f.store, f.cal.raw(), false).unwrap();
+    assert_eq!(contract::get_sync_status(&f.store).unwrap().pending, 1);
 }
 
 #[test]

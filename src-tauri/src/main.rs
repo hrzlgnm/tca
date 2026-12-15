@@ -80,6 +80,8 @@ fn main() {
             calendar::list_calendars,
             calendar::set_calendar_color,
             calendar::set_calendar_hidden,
+            calendar::set_calendar_disabled,
+            calendar::set_calendar_display_name,
             calendar::remove_calendar,
             calendar::get_range,
             calendar::get_occurrence,

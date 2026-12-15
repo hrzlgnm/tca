@@ -182,6 +182,14 @@ CREATE TABLE tracked_occurrences (
 -- preference only: sync, Reminders and explicit pickers ignore it.
 ALTER TABLE calendars ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- A Calendar switched off in Accounts (issue #155): dormant, with its
+-- Events and unsynced changes held. Independent of hidden; gone clears it.
+-- display_name_override is the local Display name shown instead of the
+-- server name; NULL shows the server name. Never written to the server.
+ALTER TABLE calendars ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE calendars ADD COLUMN display_name_override TEXT;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -322,6 +330,22 @@ pub struct StoredCalendar {
     pub color: String,
     /// The user hid it from the week view; a display preference only.
     pub hidden: bool,
+    /// Switched off in Accounts: dormant (no sync, display, pickers or
+    /// editing), with local Events and unsynced changes held.
+    pub disabled: bool,
+    /// The locally set Display name; `None` shows the server name.
+    pub display_name_override: Option<String>,
+}
+
+impl StoredCalendar {
+    /// The name to show wherever the Calendar is named: the local Display
+    /// name when set, else the server-given name.
+    pub fn effective_name(&self) -> &str {
+        self.display_name_override
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&self.display_name)
+    }
 }
 
 /// Where a Calendar's sync stands: the `sync-collection` token, the last
@@ -963,7 +987,12 @@ impl Store {
     /// `calendar-gone` Conflict. The Calendar and its resources stay visible.
     pub fn mark_calendar_gone(&mut self, calendar: CalendarId) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
-        tx.execute("UPDATE calendars SET gone = 1 WHERE id = ?1", [calendar.0])?;
+        // `gone` supersedes `disabled`: a dormant Calendar discovered
+        // deleted on re-enable loses the flag; the tombstone takes over.
+        tx.execute(
+            "UPDATE calendars SET gone = 1, disabled = 0 WHERE id = ?1",
+            [calendar.0],
+        )?;
         tx.execute(
             "UPDATE pending_changes
              SET state = 'conflict', conflict_reason = 'calendar-gone', next_attempt_at = NULL
@@ -1029,7 +1058,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, account_id, href, display_name, gone, read_only, color, hidden FROM calendars
+                "SELECT id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override FROM calendars
                  WHERE id = ?1",
                 [calendar.0],
                 calendar_from_row,
@@ -1079,10 +1108,41 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// Switches a Calendar off (dormant) or back on. Independent of
+    /// `hidden`. Returns whether the choice changed.
+    pub fn set_calendar_disabled(
+        &self,
+        calendar: CalendarId,
+        disabled: bool,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE calendars SET disabled = ?2 WHERE id = ?1 AND disabled <> ?2",
+            params![calendar.0, disabled],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Sets the local Display name shown instead of the server name;
+    /// `None` (or an empty name) clears the override. A local display
+    /// preference: never written to the server. Returns whether it changed.
+    pub fn set_calendar_display_name(
+        &self,
+        calendar: CalendarId,
+        display_name: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let name = display_name.filter(|name| !name.is_empty());
+        let changed = self.conn.execute(
+            "UPDATE calendars SET display_name_override = ?2
+             WHERE id = ?1 AND display_name_override IS NOT ?2",
+            params![calendar.0, name],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Every Calendar of one Account, oldest first.
     pub fn calendars(&self, account: AccountId) -> Result<Vec<StoredCalendar>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, account_id, href, display_name, gone, read_only, color, hidden FROM calendars
+            "SELECT id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override FROM calendars
              WHERE account_id = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map([account.0], calendar_from_row)?;
@@ -1092,7 +1152,7 @@ impl Store {
     /// Every Calendar of every Account, oldest first.
     pub fn all_calendars(&self) -> Result<Vec<StoredCalendar>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, account_id, href, display_name, gone, read_only, color, hidden FROM calendars ORDER BY id",
+            "SELECT id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override FROM calendars ORDER BY id",
         )?;
         let rows = stmt.query_map([], calendar_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1951,12 +2011,14 @@ impl Store {
         Ok(changes)
     }
 
-    /// How many of the Account's changes are in each state.
+    /// How many of the Account's changes are in each state, for status
+    /// reporting: held changes on Disabled Calendars are excluded (they
+    /// stay counted in the Account-removal warning's unsynced total).
     pub fn change_counts(&self, account: AccountId) -> Result<ChangeCounts, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT p.state, count(*) FROM pending_changes p
                JOIN calendars c ON c.id = p.calendar_id
-              WHERE c.account_id = ?1 GROUP BY p.state",
+              WHERE c.account_id = ?1 AND c.disabled = 0 GROUP BY p.state",
         )?;
         let rows = stmt.query_map([account.0], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
@@ -2783,6 +2845,8 @@ fn calendar_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCalendar
         read_only: row.get(5)?,
         color: row.get(6)?,
         hidden: row.get(7)?,
+        disabled: row.get(8)?,
+        display_name_override: row.get(9)?,
     })
 }
 

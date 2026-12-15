@@ -1337,6 +1337,90 @@ fn a_repeated_deletion_report_counts_nothing_and_keeps_the_tombstone() {
 }
 
 #[test]
+fn sync_skips_a_disabled_calendar_without_any_request() {
+    let (base, _requests) = scripted(vec![]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    lock(&store).set_calendar_disabled(cal, true).unwrap();
+
+    let reports = Sync::new().sync_account(&store, &creds, now(), false);
+    assert!(
+        matches!(&reports, Ok(rs) if rs.is_empty()),
+        "a dormant Calendar syncs nothing and reports nothing"
+    );
+}
+
+#[test]
+fn refresh_keeps_a_disabled_calendar_missing_from_the_server_until_re_enabled() {
+    const EMPTY_LISTING: &str = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+</d:multistatus>"#;
+    // Discovery chains three PROPFINDs (principal, home set, calendars);
+    // two refreshes need six.
+    let exchange = || Exchange {
+        method: "PROPFIND",
+        path: "/",
+        status: "207 Multi-Status",
+        body: EMPTY_LISTING,
+        headers: vec![],
+    };
+    let (base, _requests) = scripted(vec![
+        exchange(),
+        exchange(),
+        exchange(),
+        exchange(),
+        exchange(),
+        exchange(),
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), &event("a@tca"))
+        .unwrap();
+    lock(&store)
+        .queue_change(
+            &Target {
+                calendar: cal,
+                href: "/cal/a.ics".into(),
+                recurrence_id: String::new(),
+            },
+            "retitle",
+            &serde_json::json!({"v": 1}),
+        )
+        .unwrap();
+    lock(&store).set_calendar_disabled(cal, true).unwrap();
+
+    // Dormant: the deletion is undetectable and nothing is reported.
+    let report = Sync::new().refresh_account(&store, &creds).unwrap();
+    assert!(report.calendars.is_empty(), "{:?}", report.calendars);
+    let kept = lock(&store).calendars(creds.account).unwrap()[0].clone();
+    assert!(!kept.gone && kept.disabled);
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].state,
+        tca_core::store::ChangeState::Pending,
+        "held intents stay held"
+    );
+
+    // Re-enabled: the same listing now discovers the deletion — gone
+    // supersedes disabled and the held intent becomes a calendar-gone Conflict.
+    lock(&store).set_calendar_disabled(cal, false).unwrap();
+    let report = Sync::new().refresh_account(&store, &creds).unwrap();
+    assert!(
+        report
+            .calendars
+            .iter()
+            .any(|change| change.calendar_id == cal.raw()
+                && change.change == tca_core::sync::CalendarChange::Gone),
+        "the re-enable refresh reports the deletion: {:?}",
+        report.calendars
+    );
+    let gone = lock(&store).calendars(creds.account).unwrap()[0].clone();
+    assert!(gone.gone && !gone.disabled, "{gone:?}");
+    assert_eq!(
+        lock(&store).pending_changes().unwrap()[0].state,
+        tca_core::store::ChangeState::Conflict("calendar-gone".into())
+    );
+}
+
+#[test]
 fn a_network_path_href_is_refused_before_any_fetch() {
     // An absolute href whose path starts with `//` would swap the host when
     // joined back: refuse it instead of sending the password elsewhere. The

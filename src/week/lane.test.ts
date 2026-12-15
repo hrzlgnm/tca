@@ -44,6 +44,7 @@ function event(start: string, end: string, more: Partial<OccurrenceView> = {}): 
     foreignZone: false,
     readOnly: false,
     calendarReadOnly: false,
+    calendarDisabled: false,
     declined: false,
     pending: false,
     conflict: false,
