@@ -1029,7 +1029,7 @@ impl Sync {
                     // on both sides, must equal the bytes sent. Field
                     // inference (`holds_in`) cannot tell a rightly
                     // applied edit from a coincidentally matching
-                    // master with stale components.
+                    // Primary with stale components.
                     let settled = stored.confirmed
                         || parse_fresh(&stored.raw).is_ok_and(|read_back| {
                             parse_fresh(&event.to_bytes())

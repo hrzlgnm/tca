@@ -941,7 +941,7 @@ fn a_newer_scoped_reply_outranks_an_older_failed_one() {
 }
 
 #[test]
-fn a_scoped_reply_to_an_invitation_without_a_master_reads_as_pending() {
+fn a_scoped_reply_to_an_invitation_without_a_primary_reads_as_pending() {
     let f = fixture();
     let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:two@tca\r\nDTSTAMP:20261201T000000Z\r\n\
@@ -1707,9 +1707,9 @@ fn moving_a_not_yet_synced_event_still_moves_and_undoes() {
 }
 
 #[test]
-fn an_all_drag_of_a_shorter_override_keeps_the_masters_duration() {
+fn an_all_drag_of_a_shorter_override_keeps_the_primary_duration() {
     let mut f = fixture();
-    // Weekly's master is 10:00-11:00; its Dec 29 occurrence has no
+    // Weekly's Primary is 10:00-11:00; its Dec 29 occurrence has no
     // Override in the fixture, so first make one shorter via ThisOne,
     // then drag it (All) an hour later keeping its 30 minutes.
     let occurrence = id(f.cal, "weekly@tca", Some("20261229T100000Z"));
@@ -1744,7 +1744,7 @@ fn an_all_drag_of_a_shorter_override_keeps_the_masters_duration() {
                 .is_some_and(|u| u.starts_with("weekly"))
         })
         .collect();
-    // Ordinary occurrences keep the master's hour, now 11:00-12:00;
+    // Ordinary occurrences keep the Primary's hour, now 11:00-12:00;
     // the formerly-shorter Override keeps its own 30 minutes at its
     // shifted identity (11:00-11:30 on Dec 29).
     let spans: Vec<(String, String)> = weekly

@@ -359,7 +359,7 @@ fn a_move_of_an_event_the_server_made_all_day_is_a_conflict() {
 #[test]
 fn a_move_replays_as_a_series_shift_onto_a_server_made_series() {
     // Scope "all" on a Series: the queued times become the shifted
-    // master's DTSTART/DTEND, and the server's RRULE rides along.
+    // Primary's DTSTART/DTEND, and the server's RRULE rides along.
     let (_dir, store) = rig();
     let id = account(&store);
     let scratch = scratch(&store, id, "series");
@@ -1351,7 +1351,7 @@ fn a_split_retries_its_truncate_after_a_412_and_completes() {
             .into_boxed_str(),
     );
     // The tail read-back represents the accepted partition itself:
-    // edited master only — no pre-cut EXDATE, no Jan 12 Override,
+    // edited Primary only — no pre-cut EXDATE, no Jan 12 Override,
     // COUNT recounted to the three Occurrences that travel.
     let tail_body: &'static str = Box::leak({
         let edited = SERIES.replacen(
@@ -1359,9 +1359,9 @@ fn a_split_retries_its_truncate_after_a_412_and_completes() {
             "LOCATION:Edited room\r\nSUMMARY:Weekly (edited)",
             1,
         );
-        let master_end = edited.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
+        let primary_end = edited.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
         let cal_end = edited.rfind("END:VCALENDAR").unwrap();
-        format!("{}{}", &edited[..master_end], &edited[cal_end..])
+        format!("{}{}", &edited[..primary_end], &edited[cal_end..])
             .replace("series@tca", "tail@tca")
             .replace("DTSTART:20270105T090000Z", "DTSTART:20270126T090000Z")
             .replace("DTEND:20270105T093000Z", "DTEND:20270126T093000Z")
@@ -1920,9 +1920,9 @@ fn a_receipt_confirmed_truncate_recovers_via_user_confirmation() {
             .into_boxed_str(),
     );
     let tail_body: &'static str = Box::leak({
-        let master_end = SERIES.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
+        let primary_end = SERIES.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
         let cal_end = SERIES.rfind("END:VCALENDAR").unwrap();
-        format!("{}{}", &SERIES[..master_end], &SERIES[cal_end..])
+        format!("{}{}", &SERIES[..primary_end], &SERIES[cal_end..])
             .replace("series@tca", "tail@tca")
             .replace("DTSTART:20270105T090000Z", "DTSTART:20270126T090000Z")
             .replace("DTEND:20270105T093000Z", "DTEND:20270126T093000Z")
@@ -2810,9 +2810,9 @@ fn a_delayed_404_landing_after_a_concurrent_confirm_clears_nothing() {
         "RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z",
     );
     let tail_body: String = {
-        let master_end = SERIES.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
+        let primary_end = SERIES.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
         let cal_end = SERIES.rfind("END:VCALENDAR").unwrap();
-        format!("{}{}", &SERIES[..master_end], &SERIES[cal_end..])
+        format!("{}{}", &SERIES[..primary_end], &SERIES[cal_end..])
             .replace("series@tca", "tail@tca")
             .replace("DTSTART:20270105T090000Z", "DTSTART:20270126T090000Z")
             .replace("DTEND:20270105T093000Z", "DTEND:20270126T093000Z")
@@ -3285,9 +3285,9 @@ fn truncated_series_body() -> String {
 }
 
 fn tail_series_body() -> String {
-    let master_end = SERIES.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
+    let primary_end = SERIES.find("END:VEVENT\r\n").unwrap() + "END:VEVENT\r\n".len();
     let cal_end = SERIES.rfind("END:VCALENDAR").unwrap();
-    format!("{}{}", &SERIES[..master_end], &SERIES[cal_end..])
+    format!("{}{}", &SERIES[..primary_end], &SERIES[cal_end..])
         .replace("series@tca", "tail@tca")
         .replace("DTSTART:20270105T090000Z", "DTSTART:20270126T090000Z")
         .replace("DTEND:20270105T093000Z", "DTEND:20270126T093000Z")
