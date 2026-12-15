@@ -200,12 +200,14 @@ impl TimeTracker {
             user_name: me.name,
             needs_login: false,
         };
+        // Built before anything is stored, so its failure changes nothing.
+        let key_entry = entry(keyring, email)?;
         let store = lock(store);
         let before = store.time_tracker()?;
         // The row first, then the key: undoing a row is reliable, undoing a
         // keyring write is not.
         store.set_time_tracker(&connected)?;
-        if let Err(err) = entry(keyring, email)?.set_password(api_key) {
+        if let Err(err) = key_entry.set_password(api_key) {
             match &before {
                 Some(before) => store.set_time_tracker(before)?,
                 None => store.remove_time_tracker()?,
@@ -213,8 +215,11 @@ impl TimeTracker {
             return Err(err.into());
         }
         if let Some(before) = before.filter(|before| before.email != email) {
-            // Best effort: the old key is unreachable from tca either way.
-            let _ = entry(keyring, &before.email)?.delete_credential();
+            // Best effort: the old key is unreachable from tca either way,
+            // and the connection has already succeeded.
+            if let Ok(old) = entry(keyring, &before.email) {
+                let _ = old.delete_credential();
+            }
         }
         Ok(connected)
     }

@@ -97,3 +97,18 @@ test('disconnecting returns to the connect form, and clockodoChanged refreshes i
   await emit('clockodoChanged', null)
   expect(await screen.findByText('Needs login')).toBeTruthy()
 })
+
+test('disconnecting from the login form leaves no API key behind', async () => {
+  let current: typeof ada | null = { ...ada, needsLogin: true }
+  serve({
+    get_clockodo_status: () => current,
+    disconnect_clockodo: () => ((current = null), null),
+  })
+  render(TimeTracker)
+  await screen.findByText('Needs login')
+  await fireEvent.input(field(/api key/i), { target: { value: 'typed-then-abandoned' } })
+  await fireEvent.click(screen.getByRole('button', { name: /disconnect/i }))
+
+  await screen.findByLabelText(/clockodo email/i)
+  expect(field(/^api key/i).value).toBe('')
+})

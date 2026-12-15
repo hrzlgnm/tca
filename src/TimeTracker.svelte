@@ -22,6 +22,11 @@
   let email = $state('')
   let apiKey = $state('')
   let busy = $state(false)
+  /** Busy connecting or disconnecting: the sheet holding this stays open. */
+  let { working = $bindable(false) }: { working?: boolean } = $props()
+  $effect(() => {
+    working = busy
+  })
   let error = $state('')
 
   // Status reads can finish out of order; only the newest may show.
@@ -69,6 +74,7 @@
       await disconnectClockodo()
       tracker = null
       email = ''
+      apiKey = ''
     })
 </script>
 
@@ -139,6 +145,7 @@
   }
   .row {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.5rem;
     align-items: center;
     border: 0;

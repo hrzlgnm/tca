@@ -167,3 +167,30 @@ test('the week follows the system time zone when it changes', async () => {
     }),
   )
 })
+
+test('Accounts stay open while the Time tracker is connecting', async () => {
+  let answer: (value: unknown) => void = () => {}
+  serve([account], {
+    get_clockodo_status: () => null,
+    connect_clockodo: () => new Promise((resolve) => (answer = resolve)),
+  })
+  render(App)
+  await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
+  await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+  await fireEvent.input(await screen.findByLabelText(/Clockodo email/), {
+    target: { value: 'ada@example.org' },
+  })
+  await fireEvent.input(screen.getByLabelText(/API key/), { target: { value: 'secret' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+
+  // Closing now would let another connect race this one.
+  const back = screen.getByRole('button', { name: 'Back to the calendar' }) as HTMLButtonElement
+  await vi.waitFor(() => expect(back.disabled).toBe(true))
+  await fireEvent.keyDown(screen.getByRole('dialog', { name: 'Accounts' }), { key: 'Escape' })
+  expect(screen.getByRole('heading', { name: 'Time tracker' })).toBeTruthy()
+
+  answer({ email: 'ada@example.org', userName: 'Ada', needsLogin: false })
+  await vi.waitFor(() => expect(back.disabled).toBe(false))
+})
