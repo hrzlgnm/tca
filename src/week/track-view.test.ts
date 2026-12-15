@@ -1,0 +1,180 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+// Booking a Time entry from an Event, and its Undo (#44).
+
+import { emit } from '@tauri-apps/api/event'
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../api'
+import WeekView from './WeekView.svelte'
+
+type Args = Record<string, unknown>
+
+const calendars = [{ id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false }]
+const ada: TimeTrackerStatus = { email: 'ada@example.org', userName: 'Ada', needsLogin: false }
+
+function timed(title: string, startUtc: string, endUtc: string): OccurrenceView {
+  const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })
+  return {
+    id: { calendarId: 1, uid: title, recurrenceId: null },
+    title,
+    allDay: false,
+    start: at(startUtc),
+    end: at(endUtc),
+    isSeries: false,
+    isFirst: false,
+    isOverride: false,
+    isInvitation: false,
+    foreignZone: false,
+    readOnly: false,
+    calendarReadOnly: false,
+    declined: false,
+    pending: false,
+    conflict: false,
+    trackedEntryId: null,
+  }
+}
+
+const mockups: TimeEntryView = {
+  id: 1,
+  start: '2026-12-14T08:00:00Z',
+  end: '2026-12-14T09:00:00Z',
+  customer: 'Acme',
+  project: 'Website',
+  service: 'Design',
+  text: 'Mockups',
+  billable: true,
+}
+const review: TimeEntryView = {
+  ...mockups,
+  id: 2,
+  start: '2026-12-14T09:00:00Z',
+  end: '2026-12-14T09:45:00Z',
+  text: 'Review',
+}
+
+interface Served {
+  tracker?: TimeTrackerStatus | null
+  entries?: TimeEntryView[]
+  occurrences?: OccurrenceView[]
+  /** What `book_tracking` answers. */
+  booked?: unknown
+}
+
+function serve(served: Served) {
+  const calls: [string, Args][] = []
+  mockIPC(
+    (cmd, args) => {
+      calls.push([cmd, args as Args])
+      switch (cmd) {
+        case 'list_calendars':
+          return calendars
+        case 'get_range':
+          return { occurrences: served.occurrences ?? [], timeEntries: served.entries ?? [] }
+        case 'sync_activity':
+          return false
+        case 'get_clockodo_status':
+          return served.tracker ?? null
+        case 'refresh_time_entries':
+          return null
+        case 'get_tracking_suggestion':
+          return null
+        case 'get_clockodo_pickers':
+          return {
+            customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+            projects: [],
+            subprojects: [],
+            services: [{ id: 5, name: 'Meetings' }],
+          }
+        case 'book_tracking':
+          return served.booked
+        case 'undo_tracking':
+          return { occurrenceId: (args as Args).entryId }
+      }
+      throw new Error(`unexpected command ${cmd}`)
+    },
+    { shouldMockEvents: true },
+  )
+  return calls
+}
+
+beforeEach(() => {
+  localStorage.clear()
+  // Wednesday, December 16th, 2026, 10:30 UTC.
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-16T10:30:00Z') })
+})
+
+afterEach(async () => {
+  cleanup()
+  await new Promise((resolve) => setTimeout(resolve))
+  clearMocks()
+  vi.useRealTimers()
+})
+
+const booked = {
+  entry: {
+    ...mockups,
+    id: 900,
+    start: '2026-12-14T10:00:00Z',
+    end: '2026-12-14T11:00:00Z',
+    project: null,
+    service: 'Meetings',
+    text: 'Planning',
+    billable: false,
+  },
+  occurrenceId: { calendarId: 1, uid: 'Planning', recurrenceId: null },
+  stoppedClock: false,
+}
+
+test('c on a selected Event books it through the stepper, says what Clockodo stored, and Undo deletes it', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  const calls = serve({ tracker: ada, occurrences: [planning], booked })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  // Customer, project (none), service, then confirm.
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Meetings' }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    occurrenceId: planning.id,
+    choice: { customerId: 1, projectId: null, serviceId: 5 },
+    start: '2026-12-14T10:00:00Z',
+    end: '2026-12-14T11:00:00Z',
+    text: 'Planning',
+  })
+  // What Clockodo stored, billable as read back.
+  const toast = await screen.findByText(/Booked 1h/)
+  expect(toast.textContent).toContain('not billable')
+
+  await fireEvent.click(screen.getByRole('button', { name: /Undo/ }))
+  await waitFor(() => expect(calls).toContainEqual(['undo_tracking', { entryId: 900 }]))
+})
+
+test('a tracked Event shows its check and c opens its entry instead of booking twice', async () => {
+  const planning = {
+    ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
+    trackedEntryId: 1,
+  }
+  const calls = serve({
+    tracker: ada,
+    occurrences: [planning],
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const card = await screen.findByRole('article', { name: /Planning/ })
+  expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await screen.findByRole('dialog', { name: /Time entry: Acme/ })
+  expect(calls.map(([cmd]) => cmd)).not.toContain('get_clockodo_pickers')
+})

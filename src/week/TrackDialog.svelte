@@ -1,0 +1,474 @@
+<!-- Copyright 2026 hrzlgnm -->
+<!-- SPDX-License-Identifier: MIT -->
+
+<!-- Booking a Time entry from an Event (#44, variant T3 of decision #18),
+     anchored at its card. With a stored Tracking mapping it opens as a
+     one-line confirm: Enter books, e changes. Without one, or on change, a
+     stepper walks customer → project → (subproject) → service with one
+     search field; Backspace steps back and a chip jumps to its step. The
+     last step edits start, end, text and billable (Alt B). -->
+<script lang="ts">
+  import { untrack } from 'svelte'
+  import {
+    apiError,
+    bookTracking,
+    getClockodoPickers,
+    getTrackingSuggestion,
+    type Booked,
+    type Choice,
+    type OccurrenceView,
+    type Pickers,
+    type Suggestion,
+    type TimeEntryView,
+    type ZonedTime,
+  } from '../api'
+  import { duration } from './lane'
+  import { shiftWall, splitWall, wallAt, wallMinutes, zonedInstant, type WallTime } from './layout'
+  import Popover from './Popover.svelte'
+  import { allowedServices, overlapText, stepsFor, type Step } from './track'
+
+  let {
+    anchor,
+    occurrence,
+    entries,
+    zone,
+    onbooked,
+    onclose,
+  }: {
+    anchor: Element | null
+    occurrence: OccurrenceView
+    /** The lane's Time entries, for the overlap warning. */
+    entries: TimeEntryView[]
+    zone: string
+    onbooked: (booked: Booked) => void
+    onclose: () => void
+  } = $props()
+
+  let pickers = $state<Pickers | null>(null)
+  let suggestion = $state<Suggestion | null>(null)
+  let loading = $state(true)
+  let changing = $state(false)
+  let busy = $state(false)
+  let error = $state<string | null>(null)
+
+  // The choice so far; `undefined` is not chosen yet.
+  let customerId = $state<number | undefined>()
+  let projectId = $state<number | null | undefined>()
+  let subprojectId = $state<number | null | undefined>()
+  let serviceId = $state<number | undefined>()
+  let billable = $state(true)
+  let query = $state('')
+  let stepAt = $state(0)
+
+  // The Event's own span in the Display zone, and its text: both editable.
+  // Read once: the dialog is remounted for each Occurrence ({#key}).
+  const seed = untrack(() => ({
+    startWall: wallAt((occurrence.start as ZonedTime).instantUtc, zone),
+    endWall: wallAt((occurrence.end as ZonedTime).instantUtc, zone),
+    title: occurrence.title,
+  }))
+  const { startWall, endWall } = seed
+  const span = wallMinutes(startWall, endWall)
+  let from = $state(startWall.slice(11, 16))
+  let to = $state(endWall.slice(11, 16))
+  let text = $state(seed.title)
+
+  /** The wall times the two fields name; the end keeps the Event's
+   * midnights, and an end before the start runs into the next day. */
+  const times = $derived.by(() => {
+    const start: WallTime = `${startWall.slice(0, 10)}T${from}`
+    const endDay = splitWall(shiftWall(startWall, span)).day
+    let end: WallTime = `${endDay}T${to}`
+    if (wallMinutes(start, end) <= 0) end = shiftWall(end, 1440)
+    return { start: zonedInstant(start, zone), end: zonedInstant(end, zone) }
+  })
+  const length = $derived(Date.parse(times.end) - Date.parse(times.start))
+  const overlap = $derived(overlapText(entries, times.start, times.end))
+
+  void (async () => {
+    try {
+      const [found, lists] = await Promise.all([
+        getTrackingSuggestion(occurrence.id),
+        getClockodoPickers(),
+      ])
+      suggestion = found
+      pickers = lists
+      if (found) fill(found.choice)
+    } catch (err) {
+      error = apiError(err).message
+    } finally {
+      loading = false
+    }
+  })()
+
+  function fill(choice: Choice) {
+    customerId = choice.customerId
+    projectId = choice.projectId
+    subprojectId = choice.subprojectId
+    serviceId = choice.serviceId
+    billable = choice.billable
+  }
+
+  const steps = $derived(pickers ? stepsFor(pickers, projectId ?? null) : [])
+  const step = $derived<Step | 'confirm'>(steps[stepAt] ?? 'confirm')
+  const complete = $derived(customerId !== undefined && serviceId !== undefined)
+  const choice = $derived<Choice | null>(
+    complete
+      ? {
+          customerId: customerId!,
+          projectId: projectId ?? null,
+          subprojectId: subprojectId ?? null,
+          serviceId: serviceId!,
+          billable,
+        }
+      : null,
+  )
+  const changed = $derived(
+    !!suggestion && !!choice && JSON.stringify(choice) !== JSON.stringify({ ...suggestion.choice }),
+  )
+  const confirmOnly = $derived(!!suggestion && !changing && !error)
+
+  /** The options of the current step, by name, filtered by the query. */
+  const options = $derived.by(() => {
+    if (!pickers) return []
+    const all: { id: number | null; name: string }[] =
+      step === 'customer'
+        ? pickers.customers
+        : step === 'project'
+          ? [
+              ...pickers.projects.filter((one) => one.customerId === customerId),
+              { id: null, name: 'No project' },
+            ]
+          : step === 'subproject'
+            ? pickers.subprojects.filter((one) => one.projectId === projectId)
+            : step === 'service'
+              ? allowedServices(pickers, customerId!, projectId ?? null, subprojectId ?? null)
+              : []
+    const q = query.trim().toLowerCase()
+    return q ? all.filter((one) => one.name.toLowerCase().includes(q)) : all
+  })
+
+  const nameOf = (
+    list: { id: number; name: string }[] | undefined,
+    id: number | null | undefined,
+  ) => list?.find((one) => one.id === id)?.name
+  const names = $derived({
+    customer: nameOf(pickers?.customers, customerId) ?? suggestion?.customer,
+    project:
+      projectId === null ? null : (nameOf(pickers?.projects, projectId) ?? suggestion?.project),
+    subproject:
+      subprojectId == null
+        ? null
+        : (nameOf(pickers?.subprojects, subprojectId) ?? suggestion?.subproject),
+    service: nameOf(pickers?.services, serviceId) ?? suggestion?.service,
+  })
+
+  /** The billable default of the most specific level picked. */
+  function defaultBillable() {
+    if (!pickers) return true
+    const level =
+      pickers.subprojects.find((one) => one.id === subprojectId) ??
+      pickers.projects.find((one) => one.id === projectId) ??
+      pickers.customers.find((one) => one.id === customerId)
+    return level?.billableDefault ?? true
+  }
+
+  function pick(id: number | null) {
+    query = ''
+    if (step === 'customer') {
+      customerId = id!
+      projectId = subprojectId = serviceId = undefined
+    } else if (step === 'project') {
+      projectId = id
+      subprojectId = serviceId = undefined
+    } else if (step === 'subproject') {
+      subprojectId = id
+      serviceId = undefined
+    } else if (step === 'service') {
+      serviceId = id!
+      billable = defaultBillable()
+    }
+    stepAt++
+  }
+
+  function jump(to: number) {
+    query = ''
+    stepAt = to
+  }
+
+  function change() {
+    changing = true
+    error = null
+    stepAt = 0
+  }
+
+  async function book() {
+    if (!choice || busy) return
+    busy = true
+    error = null
+    try {
+      onbooked(
+        await bookTracking({
+          occurrenceId: occurrence.id,
+          choice,
+          start: times.start,
+          end: times.end,
+          text: text.trim(),
+        }),
+      )
+    } catch (err) {
+      const failed = apiError(err)
+      error = failed.message
+      // A mapping Clockodo no longer offers: choose again.
+      if (failed.kind === 'staleMapping') {
+        changing = true
+        stepAt = 0
+      }
+    } finally {
+      busy = false
+    }
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      onclose()
+      return
+    }
+    if (event.altKey && event.key.toLowerCase() === 'b') {
+      event.preventDefault()
+      billable = !billable
+      return
+    }
+    const typing = (event.target as HTMLElement).tagName === 'INPUT'
+    if (confirmOnly) {
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        void book()
+      } else if (event.key === 'e' && !typing) {
+        event.preventDefault()
+        change()
+      }
+      return
+    }
+    if (step === 'confirm') {
+      if (event.key === 'Enter' && (event.target as HTMLElement).tagName !== 'BUTTON') {
+        event.preventDefault()
+        void book()
+      }
+      return
+    }
+    if (event.key === 'Enter' && options.length) {
+      event.preventDefault()
+      pick(options[0].id)
+    } else if (event.key === 'Backspace' && !query && stepAt > 0) {
+      event.preventDefault()
+      jump(stepAt - 1)
+    }
+  }
+
+  const focus = (element: HTMLElement) => {
+    element.focus()
+  }
+  const clock = (instant: string) => wallAt(instant, zone).slice(11, 16)
+</script>
+
+<Popover {anchor} label="Track “{occurrence.title}” in Clockodo" width={380} {onclose}>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="track" {onkeydown} tabindex="-1" {@attach focus}>
+    {#if loading}
+      <p class="muted">Asking Clockodo…</p>
+    {:else if confirmOnly && suggestion}
+      <p class="path">
+        {names.customer} › <b>{names.project ?? 'No project'}</b>{#if names.subproject}
+          › {names.subproject}{/if} › <b>{names.service}</b>
+      </p>
+      <p class="muted">
+        {clock(times.start)}–{clock(times.end)} · {duration(length)} · {billable
+          ? 'billable'
+          : 'not billable'} · {text}
+      </p>
+      <p class="muted">Mapping from {suggestion.via === 'series' ? 'this series' : 'same title'}</p>
+      {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
+      <div class="actions">
+        <button type="button" onclick={change}>Change…<kbd>e</kbd></button>
+        <button type="button" class="book" disabled={busy} onclick={book}>
+          Book<kbd>Enter</kbd>
+        </button>
+      </div>
+    {:else if pickers}
+      <div class="chips">
+        {#each steps as each, i (each)}
+          {@const name = names[each]}
+          <button
+            type="button"
+            class="chip"
+            class:on={i === stepAt}
+            disabled={i > stepAt}
+            onclick={() => jump(i)}
+          >
+            {i < stepAt ? (name ?? (each === 'project' ? 'No project' : each)) : each}
+          </button>
+        {/each}
+      </div>
+      {#if step !== 'confirm'}
+        <input
+          bind:value={query}
+          placeholder="Search {step}…"
+          aria-label="Search {step}"
+          {@attach focus}
+        />
+        <ul role="listbox" aria-label={step}>
+          {#each options as option, i (option.id ?? 'none')}
+            <li role="option" aria-selected={i === 0}>
+              <button type="button" class:first={i === 0} onclick={() => pick(option.id)}>
+                {option.name}
+              </button>
+            </li>
+          {:else}
+            <li class="muted">Nothing matches</li>
+          {/each}
+        </ul>
+      {:else}
+        <div class="when">
+          <input type="time" bind:value={from} aria-label="Start" {@attach focus} />
+          <span>–</span>
+          <input type="time" bind:value={to} aria-label="End" />
+          <span class="muted">{duration(length)}</span>
+        </div>
+        <input bind:value={text} aria-label="Text" placeholder="Text" />
+        <label class="billable">
+          <input type="checkbox" bind:checked={billable} /> Billable <kbd>Alt B</kbd>
+        </label>
+        {#if suggestion}
+          <p class="muted">
+            {changed
+              ? 'Updates the stored mapping'
+              : `Mapping from ${suggestion.via === 'series' ? 'this series' : 'same title'}`}
+          </p>
+        {/if}
+        {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
+        <div class="actions">
+          <button type="button" class="book" disabled={busy || length <= 0} onclick={book}>
+            Book<kbd>Enter</kbd>
+          </button>
+        </div>
+      {/if}
+    {/if}
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
+  </div>
+</Popover>
+
+<style>
+  .track {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    outline: none;
+  }
+  p {
+    margin: 0;
+  }
+  .path {
+    font-size: 13.5px;
+  }
+  .muted {
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .warn {
+    color: #b45309;
+    font-size: 12.5px;
+  }
+  .error {
+    color: var(--danger);
+    font-size: 12.5px;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .chip {
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--line2);
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .chip.on {
+    color: var(--fg);
+    border-color: var(--accent);
+  }
+  .chip:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  input:not([type='checkbox']) {
+    padding: 5px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--line2);
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+  }
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 220px;
+    overflow: auto;
+  }
+  ul button {
+    width: 100%;
+    text-align: left;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    cursor: pointer;
+  }
+  ul button.first,
+  ul button:hover {
+    background: var(--line);
+  }
+  .when {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .billable {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+  }
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .actions button {
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--line2);
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .actions .book {
+    border-color: var(--accent);
+  }
+  kbd {
+    margin-left: 6px;
+    font: 500 10px var(--font);
+    color: var(--muted);
+  }
+</style>

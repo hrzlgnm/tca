@@ -2,17 +2,20 @@
 // SPDX-License-Identifier: MIT
 
 //! Time tracker commands (ADR 0007): connect, status and disconnect for
-//! Clockodo. The API key crosses IPC once, as an input, and is never
-//! returned. Each change is announced with `clockodoChanged`.
+//! Clockodo, and booking Time entries from Events. The API key crosses IPC
+//! once, as an input, and is never returned. Each connection change is
+//! announced with `clockodoChanged`; a booking or Undo with
+//! `timeEntriesChanged`.
 
 use std::sync::Arc;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
 use tca_core::{
-    clockodo::{Refresh, TrackerError},
-    contract::{self, events},
+    clockodo::{Pickers, Refresh, TrackerError},
+    contract::{self, ApiError, ErrorKind, OccurrenceId, events},
     store::StoredTimeTracker,
+    tracking::{self, Booked, Booking, Suggestion, Undone},
 };
 
 use crate::accounts::{Accounts, Failure};
@@ -44,7 +47,11 @@ impl From<TrackerError> for Failure {
             TrackerError::InvalidEmail => "invalidEmail",
             TrackerError::WrongLogin => "wrongLogin",
             TrackerError::RateLimited => "rateLimited",
-            TrackerError::Server(_) => "server",
+            TrackerError::NeedsLogin => "needsLogin",
+            TrackerError::Refused(_) => "refused",
+            TrackerError::Unreachable(_) | TrackerError::Uncertain(_) | TrackerError::Server(_) => {
+                "server"
+            }
             TrackerError::Keyring(_) => "keyring",
             TrackerError::Store(_) => "store",
         };
@@ -125,4 +132,90 @@ pub async fn refresh_time_entries(
         Refresh::Skipped | Refresh::Unchanged => {}
     }
     Ok(())
+}
+
+/// Runs blocking tracking work off the async runtime. A `needsLogin`
+/// answer may have just marked the tracker, so it announces
+/// `clockodoChanged`.
+async fn tracking<T: Send + 'static>(
+    app: &AppHandle,
+    accounts: &Shared<'_>,
+    work: impl FnOnce(&Accounts) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let accounts = Arc::clone(accounts);
+    let result = spawn_blocking(move || work(&accounts))
+        .await
+        .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?;
+    if let Err(err) = &result
+        && err.kind == ErrorKind::NeedsLogin
+    {
+        let _ = app.emit(events::CLOCKODO_CHANGED, ());
+    }
+    result
+}
+
+fn store_of(a: &Accounts) -> Result<&std::sync::Mutex<tca_core::store::Store>, ApiError> {
+    a.store()
+        .map_err(|failure| ApiError::new(ErrorKind::Internal, failure.message))
+}
+
+/// The customers, projects, subprojects and services to book on, fresh
+/// from Clockodo.
+#[tauri::command]
+pub async fn get_clockodo_pickers(
+    app: AppHandle,
+    accounts: Shared<'_>,
+) -> Result<Pickers, ApiError> {
+    tracking(&app, &accounts, |a| {
+        tracking::pickers(&a.tracker, store_of(a)?)
+    })
+    .await
+}
+
+/// The stored Tracking mapping for an Occurrence's Event: its Series'
+/// first, then its exact title's.
+#[tauri::command]
+pub async fn get_tracking_suggestion(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    occurrence_id: OccurrenceId,
+) -> Result<Option<Suggestion>, ApiError> {
+    tracking(&app, &accounts, move |a| {
+        tracking::suggestion(
+            &store_of(a)?.lock().unwrap_or_else(|p| p.into_inner()),
+            &occurrence_id,
+        )
+    })
+    .await
+}
+
+/// Books one Time entry from an Occurrence; awaited, never queued, since
+/// Clockodo's POST is not idempotent.
+#[tauri::command]
+pub async fn book_tracking(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    booking: Booking,
+) -> Result<Booked, ApiError> {
+    let booked = tracking(&app, &accounts, move |a| {
+        tracking::book(&a.tracker, store_of(a)?, &booking)
+    })
+    .await?;
+    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    Ok(booked)
+}
+
+/// Deletes a Time entry tca just booked: the Undo of [`book_tracking`].
+#[tauri::command]
+pub async fn undo_tracking(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    entry_id: i64,
+) -> Result<Undone, ApiError> {
+    let undone = tracking(&app, &accounts, move |a| {
+        tracking::undo(&a.tracker, store_of(a)?, entry_id)
+    })
+    .await?;
+    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    Ok(undone)
 }

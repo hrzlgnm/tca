@@ -44,6 +44,7 @@
     onsave,
     ondelete,
     onclose,
+    ontrack,
   }: {
     anchor: Element | null
     /** `null` for an Event not created yet. */
@@ -54,6 +55,8 @@
     onsave: (saved: Saved) => void
     ondelete: () => void
     onclose: () => void
+    /** Books or shows its Time entry; left out when it can't be tracked. */
+    ontrack?: () => void
   } = $props()
 
   const time = (wall: WallTime) => wall.slice(11, 16)
@@ -218,6 +221,15 @@
   }
 </script>
 
+{#snippet trackButton(run: () => void)}
+  <button type="button" class="track" onclick={run}>
+    {occurrence?.trackedEntryId != null
+      ? '✓ Tracked in Clockodo · show entry'
+      : 'Track in Clockodo'}
+    <kbd>c</kbd>
+  </button>
+{/snippet}
+
 <Popover {anchor} label={isNew ? 'New Event' : (occurrence?.title ?? '')} {onclose}>
   {#if asking}
     <ScopePrompt
@@ -253,6 +265,7 @@
           ? 'Its Calendar is read-only.'
           : 'Only a Reply can change it.'}
       </p>
+      {#if ontrack}{@render trackButton(ontrack)}{/if}
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -295,6 +308,7 @@
         {#if !isNew}
           <button type="button" class="delete" onclick={ondelete}>Delete</button>
         {/if}
+        {#if ontrack}{@render trackButton(ontrack)}{/if}
         <button type="submit" class="save">{isNew ? 'Create' : 'Save'}<kbd>Enter</kbd></button>
       </div>
     </form>

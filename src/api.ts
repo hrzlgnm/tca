@@ -67,6 +67,79 @@ export const disconnectClockodo = () => invoke<null>('disconnect_clockodo')
 export const refreshTimeEntries = (fromDate: string, toDate: string, displayZone: string) =>
   invoke<null>('refresh_time_entries', { fromDate, toDate, displayZone })
 
+/** A customer, project or subproject to book on. `serviceAssignments`
+ * lists the services allowed there; empty allows every service. */
+export interface PickCustomer {
+  id: number
+  name: string
+  billableDefault: boolean
+  serviceAssignments: number[]
+}
+export interface PickProject extends PickCustomer {
+  customerId: number
+}
+export interface PickSubproject extends PickCustomer {
+  projectId: number
+}
+export interface PickService {
+  id: number
+  name: string
+}
+/** What the user may book on now, fresh from Clockodo. */
+export interface Pickers {
+  customers: PickCustomer[]
+  projects: PickProject[]
+  subprojects: PickSubproject[]
+  services: PickService[]
+}
+
+/** What to book on: the ids a Tracking mapping stores. `billable` is asked
+ * for; Clockodo may decide otherwise. */
+export interface Choice {
+  customerId: number
+  projectId: number | null
+  subprojectId: number | null
+  serviceId: number
+  billable: boolean
+}
+
+/** An Event's stored Tracking mapping, with its names as last booked. */
+export interface Suggestion {
+  choice: Choice
+  customer: string
+  project: string | null
+  subproject: string | null
+  service: string
+  via: 'series' | 'title'
+}
+
+export interface Booking {
+  occurrenceId: OccurrenceId
+  choice: Choice
+  /** RFC 3339 instants. */
+  start: string
+  end: string
+  text: string
+}
+
+/** The Time entry Clockodo stored, billable as it decided. */
+export interface Booked {
+  entry: TimeEntryView
+  occurrenceId: OccurrenceId
+  /** Booking it stopped the user's running clock; Undo won't restart it. */
+  stoppedClock: boolean
+}
+
+/** These reject with an ApiError. */
+export const getClockodoPickers = () => invoke<Pickers>('get_clockodo_pickers')
+export const getTrackingSuggestion = (occurrenceId: OccurrenceId) =>
+  invoke<Suggestion | null>('get_tracking_suggestion', { occurrenceId })
+/** Books once; `timeEntriesChanged` follows. */
+export const bookTracking = (booking: Booking) => invoke<Booked>('book_tracking', { booking })
+/** Deletes an entry just booked; `timeEntriesChanged` follows. */
+export const undoTracking = (entryId: number) =>
+  invoke<{ occurrenceId: OccurrenceId | null }>('undo_tracking', { entryId })
+
 /** A rejected command's Failure, or one made from whatever else was thrown. */
 export function failure(err: unknown): Failure {
   if (err && typeof err === 'object' && 'kind' in err && 'message' in err) {

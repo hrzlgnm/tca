@@ -96,6 +96,10 @@ fn main() {
             time_tracker::connect_clockodo,
             time_tracker::disconnect_clockodo,
             time_tracker::refresh_time_entries,
+            time_tracker::get_clockodo_pickers,
+            time_tracker::get_tracking_suggestion,
+            time_tracker::book_tracking,
+            time_tracker::undo_tracking,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tca");

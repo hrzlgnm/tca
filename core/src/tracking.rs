@@ -1,0 +1,300 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! Booking Time entries from Events, and undoing them (decisions #17, #18,
+//! #26, #27). Unlike Calendar edits these are awaited remote calls, not
+//! Pending changes, because Clockodo's POST is not idempotent (ADR 0007).
+//! Tracking mappings and the Occurrence → Time entry links live in the
+//! local store only.
+
+use std::sync::{Mutex, MutexGuard};
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    clockodo::{NewEntry, Pickers, TimeTracker, TrackerError},
+    contract::{self, ApiError, ErrorKind, OccurrenceId, TimeEntryView},
+    store::{CalendarId, MappingKey, Store, StoredMapping, StoredTimeEntry, TrackedOccurrence},
+};
+
+/// What to book on: the ids a Tracking mapping stores.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Choice {
+    pub customer_id: i64,
+    pub project_id: Option<i64>,
+    pub subproject_id: Option<i64>,
+    pub service_id: i64,
+    /// Asked for; Clockodo may decide otherwise.
+    pub billable: bool,
+}
+
+/// One booking from the tracking dialog.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Booking {
+    pub occurrence_id: OccurrenceId,
+    pub choice: Choice,
+    /// RFC 3339 instants; the Event's own times unless edited.
+    pub start: String,
+    pub end: String,
+    /// The entry's description; the Event title unless edited.
+    pub text: String,
+}
+
+/// [`book`]'s answer: the Time entry as Clockodo stored it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Booked {
+    pub entry: TimeEntryView,
+    pub occurrence_id: OccurrenceId,
+    /// Booking it stopped the user's running clock; Undo won't restart it.
+    pub stopped_clock: bool,
+}
+
+/// [`undo`]'s answer: the Occurrence that is no longer tracked, if the
+/// entry was booked from one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Undone {
+    pub occurrence_id: Option<OccurrenceId>,
+}
+
+/// Where a suggestion came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Via {
+    Series,
+    Title,
+}
+
+/// The stored Tracking mapping for an Event, with its names as of the
+/// booking that stored it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Suggestion {
+    pub choice: Choice,
+    pub customer: String,
+    pub project: Option<String>,
+    pub subproject: Option<String>,
+    pub service: String,
+    pub via: Via,
+}
+
+impl From<TrackerError> for ApiError {
+    fn from(err: TrackerError) -> Self {
+        let kind = match err {
+            TrackerError::NeedsLogin | TrackerError::WrongLogin | TrackerError::NoKeyring => {
+                ErrorKind::NeedsLogin
+            }
+            TrackerError::Refused(_) | TrackerError::InvalidEmail => ErrorKind::Validation,
+            TrackerError::Uncertain(_) => ErrorKind::BookingUncertain,
+            TrackerError::RateLimited | TrackerError::Unreachable(_) | TrackerError::Server(_) => {
+                ErrorKind::Network
+            }
+            TrackerError::Keyring(_) | TrackerError::Store(_) => ErrorKind::Internal,
+        };
+        ApiError::new(kind, err.to_string())
+    }
+}
+
+/// The picker lists, fresh from Clockodo.
+pub fn pickers(tracker: &TimeTracker, store: &Mutex<Store>) -> Result<Pickers, ApiError> {
+    Ok(tracker.pickers(store)?)
+}
+
+/// The Tracking mapping to pre-fill the dialog with: the Series' first,
+/// then the exact title's.
+pub fn suggestion(store: &Store, id: &OccurrenceId) -> Result<Option<Suggestion>, ApiError> {
+    let local = contract::find_event(store, id)?;
+    let series = local.event.is_series().then(|| {
+        (
+            MappingKey::Series(local.event.uid().to_owned()),
+            Via::Series,
+        )
+    });
+    let title = local
+        .event
+        .summary()
+        .filter(|title| !title.is_empty())
+        .map(|title| (MappingKey::Title(title), Via::Title));
+    for (key, via) in series.into_iter().chain(title) {
+        if let Some(mapping) = store.tracking_mapping(&key)? {
+            return Ok(Some(Suggestion {
+                choice: Choice {
+                    customer_id: mapping.customer_id,
+                    project_id: mapping.project_id,
+                    subproject_id: mapping.subproject_id,
+                    service_id: mapping.service_id,
+                    billable: mapping.billable,
+                },
+                customer: mapping.customer,
+                project: mapping.project,
+                subproject: mapping.subproject,
+                service: mapping.service,
+                via,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// Books one Time entry for an Occurrence, once: a booked Occurrence is
+/// refused (`doubleBooking`), and so is a choice Clockodo no longer offers
+/// (`staleMapping`). On success the entry joins the lane, the Occurrence
+/// is linked to it, and the choice becomes the Event's Tracking mapping.
+pub fn book(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    booking: &Booking,
+) -> Result<Booked, ApiError> {
+    let _one_at_a_time = lock(&tracker.booking);
+    let id = &booking.occurrence_id;
+    let occurrence = TrackedOccurrence {
+        calendar: CalendarId::from_raw(id.calendar_id),
+        uid: id.uid.clone(),
+        recurrence_id: id.recurrence_id.clone().unwrap_or_default(),
+    };
+    let keys = {
+        let store = lock(store);
+        let local = contract::find_event(&store, id)?;
+        if store
+            .tracked_occurrences()?
+            .iter()
+            .any(|(tracked, _)| *tracked == occurrence)
+        {
+            return Err(ApiError::new(
+                ErrorKind::DoubleBooking,
+                "this Event is already tracked",
+            ));
+        }
+        let mut keys = Vec::new();
+        if local.event.is_series() {
+            keys.push(MappingKey::Series(local.event.uid().to_owned()));
+        }
+        if let Some(title) = local.event.summary().filter(|title| !title.is_empty()) {
+            keys.push(MappingKey::Title(title));
+        }
+        keys
+    };
+    let instant = |text: &str| {
+        text.parse::<Timestamp>()
+            .map_err(|_| ApiError::validation(format!("{text:?} is not a time")))
+    };
+    let (since, until) = (instant(&booking.start)?, instant(&booking.end)?);
+    if until <= since {
+        return Err(ApiError::validation("the entry must end after it starts"));
+    }
+    let mapping = named(&booking.choice, &tracker.pickers(store)?)?;
+    let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let (time_since, time_until) = (utc(since), utc(until));
+    let text = Some(booking.text.trim()).filter(|text| !text.is_empty());
+    let created = tracker.create(
+        store,
+        &NewEntry {
+            customers_id: mapping.customer_id,
+            projects_id: mapping.project_id,
+            subprojects_id: mapping.subproject_id,
+            services_id: mapping.service_id,
+            billable: u8::from(mapping.billable),
+            time_since: &time_since,
+            time_until: &time_until,
+            text,
+        },
+    )?;
+    let entry = StoredTimeEntry {
+        id: created.id,
+        since: since.as_second(),
+        until: until.as_second(),
+        customer: mapping.customer.clone(),
+        project: mapping.project.clone(),
+        service: mapping.service.clone(),
+        text: text.map(str::to_owned),
+        billable: created.billable,
+    };
+    lock(store).record_booking(&entry, &occurrence, &keys, &mapping)?;
+    Ok(Booked {
+        entry: contract::time_entry_view(entry, i64::MIN..i64::MAX)?,
+        occurrence_id: id.clone(),
+        stopped_clock: created.stopped_clock,
+    })
+}
+
+/// Deletes the Time entry `entry_id` in Clockodo and from the lane; the
+/// Occurrence booked into it is no longer tracked. A refusal (an edit
+/// lock, a billed entry) comes back with Clockodo's message.
+pub fn undo(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    entry_id: i64,
+) -> Result<Undone, ApiError> {
+    tracker.delete(store, entry_id)?;
+    let occurrence = lock(store).remove_time_entry(entry_id)?;
+    Ok(Undone {
+        occurrence_id: occurrence.map(|occurrence| OccurrenceId {
+            calendar_id: occurrence.calendar.raw(),
+            uid: occurrence.uid,
+            recurrence_id: Some(occurrence.recurrence_id).filter(|rid| !rid.is_empty()),
+        }),
+    })
+}
+
+/// `choice` with the names Clockodo lists for it now, or `staleMapping`
+/// when it no longer offers one of them: archived, completed, moved, or
+/// no longer the user's to book on.
+fn named(choice: &Choice, pickers: &Pickers) -> Result<StoredMapping, ApiError> {
+    let stale = |what: &str| {
+        ApiError::new(
+            ErrorKind::StaleMapping,
+            format!("Clockodo no longer offers this {what}; pick another"),
+        )
+    };
+    let customer = pickers
+        .customers
+        .iter()
+        .find(|customer| customer.id == choice.customer_id)
+        .ok_or_else(|| stale("customer"))?;
+    let project = choice
+        .project_id
+        .map(|id| {
+            pickers
+                .projects
+                .iter()
+                .find(|project| project.id == id && project.customer_id == customer.id)
+                .ok_or_else(|| stale("project"))
+        })
+        .transpose()?;
+    let subproject = choice
+        .subproject_id
+        .map(|id| {
+            pickers
+                .subprojects
+                .iter()
+                .find(|sub| Some(sub.project_id) == choice.project_id && sub.id == id)
+                .ok_or_else(|| stale("subproject"))
+        })
+        .transpose()?;
+    let service = pickers
+        .services
+        .iter()
+        .find(|service| service.id == choice.service_id)
+        .ok_or_else(|| stale("service"))?;
+    Ok(StoredMapping {
+        customer_id: customer.id,
+        customer: customer.name.clone(),
+        project_id: project.map(|project| project.id),
+        project: project.map(|project| project.name.clone()),
+        subproject_id: subproject.map(|sub| sub.id),
+        subproject: subproject.map(|sub| sub.name.clone()),
+        service_id: service.id,
+        service: service.name.clone(),
+        billable: choice.billable,
+    })
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}

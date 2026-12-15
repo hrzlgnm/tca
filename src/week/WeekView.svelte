@@ -32,6 +32,7 @@
     setCalendarColor,
     syncNow,
     undoChange,
+    undoTracking,
     updateEvent,
     type CalendarView,
     type EventFields,
@@ -45,6 +46,7 @@
     type SyncStatusChanged,
     type TimeEntryView,
     type TimeTrackerStatus,
+    type Booked,
   } from '../api'
   import {
     addDays,
@@ -92,6 +94,8 @@
   import Popover from './Popover.svelte'
   import { parseQuick } from './quick'
   import ScopePrompt from './ScopePrompt.svelte'
+  import { bookedText } from './track'
+  import TrackDialog from './TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
 
   let {
@@ -581,9 +585,15 @@
    * takes back while it is pending. */
   interface Entry {
     label: string
-    apply: () => Promise<MutationResult>
+    /** How to make it again; a booking has none, as Clockodo's POST is
+     * never repeated blindly. */
+    apply?: () => Promise<MutationResult>
     changeId: number | null
+    /** The Time entry a booking made, which its Undo deletes. */
+    bookedEntryId?: number
   }
+  const undoable = (entry: Entry | undefined) =>
+    !!entry && (entry.changeId !== null || entry.bookedEntryId !== undefined)
   let done = $state<Entry[]>([])
   let undone = $state<Entry[]>([])
 
@@ -662,12 +672,13 @@
   let stepping = false
 
   async function undo(entry = done.at(-1)) {
-    if (!entry || entry.changeId === null || stepping) return
+    if (!entry || !undoable(entry) || stepping) return
     stepping = true
     try {
-      await undoChange(entry.changeId)
+      if (entry.bookedEntryId !== undefined) await undoTracking(entry.bookedEntryId)
+      else await undoChange(entry.changeId!)
       done = done.filter((other) => other !== entry)
-      undone = [...undone, entry]
+      if (entry.apply) undone = [...undone, entry]
       say(`Undone: ${entry.label}`)
       load()
     } catch (err) {
@@ -679,7 +690,7 @@
 
   async function redo() {
     const entry = undone.at(-1)
-    if (!entry || stepping) return
+    if (!entry?.apply || stepping) return
     stepping = true
     try {
       const result = await entry.apply()
@@ -706,6 +717,50 @@
       uid ??= result.upserted[0]?.id.uid
       return result
     })
+  }
+
+  // Booking a Time entry from an Event (#44): the dialog at its card.
+  let tracking = $state<{ occurrence: OccurrenceView; anchor: Element | null } | null>(null)
+  const trackable = (occurrence: OccurrenceView) =>
+    !!tracker && !tracker.needsLogin && !occurrence.allDay && !isGhost(occurrence)
+
+  /** Opens the booking dialog, or the entry an already tracked
+   * Occurrence went into instead of booking twice. */
+  async function track(occurrence: OccurrenceView) {
+    if (!trackable(occurrence)) return
+    select(occurrence)
+    const entryId = occurrence.trackedEntryId
+    if (entryId !== null) {
+      if (!laneOn) toggleLane()
+      await tick()
+      const run = runs.find((one) => one.ids.includes(entryId))
+      if (run) laneOpen = { run, anchor: cardElement(occurrence) ?? document.body }
+      else say('Tracked in Clockodo')
+      return
+    }
+    closePopover()
+    tracking = { occurrence, anchor: cardElement(occurrence) }
+  }
+
+  function booked(result: Booked) {
+    tracking = null
+    const label = `Track “${result.entry.text ?? 'Event'}”`
+    const entry: Entry = { label, changeId: null, bookedEntryId: result.entry.id }
+    done = [...done, entry]
+    say(bookedText(result), entry)
+    load()
+  }
+
+  /** The Occurrence under a "not tracked" span: clicking it books it. */
+  function spanOccurrence(span: { day: number; start: number; end: number }) {
+    return cards.find(
+      (card) =>
+        card.day === span.day &&
+        card.start < span.end &&
+        card.end > span.start &&
+        card.occurrence.trackedEntryId === null &&
+        trackable(card.occurrence),
+    )?.occurrence
   }
 
   // The popover: an existing Occurrence's, or a new Event's.
@@ -1298,6 +1353,18 @@
           { label: `Delete “${selected.title}”`, run: () => selected && remove(selected) },
         ]
       : []),
+    ...(selected && trackable(selected)
+      ? [
+          {
+            label:
+              selected.trackedEntryId !== null
+                ? `Show the Time entry of “${selected.title}”`
+                : `Track “${selected.title}” in Clockodo`,
+            key: 'c',
+            run: () => selected && track(selected),
+          },
+        ]
+      : []),
     { label: 'New Event', key: 'n', run: openPalette },
     { label: 'Go to today', key: 't', run: goToday },
     { label: 'Next week', key: 'l', run: () => go(1) },
@@ -1342,9 +1409,7 @@
           }
         },
       })),
-    ...(done.at(-1)?.changeId != null
-      ? [{ label: `Undo: ${done.at(-1)?.label}`, run: () => undo() }]
-      : []),
+    ...(undoable(done.at(-1)) ? [{ label: `Undo: ${done.at(-1)?.label}`, run: () => undo() }] : []),
   ])
 
   /** A weekday's long name, from the week of Monday, December 14th, 2026. */
@@ -1388,7 +1453,7 @@
       return
     }
     // The popover and the scope prompt take their own keys.
-    if (paused || palette || editing || asking || typing(event.target)) return
+    if (paused || palette || editing || asking || tracking || typing(event.target)) return
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault()
       openPalette()
@@ -1784,7 +1849,14 @@
                   easing: backOut,
                 }}
               >
-                <div class="t">{card.occurrence.title}</div>
+                <div class="t">
+                  {#if card.occurrence.trackedEntryId !== null}<span
+                      class="check"
+                      title="Tracked in Clockodo"
+                    >
+                      ✓
+                    </span>{/if}{card.occurrence.title}
+                </div>
                 {#if card.end - card.start >= 0.75}
                   <div class="m">{from} – {to}</div>
                 {/if}
@@ -1794,14 +1866,20 @@
         {/key}
         {#each notTracked as span, i (i)}
           {@const box = laneBox(cols[span.day])}
-          <div
+          {@const under = spanOccurrence(span)}
+          <button
+            type="button"
             class="untracked"
-            title="Planned, not tracked"
+            class:bookable={!!under}
+            title={under ? `Track “${under.title}” in Clockodo` : 'Planned, not tracked'}
+            tabindex="-1"
+            disabled={!under}
+            onclick={() => under && track(under)}
             style="top:{span.start * HOUR}px; height:{(span.end - span.start) *
               HOUR}px; left:{box.left}%; width:{box.width}%"
           >
             {#if span.end - span.start >= 0.5}<span>not tracked</span>{/if}
-          </div>
+          </button>
         {/each}
         {#each runs as run (`${run.day}/${run.ids[0]}`)}
           {@const box = laneBox(cols[run.day])}
@@ -1856,6 +1934,9 @@
         {#if movable(selected)}<kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length{/if}
         <kbd>Enter</kbd> edit <kbd>r</kbd> rename <kbd>Del</kbd> delete
       {/if}
+      {#if trackable(selected)}
+        <kbd>c</kbd> {selected.trackedEntryId !== null ? 'Time entry' : 'track'}
+      {/if}
       <kbd>Esc</kbd> deselect
     </p>
   {/if}
@@ -1906,6 +1987,22 @@
         onsave={saveEdit}
         ondelete={() => editing?.occurrence && remove(editing.occurrence)}
         onclose={closePopover}
+        ontrack={editing.occurrence && trackable(editing.occurrence)
+          ? () => editing?.occurrence && track(editing.occurrence)
+          : undefined}
+      />
+    {/key}
+  {/if}
+
+  {#if tracking}
+    {#key key(tracking.occurrence)}
+      <TrackDialog
+        anchor={tracking.anchor}
+        occurrence={tracking.occurrence}
+        entries={timeEntries}
+        {zone}
+        onbooked={booked}
+        onclose={() => (tracking = null)}
       />
     {/key}
   {/if}
@@ -2519,6 +2616,10 @@
   .untracked {
     position: absolute;
     z-index: 1;
+    margin: 0;
+    border: 0;
+    text-align: left;
+    font-family: inherit;
     border-radius: 6px;
     background: repeating-linear-gradient(
       135deg,
@@ -2529,6 +2630,15 @@
     font-size: 0.68em;
     padding: 2px 5px;
     pointer-events: none;
+  }
+  .untracked.bookable {
+    pointer-events: auto;
+    cursor: pointer;
+  }
+  .ev .check {
+    margin-right: 4px;
+    color: var(--accent);
+    font-weight: 700;
   }
   .lanetoggle[aria-pressed='true'] {
     color: var(--accent);
