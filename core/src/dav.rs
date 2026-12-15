@@ -362,23 +362,28 @@ fn probe_in(body: &str) -> Result<Probe, DavError> {
     })
 }
 
-/// Whether a reported `current-user-privilege-set` grants no write. The
-/// aggregates `all`, `write` and `write-content` cover changing an existing
-/// resource; a set without any of them is read-only. No set, or one only
-/// in a failed propstat, says nothing, so the Calendar stays writable.
+/// Whether a reported `current-user-privilege-set` grants less than every
+/// write tca makes: changing (`write-content`), creating (`bind`) and
+/// deleting (`unbind`) Events, granted together or through the aggregates
+/// `write` or `all` (RFC 3744). Anything less is read-only. No set, or one
+/// only in a failed propstat, says nothing, so the Calendar stays writable.
 fn read_only_in(props: &[roxmltree::Node<'_, '_>]) -> bool {
     props
         .iter()
         .find_map(|prop| child(*prop, (DAV, "current-user-privilege-set")))
         .is_some_and(|set| {
-            !set.children()
+            let granted: Vec<&str> = set
+                .children()
                 .filter(|node| node.has_tag_name((DAV, "privilege")))
                 .flat_map(|privilege| privilege.children())
-                .any(|granted| {
-                    ["all", "write", "write-content"]
-                        .iter()
-                        .any(|name| granted.has_tag_name((DAV, *name)))
-                })
+                .filter(|node| node.tag_name().namespace() == Some(DAV))
+                .map(|node| node.tag_name().name())
+                .collect();
+            let has = |name: &str| granted.contains(&name);
+            let writable = has("all")
+                || has("write")
+                || (has("write-content") && has("bind") && has("unbind"));
+            !writable
         })
 }
 
@@ -1061,7 +1066,7 @@ mod tests {
     }
 
     #[test]
-    fn privileges_granting_write_write_content_or_all_mean_writable() {
+    fn privileges_granting_every_write_mean_writable_and_anything_less_read_only() {
         let granting = |privilege: &str| {
             format!(
                 r#"<?xml version="1.0"?>
@@ -1077,15 +1082,23 @@ mod tests {
         };
         for writable in [
             "<d:privilege><d:write/></d:privilege>",
-            "<d:privilege><d:write-content/></d:privilege>",
             "<d:privilege><d:all/></d:privilege>",
+            "<d:privilege><d:write-content/></d:privilege>\
+             <d:privilege><d:bind/></d:privilege><d:privilege><d:unbind/></d:privilege>",
         ] {
             let found = event_calendars(&granting(writable)).unwrap();
             assert!(!found[0].read_only, "{writable}");
         }
-        let read_only = "<d:privilege><c:read-free-busy/></d:privilege>";
-        let found = event_calendars(&granting(read_only)).unwrap();
-        assert!(found[0].read_only);
+        for read_only in [
+            "<d:privilege><c:read-free-busy/></d:privilege>",
+            // Changing but not creating or deleting (SOGo can grant this).
+            "<d:privilege><d:write-content/></d:privilege>",
+            "<d:privilege><d:write-content/></d:privilege><d:privilege><d:bind/></d:privilege>",
+            "<d:privilege><d:bind/></d:privilege><d:privilege><d:unbind/></d:privilege>",
+        ] {
+            let found = event_calendars(&granting(read_only)).unwrap();
+            assert!(found[0].read_only, "{read_only}");
+        }
     }
 
     #[test]
