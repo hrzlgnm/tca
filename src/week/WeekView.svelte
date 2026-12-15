@@ -69,6 +69,7 @@
   } from './layout'
   import EventPopover, { type Draft, type Saved } from './EventPopover.svelte'
   import {
+    clearOfRuns,
     dayTotals,
     duration,
     laneBox,
@@ -306,7 +307,11 @@
   const laneDays = $derived(new Set(runs.map((run) => run.day)))
   const notTracked = $derived(
     runs.length
-      ? untracked(shown, timeEntries, days, zone).filter((span) => laneDays.has(span.day))
+      ? clearOfRuns(
+          untracked(shown, timeEntries, days, zone).filter((span) => laneDays.has(span.day)),
+          runs,
+          MIN_CARD_HOURS,
+        )
       : [],
   )
   const totals = $derived(runs.length ? dayTotals(shown, timeEntries, days, zone) : [])

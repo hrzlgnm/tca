@@ -3,7 +3,7 @@
 
 import { expect, test } from 'vitest'
 import type { OccurrenceView, TimeEntryView } from '../api'
-import { dayTotals, duration, laneBox, placeRuns, squeezed, untracked } from './lane'
+import { clearOfRuns, dayTotals, duration, laneBox, placeRuns, squeezed, untracked } from './lane'
 
 const days = [
   '2026-12-14',
@@ -126,4 +126,20 @@ test('the lane takes the right 36% of a day, and its Events squeeze into the res
   const column = { day: days[0], left: 10, width: 20 }
   expect(laneBox(column)).toEqual({ left: 10 + 20 * 0.64, width: 20 * 0.36 })
   expect(squeezed(column)).toEqual({ day: days[0], left: 10, width: 20 * 0.64 })
+})
+
+test('not tracked starts below a short run drawn taller than it is, never under it', () => {
+  const entries = [entry('2026-12-18T10:00:00Z', '2026-12-18T10:05:00Z')]
+  const events = [event('2026-12-18T10:00:00Z', '2026-12-18T11:00:00Z')]
+  const runs = placeRuns(entries, days, 'UTC')
+  const spans = untracked(events, entries, days, 'UTC')
+  expect(spans).toEqual([{ day: 4, start: 10 + 5 / 60, end: 11 }])
+  // The run is drawn 15 minutes tall, so the hatch starts at 10:15.
+  expect(clearOfRuns(spans, runs, 0.25)).toEqual([{ day: 4, start: 10.25, end: 11 }])
+  // A span the drawn run covers entirely is gone.
+  expect(clearOfRuns([{ day: 4, start: 10.05, end: 10.2 }], runs, 0.25)).toEqual([])
+  // Another day's run doesn't touch it.
+  expect(clearOfRuns([{ day: 3, start: 10.05, end: 11 }], runs, 0.25)).toEqual([
+    { day: 3, start: 10.05, end: 11 },
+  ])
 })

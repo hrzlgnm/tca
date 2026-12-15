@@ -176,6 +176,24 @@ export function untracked(
   return spans
 }
 
+/** The parts of `spans` no run is drawn over. A short run is drawn at
+ * least `minHours` tall, past its real end, and the hatch must not show
+ * through it. */
+export function clearOfRuns(spans: Untracked[], runs: LaneRun[], minHours: number): Untracked[] {
+  let left = spans
+  for (const run of runs) {
+    const drawnEnd = Math.max(run.end, run.start + minHours)
+    left = left.flatMap((span) => {
+      if (span.day !== run.day || drawnEnd <= span.start || run.start >= span.end) return [span]
+      const pieces: Untracked[] = []
+      if (run.start > span.start) pieces.push({ ...span, end: run.start })
+      if (drawnEnd < span.end) pieces.push({ ...span, start: drawnEnd })
+      return pieces
+    })
+  }
+  return left
+}
+
 /** Each day's tracked and planned milliseconds, overlaps counted once. */
 export function dayTotals(
   occurrences: OccurrenceView[],
