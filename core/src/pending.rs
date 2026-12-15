@@ -18,7 +18,7 @@ use crate::{
 
 /// How long a newly queued change waits before its first push, so Undo
 /// can still drop it before anything reached the server (issue #110).
-/// The UI's undo toast lasts as long (`TOAST_MS` in `WeekView.svelte`).
+/// The UI's undo toast ends a second earlier (`TOAST_MS` in `WeekView.svelte`).
 /// Only the first push waits: retries back off as before, and amending
 /// a still-pending intent does not restart the window.
 pub const UNDO_GRACE_SECS: i64 = 10;
