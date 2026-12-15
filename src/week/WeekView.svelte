@@ -237,16 +237,16 @@
   let colorForId = $state<number | null>(null)
   const colorFor = $derived(calendars.find((c) => c.id === colorForId) ?? null)
   let colorAt = $state<{ x: number; y: number }>({ x: 0, y: 0 })
-  // The Calendar whose colour change is in flight: its picker stays shut
+  // Calendars whose colour change is in flight: their pickers stay shut
   // until the core answer lands, so a second pick can't be silently
   // discarded by comparing against the pre-change colour.
-  let colorPendingId = $state<number | null>(null)
+  let colorPending = $state<ReadonlySet<number>>(new Set())
   function toggleColorPicker(calendar: CalendarView, event: MouseEvent) {
     if (colorForId === calendar.id) {
       colorForId = null
       return
     }
-    if (colorPendingId === calendar.id) return
+    if (colorPending.has(calendar.id)) return
     const target = event.currentTarget as HTMLElement
     const dot = target.getBoundingClientRect()
     const head = target.closest('header')!.getBoundingClientRect()
@@ -262,14 +262,16 @@
       focusDot(calendar.id)
       return
     }
-    colorPendingId = calendar.id
+    colorPending = new Set(colorPending).add(calendar.id)
     try {
       await setCalendarColor(calendar.id, color)
       calendars = calendars.map((c) => (c.id === calendar.id ? { ...c, color } : c))
     } catch (cause) {
       say(apiError(cause).message)
     } finally {
-      colorPendingId = null
+      const pending = new Set(colorPending)
+      pending.delete(calendar.id)
+      colorPending = pending
     }
     focusDot(calendar.id)
   }

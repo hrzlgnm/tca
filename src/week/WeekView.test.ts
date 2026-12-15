@@ -482,14 +482,15 @@ test('Tab and Enter keep their native meaning while the colour picker is open', 
 })
 
 test('the picker stays shut while its colour change is in flight', async () => {
-  let settle: (value: unknown) => void = () => {}
+  const settles = new Map<number, (value: unknown) => void>()
   serve(() => [], {
     list_calendars: () => [
       { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
+      { id: 2, accountId: 1, name: 'Home', gone: false, readOnly: false, color: '#12a37f' },
     ],
-    set_calendar_color: () =>
+    set_calendar_color: (args) =>
       new Promise((resolve) => {
-        settle = resolve
+        settles.set((args as { calendarId: number }).calendarId, resolve)
       }),
   })
   render(WeekView, { zone: 'UTC' })
@@ -497,12 +498,18 @@ test('the picker stays shut while its colour change is in flight', async () => {
   const dot = await screen.findByRole('button', { name: 'Colour of Work' })
   await fireEvent.click(dot)
   await fireEvent.click(await screen.findByRole('button', { name: 'Use colour #d63f8c for Work' }))
-  // Still in flight: reopening is refused, so the pending pink cannot be
-  // discarded by re-picking the displayed red.
+  // A second Calendar's pick goes in flight alongside the first; neither
+  // picker reopens while its change is pending, so neither pending colour
+  // can be discarded by re-picking the displayed one.
+  await fireEvent.click(screen.getByRole('button', { name: 'Colour of Home' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Use colour #d98a0b for Home' }))
   await fireEvent.click(dot)
-  expect(screen.queryByRole('button', { name: 'Use colour #d9473f for Work' })).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Colour of Home' }))
+  expect(screen.queryByRole('button', { name: /Use colour .* for Work/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /Use colour .* for Home/ })).toBeNull()
 
-  settle(null)
+  settles.get(1)?.(null)
+  settles.get(2)?.(null)
   await vi.waitFor(() =>
     expect(screen.getByText('Work').closest('li')?.getAttribute('style')).toMatch(/--c:\s*#d63f8c/),
   )
