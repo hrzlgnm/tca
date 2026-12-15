@@ -728,12 +728,10 @@
   let paletteQuery = $state('')
   const quickDraft = (query: string) => {
     const draft = parseQuick(query, today, calendars)
-    if (
-      draft?.calendarId != null &&
-      !writableCalendars.some((calendar) => calendar.id === draft.calendarId)
-    )
-      return null
-    return draft
+    if (draft?.calendarId != null) {
+      return writableCalendars.some((calendar) => calendar.id === draft.calendarId) ? draft : null
+    }
+    return calendars.length && writableCalendars.length === 0 ? null : draft
   }
   const quick = $derived(palette ? quickDraft(paletteQuery) : null)
   $effect(() => {

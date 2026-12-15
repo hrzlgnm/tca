@@ -350,50 +350,41 @@ impl BackgroundSync {
                 eprintln!("tca: Calendar refresh of Account {account:?} failed: {err}");
             }
         }
-        match self
-            .engine
-            .sync_account_now(store, &credentials, trigger.force_reconcile)
-        {
-            Ok(reports) => {
-                let ids = reports.iter().map(|report| report.calendar.raw()).collect();
-                let mut calendars = outcome_accounts
-                    .first_mut()
-                    .map(|report| report.calendars.clone())
-                    .unwrap_or_default();
-                for report in &reports {
-                    calendars.extend(report.lifecycle.iter().cloned());
-                    if let Some(message) = &report.failed {
-                        calendars.push(CalendarChangeView {
-                            calendar_id: report.calendar.raw(),
-                            name: lock(store)
-                                .calendars(account)
-                                .ok()
-                                .and_then(|found| {
-                                    found
-                                        .into_iter()
-                                        .find(|calendar| calendar.id == report.calendar)
-                                        .map(|calendar| calendar.display_name)
-                                })
-                                .unwrap_or_else(|| "Calendar".into()),
-                            change: CalendarChange::Failed,
-                            message: Some(message.clone()),
-                        });
-                    }
-                }
-                if !calendars.is_empty() {
-                    let _ = self.app.emit(
-                        events::SYNC_OUTCOME,
-                        SyncOutcome {
-                            accounts: vec![tca_core::sync::AccountSyncReport {
-                                account: account.raw(),
-                                calendars,
-                            }],
-                        },
-                    );
-                }
-                self.announce(ids);
+        let (reports, sync_error) =
+            self.engine
+                .sync_account_now_detailed(store, &credentials, trigger.force_reconcile);
+        let ids = reports.iter().map(|report| report.calendar.raw()).collect();
+        let mut calendars = outcome_accounts
+            .first()
+            .map(|report| report.calendars.clone())
+            .unwrap_or_default();
+        for report in &reports {
+            calendars.extend(report.lifecycle.iter().cloned());
+            if let Some(message) = &report.failed {
+                calendars.push(CalendarChangeView {
+                    calendar_id: report.calendar.raw(),
+                    name: lock(store)
+                        .calendars(account)
+                        .ok()
+                        .and_then(|found| {
+                            found
+                                .into_iter()
+                                .find(|calendar| calendar.id == report.calendar)
+                                .map(|calendar| calendar.display_name)
+                        })
+                        .unwrap_or_else(|| "Calendar".into()),
+                    change: CalendarChange::Failed,
+                    message: Some(message.clone()),
+                });
             }
-            Err(SyncError::Unauthorized) => {
+        }
+        self.emit_outcome(vec![AccountSyncReport {
+            account: account.raw(),
+            calendars,
+        }]);
+        match sync_error {
+            None => self.announce(ids),
+            Some(SyncError::Unauthorized) => {
                 // `sync_account` already marked the Account needs login.
                 // But `log_in_again` may have succeeded with a new password
                 // while this run was in flight; undo the stale mark so the
@@ -407,12 +398,10 @@ impl BackgroundSync {
                 if password_changed {
                     self.clear_needs_login(store, account);
                 }
-                self.emit_outcome(outcome_accounts);
                 self.announce(account_calendar_ids(store, account));
             }
-            Err(err) => {
+            Some(err) => {
                 eprintln!("tca: sync of Account {account:?} failed: {err}");
-                self.emit_outcome(outcome_accounts);
                 self.announce(account_calendar_ids(store, account));
             }
         }

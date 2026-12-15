@@ -1011,6 +1011,14 @@ impl Store {
         also_delete_change: Option<ChangeId>,
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
+        let calendar_gone: bool = tx
+            .query_row(
+                "SELECT gone FROM calendars WHERE id = ?1",
+                [calendar.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
         // A preserved tail keeps its Split's queue time along with its
         // seq: cancelling the head must not start (or skip) its grace.
         let mut queued_at = Vec::with_capacity(creates.len());
@@ -1037,9 +1045,17 @@ impl Store {
         for ((href, seq, payload), queued_at) in creates.iter().zip(queued_at) {
             tx.execute(
                 "INSERT INTO pending_changes
-                     (seq, calendar_id, href, recurrence_id, kind, intent, queued_at_ms)
-                 VALUES (?1, ?2, ?3, '', 'create', ?4, ?5)",
-                params![seq, calendar.0, href, payload.to_string(), queued_at],
+                     (seq, calendar_id, href, recurrence_id, kind, intent, queued_at_ms, state, conflict_reason)
+                 VALUES (?1, ?2, ?3, '', 'create', ?4, ?5, ?6, ?7)",
+                params![
+                    seq,
+                    calendar.0,
+                    href,
+                    payload.to_string(),
+                    queued_at,
+                    if calendar_gone { "conflict" } else { "pending" },
+                    calendar_gone.then_some("calendar-gone"),
+                ],
             )?;
         }
         purge_unreferenced_tombstones(&tx)?;

@@ -326,6 +326,7 @@ pub(crate) fn ctag(
     match response.status() {
         StatusCode::MULTI_STATUS => Ok(ctag_in(&response.text()?)),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        StatusCode::NOT_FOUND => Err(DavError::NotFound),
         status => Err(DavError::Unexpected(format!(
             "the server answered {status}"
         ))),
@@ -409,6 +410,7 @@ pub(crate) fn sync_collection(
             Ok((sent.answering, report))
         }
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        StatusCode::NOT_FOUND => Err(DavError::NotFound),
         StatusCode::FORBIDDEN => Err(DavError::StaleSyncToken),
         StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED | StatusCode::BAD_REQUEST => {
             Err(DavError::SyncUnsupported)
@@ -468,6 +470,7 @@ pub(crate) fn etags(
     match response.status() {
         StatusCode::MULTI_STATUS => etag_listing(&url, &response.text()?),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        StatusCode::NOT_FOUND => Err(DavError::NotFound),
         status => Err(DavError::Unexpected(format!(
             "the server answered {status}"
         ))),
@@ -1041,6 +1044,29 @@ mod tests {
         let missing = body.replace("<cs:getctag>\"v1\"</cs:getctag>", "");
         let (url, _) = serve_once(Box::leak(missing.into_boxed_str()), "207 Multi-Status");
         assert_eq!(ctag(&client(), &url, &login).unwrap(), None);
+    }
+
+    #[test]
+    fn collection_reads_map_404_to_not_found() {
+        let login = Login {
+            username: "me",
+            password: "secret",
+        };
+        let (url, _) = serve_once("", "404 Not Found");
+        assert!(matches!(
+            ctag(&client(), &url, &login),
+            Err(DavError::NotFound)
+        ));
+        let (url, _) = serve_once("", "404 Not Found");
+        assert!(matches!(
+            sync_collection(&client(), &url, &login, None),
+            Err(DavError::NotFound)
+        ));
+        let (url, _) = serve_once("", "404 Not Found");
+        assert!(matches!(
+            etags(&client(), &url, &login),
+            Err(DavError::NotFound)
+        ));
     }
 
     #[test]
