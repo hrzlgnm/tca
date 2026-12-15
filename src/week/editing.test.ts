@@ -90,13 +90,13 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
   return sent
 }
 
-/** The toast: the status region outside the header (the header's own one announces sync). */
+/** The toast: the only status region outside the header (the header's own one announces sync). */
 const findToast = () =>
   waitFor(() => {
     const header = screen.getByRole('banner')
-    const [toast] = screen.getAllByRole('status').filter((status) => !header.contains(status))
-    expect(toast).toBeTruthy()
-    return toast
+    const toasts = screen.getAllByRole('status').filter((status) => !header.contains(status))
+    expect(toasts).toHaveLength(1)
+    return toasts[0]
   })
 
 const HOUR = 60
