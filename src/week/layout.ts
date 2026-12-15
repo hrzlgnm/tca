@@ -22,10 +22,98 @@ export const addDays = (day: IsoDate, days: number): IsoDate => iso(utc(day) + d
 /** 0 for Monday through 6 for Sunday. */
 export const weekday = (day: IsoDate) => (new Date(utc(day)).getUTCDay() + 6) % 7
 
-/** The seven days, Monday first, of the week holding `day`. */
-export function weekDays(day: IsoDate): IsoDate[] {
-  const monday = addDays(day, -weekday(day))
-  return Array.from({ length: 7 }, (_, i) => addDays(monday, i))
+/**
+ * How a week is laid out, in ISO day numbers (1 = Monday … 7 = Sunday):
+ * which day opens it and which days make its weekend. The weekend always
+ * comes from the locale; only the first day can be overridden.
+ */
+export interface WeekRule {
+  firstDay: number
+  weekend: number[]
+}
+
+/** Monday first, Saturday–Sunday weekend: the rule when no locale data answers. */
+export const FALLBACK_WEEK_RULE: WeekRule = { firstDay: 1, weekend: [6, 7] }
+
+/** The seven days of the week holding `day`, opening on the rule’s first day. */
+export function weekDays(day: IsoDate, rule: WeekRule = FALLBACK_WEEK_RULE): IsoDate[] {
+  const back = (weekday(day) - (rule.firstDay - 1) + 7) % 7
+  const first = addDays(day, -back)
+  return Array.from({ length: 7 }, (_, i) => addDays(first, i))
+}
+
+/** The Thursday inside a shown week; every seven days hold exactly one. */
+export function thursdayInWeek(days: IsoDate[]): IsoDate {
+  return days.find((day) => weekday(day) === 3) ?? days[3]
+}
+
+/** What week data a locale may answer with, by accessor, in either spelling:
+ * ECMA-402 weekday names (`'sun'`) or ISO numbers (`7`). */
+export interface WeekInfoSource {
+  getWeekInfo?: () => { firstDay?: unknown; weekend?: unknown } | undefined
+  weekInfo?: { firstDay?: unknown; weekend?: unknown } | undefined
+}
+
+const WEEKDAY_NUMBERS: Record<string, number> = {
+  mon: 1,
+  tue: 2,
+  wed: 3,
+  thu: 4,
+  fri: 5,
+  sat: 6,
+  sun: 7,
+}
+
+const dayNumber = (value: unknown): number | null => {
+  if (typeof value === 'number')
+    return Number.isInteger(value) && value >= 1 && value <= 7 ? value : null
+  if (typeof value === 'string') return WEEKDAY_NUMBERS[value.toLowerCase().slice(0, 3)] ?? null
+  return null
+}
+
+/** The week rule a locale source reports, or the fallback when it has none. */
+export function weekRuleOf(source: WeekInfoSource | null | undefined): WeekRule {
+  try {
+    const info = source?.getWeekInfo?.() ?? source?.weekInfo
+    const firstDay = info ? dayNumber(info.firstDay) : null
+    const weekend = Array.isArray(info?.weekend)
+      ? info.weekend.map(dayNumber).filter((day): day is number => day !== null)
+      : []
+    if (firstDay !== null && weekend.length > 0) return { firstDay, weekend }
+  } catch {
+    // No usable locale week data: the fallback below.
+  }
+  return FALLBACK_WEEK_RULE
+}
+
+/** The WebView locale’s week rule (`navigator.language`, region included).
+ * WebKitGTK may expose only the older `weekInfo` accessor; both are tried. */
+export function localeWeekRule(): WeekRule {
+  try {
+    return weekRuleOf(new Intl.Locale(navigator.language) as unknown as WeekInfoSource)
+  } catch {
+    return FALLBACK_WEEK_RULE
+  }
+}
+
+/** The week-start choices the palette offers; `auto` follows the locale. */
+export type WeekStartChoice = 'auto' | 'monday' | 'sunday' | 'saturday'
+
+const WEEK_START_DAYS: Partial<Record<WeekStartChoice, number>> = {
+  monday: 1,
+  saturday: 6,
+  sunday: 7,
+}
+
+/** A stored week-start value, or `auto` for anything unrecognized. */
+export function weekStartChoice(stored: string | null): WeekStartChoice {
+  return stored === 'monday' || stored === 'sunday' || stored === 'saturday' ? stored : 'auto'
+}
+
+/** The locale rule with the chosen first day put in its place, if any. */
+export function resolveWeekRule(localeRule: WeekRule, choice: WeekStartChoice): WeekRule {
+  const firstDay = WEEK_START_DAYS[choice]
+  return firstDay === undefined ? localeRule : { firstDay, weekend: localeRule.weekend }
 }
 
 import type { WallTime } from '../api'
@@ -66,10 +154,14 @@ export interface Column {
 const TODAY_WEIGHT = 1.5
 const WEEKEND_WEIGHT = 0.72
 
-/** Each day's column: today 1.5× wide, Saturday and Sunday 0.72×. */
-export function columns(days: IsoDate[], today: IsoDate): Column[] {
+/** Each day's column: today 1.5× wide, the rule's weekend days 0.72×. */
+export function columns(
+  days: IsoDate[],
+  today: IsoDate,
+  weekend: number[] = FALLBACK_WEEK_RULE.weekend,
+): Column[] {
   const weights = days.map((day) =>
-    day === today ? TODAY_WEIGHT : weekday(day) >= 5 ? WEEKEND_WEIGHT : 1,
+    day === today ? TODAY_WEIGHT : weekend.includes(weekday(day) + 1) ? WEEKEND_WEIGHT : 1,
   )
   const total = weights.reduce((sum, weight) => sum + weight, 0)
   let left = 0
@@ -275,12 +367,13 @@ export function placeAllDay(occurrences: OccurrenceView[], days: IsoDate[]): All
   return bars
 }
 
-/** The mini-month's 42 days: six weeks from the Monday on or before the
- * 1st of `day`'s month. */
-export function monthGrid(day: IsoDate): IsoDate[] {
+/** The mini-month's 42 days: six weeks from the rule's first day on or
+ * before the 1st of `day`'s month. */
+export function monthGrid(day: IsoDate, firstDay: number = FALLBACK_WEEK_RULE.firstDay): IsoDate[] {
   const first = `${day.slice(0, 7)}-01`
-  const monday = addDays(first, -weekday(first))
-  return Array.from({ length: 42 }, (_, i) => addDays(monday, i))
+  const back = (weekday(first) - (firstDay - 1) + 7) % 7
+  const start = addDays(first, -back)
+  return Array.from({ length: 42 }, (_, i) => addDays(start, i))
 }
 
 /** The ISO 8601 week number: weeks start on Monday, and week 1 holds the

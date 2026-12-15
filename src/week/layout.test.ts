@@ -10,10 +10,14 @@ import {
   monthGrid,
   placeAllDay,
   placeTimed,
+  resolveWeekRule,
   shiftWall,
+  thursdayInWeek,
   wallAt,
   wallTime,
   weekDays,
+  weekRuleOf,
+  weekStartChoice,
   zonedInstant,
 } from './layout'
 
@@ -57,6 +61,113 @@ test('a week runs Monday to Sunday around any of its days', () => {
   // Across a month and a year.
   expect(weekDays('2027-01-03')[0]).toBe('2026-12-28')
   expect(weekDays('2027-01-03')[6]).toBe('2027-01-03')
+})
+
+test('a Sunday-first rule starts the week on Sunday, across a month and a year boundary', () => {
+  const sundayFirst = { firstDay: 7, weekend: [6, 7] }
+  expect(weekDays('2026-12-16', sundayFirst)).toEqual([
+    '2026-12-13',
+    '2026-12-14',
+    '2026-12-15',
+    '2026-12-16',
+    '2026-12-17',
+    '2026-12-18',
+    '2026-12-19',
+  ])
+  // Friday, January 1st, 2027 sits in the week that opens Sunday, December 27th.
+  expect(weekDays('2027-01-01', sundayFirst)[0]).toBe('2026-12-27')
+  expect(weekDays('2027-01-01', sundayFirst)[6]).toBe('2027-01-02')
+  const saturdayFirst = { firstDay: 6, weekend: [5, 6] }
+  expect(weekDays('2026-12-16', saturdayFirst)[0]).toBe('2026-12-12')
+  expect(weekDays('2026-12-16', saturdayFirst)[6]).toBe('2026-12-18')
+  expect(weekDays('2027-01-01', saturdayFirst)[0]).toBe('2026-12-26')
+})
+
+test('the ISO week of a Sunday-first week is its Thursday’s, not its Sunday’s', () => {
+  const shown = weekDays('2026-12-16', { firstDay: 7, weekend: [6, 7] })
+  expect(thursdayInWeek(shown)).toBe('2026-12-17')
+  expect(isoWeek(thursdayInWeek(shown))).toBe(51)
+  // The Sunday opening the week belongs to the previous ISO week.
+  expect(isoWeek(shown[0])).toBe(50)
+})
+
+test('a mini-month grid starts on the first day of its rule', () => {
+  const grid = monthGrid('2026-12-16', 7)
+  expect(grid).toHaveLength(42)
+  // December 1st, 2026 is a Tuesday; the Sunday on or before it is November 29th.
+  expect(grid[0]).toBe('2026-11-29')
+  expect(grid[41]).toBe('2027-01-09')
+})
+
+test('column weights narrow the rule’s weekend days, and today wins over the weekend', () => {
+  // Saturday-first with a Friday–Saturday weekend: days run Sat 12th … Fri 18th.
+  const days = weekDays('2026-12-16', { firstDay: 6, weekend: [5, 6] })
+  const cols = columns(days, '2026-12-12', [5, 6])
+  // Today is the Saturday: 1.5×, not the weekend’s 0.72×.
+  expect(cols[0].width / cols[1].width).toBeCloseTo(1.5)
+  // Friday (last column) is weekend-narrow against an ordinary day.
+  expect(cols[6].width / cols[1].width).toBeCloseTo(0.72)
+  expect(cols[0].left).toBe(0)
+  expect(+(cols[6].left + cols[6].width).toFixed(6)).toBe(100)
+})
+
+test('All-day bars clip to a Sunday-first week', () => {
+  const allDay = (title: string, start: string, end: string): OccurrenceView => ({
+    ...timed(title, '', ''),
+    allDay: true,
+    start,
+    end,
+  })
+  const shown = weekDays('2026-12-16', { firstDay: 7, weekend: [6, 7] })
+  const bars = placeAllDay(
+    [
+      // Starts last week: clipped to the Sunday.
+      allDay('Trip', '2026-12-12', '2026-12-16'),
+      // Runs into next week: clipped to the Saturday.
+      allDay('Conference', '2026-12-15', '2026-12-22'),
+    ],
+    shown,
+  )
+  expect(bars.map((b) => [b.occurrence.title, b.first, b.span])).toEqual([
+    ['Trip', 0, 3],
+    ['Conference', 2, 5],
+  ])
+})
+
+test('the locale week rule comes from getWeekInfo, from weekInfo alone, or the fallback', () => {
+  expect(weekRuleOf({ getWeekInfo: () => ({ firstDay: 'sun', weekend: ['sat', 'sun'] }) })).toEqual(
+    { firstDay: 7, weekend: [6, 7] },
+  )
+  expect(weekRuleOf({ getWeekInfo: () => ({ firstDay: 7, weekend: [6, 7] }) })).toEqual({
+    firstDay: 7,
+    weekend: [6, 7],
+  })
+  expect(weekRuleOf({ weekInfo: { firstDay: 'sat', weekend: ['fri', 'sat'] } })).toEqual({
+    firstDay: 6,
+    weekend: [5, 6],
+  })
+  const fallback = { firstDay: 1, weekend: [6, 7] }
+  expect(weekRuleOf({})).toEqual(fallback)
+  expect(weekRuleOf(null)).toEqual(fallback)
+  expect(
+    weekRuleOf({
+      getWeekInfo: () => {
+        throw new Error('no week data')
+      },
+    }),
+  ).toEqual(fallback)
+})
+
+test('a saved week-start choice overrides only the first day; unknown means automatic', () => {
+  const locale = { firstDay: 1, weekend: [5, 6] }
+  expect(resolveWeekRule(locale, 'auto')).toEqual(locale)
+  expect(resolveWeekRule(locale, 'sunday')).toEqual({ firstDay: 7, weekend: [5, 6] })
+  expect(resolveWeekRule(locale, 'saturday')).toEqual({ firstDay: 6, weekend: [5, 6] })
+  expect(resolveWeekRule(locale, 'monday')).toEqual({ firstDay: 1, weekend: [5, 6] })
+  expect(weekStartChoice('sunday')).toBe('sunday')
+  expect(weekStartChoice('tuesday')).toBe('auto')
+  expect(weekStartChoice(null)).toBe('auto')
+  expect(weekStartChoice('bogus')).toBe('auto')
 })
 
 test('today is half again as wide and weekends narrower, filling the width', () => {

@@ -10,6 +10,8 @@
     label: string
     /** The single-key shortcut that runs it outside the palette, if any. */
     key?: string
+    /** Runs without closing, so the palette can swap in a second list. */
+    stayOpen?: boolean
     run: () => void
   }
 </script>
@@ -37,7 +39,9 @@
   // A command typed out in full runs, even when it also reads as an
   // Event ("Edit “Friday planning”" names a day).
   const exact = $derived(
-    commands.some((command) => command.label.toLowerCase() === query.trim().toLowerCase()),
+    commands.some(
+      (command) => command.label.replace(/^✓ /, '').toLowerCase() === query.trim().toLowerCase(),
+    ),
   )
   const creating = $derived(exact ? null : (create?.(query) ?? null))
   const matches = $derived([
@@ -48,6 +52,11 @@
   ])
 
   function run(command: Command) {
+    if (command.stayOpen) {
+      chosen = 0
+      command.run()
+      return
+    }
     onclose()
     command.run()
   }

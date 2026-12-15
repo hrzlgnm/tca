@@ -52,20 +52,25 @@
     clockText,
     columns,
     isoWeek,
+    localeWeekRule,
     MIN_CARD_HOURS,
     monthGrid,
     placeAllDay,
     placeTimed,
+    resolveWeekRule,
     shiftWall,
     splitWall,
+    thursdayInWeek,
     wallAt,
     wallClock,
     wallMinutes,
     wallTime,
     weekDays,
+    weekStartChoice,
     zonedInstant,
     type IsoDate,
     type WallTime,
+    type WeekStartChoice,
   } from './layout'
   import EventPopover, { type Draft, type Saved } from './EventPopover.svelte'
   import {
@@ -99,6 +104,33 @@
 
   const HOUR = 60
 
+  // The week rule: the WebView locale's, with the first day overridable
+  // from the palette and remembered across starts (ADR 0007: view state
+  // stays in the frontend). The weekend always stays the locale's.
+  const WEEK_START_KEY = 'tca.weekStart'
+  const localeRule = localeWeekRule()
+  let weekStart = $state<WeekStartChoice>(savedWeekStart())
+  const weekRule = $derived(resolveWeekRule(localeRule, weekStart))
+  /** The palette is showing the week-start choices rather than the commands. */
+  let paletteWeekStarts = $state(false)
+  function savedWeekStart(): WeekStartChoice {
+    try {
+      return weekStartChoice(localStorage.getItem(WEEK_START_KEY))
+    } catch {
+      // Storage refused: follow the locale.
+      return 'auto'
+    }
+  }
+  function setWeekStart(choice: WeekStartChoice) {
+    weekStart = choice
+    paletteWeekStarts = false
+    try {
+      localStorage.setItem(WEEK_START_KEY, choice)
+    } catch {
+      // Storage refused: the choice lasts for this run.
+    }
+  }
+
   let now = $state(Date.now())
   const today = $derived(wallClock(now, zone).day)
   // A day of the week shown: this week's at first.
@@ -110,12 +142,14 @@
     const current = today
     untrack(() => {
       if (current === lastToday) return
-      if (weekDays(lastToday).includes(anchor)) anchor = current
+      if (weekDays(lastToday, weekRule).includes(anchor)) anchor = current
       lastToday = current
     })
   })
-  const days = $derived(weekDays(anchor))
-  const cols = $derived(columns(days, today))
+  const days = $derived(weekDays(anchor, weekRule))
+  const cols = $derived(columns(days, today, weekRule.weekend))
+  /** The Thursday of the shown week: the title's month and ISO week. */
+  const thursday = $derived(thursdayInWeek(days))
 
   let calendars = $state<CalendarView[]>([])
   const writableCalendars = $derived(
@@ -253,12 +287,14 @@
   // The mini-month: open, and which month it shows (any day of it).
   let picking = $state(false)
   let pickMonth = $state<IsoDate>('')
-  const pickDays = $derived(monthGrid(pickMonth || days[3]))
+  const pickDays = $derived(monthGrid(pickMonth || thursday, weekRule.firstDay))
+  /** The mini-month's weekday initials, from its own first row. */
+  const pickInitials = $derived(pickDays.slice(0, 7).map((day) => date(day, { weekday: 'narrow' })))
   function togglePicker() {
-    pickMonth = days[3]
+    pickMonth = thursday
     picking = !picking
   }
-  // Focus starts on today, or on the shown week's Monday when today is
+  // Focus starts on today, or on the shown week's first day when today is
   // in another month.
   const focusStart = (day: IsoDate) => (button: HTMLButtonElement) => {
     if (day === (pickDays.includes(today) ? today : days[0])) button.focus()
@@ -1069,6 +1105,7 @@
 
   function openPalette() {
     picking = false
+    paletteWeekStarts = false
     palette = true
   }
   const commands = $derived<Command[]>([
@@ -1095,6 +1132,15 @@
     { label: 'Next week', key: 'l', run: () => go(1) },
     { label: 'Previous week', key: 'h', run: () => go(-1) },
     { label: 'Pick a week…', key: 'm', run: togglePicker },
+    {
+      label: 'Week starts on…',
+      // Opens the second list in the same palette; no single-key shortcut.
+      stayOpen: true,
+      run: () => {
+        paletteWeekStarts = true
+        paletteQuery = ''
+      },
+    },
     ...(tracker
       ? [{ label: laneOn ? 'Hide Time entries' : 'Show Time entries', key: 'w', run: toggleLane }]
       : []),
@@ -1124,6 +1170,23 @@
       ? [{ label: `Undo: ${done.at(-1)?.label}`, run: () => undo() }]
       : []),
   ])
+
+  /** A weekday's long name, from the week of Monday, December 14th, 2026. */
+  const weekdayName = (iso: number) => date(addDays('2026-12-14', iso - 1), { weekday: 'long' })
+  /** The palette's second list: the current choice marked, the rest plain. */
+  const weekStartCommands = $derived<Command[]>(
+    (
+      [
+        ['auto', `Automatic (${weekdayName(localeRule.firstDay)}, from your locale)`],
+        ['monday', 'Monday'],
+        ['sunday', 'Sunday'],
+        ['saturday', 'Saturday'],
+      ] as [WeekStartChoice, string][]
+    ).map(([choice, label]) => ({
+      label: `${weekStart === choice ? '✓ ' : ''}${label}`,
+      run: () => setWeekStart(choice),
+    })),
+  )
 
   function onkeydown(event: KeyboardEvent) {
     if (laneOpen) {
@@ -1264,8 +1327,8 @@
 <div class="week">
   <header>
     <button class="month" aria-expanded={picking} aria-haspopup="dialog" onclick={togglePicker}>
-      {date(days[3], { month: 'long' })}
-      <span class="sub">{days[3].slice(0, 4)} · W{isoWeek(days[0])}</span>
+      {date(thursday, { month: 'long' })}
+      <span class="sub">{thursday.slice(0, 4)} · W{isoWeek(thursday)}</span>
       <span class="caret" class:open={picking} aria-hidden="true">⌄</span>
     </button>
     {#if picking}
@@ -1280,7 +1343,7 @@
           <span>{date(pickDays[15], { month: 'long', year: 'numeric' })}</span>
           <button aria-label="Next month" onclick={() => shiftMonth(1)}>›</button>
         </div>
-        {#each ['M', 'T', 'W', 'T', 'F', 'S', 'S'] as initial, i (i)}
+        {#each pickInitials as initial, i (i)}
           <span class="dow" aria-hidden="true">{initial}</span>
         {/each}
         {#each pickDays as day (day)}
@@ -1603,11 +1666,12 @@
 
   {#if palette}
     <Palette
-      {commands}
+      commands={paletteWeekStarts ? weekStartCommands : commands}
       create={createFromPalette}
       bind:query={paletteQuery}
       onclose={() => {
         palette = false
+        paletteWeekStarts = false
         paletteQuery = ''
       }}
     />
