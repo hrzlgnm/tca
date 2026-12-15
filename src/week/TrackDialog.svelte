@@ -137,7 +137,11 @@
     title: occurrence?.title ?? entryTarget?.entry.text ?? '',
   }))
   const { startWall, endWall } = seed
-  const span = wallMinutes(startWall, endWall)
+  // An entry's span is its elapsed length, not its wall labels: across
+  // a DST fold the labels shrink while the work does not (#126 review).
+  const span = entryTarget
+    ? Math.round((Date.parse(entryTarget.entry.end) - Date.parse(entryTarget.entry.start)) / 60000)
+    : wallMinutes(startWall, endWall)
   /** The Day the times sit on (the stepper's Day field): moving it
    * shifts start and end together, which is how an entry is edited
    * onto another day (#126); seeded from the span or entry. */
@@ -151,7 +155,7 @@
   const times = $derived.by(() => {
     // A field being typed in (or cleared) names no time yet.
     const hhmm = /^\d\d:\d\d$/
-    if (!hhmm.test(from) || !hhmm.test(to)) return null
+    if (!hhmm.test(from) || !hhmm.test(to) || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
     const start: WallTime = `${day}T${from}`
     // The end's day follows the entered End, not the seed span: moving
     // Start must not drag End into tomorrow, which would book a
@@ -588,7 +592,7 @@
 >
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="track" {onkeydown} tabindex="-1" {@attach focus}>
-    {#if entryTarget?.reason}
+    {#if entryTarget?.reason && entryTarget.apply === 'update'}
       <p class="path">
         {entryTarget.entry.customer} › <b>{entryTarget.entry.project ?? 'No project'}</b> ›
         <b>{entryTarget.entry.service}</b>
@@ -777,6 +781,7 @@
   }
   .when {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
   }

@@ -383,11 +383,9 @@ fn editable(entry: &StoredTimeEntry, edit_lock: Option<&str>) -> Result<(), ApiE
             edit_lock.unwrap_or_default()
         )));
     }
-    if entry.service_id.is_none() || entry.customer_id.is_none() {
-        return Err(ApiError::validation(
-            "this kind of Time entry cannot be edited or deleted in tca",
-        ));
-    }
+    // No id check: an entry cached before its ids were stored carries
+    // none, but an edit supplies a fresh choice and a delete needs
+    // only the id — refusing either would strand such rows forever.
     Ok(())
 }
 
@@ -445,6 +443,7 @@ pub fn update_time_entry(
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (time_since, time_until) = (utc(since), utc(until));
     let text = Some(edit.text.trim()).filter(|text| !text.is_empty());
+    let user = lock(store).time_tracker()?.map(|tracker| tracker.user_id);
     let created = tracker.update(
         store,
         edit.entry_id,
@@ -474,6 +473,14 @@ pub fn update_time_entry(
         service_id: Some(mapping.service_id),
     };
     let mut store = lock(store);
+    // Reconnected as someone else while the PUT was in flight: this
+    // answer is the previous login's and must not enter this cache.
+    if store.time_tracker()?.map(|now| now.user_id) != user {
+        return Err(ApiError::validation(
+            "Clockodo was reconnected while saving: the change went to the previous login; \
+             check its Time entries in Clockodo",
+        ));
+    }
     store.record_update(&entry)?;
     let occurrence_id = occurrence_of(&store, edit.entry_id)?;
     Ok(Booked {
@@ -497,8 +504,40 @@ pub fn delete_time_entry(
         .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
     let edit_lock = lock(store).edit_lock()?;
     editable(&current, edit_lock.as_deref())?;
-    tracker.delete(store, entry_id)?;
-    let occurrence = lock(store).remove_time_entry(entry_id)?;
+    let user = lock(store).time_tracker()?.map(|tracker| tracker.user_id);
+    match tracker.delete(store, entry_id) {
+        Ok(()) => {}
+        Err(lost @ (TrackerError::Unreachable(_) | TrackerError::Server(_))) => {
+            // The DELETE may have landed anyway: resync against the
+            // same login's listing before reporting anything.
+            if lock(store).time_tracker()?.map(|now| now.user_id) != user {
+                return Err(lost.into());
+            }
+            let widen = jiff::SignedDuration::from_hours(24);
+            let from = Timestamp::from_second(current.since)
+                .ok()
+                .and_then(|at| at.checked_sub(widen).ok())
+                .unwrap_or(Timestamp::MIN);
+            let to = Timestamp::from_second(current.until)
+                .ok()
+                .and_then(|at| at.checked_add(widen).ok())
+                .unwrap_or(Timestamp::MAX);
+            if tracker.contains_entry(store, entry_id, from, to)? {
+                return Err(lost.into());
+            }
+        }
+        Err(err) => return Err(err.into()),
+    }
+    // Reconnected as someone else while the DELETE was in flight: this
+    // cache is a different account's and keeps its own rows.
+    let mut store = lock(store);
+    if store.time_tracker()?.map(|now| now.user_id) != user {
+        return Err(ApiError::validation(
+            "Clockodo was reconnected while deleting: the entry was deleted from the previous login; \
+             check its Time entries in Clockodo",
+        ));
+    }
+    let occurrence = store.remove_time_entry(entry_id)?;
     Ok(Undone {
         occurrence_id: occurrence.map(occurrence_id_of),
     })

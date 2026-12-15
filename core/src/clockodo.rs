@@ -971,6 +971,23 @@ impl TimeTracker {
             Ok(())
         })
     }
+    /// Whether `id` is still listed in Clockodo across `from..to`:
+    /// the read-back a lost DELETE answer resyncs on (#126 review).
+    pub fn contains_entry(
+        &self,
+        store: &Mutex<Store>,
+        id: i64,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<bool, TrackerError> {
+        self.with_login(store, |login, tracker| {
+            Ok(self
+                .api
+                .entries(login, tracker.user_id, from, to)?
+                .iter()
+                .any(|entry| entry.id == id))
+        })
+    }
 
     /// Deletes the Time entry `id` in Clockodo.
     pub fn delete(&self, store: &Mutex<Store>, id: i64) -> Result<(), TrackerError> {

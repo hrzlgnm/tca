@@ -890,11 +890,10 @@
     if (day(entry.start) !== day(entry.end)) {
       return 'Multi-day Time entries are read-only in tca — edit them in Clockodo.'
     }
-    if (tracker?.editLock && day(entry.start) < tracker.editLock) {
+    // The lock compares UTC days, exactly as core pre-flights it: a
+    // display-zone day here would disagree near midnight (#126 review).
+    if (tracker?.editLock && entry.start.slice(0, 10) < tracker.editLock) {
       return `This entry is before the edit lock (${tracker.editLock}) and cannot be changed in tca.`
-    }
-    if (entry.serviceId === null || entry.customerId === null) {
-      return 'This kind of Time entry cannot be edited in tca.'
     }
     return null
   }
@@ -1449,7 +1448,7 @@
       openEntry(placed, event.ctrlKey ? 'create' : 'update')
       return
     }
-    if (tracker?.editLock && splitWall(startWall).day < tracker.editLock) {
+    if (tracker?.editLock && span.start.slice(0, 10) < tracker.editLock) {
       say(`Entries before ${tracker.editLock} are locked by the edit lock`)
       return
     }
@@ -2219,6 +2218,7 @@
           // and entry drags without applying anything (#126 review).
           entryDrag = null
           laneDrag = null
+          suppressLaneClick = false
           if (drag?.occurrence) {
             unmove(drag.occurrence)
             restoreStagedPreview(drag.occurrence)
@@ -3083,6 +3083,10 @@
     position: absolute;
     left: 0;
     width: 100%;
+    /* A short entry stays tappable; adjacent parts are absolutely
+     * placed, so the extra height overlaps its neighbours
+     * symmetrically instead of shifting them (#126 review). */
+    min-height: 24px;
     touch-action: none;
   }
   .run .t {

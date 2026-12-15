@@ -545,6 +545,31 @@ fn deleting_a_time_entry_removes_it_and_the_marker() {
     );
 }
 
+/// A DELETE whose answer is lost resyncs against Clockodo's listing:
+/// absent there, the entry is deleted here too (#126 review).
+#[test]
+fn a_lost_delete_answer_resyncs_against_clockodo() {
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![
+                ("200 OK", CREATED),
+                ("503 Service Unavailable", "{}"),
+                ("200 OK", NOTHING),
+            ],
+        ]
+        .concat(),
+    );
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    let undone = tracking::delete_time_entry(&f.tracker, &f.store, 900).unwrap();
+    assert_eq!(undone.occurrence_id, Some(standup(f.cal)));
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    assert_eq!(
+        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
+        Value::Null
+    );
+}
+
 /// A pre-existing multi-day entry is refused core-side, edit and delete.
 #[test]
 fn a_multi_day_entry_cannot_be_edited_or_deleted() {
