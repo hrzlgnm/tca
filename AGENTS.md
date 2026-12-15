@@ -67,7 +67,11 @@ clean.
 Likewise, when a change touches Rust code (`core/**`, `src-tauri/**`),
 run `cargo fmt --all` once after all edits are in (never between
 rounds, for the same reason) before validation and committing, and
-confirm `cargo fmt --all -- --check` passes.
+confirm `cargo fmt --all -- --check` passes. Also run CI's exact
+clippy command, `cargo clippy --workspace --all-targets --locked --
+-D warnings`: `--all-targets` is load-bearing (a plain `cargo clippy`
+skips test code, so lint in tests slips through locally and only
+fails in CI).
 
 ## Spelling
 
