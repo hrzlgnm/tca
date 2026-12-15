@@ -205,7 +205,11 @@
           {/each}
         </ul>
       {/if}
-      <p class="muted">Only a Reply can change it.</p>
+      <p class="muted">
+        {occurrence?.calendarReadOnly
+          ? 'Its Calendar is read-only.'
+          : 'Only a Reply can change it.'}
+      </p>
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -257,7 +261,7 @@
       <input aria-label="Location" placeholder="Location" bind:value={location} />
       {#if isNew}
         <select aria-label="Calendar" bind:value={calendarId}>
-          {#each calendars.filter((calendar) => !calendar.gone) as calendar (calendar.id)}
+          {#each calendars.filter((calendar) => !calendar.gone && !calendar.readOnly) as calendar (calendar.id)}
             <option value={calendar.id}>{calendar.name}</option>
           {/each}
         </select>

@@ -36,6 +36,7 @@ function timed(
     isInvitation: false,
     foreignZone: false,
     readOnly: false,
+    calendarReadOnly: false,
     pending: false,
     conflict: false,
     trackedEntryId: null,
@@ -367,6 +368,28 @@ test('a gone Calendar Event says its Calendar is gone, not a Reply', async () =>
   await fireEvent.keyDown(window, { key: 'Tab' })
 
   expect(await screen.findByText(/its Calendar is gone from the server/)).toBeTruthy()
+})
+
+test('a read-only Calendar Event says its Calendar is read-only, in the popover too', async () => {
+  const locked = timed('Standup', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    readOnly: true,
+    calendarReadOnly: true,
+  })
+  serve([locked], {
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Shared', gone: false, readOnly: true }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  expect(await screen.findByText(/read-only: its Calendar is read-only/)).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+  expect((await screen.findByRole('status')).textContent).toContain('Its Calendar is read-only')
+
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  expect(within(popover).queryByRole('textbox')).toBeNull()
+  expect(popover.textContent).toContain('Its Calendar is read-only.')
+  expect(popover.textContent).not.toContain('Reply')
 })
 
 test('Delete on a one-off deletes it, and Ctrl Z undoes the last change', async () => {

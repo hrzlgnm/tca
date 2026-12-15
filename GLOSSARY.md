@@ -12,6 +12,10 @@ _Avoid_: Server, connection, profile
 A named, colored collection of Events living under one Account.
 _Avoid_: Collection, list
 
+**Read-only Calendar**:
+A Calendar the server doesn't let the user write to, by its `current-user-privilege-set`; tca shows it and refuses every change to it.
+_Avoid_: Locked calendar, shared calendar, subscription
+
 **Event**:
 A single scheduled thing as stored on the server: either one-off or a Series.
 _Avoid_: Appointment, entry, item

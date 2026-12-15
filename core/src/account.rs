@@ -212,7 +212,7 @@ impl AccountSetup {
         let entry = entry(keyring, &account)?;
         let pairs: Vec<_> = calendars
             .iter()
-            .map(|cal| (cal.href.as_str(), cal.display_name.as_str()))
+            .map(|cal| (cal.href.as_str(), cal.display_name.as_str(), cal.read_only))
             .collect();
         // The row first, then the password: undoing a row is reliable, undoing
         // a keyring write is not. Interrupted in between, the Account shows

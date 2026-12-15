@@ -21,7 +21,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ical::{Changes, Edit, EventResource, Party, Placed, When},
     pending::{self, PendingError},
-    store::{CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError, Target},
+    store::{
+        CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError, StoredCalendar,
+        Target,
+    },
 };
 
 /// The longest range [`get_range`] answers, in days: a leap year.
@@ -180,8 +183,11 @@ pub struct OccurrenceView {
     pub is_invitation: bool,
     /// Written in a zone other than the Display zone.
     pub foreign_zone: bool,
-    /// Only a Reply (and Reminders) may change it in v1.
+    /// tca may not change it: its Calendar is read-only or gone, or only
+    /// a Reply (and Reminders) may change it in v1.
     pub read_only: bool,
+    /// The read-only cause is a Read-only Calendar, not the Event itself.
+    pub calendar_read_only: bool,
     pub pending: bool,
     pub conflict: bool,
     /// The Time entry booked from it; always `null` until Tracking lands.
@@ -293,6 +299,8 @@ pub struct CalendarView {
     pub account_id: i64,
     pub name: String,
     pub gone: bool,
+    /// The server grants the user no write to it.
+    pub read_only: bool,
 }
 
 /// A Pending change, as the status list shows it.
@@ -486,12 +494,7 @@ pub fn create_event(
         .into_iter()
         .find(|calendar| calendar.id.raw() == new.calendar_id)
         .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
-    if calendar.gone {
-        return Err(ApiError::new(
-            ErrorKind::ReadOnly,
-            "that Calendar is gone from the server and can't accept new Events",
-        ));
-    }
+    writable(&calendar)?;
     let name = match new.uid.as_deref() {
         None => fresh_name(),
         // Only a UID tca made, so it doubles as the resource's name.
@@ -854,6 +857,7 @@ pub fn list_calendars(store: &Store) -> Result<Vec<CalendarView>, ApiError> {
             account_id: calendar.account.raw(),
             name: calendar.display_name,
             gone: calendar.gone,
+            read_only: calendar.read_only,
         })
         .collect())
 }
@@ -918,12 +922,10 @@ fn editable(store: &Store, id: &OccurrenceId, scope: Scope) -> Result<LocalEvent
         ));
     }
     let local = find_event(store, id)?;
-    if store.is_calendar_gone(local.calendar)? {
-        return Err(ApiError::new(
-            ErrorKind::ReadOnly,
-            "the Calendar is gone from the server and can't be changed",
-        ));
-    }
+    let calendar = store
+        .calendar(local.calendar)?
+        .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
+    writable(&calendar)?;
     // A stale identity must not reach the whole Event it was part of.
     if id.recurrence_id.is_some() && find_placed(&local, id, &TimeZone::UTC).is_none() {
         return Err(ApiError::not_found("that Occurrence no longer exists"));
@@ -935,6 +937,30 @@ fn editable(store: &Store, id: &OccurrenceId, scope: Scope) -> Result<LocalEvent
         ));
     }
     Ok(local)
+}
+
+/// Refuses a write to a Calendar the user can't change: gone from the
+/// server, or Read-only there.
+fn writable(calendar: &StoredCalendar) -> Result<(), ApiError> {
+    if calendar.gone {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            format!(
+                "{} is gone from the server and can't be changed",
+                calendar.display_name
+            ),
+        ));
+    }
+    if calendar.read_only {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            format!(
+                "{} is a read-only Calendar and can't be changed",
+                calendar.display_name
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn whole(local: &LocalEvent) -> Target {
@@ -957,6 +983,7 @@ fn pending_error(err: PendingError) -> ApiError {
 struct Context {
     calendar_names: HashMap<i64, String>,
     gone_calendars: HashSet<i64>,
+    read_only_calendars: HashSet<i64>,
     /// The user's address per Calendar, from the Account's login when it
     /// is one.
     me_by_calendar: HashMap<i64, Option<String>>,
@@ -967,6 +994,7 @@ struct Facts {
     series: bool,
     invitation: bool,
     read_only: bool,
+    calendar_read_only: bool,
 }
 
 impl Context {
@@ -979,6 +1007,7 @@ impl Context {
         let mut context = Self {
             calendar_names: HashMap::new(),
             gone_calendars: HashSet::new(),
+            read_only_calendars: HashSet::new(),
             me_by_calendar: HashMap::new(),
         };
         for calendar in store.all_calendars()? {
@@ -991,6 +1020,9 @@ impl Context {
                 .insert(calendar.id.raw(), calendar.display_name);
             if calendar.gone {
                 context.gone_calendars.insert(calendar.id.raw());
+            }
+            if calendar.read_only {
+                context.read_only_calendars.insert(calendar.id.raw());
             }
             context.me_by_calendar.insert(calendar.id.raw(), me);
         }
@@ -1013,11 +1045,14 @@ impl Context {
             .organizer
             .as_ref()
             .is_some_and(|organizer| !people.attendees.is_empty() && !is_me(organizer, me));
+        let calendar_read_only = self.read_only_calendars.contains(&local.calendar.raw());
         Facts {
             series: local.event.is_series(),
             invitation,
             read_only: local.event.organizer_with_attendees()
-                || self.gone_calendars.contains(&local.calendar.raw()),
+                || self.gone_calendars.contains(&local.calendar.raw())
+                || calendar_read_only,
+            calendar_read_only,
         }
     }
 }
@@ -1061,6 +1096,7 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
         is_invitation: facts.invitation,
         foreign_zone: foreign(one, display),
         read_only: facts.read_only,
+        calendar_read_only: facts.calendar_read_only,
         pending: local.pending,
         conflict: local.conflict,
         tracked_entry_id: None,

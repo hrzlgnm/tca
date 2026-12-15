@@ -104,6 +104,11 @@ ALTER TABLE pending_changes ADD COLUMN queued_at_ms INTEGER;
 -- destructive. Gone Calendars are read-only and never pushed or pulled.
 ALTER TABLE calendars ADD COLUMN gone INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- A Calendar whose DAV:current-user-privilege-set grants no write. Writable
+-- until a sync or discovery says otherwise.
+ALTER TABLE calendars ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -162,6 +167,8 @@ pub struct StoredCalendar {
     pub href: String,
     pub display_name: String,
     pub gone: bool,
+    /// The server grants the user no write to it (a Read-only Calendar).
+    pub read_only: bool,
 }
 
 /// Where a Calendar's sync stands: the `sync-collection` token, the last
@@ -353,11 +360,12 @@ impl Store {
         Ok(AccountId(self.conn.last_insert_rowid()))
     }
 
-    /// Saves an Account with its Calendars (`(href, display name)`) at once.
+    /// Saves an Account with its Calendars (`(href, display name,
+    /// read-only)`) at once.
     pub fn add_account_with_calendars(
         &mut self,
         account: &NewAccount,
-        calendars: &[(&str, &str)],
+        calendars: &[(&str, &str, bool)],
     ) -> Result<AccountId, StoreError> {
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -365,10 +373,11 @@ impl Store {
             params![account.base_url, account.username, account.label],
         )?;
         let id = tx.last_insert_rowid();
-        for (href, display_name) in calendars {
+        for (href, display_name, read_only) in calendars {
             tx.execute(
-                "INSERT INTO calendars (account_id, href, display_name) VALUES (?1, ?2, ?3)",
-                params![id, href, display_name],
+                "INSERT INTO calendars (account_id, href, display_name, read_only)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![id, href, display_name, read_only],
             )?;
         }
         tx.commit()?;
@@ -470,6 +479,7 @@ impl Store {
         account: AccountId,
         href: &str,
         display_name: &str,
+        read_only: bool,
     ) -> Result<CalendarId, StoreError> {
         let existing = self
             .conn
@@ -481,13 +491,15 @@ impl Store {
             .optional()?;
         if let Some(id) = existing {
             self.conn.execute(
-                "UPDATE calendars SET display_name = ?3, gone = 0
+                "UPDATE calendars SET display_name = ?3, gone = 0, read_only = ?4
                  WHERE id = ?1 AND account_id = ?2",
-                params![id.0, account.0, display_name],
+                params![id.0, account.0, display_name, read_only],
             )?;
             return Ok(id);
         }
-        self.add_calendar(account, href, display_name)
+        let id = self.add_calendar(account, href, display_name)?;
+        self.set_calendar_read_only(id, read_only)?;
+        Ok(id)
     }
 
     /// Marks a Calendar gone and every Pending change or Conflict in it as a
@@ -555,38 +567,49 @@ impl Store {
         Ok(true)
     }
 
+    /// One Calendar, or `None` once it was removed.
+    pub fn calendar(&self, calendar: CalendarId) -> Result<Option<StoredCalendar>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, account_id, href, display_name, gone, read_only FROM calendars
+                 WHERE id = ?1",
+                [calendar.0],
+                calendar_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Records whether the server lets the user write to a Calendar.
+    /// Returns whether the flag changed.
+    pub fn set_calendar_read_only(
+        &self,
+        calendar: CalendarId,
+        read_only: bool,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE calendars SET read_only = ?2 WHERE id = ?1 AND read_only <> ?2",
+            params![calendar.0, read_only],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Every Calendar of one Account, oldest first.
     pub fn calendars(&self, account: AccountId) -> Result<Vec<StoredCalendar>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, account_id, href, display_name, gone FROM calendars
+            "SELECT id, account_id, href, display_name, gone, read_only FROM calendars
              WHERE account_id = ?1 ORDER BY id",
         )?;
-        let rows = stmt.query_map([account.0], |row| {
-            Ok(StoredCalendar {
-                id: CalendarId(row.get(0)?),
-                account: AccountId(row.get(1)?),
-                href: row.get(2)?,
-                display_name: row.get(3)?,
-                gone: row.get(4)?,
-            })
-        })?;
+        let rows = stmt.query_map([account.0], calendar_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Every Calendar of every Account, oldest first.
     pub fn all_calendars(&self) -> Result<Vec<StoredCalendar>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, account_id, href, display_name, gone FROM calendars ORDER BY id",
+            "SELECT id, account_id, href, display_name, gone, read_only FROM calendars ORDER BY id",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(StoredCalendar {
-                id: CalendarId(row.get(0)?),
-                account: AccountId(row.get(1)?),
-                href: row.get(2)?,
-                display_name: row.get(3)?,
-                gone: row.get(4)?,
-            })
-        })?;
+        let rows = stmt.query_map([], calendar_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -1977,6 +2000,17 @@ fn is_backup_of(name: &str, file: &str) -> bool {
 /// Runs each missing migration in its own transaction. Each takes the write
 /// lock first and reads the version under it, so a concurrent open waits and
 /// then finds the work done instead of running a migration twice.
+fn calendar_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCalendar> {
+    Ok(StoredCalendar {
+        id: CalendarId(row.get(0)?),
+        account: AccountId(row.get(1)?),
+        href: row.get(2)?,
+        display_name: row.get(3)?,
+        gone: row.get(4)?,
+        read_only: row.get(5)?,
+    })
+}
+
 fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<(), OpenError> {
     loop {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

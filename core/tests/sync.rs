@@ -1869,3 +1869,81 @@ fn a_task_taking_over_an_events_href_retires_the_cached_event() {
         "no live Event remains at the task's href"
     );
 }
+
+const READ_ONLY_C1: &str = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/">
+  <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
+   <cs:getctag>"c1"</cs:getctag>
+   <d:current-user-privilege-set><d:privilege><d:read/></d:privilege></d:current-user-privilege-set>
+  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#;
+
+#[test]
+fn a_calendar_turned_read_only_reverts_its_pending_changes_without_writing() {
+    // Only the probe and the report: a PUT would break the script.
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: READ_ONLY_C1,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: partial_report(),
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    state_with_a(&store, cal);
+    let target = Target {
+        calendar: cal,
+        href: "/cal/a.ics".into(),
+        recurrence_id: String::new(),
+    };
+    tca_core::pending::queue_retitle(&lock(&store), &target, "Never sent").unwrap();
+
+    let reports = Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap();
+    assert_eq!(reports[0].failed, None);
+    assert!(lock(&store).calendar(cal).unwrap().unwrap().read_only);
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert!(
+        matches!(changes[0].state, tca_core::store::ChangeState::Reverted),
+        "{:?}",
+        changes[0].state
+    );
+}
+
+#[test]
+fn a_calendar_granted_write_again_is_writable_at_the_next_sync() {
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: CTAG_C1,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: partial_report(),
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    state_with_a(&store, cal);
+    lock(&store).set_calendar_read_only(cal, true).unwrap();
+
+    Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap();
+    assert!(!lock(&store).calendar(cal).unwrap().unwrap().read_only);
+}
