@@ -549,6 +549,14 @@
 
   async function saveEdit(saved: Saved) {
     const current = editing
+    // An explicit save supersedes any staged move on the card: take
+    // its preview back and disarm the timer, or the timer would ask
+    // about the obsolete staged times after this save lands.
+    if (stagedTimer) clearTimeout(stagedTimer)
+    if (staged) {
+      unmove(staged.occurrence)
+      staged = null
+    }
     closePopover()
     if (!current) return
     if (!current.occurrence) {
@@ -593,6 +601,15 @@
    * here too. The card shows the staged times via `moved`. */
   let staged: { occurrence: OccurrenceView; start: WallTime; end: WallTime } | null = null
   let stagedTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** A cancelled drag took its preview away with `unmove`; if the
+   * dragged card is the staged one, put its staged preview back so
+   * the displayed time and the staged target stay together. */
+  function restoreStagedPreview(occurrence: OccurrenceView) {
+    if (staged && key(staged.occurrence) === key(occurrence)) {
+      show(occurrence, staged.start, staged.end)
+    }
+  }
 
   function askStaged() {
     if (!staged) return
@@ -851,12 +868,17 @@
     }
     const occurrence = was.occurrence
     if (!occurrence) return
-    // Released off the grid: no drop, and no preview left behind.
-    if (!point) return unmove(occurrence)
+    // Released off the grid: no drop. A staged move on this card
+    // keeps its preview (restored below by the caller shape).
+    if (!point) {
+      unmove(occurrence)
+      return restoreStagedPreview(occurrence)
+    }
     const times = span(moved.get(key(occurrence)) ?? occurrence)
     select(occurrence)
     if (!times || (times.start === was.origin.start && times.end === was.origin.end)) {
-      return unmove(occurrence)
+      unmove(occurrence)
+      return restoreStagedPreview(occurrence)
     }
     commitMove(occurrence, times.start, times.end)
   }
@@ -1249,8 +1271,10 @@
         onpointermove={onGridMove}
         onpointerup={onGridUp}
         onpointercancel={() => {
-          if (drag?.occurrence) unmove(drag.occurrence)
-          else if (drag) ghost = null
+          if (drag?.occurrence) {
+            unmove(drag.occurrence)
+            restoreStagedPreview(drag.occurrence)
+          } else if (drag) ghost = null
           drag = null
         }}
         ondblclick={onGridDouble}
