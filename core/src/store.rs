@@ -190,6 +190,23 @@ ALTER TABLE calendars ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE calendars ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE calendars ADD COLUMN display_name_override TEXT;
 "#,
+    r#"
+-- The most recent successful booking's Choice (issue #126), pre-filling
+-- occurrence-free booking only. Always replaced, never keyed: Times and
+-- text are not remembered, and it is not a Tracking mapping.
+CREATE TABLE last_used_choice (
+    singleton     INTEGER PRIMARY KEY CHECK (singleton = 1),
+    customer_id   INTEGER NOT NULL,
+    customer      TEXT NOT NULL,
+    project_id    INTEGER,
+    project       TEXT,
+    subproject_id INTEGER,
+    subproject    TEXT,
+    service_id    INTEGER NOT NULL,
+    service       TEXT NOT NULL,
+    billable      INTEGER NOT NULL
+);
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -784,12 +801,14 @@ impl Store {
     }
 
     /// Records a booking in one go: the new Time entry in the cache, the
-    /// Occurrence's link to it, and `mapping` under every key in `keys`,
-    /// replacing what was there (decision #18).
+    /// Occurrence's link to it when the booking came from an Event, and
+    /// `mapping` under every key in `keys`, replacing what was there
+    /// (decision #18). Every successful booking also becomes the
+    /// last-used Choice a manual booking starts from (#126).
     pub fn record_booking(
         &mut self,
         entry: &StoredTimeEntry,
-        occurrence: &TrackedOccurrence,
+        occurrence: Option<&TrackedOccurrence>,
         keys: &[MappingKey],
         mapping: &StoredMapping,
     ) -> Result<(), StoreError> {
@@ -809,14 +828,33 @@ impl Store {
                 entry.billable
             ],
         )?;
+        if let Some(occurrence) = occurrence {
+            tx.execute(
+                "INSERT INTO tracked_occurrences (calendar_id, uid, recurrence_id, entry_id)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    occurrence.calendar.raw(),
+                    occurrence.uid,
+                    occurrence.recurrence_id,
+                    entry.id
+                ],
+            )?;
+        }
         tx.execute(
-            "INSERT INTO tracked_occurrences (calendar_id, uid, recurrence_id, entry_id)
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR REPLACE INTO last_used_choice
+                 (singleton, customer_id, customer, project_id, project,
+                  subproject_id, subproject, service_id, service, billable)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
-                occurrence.calendar.raw(),
-                occurrence.uid,
-                occurrence.recurrence_id,
-                entry.id
+                mapping.customer_id,
+                mapping.customer,
+                mapping.project_id,
+                mapping.project,
+                mapping.subproject_id,
+                mapping.subproject,
+                mapping.service_id,
+                mapping.service,
+                mapping.billable
             ],
         )?;
         for key in keys {
@@ -855,6 +893,32 @@ impl Store {
                         service_id, service, billable
                  FROM tracking_mappings WHERE kind = ?1 AND key = ?2",
                 params![kind, key],
+                |row| {
+                    Ok(StoredMapping {
+                        customer_id: row.get(0)?,
+                        customer: row.get(1)?,
+                        project_id: row.get(2)?,
+                        project: row.get(3)?,
+                        subproject_id: row.get(4)?,
+                        subproject: row.get(5)?,
+                        service_id: row.get(6)?,
+                        service: row.get(7)?,
+                        billable: row.get(8)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// The Choice of the most recent successful booking, if any (#126).
+    pub fn last_used_choice(&self) -> Result<Option<StoredMapping>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT customer_id, customer, project_id, project, subproject_id, subproject,
+                        service_id, service, billable
+                 FROM last_used_choice WHERE singleton = 1",
+                [],
                 |row| {
                     Ok(StoredMapping {
                         customer_id: row.get(0)?,

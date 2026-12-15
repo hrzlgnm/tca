@@ -8,6 +8,7 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../api'
+import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
@@ -64,6 +65,8 @@ interface Served {
   booked?: unknown
   /** What `get_tracking_suggestion` answers. */
   suggestion?: unknown
+  /** What `get_last_used_choice` answers (#126). */
+  lastUsed?: unknown
   /** What `get_clockodo_pickers` answers, instead of the one-service lists. */
   pickers?: unknown
   /** What `book_tracking` rejects with, instead of answering. */
@@ -101,6 +104,8 @@ function serve(served: Served) {
         }
         case 'get_tracking_suggestion':
           return served.suggestion ?? null
+        case 'get_last_used_choice':
+          return served.lastUsed ?? null
         case 'get_clockodo_pickers':
           return (
             served.pickers ?? {
@@ -191,6 +196,70 @@ test('c on a selected Event books it through the stepper, says what Clockodo sto
 
   await fireEvent.click(screen.getByRole('button', { name: /Undo/ }))
   await waitFor(() => expect(calls).toContainEqual(['undo_tracking', { entryId: 900 }]))
+})
+
+const lastUsed = {
+  customerId: 1,
+  projectId: null,
+  subprojectId: null,
+  serviceId: 5,
+  billable: true,
+}
+
+const manualBooked = { ...booked, occurrenceId: null }
+
+test('b books a Time entry without an Event, pre-filled from the last booking (#126)', async () => {
+  const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+
+  // No Event is needed — or selected. The shortcut books today (Wednesday
+  // December 16th, 10:30) for one hour, seeded by the last-used choice.
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    occurrenceId: null,
+    choice: lastUsed,
+    start: '2026-12-16T10:30:00Z',
+    end: '2026-12-16T11:30:00Z',
+    text: '',
+  })
+  // No Event gained a tracked marker: there is no Event card at all, and
+  // the toast still reports what Clockodo stored.
+  expect(await screen.findByText(/Booked 1h/)).toBeTruthy()
+})
+
+test('a plain click in the empty lane opens booking for one hour from the click (#126)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], booked: manualBooked, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Website · Design/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  // Monday (day 0) has a Time entry, so its lane is drawn on the right of
+  // the column. Click it at noon: one hour, 12:00–13:00.
+  const column = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+  const at = {
+    clientX: ((column.left + column.width * 0.82) / 100) * WIDTH,
+    clientY: 12 * HOUR,
+  }
+  await fireEvent.pointerDown(grid, { ...at, button: 0, pointerId: 1 })
+  await fireEvent.pointerUp(grid, { ...at, pointerId: 1 })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    occurrenceId: null,
+    start: '2026-12-14T12:00:00Z',
+    end: '2026-12-14T13:00:00Z',
+    text: '',
+  })
 })
 
 test('with several services available the picker still lists them all (#127)', async () => {

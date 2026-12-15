@@ -2,7 +2,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 
 <!-- Booking a Time entry from an Event (#44, variant T3 of decision #18),
-     anchored at its card. With a stored Tracking mapping it opens as a
+     anchored at its card, or without one (#126): a manual Time entry whose
+     stepper is pre-filled from the most recent successful booking (the
+     last-used choice), never a Tracking mapping. With a stored Tracking mapping it opens as a
      one-line confirm: Enter books, e changes. Without one, or on change, a
      stepper walks customer → project → (subproject) → service with one
      search field; Backspace steps back and a chip jumps to its step. The
@@ -15,6 +17,7 @@
     apiError,
     bookTracking,
     getClockodoPickers,
+    getLastUsedChoice,
     getTrackingSuggestion,
     type Booked,
     type Choice,
@@ -39,13 +42,17 @@
   let {
     anchor,
     occurrence,
+    span: manualSpan,
     entries,
     zone,
     onbooked,
     onclose,
   }: {
     anchor: Element | null
-    occurrence: OccurrenceView
+    /** The Event being tracked, or null booking a manual Time entry (#126). */
+    occurrence: OccurrenceView | null
+    /** The manual span's instants, when there is no Occurrence. */
+    span?: { start: string; end: string } | null
     /** The lane's Time entries, for the overlap warning. */
     entries: TimeEntryView[]
     zone: string
@@ -55,6 +62,9 @@
 
   let pickers = $state<Pickers | null>(null)
   let suggestion = $state<Suggestion | null>(null)
+  /** Manual booking's pre-fill: the most recent successful booking's
+   * choice (#126), never a Tracking mapping. */
+  let lastUsed = $state<Choice | null>(null)
   let loading = $state(true)
   let changing = $state(false)
   let busy = $state(false)
@@ -69,12 +79,17 @@
   let query = $state('')
   let stepAt = $state(0)
 
-  // The Event's own span in the Display zone, and its text: both editable.
-  // Read once: the dialog is remounted for each Occurrence ({#key}).
+  // The span to book in the Display zone, and its text: both editable.
+  // Read once: the dialog is remounted for each booking ({#key}). From an
+  // Event it is the Event's own span and title; manually (#126) the
+  // clicked or dragged span and no text.
   const seed = untrack(() => ({
-    startWall: wallAt((occurrence.start as ZonedTime).instantUtc, zone),
-    endWall: wallAt((occurrence.end as ZonedTime).instantUtc, zone),
-    title: occurrence.title,
+    startWall: wallAt(
+      occurrence ? (occurrence.start as ZonedTime).instantUtc : manualSpan!.start,
+      zone,
+    ),
+    endWall: wallAt(occurrence ? (occurrence.end as ZonedTime).instantUtc : manualSpan!.end, zone),
+    title: occurrence?.title ?? '',
   }))
   const { startWall, endWall } = seed
   const span = wallMinutes(startWall, endWall)
@@ -103,13 +118,16 @@
 
   void (async () => {
     try {
-      const [found, lists] = await Promise.all([
-        getTrackingSuggestion(occurrence.id),
+      const [found, used, lists] = await Promise.all([
+        occurrence ? getTrackingSuggestion(occurrence.id) : Promise.resolve(null),
+        occurrence ? Promise.resolve(null) : getLastUsedChoice(),
         getClockodoPickers(),
       ])
       suggestion = found
+      lastUsed = used
       pickers = lists
       if (found) seedFrom(found.choice)
+      else if (used) seedFrom(used)
     } catch (err) {
       error = apiError(err).message
     } finally {
@@ -190,7 +208,7 @@
   const changed = $derived(
     !!suggestion && !!choice && JSON.stringify(choice) !== JSON.stringify({ ...suggestion.choice }),
   )
-  const confirmOnly = $derived(!!suggestion && !changing)
+  const confirmOnly = $derived(!!(suggestion ?? lastUsed) && !changing)
 
   /** The options of the current step, by name, filtered by the query. */
   const options = $derived.by(() => {
@@ -304,7 +322,7 @@
     try {
       onbooked(
         await bookTracking({
-          occurrenceId: occurrence.id,
+          occurrenceId: occurrence?.id ?? null,
           choice,
           start: times.start,
           end: times.end,
@@ -385,12 +403,17 @@
   const clock = (instant: string) => wallAt(instant, zone).slice(11, 16)
 </script>
 
-<Popover {anchor} label="Track “{occurrence.title}” in Clockodo" width={380} {onclose}>
+<Popover
+  {anchor}
+  label={occurrence ? `Track “${occurrence.title}” in Clockodo` : 'Book a Time entry in Clockodo'}
+  width={380}
+  {onclose}
+>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="track" {onkeydown} tabindex="-1" {@attach focus}>
     {#if loading}
       <p class="muted">Asking Clockodo…</p>
-    {:else if confirmOnly && suggestion}
+    {:else if confirmOnly && (suggestion || lastUsed)}
       <p class="path">
         {names.customer} › <b>{names.project ?? 'No project'}</b>{#if names.subproject}
           › {names.subproject}{/if} › <b>{names.service}</b>
@@ -400,11 +423,15 @@
           ? 'billable'
           : 'not billable'} · {text}
       </p>
-      <p class="muted">
-        {serviceId !== suggestion.choice.serviceId
-          ? 'Only available service'
-          : `Mapping from ${suggestion.via === 'series' ? 'this series' : 'same title'}`}
-      </p>
+      {#if suggestion}
+        <p class="muted">
+          {serviceId !== suggestion.choice.serviceId
+            ? 'Only available service'
+            : `Mapping from ${suggestion.via === 'series' ? 'this series' : 'same title'}`}
+        </p>
+      {:else if lastUsed && serviceId !== lastUsed.serviceId}
+        <p class="muted">Only available service</p>
+      {/if}
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
       <div class="actions">
         <button type="button" onclick={change}>Change…<kbd>e</kbd></button>

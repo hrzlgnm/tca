@@ -30,16 +30,19 @@ pub struct Choice {
     pub billable: bool,
 }
 
-/// One booking from the tracking dialog.
+/// One booking from the tracking dialog. Without an Occurrence (#126)
+/// it is a manual Time entry: same fields, no Event link, no Tracking
+/// mapping read or written.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Booking {
-    pub occurrence_id: OccurrenceId,
+    pub occurrence_id: Option<OccurrenceId>,
     pub choice: Choice,
     /// RFC 3339 instants; the Event's own times unless edited.
     pub start: String,
     pub end: String,
-    /// The entry's description; the Event title unless edited.
+    /// The entry's description; the Event title unless edited, empty
+    /// for a manual booking.
     pub text: String,
 }
 
@@ -48,7 +51,7 @@ pub struct Booking {
 #[serde(rename_all = "camelCase")]
 pub struct Booked {
     pub entry: TimeEntryView,
-    pub occurrence_id: OccurrenceId,
+    pub occurrence_id: Option<OccurrenceId>,
     /// Booking it stopped the user's running clock; Undo won't restart it.
     pub stopped_clock: bool,
 }
@@ -141,6 +144,19 @@ pub fn suggestion(store: &Store, id: &OccurrenceId) -> Result<Option<Suggestion>
     Ok(None)
 }
 
+/// The Choice of the most recent successful booking — manual or from an
+/// Event — pre-filling occurrence-free booking only (#126). Stale ids
+/// are the caller's to fall back on, as with a Tracking mapping.
+pub fn last_used_choice(store: &Store) -> Result<Option<Choice>, ApiError> {
+    Ok(store.last_used_choice()?.map(|mapping| Choice {
+        customer_id: mapping.customer_id,
+        project_id: mapping.project_id,
+        subproject_id: mapping.subproject_id,
+        service_id: mapping.service_id,
+        billable: mapping.billable,
+    }))
+}
+
 /// Books one Time entry for an Occurrence, once: a booked Occurrence is
 /// refused (`doubleBooking`), and so is a choice Clockodo no longer offers
 /// (`staleMapping`). On success the entry joins the lane, the Occurrence
@@ -151,33 +167,38 @@ pub fn book(
     booking: &Booking,
 ) -> Result<Booked, ApiError> {
     let _one_at_a_time = lock(&tracker.refreshing);
-    let id = &booking.occurrence_id;
-    let occurrence = TrackedOccurrence {
-        calendar: CalendarId::from_raw(id.calendar_id),
-        uid: id.uid.clone(),
-        recurrence_id: id.recurrence_id.clone().unwrap_or_default(),
-    };
-    let keys = {
-        let store = lock(store);
-        let local = contract::find_event(&store, id)?;
-        if store
-            .tracked_occurrences()?
-            .iter()
-            .any(|(tracked, _)| *tracked == occurrence)
-        {
-            return Err(ApiError::new(
-                ErrorKind::DoubleBooking,
-                "this Event is already tracked",
-            ));
+    // An Event holds the booking together: its link, the double-booking
+    // guard and the Tracking mapping keys. Without one (#126) none of
+    // them apply — the entry simply joins the lane unlinked.
+    let (occurrence, keys) = match &booking.occurrence_id {
+        Some(id) => {
+            let occurrence = TrackedOccurrence {
+                calendar: CalendarId::from_raw(id.calendar_id),
+                uid: id.uid.clone(),
+                recurrence_id: id.recurrence_id.clone().unwrap_or_default(),
+            };
+            let store = lock(store);
+            let local = contract::find_event(&store, id)?;
+            if store
+                .tracked_occurrences()?
+                .iter()
+                .any(|(tracked, _)| *tracked == occurrence)
+            {
+                return Err(ApiError::new(
+                    ErrorKind::DoubleBooking,
+                    "this Event is already tracked",
+                ));
+            }
+            let mut keys = Vec::new();
+            if local.event.is_series() {
+                keys.push(MappingKey::Series(local.event.uid().to_owned()));
+            }
+            if let Some(title) = local.event.summary().filter(|title| !title.is_empty()) {
+                keys.push(MappingKey::Title(title));
+            }
+            (Some(occurrence), keys)
         }
-        let mut keys = Vec::new();
-        if local.event.is_series() {
-            keys.push(MappingKey::Series(local.event.uid().to_owned()));
-        }
-        if let Some(title) = local.event.summary().filter(|title| !title.is_empty()) {
-            keys.push(MappingKey::Title(title));
-        }
-        keys
+        None => (None, Vec::new()),
     };
     let instant = |text: &str| {
         text.parse::<Timestamp>()
@@ -225,10 +246,10 @@ pub fn book(
              check its Time entries in Clockodo",
         ));
     }
-    store.record_booking(&entry, &occurrence, &keys, &mapping)?;
+    store.record_booking(&entry, occurrence.as_ref(), &keys, &mapping)?;
     Ok(Booked {
         entry: contract::time_entry_view(entry, i64::MIN..i64::MAX)?,
-        occurrence_id: id.clone(),
+        occurrence_id: booking.occurrence_id.clone(),
         stopped_clock: created.stopped_clock,
     })
 }

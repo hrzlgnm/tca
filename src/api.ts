@@ -114,7 +114,8 @@ export interface Suggestion {
 }
 
 export interface Booking {
-  occurrenceId: OccurrenceId
+  /** Null for a manual Time entry booked without an Event (#126). */
+  occurrenceId: OccurrenceId | null
   choice: Choice
   /** RFC 3339 instants. */
   start: string
@@ -125,7 +126,7 @@ export interface Booking {
 /** The Time entry Clockodo stored, billable as it decided. */
 export interface Booked {
   entry: TimeEntryView
-  occurrenceId: OccurrenceId
+  occurrenceId: OccurrenceId | null
   /** Booking it stopped the user's running clock; Undo won't restart it. */
   stoppedClock: boolean
 }
@@ -134,6 +135,8 @@ export interface Booked {
 export const getClockodoPickers = () => invoke<Pickers>('get_clockodo_pickers')
 export const getTrackingSuggestion = (occurrenceId: OccurrenceId) =>
   invoke<Suggestion | null>('get_tracking_suggestion', { occurrenceId })
+/** The most recent successful booking's choice (#126); null before the first. */
+export const getLastUsedChoice = () => invoke<Choice | null>('get_last_used_choice')
 /** Books once; `timeEntriesChanged` follows. */
 export const bookTracking = (booking: Booking) => invoke<Booked>('book_tracking', { booking })
 /** Deletes an entry just booked; `timeEntriesChanged` follows. */
