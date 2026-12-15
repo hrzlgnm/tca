@@ -782,41 +782,63 @@ fn hrefs_in(body: &str, ns: &str, name: &str) -> Result<Vec<String>, DavError> {
 /// Calendar collections that take VEVENTs (or don't say what they take).
 fn event_calendars(body: &str) -> Result<Vec<RemoteCalendar>, DavError> {
     let doc = parse(body)?;
-    let found = doc
+    let mut found = Vec::new();
+    for response in doc
         .descendants()
         .filter(|node| node.has_tag_name((DAV, "response")))
-        .filter_map(|response| {
-            let href = child(response, (DAV, "href"))?.text()?.trim().to_owned();
-            let props: Vec<_> = response
-                .descendants()
-                .filter(|node| node.has_tag_name((DAV, "propstat")))
-                .filter(|propstat| {
-                    child(*propstat, (DAV, "status"))
-                        .and_then(|status| status.text())
-                        .is_some_and(|status| status.contains(" 200"))
-                })
-                .filter_map(|propstat| child(propstat, (DAV, "prop")))
-                .collect();
-            let has = |name: (&str, &str)| props.iter().find_map(|prop| child(*prop, name));
-            let is_calendar = has((DAV, "resourcetype"))
-                .is_some_and(|kind| child(kind, (CALDAV, "calendar")).is_some());
-            let takes_events =
-                has((CALDAV, "supported-calendar-component-set")).is_none_or(|set| {
-                    set.children().any(|comp| {
-                        comp.has_tag_name((CALDAV, "comp"))
-                            && comp.attribute("name") == Some("VEVENT")
-                    })
-                });
-            (is_calendar && takes_events).then(|| {
-                let display_name = has((DAV, "displayname"))
-                    .and_then(|name| name.text())
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map_or_else(|| last_segment(&href), str::to_owned);
-                RemoteCalendar { href, display_name }
+    {
+        let Some(href) = child(response, (DAV, "href"))
+            .and_then(|href| href.text())
+            .map(|text| text.trim().to_owned())
+        else {
+            continue;
+        };
+        let propstats: Vec<_> = response
+            .descendants()
+            .filter(|node| node.has_tag_name((DAV, "propstat")))
+            .collect();
+        let statuses: Vec<String> = propstats
+            .iter()
+            .filter_map(|propstat| {
+                child(*propstat, (DAV, "status"))
+                    .and_then(|status| status.text().map(str::to_owned))
             })
-        })
-        .collect();
+            .collect();
+        // A response with no successful propstat is incomplete discovery, not
+        // evidence that its Calendar is gone. Preserve the stored list by
+        // failing the whole refresh instead of retiring Calendars from it.
+        if !statuses.iter().any(|status| status.contains(" 200")) {
+            return Err(DavError::Unexpected(format!(
+                "the calendar discovery response for {href} failed: {}",
+                statuses.join(", ")
+            )));
+        }
+        let props: Vec<_> = propstats
+            .iter()
+            .filter(|propstat| {
+                child(**propstat, (DAV, "status"))
+                    .and_then(|status| status.text())
+                    .is_some_and(|status| status.contains(" 200"))
+            })
+            .filter_map(|propstat| child(*propstat, (DAV, "prop")))
+            .collect();
+        let has = |name: (&str, &str)| props.iter().find_map(|prop| child(*prop, name));
+        let is_calendar = has((DAV, "resourcetype"))
+            .is_some_and(|kind| child(kind, (CALDAV, "calendar")).is_some());
+        let takes_events = has((CALDAV, "supported-calendar-component-set")).is_none_or(|set| {
+            set.children().any(|comp| {
+                comp.has_tag_name((CALDAV, "comp")) && comp.attribute("name") == Some("VEVENT")
+            })
+        });
+        if is_calendar && takes_events {
+            let display_name = has((DAV, "displayname"))
+                .and_then(|name| name.text())
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map_or_else(|| last_segment(&href), str::to_owned);
+            found.push(RemoteCalendar { href, display_name });
+        }
+    }
     Ok(found)
 }
 
@@ -1496,6 +1518,20 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_calendar_discovery_response_without_a_successful_propstat_fails_the_listing() {
+        let body = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+ <d:response><d:href>/cal/me/work/</d:href><d:propstat><d:prop>
+  <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>
+ </d:prop><d:status>HTTP/1.1 500 Internal Server Error</d:status></d:propstat></d:response>
+</d:multistatus>"#;
+        assert!(matches!(
+            event_calendars(body),
+            Err(DavError::Unexpected(_))
+        ));
     }
 
     #[test]

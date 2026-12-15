@@ -726,7 +726,16 @@
 
   // Quick create from the palette's text.
   let paletteQuery = $state('')
-  const quick = $derived(palette ? parseQuick(paletteQuery, today, writableCalendars) : null)
+  const quickDraft = (query: string) => {
+    const draft = parseQuick(query, today, calendars)
+    if (
+      draft?.calendarId != null &&
+      !writableCalendars.some((calendar) => calendar.id === draft.calendarId)
+    )
+      return null
+    return draft
+  }
+  const quick = $derived(palette ? quickDraft(paletteQuery) : null)
   $effect(() => {
     const draft = quick
     untrack(() => {
@@ -736,7 +745,7 @@
     })
   })
   const createFromPalette = (query: string): Command | null => {
-    const draft = parseQuick(query, today, writableCalendars)
+    const draft = quickDraft(query)
     if (!draft) return null
     const calendarId = draft.calendarId ?? writableCalendars[0]?.id
     const name = calendars.find((calendar) => calendar.id === calendarId)?.name
@@ -910,7 +919,8 @@
       if (failed.length) {
         parts.push(`${failed.length} Calendar${failed.length === 1 ? '' : 's'} could not sync`)
       }
-      outcomeStatus = parts.length ? parts.join('; ') : null
+      if (!parts.length) return
+      outcomeStatus = parts.join('; ')
       clearTimeout(outcomeTimer)
       outcomeTimer = outcomeStatus
         ? setTimeout(() => {

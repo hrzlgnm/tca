@@ -211,11 +211,12 @@ test('a gone Calendar is struck through and named in the legend', async () => {
 })
 
 test('gone Calendars are excluded from quick-create defaults', async () => {
-  serve(() => [], {
+  const { calls } = serve(() => [], {
     list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
   })
   render(WeekView, { zone: 'UTC' })
 
+  await screen.findByText(/Work.*gone from server/i)
   await screen.findByRole('button', { name: /Commands/ })
   await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
   await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {
@@ -224,21 +225,28 @@ test('gone Calendars are excluded from quick-create defaults', async () => {
   await fireEvent.keyDown(screen.getByRole('combobox', { name: 'Command' }), { key: 'Enter' })
 
   expect(screen.queryByRole('dialog', { name: 'New Event' })).toBeNull()
+  expect(calls).not.toContain('create_event')
 })
 
 test('quick-create rejects an explicit gone Calendar name', async () => {
-  serve(() => [], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Old Work', gone: true }],
+  const { calls } = serve(() => [], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Old Work', gone: true },
+      { id: 2, accountId: 1, name: 'Home', gone: false },
+    ],
   })
   render(WeekView, { zone: 'UTC' })
 
+  await screen.findByText(/Old Work.*gone from server/i)
   await screen.findByRole('button', { name: /Commands/ })
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {
     target: { value: 'Standup today at 9 #Old' },
   })
+  await fireEvent.keyDown(screen.getByRole('combobox', { name: 'Command' }), { key: 'Enter' })
 
-  expect(screen.queryByRole('option', { name: /Create.*Old Work/ })).toBeNull()
+  expect(screen.queryByRole('option', { name: /Create/ })).toBeNull()
+  expect(calls).not.toContain('create_event')
 })
 
 test('a syncStatusChanged event shows and clears the syncing note', async () => {
@@ -275,6 +283,33 @@ test('a sync outcome reports both a deleted Calendar and a failed Calendar', asy
   expect(
     await screen.findByText(/Calendar “Work” was deleted on the server; 1 Calendar could not sync/),
   ).toBeTruthy()
+})
+
+test('an informational sync outcome does not clear another Account failure', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await emit('syncOutcome', {
+    accounts: [
+      {
+        account: 1,
+        calendars: [{ calendarId: 1, name: 'Work', change: 'failed', message: 'offline' }],
+      },
+    ],
+  })
+  expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
+
+  await emit('syncOutcome', {
+    accounts: [
+      {
+        account: 2,
+        calendars: [{ calendarId: 2, name: 'Home', change: 'added', message: null }],
+      },
+    ],
+  })
+
+  expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
 })
 
 test('a view mounting mid-sync asks for the current activity', async () => {

@@ -122,6 +122,7 @@ pub struct AccountSyncReport {
 pub struct SyncReport {
     pub calendar: CalendarId,
     pub failed: Option<String>,
+    pub lifecycle: Vec<CalendarChangeView>,
     pub fetched: u32,
     pub removed: u32,
     /// Whether the full ETag reconcile ran this time.
@@ -280,6 +281,17 @@ impl Sync {
                     return Ok(SyncReport {
                         calendar: calendar.id,
                         failed: None,
+                        lifecycle: Vec::new(),
+                        fetched: 0,
+                        removed: 0,
+                        reconciled: false,
+                    });
+                }
+                if lock(store).is_calendar_gone(calendar.id)? {
+                    return Ok(SyncReport {
+                        calendar: calendar.id,
+                        failed: None,
+                        lifecycle: Vec::new(),
                         fetched: 0,
                         removed: 0,
                         reconciled: false,
@@ -295,34 +307,38 @@ impl Sync {
                     // The collection disappeared after discovery. Re-list once;
                     // a contradiction (still listed) is a passing failure.
                     match self.refresh_account(store, creds) {
-                        Ok(_) => {
+                        Ok(report) => {
                             let still_listed = lock(store)
                                 .calendars(creds.account)?
                                 .iter()
                                 .any(|current| current.id == calendar.id && !current.gone);
-                            if still_listed {
-                                reports.push(SyncReport {
-                                    calendar: calendar.id,
-                                    failed: Some(
-                                        "Calendar collection 404 contradicted the Calendar list"
-                                            .into(),
-                                    ),
-                                    fetched: 0,
-                                    removed: 0,
-                                    reconciled: false,
-                                });
-                            } else {
-                                eprintln!(
-                                    "tca: Calendar {:?} was removed on the server",
-                                    calendar.id
-                                );
-                            }
+                            reports.push(SyncReport {
+                                calendar: calendar.id,
+                                failed: still_listed.then(|| {
+                                    "Calendar collection 404 contradicted the Calendar list".into()
+                                }),
+                                lifecycle: report.calendars,
+                                fetched: 0,
+                                removed: 0,
+                                reconciled: false,
+                            });
                         }
                         Err(SyncError::Unauthorized) => {
                             lock(store).set_needs_login(creds.account, true)?;
                             return Err(SyncError::Unauthorized);
                         }
-                        Err(_) => {}
+                        Err(SyncError::Store(err)) => return Err(SyncError::Store(err)),
+                        Err(SyncError::Setup(err)) => return Err(SyncError::Setup(err)),
+                        Err(err) => {
+                            reports.push(SyncReport {
+                                calendar: calendar.id,
+                                failed: Some(err.to_string()),
+                                lifecycle: Vec::new(),
+                                fetched: 0,
+                                removed: 0,
+                                reconciled: false,
+                            });
+                        }
                     }
                 }
                 Err(SyncError::Unauthorized) => {
@@ -340,6 +356,7 @@ impl Sync {
                     reports.push(SyncReport {
                         calendar: calendar.id,
                         failed: Some(err.to_string()),
+                        lifecycle: Vec::new(),
                         fetched: 0,
                         removed: 0,
                         reconciled: false,
@@ -1613,6 +1630,7 @@ impl Sync {
         Ok(SyncReport {
             calendar: calendar.id,
             failed: None,
+            lifecycle: Vec::new(),
             fetched,
             removed,
             reconciled,
