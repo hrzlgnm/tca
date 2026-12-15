@@ -32,6 +32,7 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     isInvitation: false,
     foreignZone: false,
     readOnly: false,
+    calendarReadOnly: false,
     pending: false,
     conflict: false,
     trackedEntryId: null,

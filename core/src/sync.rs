@@ -317,8 +317,30 @@ impl Sync {
                         reconciled: false,
                     });
                 }
-                self.push_calendar(store, creds, calendar, now)?;
-                self.sync_calendar(store, creds, &base, calendar, now, force_reconcile)
+                let url = calendar_url(&base, &calendar.href)?;
+                let probed = std::time::Instant::now();
+                let probe = dav::calendar_probe(&self.client, &url, &login(creds))?;
+                // A change queued during a slow probe still gets its Undo
+                // window: the push judges it against the time after.
+                let now = elapsed_since(now, probed);
+                // Only the privilege set decides the flag (a 403 can also
+                // be a trashed href). A Read-only Calendar's changes revert
+                // here rather than after a write the server would refuse.
+                lock(store).set_calendar_read_only(calendar.id, probe.read_only)?;
+                let mut ctag = probe.ctag;
+                if probe.read_only {
+                    revert_calendar(store, calendar.id)?;
+                } else {
+                    let pushed = self.push_calendar(store, creds, calendar, now)?;
+                    // A write that landed (or may have: deferred includes an
+                    // uncertain attempt) moved the ctag. The stored one must
+                    // include this run's own writes, or the next sync
+                    // reconciles for nothing.
+                    if pushed.pushed > 0 || pushed.deferred > 0 {
+                        ctag = dav::calendar_probe(&self.client, &url, &login(creds))?.ctag;
+                    }
+                }
+                self.sync_calendar(store, creds, &url, calendar, ctag, now, force_reconcile)
             });
             match report {
                 Ok(report) => reports.push(report),
@@ -479,8 +501,12 @@ impl Sync {
             let existed = local.iter().find(|old| old.href == calendar.href);
             match existed {
                 Some(old) if old.display_name != calendar.display_name => {
-                    let id =
-                        guard.refresh_calendar(account, &calendar.href, &calendar.display_name)?;
+                    let id = guard.refresh_calendar(
+                        account,
+                        &calendar.href,
+                        &calendar.display_name,
+                        calendar.read_only,
+                    )?;
                     changes.push(CalendarChangeView {
                         calendar_id: id.raw(),
                         name: calendar.display_name.clone(),
@@ -489,11 +515,20 @@ impl Sync {
                     });
                 }
                 Some(_) => {
-                    guard.refresh_calendar(account, &calendar.href, &calendar.display_name)?;
+                    guard.refresh_calendar(
+                        account,
+                        &calendar.href,
+                        &calendar.display_name,
+                        calendar.read_only,
+                    )?;
                 }
                 None => {
-                    let id =
-                        guard.refresh_calendar(account, &calendar.href, &calendar.display_name)?;
+                    let id = guard.refresh_calendar(
+                        account,
+                        &calendar.href,
+                        &calendar.display_name,
+                        calendar.read_only,
+                    )?;
                     changes.push(CalendarChangeView {
                         calendar_id: id.raw(),
                         name: calendar.display_name.clone(),
@@ -539,7 +574,8 @@ impl Sync {
         let mut total = PushReport::default();
         let started = std::time::Instant::now();
         for calendar in &calendars {
-            if calendar.gone {
+            // Their changes can't land: a sync reverts a Read-only one's.
+            if calendar.gone || calendar.read_only {
                 continue;
             }
             let report = exclusive(store, calendar.id, elapsed_since(now, started), |now| {
@@ -1578,18 +1614,18 @@ impl Sync {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn sync_calendar(
         &self,
         store: &Mutex<Store>,
         creds: &Credentials,
-        base: &Url,
+        url: &Url,
         calendar: &StoredCalendar,
+        ctag: Option<String>,
         now: Timestamp,
         force_reconcile: bool,
     ) -> Result<SyncReport, SyncError> {
-        let url = calendar_url(base, &calendar.href)?;
         let login = login(creds);
-        let ctag = dav::ctag(&self.client, &url, &login)?;
         let state = lock(store).sync_state(calendar.id)?;
         let full_due = state.last_reconcile.is_none_or(|last| {
             // A checkpoint in the future means the clock moved backward:
@@ -1601,7 +1637,7 @@ impl Sync {
         let mut removed = 0;
         let mut reconciled = false;
         let (token, ctag) =
-            match dav::sync_collection(&self.client, &url, &login, state.sync_token.as_deref()) {
+            match dav::sync_collection(&self.client, url, &login, state.sync_token.as_deref()) {
                 Ok((url, report)) => {
                     // The answering URL: after a redirect, relative hrefs
                     // resolve against the collection that answered, not the
@@ -1622,7 +1658,7 @@ impl Sync {
                     // Only Radicale says so; the others silently return a partial
                     // list. A tokenless report lists everything present, but a
                     // stored href it omits is only confirmed by the reconcile.
-                    let (url, report) = dav::sync_collection(&self.client, &url, &login, None)?;
+                    let (url, report) = dav::sync_collection(&self.client, url, &login, None)?;
                     let deleted = deleted_hrefs(&url, &report.changes);
                     let (f, r) = self.apply(store, &url, &login, calendar.id, &report.changes)?;
                     fetched += f;
@@ -1631,14 +1667,15 @@ impl Sync {
                     fetched += f;
                     removed += r;
                     reconciled = true;
-                    (Some(report.token), dav::ctag(&self.client, &url, &login)?)
+                    let ctag = dav::calendar_probe(&self.client, &url, &login)?.ctag;
+                    (Some(report.token), ctag)
                 }
                 Err(DavError::SyncUnsupported) => {
                     // No `sync-collection` on this server: the ctag gates a full
                     // reconcile, which is all the change detection there is.
                     if force_reconcile || full_due || ctag != state.ctag {
                         let (f, r) =
-                            self.reconcile(store, &url, &login, calendar.id, &HashSet::new())?;
+                            self.reconcile(store, url, &login, calendar.id, &HashSet::new())?;
                         fetched += f;
                         removed += r;
                         reconciled = true;
@@ -2069,7 +2106,22 @@ fn revert_calendar(store: &Mutex<Store>, calendar: CalendarId) -> Result<u32, Sy
     let mut reverted = 0;
     for change in &changes {
         match Intent::from_stored(&change.kind, &change.intent) {
-            Some(Intent::Create { .. }) => {
+            Some(Intent::Create { uid, .. }) => {
+                // A server copy of this very Event already stands (the
+                // app stopped after storing it but before settling): it
+                // landed, so it settles instead of being hidden.
+                let landed = lock(store)
+                    .server_copy(calendar, &change.target.href)?
+                    .is_some_and(|row| {
+                        !row.local
+                            && !row.deleted
+                            && !uid.is_empty()
+                            && EventResource::parse(&row.raw).is_ok_and(|event| event.uid() == uid)
+                    });
+                if landed {
+                    lock(store).remove_change_at_revision(change.id, change.revision)?;
+                    continue;
+                }
                 let _ = lock(store).tombstone(calendar, &change.target.href);
             }
             Some(Intent::Split {

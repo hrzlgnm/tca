@@ -178,6 +178,7 @@ fn get_range_joins_a_week_in_time_order_with_zoned_times() {
             "isInvitation": false,
             "foreignZone": false,
             "readOnly": false,
+            "calendarReadOnly": false,
             "pending": false,
             "conflict": false,
             "trackedEntryId": null,
@@ -1363,4 +1364,116 @@ fn a_create_redone_under_its_old_uid_is_found_again() {
     // A UID tca didn't make is refused: it would name the resource.
     let err = contract::create_event(&mut f.store, &new(Some("../x@tca")), "UTC").unwrap_err();
     assert_eq!(err.kind, ErrorKind::Validation);
+}
+
+#[test]
+fn list_calendars_marks_a_read_only_calendar() {
+    let f = fixture();
+    let calendars = json_of(contract::list_calendars(&f.store).unwrap());
+    assert_eq!(calendars[0]["readOnly"], false);
+
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    let calendars = json_of(contract::list_calendars(&f.store).unwrap());
+    assert_eq!(calendars[0]["readOnly"], true);
+}
+
+#[test]
+fn every_occurrence_of_a_read_only_calendar_is_read_only_because_of_it() {
+    let f = fixture();
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
+    let planning = &range["occurrences"][2];
+    assert_eq!(planning["title"], "Planning");
+    assert_eq!(planning["readOnly"], true, "an Invitation stays read-only");
+    assert_eq!(
+        planning["calendarReadOnly"], false,
+        "but not because of its Calendar"
+    );
+    assert_eq!(range["occurrences"][0]["calendarReadOnly"], false);
+
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
+    for occurrence in range["occurrences"].as_array().unwrap() {
+        assert_eq!(occurrence["readOnly"], true, "{occurrence}");
+        assert_eq!(occurrence["calendarReadOnly"], true, "{occurrence}");
+    }
+    let detail = json_of(
+        contract::get_occurrence(&f.store, &id(f.cal, "standup@tca", None), "Europe/Berlin")
+            .unwrap(),
+    );
+    assert_eq!(detail["occurrence"]["readOnly"], true);
+    assert_eq!(detail["occurrence"]["calendarReadOnly"], true);
+}
+
+#[test]
+fn writes_to_a_read_only_calendar_are_refused_and_queue_nothing() {
+    let mut f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    let before = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    let standup = id(f.cal, "standup@tca", None);
+
+    let created = contract::create_event(
+        &mut f.store,
+        &NewEvent {
+            calendar_id: f.cal.raw(),
+            title: "Not sent".into(),
+            location: None,
+            start: "2026-12-14T09:00".into(),
+            end: "2026-12-14T10:00".into(),
+            uid: None,
+        },
+        "UTC",
+    );
+    let updated = contract::update_event(
+        &mut f.store,
+        &standup,
+        &fields(Some("Daily"), None, None),
+        Scope::All,
+        "UTC",
+    );
+    let deleted = contract::delete_event(&mut f.store, &standup, Scope::All, "UTC");
+    for err in [
+        created.unwrap_err(),
+        updated.unwrap_err(),
+        deleted.unwrap_err(),
+    ] {
+        assert_eq!(err.kind, ErrorKind::ReadOnly);
+        assert!(err.message.contains("read-only"), "{}", err.message);
+    }
+
+    assert!(contract::list_pending_changes(&f.store).unwrap().is_empty());
+    let after = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    assert_eq!(before, after);
+}
+
+#[test]
+fn changes_queued_before_a_calendar_turned_read_only_can_still_be_undone_or_discarded() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    let retitled = contract::update_event(
+        &mut f.store,
+        &standup,
+        &fields(Some("Daily"), None, None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap()
+    .change_id
+    .unwrap();
+    let removed = contract::delete_event(
+        &mut f.store,
+        &id(f.cal, "allday@tca", None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap()
+    .change_id
+    .unwrap();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+
+    contract::undo_change(&mut f.store, retitled).unwrap();
+    contract::discard_pending_change(&mut f.store, removed).unwrap();
+    assert!(contract::list_pending_changes(&f.store).unwrap().is_empty());
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    assert!(titles(&range).contains(&"Standup"));
+    assert!(titles(&range).contains(&"Offsite"));
 }

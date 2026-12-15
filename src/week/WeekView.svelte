@@ -104,7 +104,9 @@
   const cols = $derived(columns(days, today))
 
   let calendars = $state<CalendarView[]>([])
-  const writableCalendars = $derived(calendars.filter((calendar) => !calendar.gone))
+  const writableCalendars = $derived(
+    calendars.filter((calendar) => !calendar.gone && !calendar.readOnly),
+  )
   let occurrences = $state<OccurrenceView[]>([])
   let error = $state<string | null>(null)
   let syncing = $state(false)
@@ -143,9 +145,23 @@
       if (current !== loads) return
       calendars = listed
       occurrences = range.occurrences
+      refreshOpen(range.occurrences)
       error = null
     } catch (err) {
       if (current === loads) error = apiError(err).message
+    }
+  }
+
+  /** An open popover follows a reload's read-only state; its draft stays. */
+  function refreshOpen(fresh: OccurrenceView[]) {
+    const open = editing?.occurrence
+    if (!editing || !open) return
+    const now = fresh.find((one) => key(one) === key(open))
+    if (!now) return
+    if (now.readOnly === open.readOnly && now.calendarReadOnly === open.calendarReadOnly) return
+    editing = {
+      ...editing,
+      occurrence: { ...open, readOnly: now.readOnly, calendarReadOnly: now.calendarReadOnly },
     }
   }
 
@@ -253,6 +269,7 @@
       isInvitation: false,
       foreignZone: false,
       readOnly: false,
+      calendarReadOnly: false,
       pending: true,
       conflict: false,
       trackedEntryId: null,
@@ -286,13 +303,19 @@
   // A Series moves with Series editing (#37), All-day Events with #38.
   const calendarGone = (occurrence: OccurrenceView) =>
     calendars.some((calendar) => calendar.id === occurrence.id.calendarId && calendar.gone)
+  const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1)
+  /** Why a read-only Occurrence can't change. */
+  const readOnlyReason = (occurrence: OccurrenceView) =>
+    calendarGone(occurrence)
+      ? 'Its Calendar is gone from the server'
+      : occurrence.calendarReadOnly
+        ? 'Its Calendar is read-only'
+        : 'Only a Reply can change it'
   const movable = (occurrence: OccurrenceView) =>
     !occurrence.allDay && !occurrence.readOnly && !occurrence.isSeries && !isGhost(occurrence)
   const unmovable = (occurrence: OccurrenceView) =>
     occurrence.readOnly
-      ? calendarGone(occurrence)
-        ? 'Its Calendar is gone from the server'
-        : 'Only a Reply can change it'
+      ? readOnlyReason(occurrence)
       : occurrence.isSeries
         ? 'Moving a Series comes with Series editing'
         : 'All-day Events can’t be moved yet'
@@ -446,7 +469,13 @@
     try {
       const detail = await getOccurrence(occurrence.id)
       if (mine !== opening) return
-      editing = { occurrence, detail, draft: { ...draft, location: detail.location ?? '' } }
+      // A reload while this was pending may have refreshed the Occurrence
+      // (its read-only state): keep that one, not the copy opened with.
+      editing = {
+        occurrence: editing?.occurrence ?? occurrence,
+        detail,
+        draft: { ...draft, location: detail.location ?? '' },
+      }
     } catch (err) {
       // An older request failing must not close a newer popover.
       if (mine !== opening) return
@@ -544,12 +573,7 @@
   }
 
   function remove(occurrence: OccurrenceView) {
-    if (occurrence.readOnly)
-      return say(
-        calendarGone(occurrence)
-          ? 'Its Calendar is gone from the server'
-          : 'Only a Reply can change an Invitation',
-      )
+    if (occurrence.readOnly) return say(readOnlyReason(occurrence))
     const run = (scope: Scope) =>
       change(`Deleted “${occurrence.title}”`, () => deleteEvent(occurrence.id, scope, zone))
     closePopover()
@@ -1000,9 +1024,15 @@
         <li
           style="--c:{colorOf.get(calendar.id)}"
           class:gone={calendar.gone}
-          title={calendar.gone ? 'Gone from the server' : undefined}
+          title={calendar.gone
+            ? 'Gone from the server'
+            : calendar.readOnly
+              ? 'Read-only Calendar'
+              : undefined}
         >
-          {calendar.name}{calendar.gone ? ' — gone from server' : ''}
+          {!calendar.gone && calendar.readOnly ? '🔒 ' : ''}{calendar.name}{calendar.gone
+            ? ' — gone from server'
+            : ''}
         </li>
       {/each}
     </ul>
@@ -1156,10 +1186,7 @@
       <b>{selected.title}</b>
       {#if selected.readOnly}
         <span>
-          read-only:
-          {calendarGone(selected)
-            ? 'its Calendar is gone from the server'
-            : 'only a Reply can change it'}
+          read-only: {lowerFirst(readOnlyReason(selected))}
         </span><kbd>Enter</kbd> details
       {:else}
         {#if movable(selected)}<kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length{/if}
@@ -1170,7 +1197,12 @@
   {/if}
 
   {#if toast}
-    <div class="toast" role="status" transition:fly={{ y: 12, duration: motion(180) }}>
+    <div
+      class="toast"
+      role="status"
+      data-testid="toast"
+      transition:fly={{ y: 12, duration: motion(180) }}
+    >
       {toast.message}
       {#if toast.undo}
         {@const entry = toast.undo}

@@ -96,7 +96,10 @@ export interface OccurrenceView {
   isOverride: boolean
   isInvitation: boolean
   foreignZone: boolean
+  /** Its Calendar is read-only or gone, or only a Reply may change it. */
   readOnly: boolean
+  /** The read-only cause is a Read-only Calendar. */
+  calendarReadOnly: boolean
   pending: boolean
   conflict: boolean
   trackedEntryId: number | null
@@ -158,6 +161,8 @@ export interface CalendarView {
   accountId: number
   name: string
   gone: boolean
+  /** The server grants no write to it. */
+  readOnly: boolean
 }
 
 export interface PendingChangeView {

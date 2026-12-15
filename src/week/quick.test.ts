@@ -5,8 +5,8 @@ import { expect, test } from 'vitest'
 import { parseQuick } from './quick'
 
 const calendars = [
-  { id: 1, accountId: 1, name: 'Work', gone: false },
-  { id: 2, accountId: 1, name: 'Personal', gone: false },
+  { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false },
+  { id: 2, accountId: 1, name: 'Personal', gone: false, readOnly: false },
 ]
 // A Wednesday.
 const today = '2026-12-16'

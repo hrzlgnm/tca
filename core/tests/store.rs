@@ -259,7 +259,10 @@ fn an_account_is_saved_with_its_calendars_and_found_again() {
     let id = store
         .add_account_with_calendars(
             &work_account(),
-            &[("/dav/me/work/", "Work"), ("/dav/me/home/", "Home")],
+            &[
+                ("/dav/me/work/", "Work", false),
+                ("/dav/me/home/", "Home", true),
+            ],
         )
         .unwrap();
 
@@ -280,6 +283,13 @@ fn an_account_is_saved_with_its_calendars_and_found_again() {
     assert_eq!(accounts[0].id, id);
     assert_eq!(accounts[0].account, work_account());
     assert_eq!(accounts[0].calendars, 2);
+    let read_only: Vec<bool> = store
+        .calendars(id)
+        .unwrap()
+        .iter()
+        .map(|calendar| calendar.read_only)
+        .collect();
+    assert_eq!(read_only, [false, true]);
     assert!(!accounts[0].needs_login);
     assert_eq!(accounts[0].unsynced_changes, 0);
 }
@@ -369,6 +379,7 @@ fn calendars_lists_the_calendars_of_one_account_only() {
             href: "/dav/calendars/me/work/".into(),
             display_name: "Work".into(),
             gone: false,
+            read_only: false,
         }]
     );
 }
@@ -387,26 +398,35 @@ fn refresh_calendar_renames_adds_and_removes_by_href_without_reusing_ids() {
     let work = store.add_calendar(account, "/work/", "Old name").unwrap();
 
     store
-        .refresh_calendar(account, "/work/", "Renamed")
+        .refresh_calendar(account, "/work/", "Renamed", false)
         .unwrap();
     let renamed = store.calendars(account).unwrap().remove(0);
     assert_eq!(renamed.id, work);
     assert_eq!(renamed.display_name, "Renamed");
 
     store
-        .refresh_calendar(account, "/personal/", "Personal")
+        .refresh_calendar(account, "/personal/", "Personal", true)
         .unwrap();
     let calendars = store.calendars(account).unwrap();
     assert_eq!(calendars.len(), 2);
     assert!(
         calendars
             .iter()
-            .any(|calendar| calendar.href == "/personal/")
+            .any(|calendar| calendar.href == "/personal/" && calendar.read_only),
+        "a new Calendar keeps the read-only state it was discovered with"
     );
+    store
+        .refresh_calendar(account, "/work/", "Renamed", true)
+        .unwrap();
+    assert!(store.calendar(work).unwrap().unwrap().read_only);
+    store
+        .refresh_calendar(account, "/work/", "Renamed", false)
+        .unwrap();
+    assert!(!store.calendar(work).unwrap().unwrap().read_only);
 
     store.mark_calendar_gone(work).unwrap();
     store
-        .refresh_calendar(account, "/work/", "Renamed again")
+        .refresh_calendar(account, "/work/", "Renamed again", false)
         .unwrap();
     let revived = store.calendars(account).unwrap().remove(0);
     assert_eq!(revived.id, work);
@@ -415,7 +435,7 @@ fn refresh_calendar_renames_adds_and_removes_by_href_without_reusing_ids() {
 
     store.mark_calendar_gone(work).unwrap();
     store
-        .refresh_calendar(account, "/work/", "Renamed again")
+        .refresh_calendar(account, "/work/", "Renamed again", false)
         .unwrap();
     assert!(
         !store.calendars(account).unwrap()[0].gone,

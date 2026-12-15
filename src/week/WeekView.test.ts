@@ -28,6 +28,7 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId = 1):
     isInvitation: false,
     foreignZone: false,
     readOnly: false,
+    calendarReadOnly: false,
     pending: false,
     conflict: false,
     trackedEntryId: null,
@@ -218,6 +219,24 @@ test('gone Calendars are excluded from quick-create defaults', async () => {
 
   await screen.findByText(/Work.*gone from server/i)
   await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {
+    target: { value: 'Standup today at 9' },
+  })
+  await fireEvent.keyDown(screen.getByRole('combobox', { name: 'Command' }), { key: 'Enter' })
+
+  expect(screen.queryByRole('dialog', { name: 'New Event' })).toBeNull()
+  expect(calls).not.toContain('create_event')
+})
+
+test('read-only Calendars are locked in the legend and never a quick-create default', async () => {
+  const { calls } = serve(() => [], {
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Shared', gone: false, readOnly: true }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const locked = await screen.findByText(/🔒 Shared/)
+  expect(locked.getAttribute('title')).toBe('Read-only Calendar')
   await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
   await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {
     target: { value: 'Standup today at 9' },

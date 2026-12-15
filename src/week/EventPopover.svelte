@@ -90,9 +90,21 @@
 
   const isNew = $derived(occurrence === null)
   const readOnly = $derived(occurrence?.readOnly ?? false)
+  const choices = $derived(calendars.filter((calendar) => !calendar.gone && !calendar.readOnly))
+  // A chosen Calendar that turns read-only (or goes) while the form is
+  // open gives way to the first one still writable.
+  $effect.pre(() => {
+    if (isNew && !choices.some((calendar) => calendar.id === calendarId)) {
+      calendarId = choices[0]?.id ?? -1
+    }
+  })
   const allDay = $derived(occurrence?.allDay ?? false)
 
   function fields(): Saved | null {
+    if (isNew && !choices.some((calendar) => calendar.id === calendarId)) {
+      error = 'No writable Calendar is available'
+      return null
+    }
     if (!title.trim()) {
       error = 'Give it a title'
       return null
@@ -205,7 +217,11 @@
           {/each}
         </ul>
       {/if}
-      <p class="muted">Only a Reply can change it.</p>
+      <p class="muted">
+        {occurrence?.calendarReadOnly
+          ? 'Its Calendar is read-only.'
+          : 'Only a Reply can change it.'}
+      </p>
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -257,7 +273,7 @@
       <input aria-label="Location" placeholder="Location" bind:value={location} />
       {#if isNew}
         <select aria-label="Calendar" bind:value={calendarId}>
-          {#each calendars.filter((calendar) => !calendar.gone) as calendar (calendar.id)}
+          {#each choices as calendar (calendar.id)}
             <option value={calendar.id}>{calendar.name}</option>
           {/each}
         </select>
