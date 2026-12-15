@@ -279,3 +279,37 @@ test('show entry in the Event popover closes it and opens the entry', async () =
   expect(await screen.findByRole('dialog', { name: /Time entry: Acme/ })).toBeTruthy()
   expect(screen.queryByRole('dialog', { name: 'Planning' })).toBeNull()
 })
+
+test('c in the popover tracks from the read-only details, and is only a letter in the edit form', async () => {
+  const invite = {
+    ...timed('Invite', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
+    isInvitation: true,
+    readOnly: true,
+  }
+  const planning = timed('Planning', '2026-12-15T10:00:00Z', '2026-12-15T11:00:00Z')
+  const calls = serve({ tracker: ada, occurrences: [invite, planning] })
+  render(WeekView, { zone: 'UTC' })
+
+  // The edit form: c is typed into the title, never a booking.
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const title = await screen.findByLabelText('Title')
+  await fireEvent.keyDown(title, { key: 'c' })
+  // No c hint on the form's button: c can't reach it there.
+  expect(
+    within(screen.getByRole('button', { name: 'Track in Clockodo' })).queryByText('c'),
+  ).toBeNull()
+  expect(screen.queryByRole('dialog', { name: /in Clockodo/ })).toBeNull()
+  expect(calls.map(([cmd]) => cmd)).not.toContain('get_clockodo_pickers')
+  await fireEvent.keyDown(title, { key: 'Escape' })
+
+  // The read-only details: c books, as in the week.
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const details = await screen.findByRole('dialog', { name: 'Invite' })
+  await fireEvent.keyDown(within(details).getByRole('document'), { key: 'c' })
+  expect(await screen.findByRole('dialog', { name: 'Track “Invite” in Clockodo' })).toBeTruthy()
+  expect(screen.queryByRole('dialog', { name: 'Invite' })).toBeNull()
+})
