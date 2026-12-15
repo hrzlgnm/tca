@@ -104,6 +104,10 @@ _Avoid_: Clockodo account, integration
 A span of work recorded in the Time tracker, shown next to Events but never one of them.
 _Avoid_: Clock entry, tracked event, booking
 
+**Absence**:
+A period of booked time off for the connected login in the Time tracker (e.g. vacation or sick leave). A day with an Absence has no **Coffee break**.
+_Avoid_: Holiday, day off
+
 **Customer**:
 One of the active customers in the Time tracker's picker lists, scoped to what the connected login may book; its service assignment narrows the **Services** a booking for it may use.
 _Avoid_: Client
@@ -119,3 +123,7 @@ _Avoid_: Category, activity
 **Tracking mapping**:
 The customer, project, service and billable choice remembered for an Event, so tracking it again books the same way.
 _Avoid_: Assignment, rule, template
+
+**Coffee break**:
+A 15-minute **Time entry** in the fixed 10:00–10:15 slot on a weekday (Mon–Fri) the user has enabled for it. tca prompts for it but never books it unasked; the Customer, Project, Service, billable choice and description remembered from the first booking — or a later edit — are reused. An overlapping **Time entry** is split around it; a day with an **Absence** has none.
+_Avoid_: Break, coffee entry
