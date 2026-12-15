@@ -304,7 +304,7 @@ test('under a Sunday-first locale, choosing Monday re-queries Monday-first and s
 
 test('a gone Calendar is struck through and named in the legend', async () => {
   serve(() => [], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }],
   })
   render(WeekView, { zone: 'UTC' })
 
@@ -317,7 +317,7 @@ test('a gone Calendar is struck through and named in the legend', async () => {
 
 test('gone Calendars are excluded from quick-create defaults', async () => {
   const { calls } = serve(() => [], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }],
   })
   render(WeekView, { zone: 'UTC' })
 
@@ -335,7 +335,9 @@ test('gone Calendars are excluded from quick-create defaults', async () => {
 
 test('read-only Calendars are locked in the legend and never a quick-create default', async () => {
   const { calls } = serve(() => [], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Shared', gone: false, readOnly: true }],
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Shared', gone: false, readOnly: true, color: '#12a37f' },
+    ],
   })
   render(WeekView, { zone: 'UTC' })
 
@@ -368,7 +370,13 @@ test('Calendars render their stored colours, not their list position', async () 
 
 test('picking a swatch recolours the Calendar and closes the picker', async () => {
   const chosen: unknown[] = []
-  serve(() => [], {
+  const holiday = {
+    ...timed('Holiday', '2026-12-14T00:00:00Z', '2026-12-15T00:00:00Z'),
+    allDay: true,
+    start: '2026-12-14',
+    end: '2026-12-15',
+  }
+  serve(() => [timed('Standup', '2026-12-14T09:00:00Z', '2026-12-14T09:15:00Z'), holiday], {
     list_calendars: () => [
       { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
     ],
@@ -388,6 +396,12 @@ test('picking a swatch recolours the Calendar and closes the picker', async () =
   expect(chosen).toEqual([{ calendarId: 1, color: '#d63f8c' }])
   expect(screen.queryByRole('button', { name: 'Use colour #d9473f for Work' })).toBeNull()
   expect(screen.getByText('Work').closest('li')?.getAttribute('style')).toMatch(/--c:\s*#d63f8c/)
+  expect(screen.getByText('Standup').closest('[style]')?.getAttribute('style')).toMatch(
+    /--c:\s*#d63f8c/,
+  )
+  expect(screen.getByText('Holiday').closest('[style]')?.getAttribute('style')).toMatch(
+    /--c:\s*#d63f8c/,
+  )
   expect(document.activeElement).toBe(dot)
 })
 
@@ -409,17 +423,42 @@ test('Escape closes the colour picker and returns focus to the dot', async () =>
 })
 
 test('gone Calendars have no colour picker, read-only Calendars do', async () => {
+  const chosen: unknown[] = []
   serve(() => [], {
     list_calendars: () => [
       { id: 1, accountId: 1, name: 'Old', gone: true, readOnly: false, color: '#d9473f' },
       { id: 2, accountId: 1, name: 'Shared', gone: false, readOnly: true, color: '#12a37f' },
     ],
+    set_calendar_color: (args) => {
+      chosen.push(args)
+      return null
+    },
   })
   render(WeekView, { zone: 'UTC' })
 
   await screen.findByText(/Old.*gone from server/i)
   expect(screen.queryByRole('button', { name: 'Colour of Old' })).toBeNull()
-  expect(screen.getByRole('button', { name: 'Colour of Shared' })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Colour of Shared' }))
+  await fireEvent.click(
+    await screen.findByRole('button', { name: 'Use colour #d63f8c for Shared' }),
+  )
+  expect(chosen).toEqual([{ calendarId: 2, color: '#d63f8c' }])
+  expect(screen.getByText(/🔒 Shared/)).toBeTruthy()
+})
+
+test('a click elsewhere closes the colour picker', async () => {
+  serve(() => [], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#d9473f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: 'Colour of Work' }))
+  await screen.findByRole('button', { name: 'Use colour #d9473f for Work' })
+  await fireEvent.click(screen.getByRole('banner'))
+
+  expect(screen.queryByRole('button', { name: 'Use colour #d9473f for Work' })).toBeNull()
 })
 
 test('quick-create rejects an explicit gone Calendar name', async () => {
@@ -544,7 +583,7 @@ test('a calendarChanged event re-pulls the week', async () => {
 
 test('a rejected gone-Calendar removal shows a message', async () => {
   serve(() => [], {
-    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+    list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }],
     remove_calendar: () => {
       throw new Error('Calendar still has Pending changes')
     },

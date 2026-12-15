@@ -469,6 +469,3 @@ export const CALENDAR_COLORS = [
   '#d63f8c',
   '#5a7d8f',
 ]
-
-/** Fallback for a Calendar view without a stored colour. */
-export const calendarColor = (index: number) => CALENDAR_COLORS[index % CALENDAR_COLORS.length]

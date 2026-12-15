@@ -50,7 +50,6 @@
     addDays,
     CALENDAR_COLORS,
     cardBox,
-    calendarColor,
     clockText,
     columns,
     isWeekendDay,
@@ -230,11 +229,7 @@
   let outcomeStatus = $state<string | null>(null)
   let outcomeTimer: ReturnType<typeof setTimeout> | undefined
 
-  const colorOf = $derived(
-    new Map(
-      calendars.map((calendar, index) => [calendar.id, calendar.color ?? calendarColor(index)]),
-    ),
-  )
+  const colorOf = $derived(new Map(calendars.map((calendar) => [calendar.id, calendar.color])))
 
   // The legend's colour picker: which Calendar's swatches are open, and
   // where (relative to the header) the panel hangs below its dot.
@@ -389,11 +384,12 @@
     if (day === (pickDays.includes(today) ? today : days[0])) button.focus()
   }
 
-  // A click anywhere but the popover and its title closes it.
+  // A click anywhere but the popover and its title closes it; likewise the
+  // colour picker, whose panel hangs in the header beside the legend.
   function onclick(event: MouseEvent) {
-    if (!picking || !(event.target instanceof Element)) return
-    if (!event.target.closest('.mm, .month')) picking = false
-    if (colorFor && !event.target.closest('.legend')) colorFor = null
+    if (!(event.target instanceof Element)) return
+    if (picking && !event.target.closest('.mm, .month')) picking = false
+    if (colorFor && !event.target.closest('.legend, .swatches')) colorFor = null
   }
 
   function pickWeek(day: IsoDate) {

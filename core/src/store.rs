@@ -143,20 +143,10 @@ CREATE TABLE time_entries (
 CREATE INDEX time_entries_since ON time_entries (since);
 "#,
     r#"
--- A Calendar's stored colour (issue #144): backfilled from the palette in
--- list order (rank by id, cycling) so existing Calendars keep the colours
--- they had when colour was derived from position. The hexes mirror
--- CALENDAR_COLORS below and the frontend swatch list; keep all three in sync.
+-- A Calendar's stored colour (issue #144). Existing rows are backfilled
+-- from CALENDAR_COLORS in list order at open (backfill_calendar_colors),
+-- so they keep the colours they had when colour came from position.
 ALTER TABLE calendars ADD COLUMN color TEXT NOT NULL DEFAULT '';
-UPDATE calendars SET color = CASE ((SELECT COUNT(*) FROM calendars AS c WHERE c.id <= calendars.id) - 1) % 7
-    WHEN 0 THEN '#6e56cf'
-    WHEN 1 THEN '#0b8fd6'
-    WHEN 2 THEN '#12a37f'
-    WHEN 3 THEN '#d98a0b'
-    WHEN 4 THEN '#d9473f'
-    WHEN 5 THEN '#d63f8c'
-    ELSE '#5a7d8f'
-END;
 "#,
 ];
 
@@ -236,8 +226,8 @@ impl CalendarId {
 }
 
 /// The Calendar colours a user may pick from (issue #144), in assignment
-/// order. Mirrored by the backfill migration above and the frontend swatch
-/// list; keep all three in sync.
+/// order. Mirrored by the frontend swatch list, which ADR 0007's
+/// hand-mirrored contract sanctions; keep the two in sync.
 pub const CALENDAR_COLORS: [&str; 7] = [
     "#6e56cf", "#0b8fd6", "#12a37f", "#d98a0b", "#d9473f", "#d63f8c", "#5a7d8f",
 ];
@@ -436,6 +426,7 @@ impl Store {
             back_up(&conn, path, found)?;
         }
         migrate(&mut conn, migrations)?;
+        backfill_calendar_colors(&conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         Ok(Self {
             conn,
@@ -2495,9 +2486,50 @@ fn is_backup_of(name: &str, file: &str) -> bool {
         && digits(version.as_bytes())
 }
 
-/// Runs each missing migration in its own transaction. Each takes the write
-/// lock first and reads the version under it, so a concurrent open waits and
-/// then finds the work done instead of running a migration twice.
+/// Backfills `color = ''` Calendars (rows predating the colour column) from
+/// the palette in list order, so they keep the colours they had when colour
+/// was derived from position. A no-op on schemas without the column, which
+/// the truncated migration sets in tests open.
+fn backfill_calendar_colors(conn: &Connection) -> rusqlite::Result<()> {
+    let has_color: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(calendars)")?;
+        let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut found = false;
+        for name in names {
+            if name? == "color" {
+                found = true;
+            }
+        }
+        found
+    };
+    if !has_color {
+        return Ok(());
+    }
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare("SELECT id, color FROM calendars ORDER BY id")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut used: Vec<&str> = rows
+        .iter()
+        .map(|(_, c)| c.as_str())
+        .filter(|c| !c.is_empty())
+        .collect();
+    for (blank, (id, _)) in rows.iter().filter(|(_, c)| c.is_empty()).enumerate() {
+        let assigned = CALENDAR_COLORS
+            .iter()
+            .find(|hex| !used.contains(hex))
+            .copied()
+            .unwrap_or(CALENDAR_COLORS[blank % CALENDAR_COLORS.len()]);
+        conn.execute(
+            "UPDATE calendars SET color = ?2 WHERE id = ?1",
+            params![id, assigned],
+        )?;
+        used.push(assigned);
+    }
+    Ok(())
+}
+
 /// The colour a newly inserted Calendar receives: the first palette colour
 /// no Calendar uses yet, cycling by Calendar count once all are in use.
 fn first_unused_color(conn: &Connection) -> Result<&'static str, StoreError> {
@@ -2524,6 +2556,9 @@ fn calendar_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCalendar
     })
 }
 
+/// Runs each missing migration in its own transaction. Each takes the write
+/// lock first and reads the version under it, so a concurrent open waits and
+/// then finds the work done instead of running a migration twice.
 fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<(), OpenError> {
     loop {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2681,13 +2716,13 @@ mod tests {
                     label: "Work".into(),
                 })
                 .unwrap();
-            for href in ["/a/", "/b/", "/c/"] {
+            for i in 0..8 {
                 store
                     .conn
                     .execute(
                         "INSERT INTO calendars (account_id, href, display_name)
                      VALUES (?1, ?2, 'Calendar')",
-                        params![account.0, href],
+                        params![account.0, format!("/{i}/")],
                     )
                     .unwrap();
             }
@@ -2695,7 +2730,13 @@ mod tests {
         let store = Store::open_with(&path, MIGRATIONS).unwrap();
         let calendars = store.all_calendars().unwrap();
         let colors: Vec<&str> = calendars.iter().map(|c| c.color.as_str()).collect();
-        assert_eq!(colors, ["#6e56cf", "#0b8fd6", "#12a37f"]);
+        assert_eq!(
+            colors,
+            [
+                "#6e56cf", "#0b8fd6", "#12a37f", "#d98a0b", "#d9473f", "#d63f8c", "#5a7d8f",
+                "#6e56cf",
+            ]
+        );
     }
 
     #[test]

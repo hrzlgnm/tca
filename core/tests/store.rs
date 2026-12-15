@@ -122,11 +122,47 @@ fn new_calendars_get_the_first_unused_colours_and_a_chosen_colour_persists() {
 
         assert!(store.set_calendar_color(second, "#d63f8c").unwrap());
         assert!(!store.set_calendar_color(second, "#d63f8c").unwrap());
-        let _ = first;
+        assert_eq!(calendars[0].id, first);
     }
     let store = Store::open(&path).unwrap();
     let calendars = store.all_calendars().unwrap();
     assert_eq!(calendars[1].color, "#d63f8c");
+}
+
+#[test]
+fn colour_assignment_reuses_a_freed_colour_and_cycles_when_the_palette_is_exhausted() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let account = store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "me".into(),
+            label: "Work".into(),
+        })
+        .unwrap();
+    let colors = || {
+        store
+            .all_calendars()
+            .unwrap()
+            .iter()
+            .map(|c| c.color.clone())
+            .collect::<Vec<_>>()
+    };
+    let first = store.add_calendar(account, "/0/", "Calendar").unwrap();
+    store.add_calendar(account, "/1/", "Calendar").unwrap();
+    // Recolouring the first Calendar frees its colour for the next insert.
+    store.set_calendar_color(first, "#d63f8c").unwrap();
+    store.add_calendar(account, "/2/", "Calendar").unwrap();
+    assert_eq!(colors()[2], "#6e56cf");
+    // Fill the remaining palette colours, then the next Calendar cycles
+    // back to the first colour.
+    for i in 3..7 {
+        store
+            .add_calendar(account, &format!("/{i}/"), "Calendar")
+            .unwrap();
+    }
+    store.add_calendar(account, "/7/", "Calendar").unwrap();
+    assert_eq!(colors()[7], "#6e56cf");
 }
 
 #[test]

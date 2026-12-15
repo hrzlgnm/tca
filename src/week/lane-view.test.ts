@@ -12,7 +12,9 @@ import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
 
-const calendars = [{ id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false }]
+const calendars = [
+  { id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false, color: '#6e56cf' },
+]
 const ada: TimeTrackerStatus = { email: 'ada@example.org', userName: 'Ada', needsLogin: false }
 
 function timed(title: string, startUtc: string, endUtc: string): OccurrenceView {

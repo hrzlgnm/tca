@@ -13,7 +13,7 @@ A named, colored collection of Events living under one Account.
 _Avoid_: Collection, list
 
 **Read-only Calendar**:
-A Calendar the server doesn't let the user write to, by its `current-user-privilege-set`; tca shows it and refuses every change to it.
+A Calendar the server doesn't let the user write to, by its `current-user-privilege-set`; tca shows it and refuses every change to its Events. Local display preferences (its colour or visibility) are not changes to it and stay allowed.
 _Avoid_: Locked calendar, shared calendar, subscription
 
 **Event**:
