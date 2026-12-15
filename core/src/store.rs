@@ -242,6 +242,69 @@ pub struct StoredMapping {
     pub billable: bool,
 }
 
+/// The most recent successful booking's Choice (#126): the same ids and
+/// names a Tracking mapping stores, but deliberately a different type —
+/// it is keyed by nothing and is not a Tracking mapping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredChoice {
+    pub customer_id: i64,
+    pub customer: String,
+    pub project_id: Option<i64>,
+    pub project: Option<String>,
+    pub subproject_id: Option<i64>,
+    pub subproject: Option<String>,
+    pub service_id: i64,
+    pub service: String,
+    pub billable: bool,
+}
+
+impl From<&StoredMapping> for StoredChoice {
+    fn from(mapping: &StoredMapping) -> Self {
+        Self {
+            customer_id: mapping.customer_id,
+            customer: mapping.customer.clone(),
+            project_id: mapping.project_id,
+            project: mapping.project.clone(),
+            subproject_id: mapping.subproject_id,
+            subproject: mapping.subproject.clone(),
+            service_id: mapping.service_id,
+            service: mapping.service.clone(),
+            billable: mapping.billable,
+        }
+    }
+}
+
+impl From<StoredChoice> for StoredMapping {
+    fn from(choice: StoredChoice) -> Self {
+        Self {
+            customer_id: choice.customer_id,
+            customer: choice.customer,
+            project_id: choice.project_id,
+            project: choice.project,
+            subproject_id: choice.subproject_id,
+            subproject: choice.subproject,
+            service_id: choice.service_id,
+            service: choice.service,
+            billable: choice.billable,
+        }
+    }
+}
+
+/// The nine shared columns of `tracking_mappings` and `last_used_choice`.
+fn choice_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredChoice> {
+    Ok(StoredChoice {
+        customer_id: row.get(0)?,
+        customer: row.get(1)?,
+        project_id: row.get(2)?,
+        project: row.get(3)?,
+        subproject_id: row.get(4)?,
+        subproject: row.get(5)?,
+        service_id: row.get(6)?,
+        service: row.get(7)?,
+        billable: row.get(8)?,
+    })
+}
+
 /// An Occurrence booked into a Time entry. `recurrence_id` is empty for a
 /// one-off Event.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -893,25 +956,14 @@ impl Store {
                         service_id, service, billable
                  FROM tracking_mappings WHERE kind = ?1 AND key = ?2",
                 params![kind, key],
-                |row| {
-                    Ok(StoredMapping {
-                        customer_id: row.get(0)?,
-                        customer: row.get(1)?,
-                        project_id: row.get(2)?,
-                        project: row.get(3)?,
-                        subproject_id: row.get(4)?,
-                        subproject: row.get(5)?,
-                        service_id: row.get(6)?,
-                        service: row.get(7)?,
-                        billable: row.get(8)?,
-                    })
-                },
+                choice_row,
             )
-            .optional()?)
+            .optional()?
+            .map(StoredMapping::from))
     }
 
     /// The Choice of the most recent successful booking, if any (#126).
-    pub fn last_used_choice(&self) -> Result<Option<StoredMapping>, StoreError> {
+    pub fn last_used_choice(&self) -> Result<Option<StoredChoice>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -919,19 +971,7 @@ impl Store {
                         service_id, service, billable
                  FROM last_used_choice WHERE singleton = 1",
                 [],
-                |row| {
-                    Ok(StoredMapping {
-                        customer_id: row.get(0)?,
-                        customer: row.get(1)?,
-                        project_id: row.get(2)?,
-                        project: row.get(3)?,
-                        subproject_id: row.get(4)?,
-                        subproject: row.get(5)?,
-                        service_id: row.get(6)?,
-                        service: row.get(7)?,
-                        billable: row.get(8)?,
-                    })
-                },
+                choice_row,
             )
             .optional()?)
     }

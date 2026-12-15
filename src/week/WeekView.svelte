@@ -428,10 +428,9 @@
         }
       }
     }
-    const trackedState = tracking
-    const trackedOccurrence = trackedState?.occurrence
-    if (trackedOccurrence) {
-      const tracked = fresh.find((one) => key(one) === key(trackedOccurrence))
+    const trackedTarget = tracking?.target
+    if (trackedTarget?.kind === 'event') {
+      const tracked = fresh.find((one) => key(one) === key(trackedTarget.occurrence))
       if (tracked?.calendarDisabled) tracking = null
     }
   }
@@ -793,23 +792,24 @@
   }
 
   // Booking a Time entry from an Event (#44): the dialog at its card.
-  let tracking = $state<{
-    occurrence: OccurrenceView | null
-    /** Manual booking's span (#126), instants; null from an Event. */
-    span: { start: string; end: string } | null
-    anchor: Element | null
-  } | null>(null)
+  /** What the tracking dialog books: an Event's Time entry, or a manual
+   * span with no Event involved (#126). */
+  type TrackTarget =
+    | { kind: 'event'; occurrence: OccurrenceView }
+    | { kind: 'manual'; span: { start: string; end: string } }
+  let tracking = $state<{ target: TrackTarget; anchor: Element | null } | null>(null)
   /** Books a Time entry with no Event involved (#126). */
   function bookManual(span: { start: string; end: string }, anchor: Element | null) {
     if (!tracker || tracker.needsLogin) return
-    tracking = { occurrence: null, span, anchor }
+    tracking = { target: { kind: 'manual', span }, anchor }
   }
   /** The palette/shortcut span: the selected day (else today's, else the
    * first shown) at the current time for one hour (#126). */
   function bookManualNow() {
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
-    const day = selected
-      ? splitWall(span(selected)?.start ?? wallAt(new Date(now).toISOString(), zone)).day
+    const selectedSpan = selected ? span(selected) : null
+    const day = selectedSpan
+      ? splitWall(selectedSpan.start).day
       : visibleDays.includes(clock.day)
         ? clock.day
         : visibleDays[0]
@@ -837,12 +837,14 @@
       else say('Tracked in Clockodo')
       return
     }
-    tracking = { occurrence, span: null, anchor: cardElement(occurrence) }
+    tracking = { target: { kind: 'event', occurrence }, anchor: cardElement(occurrence) }
   }
 
   function booked(result: Booked) {
     tracking = null
-    const label = `Track “${result.entry.text ?? 'Event'}”`
+    const label = result.occurrenceId
+      ? `Track “${result.entry.text ?? 'Event'}”`
+      : 'Book a Time entry'
     const entry: Entry = { label, changeId: null, bookedEntryId: result.entry.id }
     done = [...done, entry]
     // A new action: what was undone before can't be redone over it.
@@ -1236,11 +1238,17 @@
   } | null = null
 
   /** The wall time under a point of the grid, snapped. */
+  /** A grid x as a percentage of its width, or null not yet laid out. */
+  function acrossPct(x: number): number | null {
+    const box = grid?.getBoundingClientRect()
+    return box && box.width > 0 ? ((x - box.left) / box.width) * 100 : null
+  }
+
   function pointAt(x: number, y: number): WallTime | null {
     if (!grid) return null
     const box = grid.getBoundingClientRect()
     if (box.width <= 0) return null
-    const across = ((x - box.left) / box.width) * 100
+    const across = acrossPct(x)!
     const column = cols.findIndex(
       (column) => across >= column.left && across < column.left + column.width,
     )
@@ -1256,14 +1264,13 @@
     if (card && !occurrence) return
     const point = pointAt(event.clientX, event.clientY)
     if (!point) return
-    // Empty lane strip on a day whose lane is drawn: booking, not an
-    // Event (#126). The shortest press is a click: one hour from it.
+    // Empty lane strip on a day whose lane is drawn: a Time entry, not
+    // an Event (#126). The shortest press is a click: one hour from it.
     if (!occurrence && tracker && !tracker.needsLogin && !tracking) {
       const column = visibleDays.indexOf(splitWall(point).day)
-      const box = grid?.getBoundingClientRect()
-      if (column >= 0 && laneDays.has(column) && box && box.width > 0) {
+      const pct = acrossPct(event.clientX)
+      if (column >= 0 && laneDays.has(column) && pct !== null) {
         const lane = laneBox(cols[column])
-        const pct = ((event.clientX - box.left) / box.width) * 100
         if (pct >= lane.left && pct <= lane.left + lane.width) {
           laneDrag = {
             start: point,
@@ -2187,11 +2194,10 @@
   {/if}
 
   {#if tracking}
-    {#key tracking.occurrence ? key(tracking.occurrence) : `${tracking.span?.start}/${tracking.span?.end}`}
+    {#key tracking.target.kind === 'event' ? key(tracking.target.occurrence) : `${tracking.target.span.start}/${tracking.target.span.end}`}
       <TrackDialog
         anchor={tracking.anchor}
-        occurrence={tracking.occurrence}
-        span={tracking.span}
+        target={tracking.target}
         entries={timeEntries}
         {zone}
         onbooked={booked}

@@ -208,7 +208,7 @@ const lastUsed = {
 
 const manualBooked = { ...booked, occurrenceId: null }
 
-test('b books a Time entry without an Event, pre-filled from the last booking (#126)', async () => {
+test('b books a Time entry without an Event, pre-filled from the last-used choice (#126)', async () => {
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
@@ -232,7 +232,7 @@ test('b books a Time entry without an Event, pre-filled from the last booking (#
   expect(await screen.findByText(/Booked 1h/)).toBeTruthy()
 })
 
-test('a plain click in the empty lane opens booking for one hour from the click (#126)', async () => {
+test('a plain click in the empty lane opens a one-hour Time entry from the click (#126)', async () => {
   const calls = serve({ tracker: ada, entries: [mockups], booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
@@ -260,6 +260,83 @@ test('a plain click in the empty lane opens booking for one hour from the click 
     end: '2026-12-14T13:00:00Z',
     text: '',
   })
+})
+
+test('dragging in the empty lane opens a Time entry spanning the drag (#126)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], booked: manualBooked, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Website · Design/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const column = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+  const x = ((column.left + column.width * 0.82) / 100) * WIDTH
+  await fireEvent.pointerDown(grid, { clientX: x, clientY: 12 * HOUR, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { clientX: x, clientY: 14 * HOUR, pointerId: 1 })
+  await fireEvent.pointerUp(grid, { clientX: x, clientY: 14 * HOUR, pointerId: 1 })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    occurrenceId: null,
+    start: '2026-12-14T12:00:00Z',
+    end: '2026-12-14T14:00:00Z',
+  })
+})
+
+test('Esc cancels a manual booking and books nothing (#126)', async () => {
+  const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('button', { name: /^Book/ })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+
+  await waitFor(() => expect(screen.queryByRole('button', { name: /^Book/ })).toBeNull())
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+})
+
+test('the overlap warning shows for a manual entry but never blocks it (#126)', async () => {
+  const calls = serve({
+    tracker: ada,
+    entries: [{ ...mockups, start: '2026-12-14T12:00:00Z', end: '2026-12-14T13:00:00Z' }],
+    booked: manualBooked,
+    lastUsed,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Website · Design/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const column = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+  const at = {
+    clientX: ((column.left + column.width * 0.82) / 100) * WIDTH,
+    clientY: 12 * HOUR,
+  }
+  await fireEvent.pointerDown(grid, { ...at, button: 0, pointerId: 1 })
+  await fireEvent.pointerUp(grid, { ...at, pointerId: 1 })
+  expect(await screen.findByText(/Overlaps 1h of tracked time/)).toBeTruthy()
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+})
+
+test('Undo after a manual booking deletes only the new Time entry (#126)', async () => {
+  const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
+
+  await waitFor(() => expect(calls).toContainEqual(['undo_tracking', { entryId: 900 }]))
 })
 
 test('with several services available the picker still lists them all (#127)', async () => {

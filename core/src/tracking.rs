@@ -148,19 +148,22 @@ pub fn suggestion(store: &Store, id: &OccurrenceId) -> Result<Option<Suggestion>
 /// Event — pre-filling occurrence-free booking only (#126). Stale ids
 /// are the caller's to fall back on, as with a Tracking mapping.
 pub fn last_used_choice(store: &Store) -> Result<Option<Choice>, ApiError> {
-    Ok(store.last_used_choice()?.map(|mapping| Choice {
-        customer_id: mapping.customer_id,
-        project_id: mapping.project_id,
-        subproject_id: mapping.subproject_id,
-        service_id: mapping.service_id,
-        billable: mapping.billable,
+    Ok(store.last_used_choice()?.map(|choice| Choice {
+        customer_id: choice.customer_id,
+        project_id: choice.project_id,
+        subproject_id: choice.subproject_id,
+        service_id: choice.service_id,
+        billable: choice.billable,
     }))
 }
 
-/// Books one Time entry for an Occurrence, once: a booked Occurrence is
-/// refused (`doubleBooking`), and so is a choice Clockodo no longer offers
-/// (`staleMapping`). On success the entry joins the lane, the Occurrence
-/// is linked to it, and the choice becomes the Event's Tracking mapping.
+/// Books one Time entry, once: from an Occurrence, or manually without
+/// one (#126). A booked Occurrence is refused (`doubleBooking`), and so
+/// is a choice Clockodo no longer offers (`staleMapping`). On success
+/// the entry joins the lane; from an Event it is linked to the
+/// Occurrence and the choice becomes its Tracking mapping, while a
+/// manual entry links to nothing and writes no mapping. Either way the
+/// choice becomes the last-used Choice.
 pub fn book(
     tracker: &TimeTracker,
     store: &Mutex<Store>,
