@@ -14,8 +14,8 @@ import WeekView from './WeekView.svelte'
 type Args = Record<string, unknown>
 
 const calendars = [
-  { id: 1, accountId: 1, name: 'Work' },
-  { id: 2, accountId: 1, name: 'Home' },
+  { id: 1, accountId: 1, name: 'Work', gone: false },
+  { id: 2, accountId: 1, name: 'Home', gone: false },
 ]
 
 function timed(

@@ -157,6 +157,7 @@ export interface CalendarView {
   id: number
   accountId: number
   name: string
+  gone: boolean
 }
 
 export interface PendingChangeView {
@@ -216,6 +217,8 @@ export function apiError(err: unknown): ApiError {
 export const displayZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 
 export const listCalendars = () => invoke<CalendarView[]>('list_calendars')
+export const removeCalendar = (calendarId: number) =>
+  invoke<null>('remove_calendar', { calendarId })
 export const getRange = (query: RangeQuery) => invoke<RangeView>('get_range', { query })
 export const getOccurrence = (id: OccurrenceId, zone = displayZone()) =>
   invoke<OccurrenceDetail>('get_occurrence', { id, displayZone: zone })
@@ -269,6 +272,7 @@ export const getSyncActivity = () => invoke<boolean>('sync_activity')
 export const CoreEvent = {
   calendarChanged: 'calendarChanged',
   syncStatusChanged: 'syncStatusChanged',
+  syncOutcome: 'syncOutcome',
   pendingChanged: 'pendingChanged',
   timeEntriesChanged: 'timeEntriesChanged',
   clockodoChanged: 'clockodoChanged',
@@ -280,8 +284,24 @@ export const CoreEvent = {
 export type CoreEventName = (typeof CoreEvent)[keyof typeof CoreEvent]
 
 /** `syncStatusChanged`'s payload: whether any Account is syncing right now. */
+export interface CalendarSyncChange {
+  calendarId: number
+  name: string
+  change: 'added' | 'renamed' | 'removed' | 'gone' | 'failed'
+  message: string | null
+}
+
+export interface AccountSyncReport {
+  account: number
+  calendars: CalendarSyncChange[]
+}
+
 export interface SyncStatusChanged {
   active: boolean
+}
+
+export interface SyncOutcome {
+  accounts: AccountSyncReport[]
 }
 
 export interface CalendarChanged {

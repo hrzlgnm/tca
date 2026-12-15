@@ -24,10 +24,10 @@ use std::{
 
 use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
 use tca_core::{
-    contract::{SyncStatusChanged, events},
+    contract::{SyncOutcome, SyncStatusChanged, events},
     pending,
     store::{AccountId, CalendarId, Store},
-    sync::{Credentials, Sync, SyncError},
+    sync::{CalendarChange, CalendarChangeView, Credentials, Sync, SyncError},
 };
 
 use crate::{
@@ -327,12 +327,64 @@ impl BackgroundSync {
         if !still_there {
             return;
         }
+        let mut outcome_accounts = Vec::new();
+        match self.engine.refresh_account(store, &credentials) {
+            Ok(report) => outcome_accounts.push(report),
+            Err(SyncError::Unauthorized) => {
+                let password_changed = matches!(
+                    self.accounts.setup.password(&stored.account),
+                    Ok(Some(current)) if current != credentials.password
+                );
+                if password_changed {
+                    self.clear_needs_login(store, account);
+                }
+                self.announce(account_calendar_ids(store, account));
+                return;
+            }
+            Err(err) => {
+                eprintln!("tca: Calendar refresh of Account {account:?} failed: {err}");
+            }
+        }
         match self
             .engine
             .sync_account_now(store, &credentials, trigger.force_reconcile)
         {
             Ok(reports) => {
                 let ids = reports.iter().map(|report| report.calendar.raw()).collect();
+                let mut calendars = outcome_accounts
+                    .first_mut()
+                    .map(|report| report.calendars.clone())
+                    .unwrap_or_default();
+                for report in &reports {
+                    if let Some(message) = &report.failed {
+                        calendars.push(CalendarChangeView {
+                            calendar_id: report.calendar.raw(),
+                            name: lock(store)
+                                .calendars(account)
+                                .ok()
+                                .and_then(|found| {
+                                    found
+                                        .into_iter()
+                                        .find(|calendar| calendar.id == report.calendar)
+                                        .map(|calendar| calendar.display_name)
+                                })
+                                .unwrap_or_else(|| "Calendar".into()),
+                            change: CalendarChange::Failed,
+                            message: Some(message.clone()),
+                        });
+                    }
+                }
+                if !calendars.is_empty() {
+                    let _ = self.app.emit(
+                        events::SYNC_OUTCOME,
+                        SyncOutcome {
+                            accounts: vec![tca_core::sync::AccountSyncReport {
+                                account: account.raw(),
+                                calendars,
+                            }],
+                        },
+                    );
+                }
                 self.announce(ids);
             }
             Err(SyncError::Unauthorized) => {

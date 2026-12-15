@@ -11,8 +11,8 @@ import WeekView from './WeekView.svelte'
 type Args = Record<string, unknown>
 
 const calendars = [
-  { id: 1, accountId: 1, name: 'Work' },
-  { id: 2, accountId: 1, name: 'Home' },
+  { id: 1, accountId: 1, name: 'Work', gone: false },
+  { id: 2, accountId: 1, name: 'Home', gone: false },
 ]
 
 function timed(title: string, startUtc: string, endUtc: string, calendarId = 1): OccurrenceView {
@@ -192,6 +192,22 @@ test('Sync now in the palette asks the core to sync', async () => {
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   await fireEvent.click(screen.getByRole('option', { name: /Sync now/ }))
   expect(calls).toContain('sync_now')
+})
+
+test('a gone Calendar is struck through and named in the legend', async () => {
+  render(WeekView, {
+    props: {
+      serve: serve(() => [], {
+        list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true }],
+      }),
+    },
+  })
+
+  const legend = await screen.findByRole('list', { name: 'Calendars' })
+  const gone = await screen.findByText(/Work.*gone from server/i)
+  expect(legend.contains(gone)).toBe(true)
+  expect(gone.classList.contains('gone')).toBe(true)
+  expect(gone.getAttribute('title')).toBe('Gone from the server')
 })
 
 test('a syncStatusChanged event shows and clears the syncing note', async () => {

@@ -52,6 +52,22 @@ pub(crate) fn announce(app: &AppHandle, calendar_ids: Vec<i64>) {
 }
 
 #[tauri::command]
+pub async fn remove_calendar(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    calendar_id: i64,
+) -> Result<(), ApiError> {
+    let result = with_store(&accounts, move |store| {
+        contract::remove_calendar(store, calendar_id)
+    })
+    .await;
+    if result.is_ok() {
+        announce(&app, vec![calendar_id]);
+    }
+    result
+}
+
+#[tauri::command]
 pub async fn list_calendars(accounts: Shared<'_>) -> Result<Vec<CalendarView>, ApiError> {
     with_store(&accounts, |store| contract::list_calendars(store)).await
 }

@@ -79,6 +79,24 @@ fn assert_private(path: &Path) {
 fn assert_private(_: &Path) {}
 
 #[test]
+fn a_store_calendar_starts_not_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let account = store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "me".into(),
+            label: "Work".into(),
+        })
+        .unwrap();
+    store.add_calendar(account, "/work/", "Work").unwrap();
+
+    let calendars = store.all_calendars().unwrap();
+    assert_eq!(calendars.len(), 1);
+    assert!(!calendars[0].gone);
+}
+
+#[test]
 fn a_store_from_a_newer_tca_is_refused_and_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tca.db");
@@ -350,8 +368,129 @@ fn calendars_lists_the_calendars_of_one_account_only() {
             account,
             href: "/dav/calendars/me/work/".into(),
             display_name: "Work".into(),
+            gone: false,
         }]
     );
+}
+
+#[test]
+fn refresh_calendar_renames_adds_and_removes_by_href_without_reusing_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let account = store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "me".into(),
+            label: "Work".into(),
+        })
+        .unwrap();
+    let work = store.add_calendar(account, "/work/", "Old name").unwrap();
+
+    store
+        .refresh_calendar(account, "/work/", "Renamed")
+        .unwrap();
+    let renamed = store.calendars(account).unwrap().remove(0);
+    assert_eq!(renamed.id, work);
+    assert_eq!(renamed.display_name, "Renamed");
+
+    store
+        .refresh_calendar(account, "/personal/", "Personal")
+        .unwrap();
+    let calendars = store.calendars(account).unwrap();
+    assert_eq!(calendars.len(), 2);
+    assert!(
+        calendars
+            .iter()
+            .any(|calendar| calendar.href == "/personal/")
+    );
+
+    store.mark_calendar_gone(work).unwrap();
+    store
+        .refresh_calendar(account, "/work/", "Renamed again")
+        .unwrap();
+    let revived = store.calendars(account).unwrap().remove(0);
+    assert_eq!(revived.id, work);
+    assert_eq!(revived.display_name, "Renamed again");
+    assert!(!revived.gone, "a reappearing href revives the Calendar");
+
+    store.mark_calendar_gone(work).unwrap();
+    store
+        .refresh_calendar(account, "/work/", "Renamed again")
+        .unwrap();
+    assert!(
+        !store.calendars(account).unwrap()[0].gone,
+        "an unchanged reappearing href also revives the Calendar"
+    );
+}
+
+#[test]
+fn a_gone_calendar_keeps_pending_work_as_a_calendar_gone_conflict_until_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let account = store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "me".into(),
+            label: "Work".into(),
+        })
+        .unwrap();
+    let calendar = store.add_calendar(account, "/work/", "Work").unwrap();
+    store
+        .record_server_copy(calendar, "/work/a.ics", Some("\"1\""), STANDUP.as_bytes())
+        .unwrap();
+    let change_id = store
+        .queue_change(
+            &Target {
+                calendar,
+                href: "/work/a.ics".into(),
+                recurrence_id: String::new(),
+            },
+            "retitle",
+            &json!({"v": 1}),
+        )
+        .unwrap();
+
+    store.mark_calendar_gone(calendar).unwrap();
+    let calendar_row = store.calendars(account).unwrap().remove(0);
+    assert!(calendar_row.gone);
+    let change = &store.pending_changes().unwrap()[0];
+    assert!(matches!(
+        &change.state,
+        ChangeState::Conflict(reason) if reason == "calendar-gone"
+    ));
+
+    assert!(
+        !store.remove_gone_calendar(calendar).unwrap(),
+        "a gone Calendar with a Conflict must remain until its work is resolved"
+    );
+    assert_eq!(store.calendars(account).unwrap().len(), 1);
+    assert_eq!(store.pending_changes().unwrap().len(), 1);
+
+    store.remove_change(change_id).unwrap();
+    assert!(store.remove_gone_calendar(calendar).unwrap());
+    assert!(store.calendars(account).unwrap().is_empty());
+    assert!(store.pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn removing_a_gone_calendar_refuses_pending_changes_too() {
+    let (_dir, mut store, calendar) = store_with_standup();
+    store.mark_calendar_gone(calendar).unwrap();
+    store
+        .queue_change(
+            &Target {
+                calendar,
+                href: STANDUP_HREF.into(),
+                recurrence_id: String::new(),
+            },
+            "retitle",
+            &json!({"v": 1}),
+        )
+        .unwrap();
+
+    assert!(!store.remove_gone_calendar(calendar).unwrap());
+    assert!(store.is_calendar_gone(calendar).unwrap());
+    assert_eq!(store.pending_changes().unwrap().len(), 1);
 }
 
 #[test]

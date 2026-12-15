@@ -26,6 +26,7 @@
     getSyncActivity,
     listCalendars,
     onCoreEvent,
+    removeCalendar,
     syncNow,
     undoChange,
     updateEvent,
@@ -37,6 +38,7 @@
     type OccurrenceId,
     type OccurrenceView,
     type Scope,
+    type SyncOutcome,
     type SyncStatusChanged,
   } from '../api'
   import {
@@ -105,6 +107,7 @@
   let occurrences = $state<OccurrenceView[]>([])
   let error = $state<string | null>(null)
   let syncing = $state(false)
+  let outcomeStatus = $state<string | null>(null)
 
   const colorOf = $derived(
     new Map(calendars.map((calendar, index) => [calendar.id, calendarColor(index)])),
@@ -808,6 +811,14 @@
       run: () => void syncNow(),
     },
     ...(onaccounts ? [{ label: 'Accounts…', run: onaccounts }] : []),
+    ...calendars
+      .filter((calendar) => calendar.gone)
+      .map((calendar) => ({
+        label: `Remove gone Calendar: ${calendar.name}`,
+        run: async () => {
+          await removeCalendar(calendar.id)
+        },
+      })),
     ...(done.at(-1)?.changeId != null
       ? [{ label: `Undo: ${done.at(-1)?.label}`, run: () => undo() }]
       : []),
@@ -865,6 +876,16 @@
     // before this view mounted turned the note on before we could hear it.
     // An event arriving in between wins over the fetched value.
     let syncEventSeen = false
+    const stopOutcome = onCoreEvent<SyncOutcome>(CoreEvent.syncOutcome, (outcome) => {
+      const changes = outcome.accounts.flatMap((account) => account.calendars)
+      const removed = changes.filter((change) => change.change === 'removed' || change.change === 'gone')
+      const failed = changes.filter((change) => change.change === 'failed')
+      outcomeStatus = removed.length
+        ? `Calendar ${removed.map((change) => `“${change.name}”`).join(', ')} was deleted on the server`
+        : failed.length
+          ? `${failed.length} Calendar${failed.length === 1 ? '' : 's'} could not sync`
+          : null
+    })
     const stopSync = onCoreEvent<SyncStatusChanged>(CoreEvent.syncStatusChanged, (status) => {
       syncEventSeen = true
       syncing = status.active
@@ -883,6 +904,7 @@
       system?.removeEventListener?.('change', followSystem)
       stopCalendar.then((unlisten) => unlisten())
       stopSync.then((unlisten) => unlisten())
+      stopOutcome.then((unlisten) => unlisten())
     }
   })
 </script>
@@ -934,7 +956,11 @@
     {/if}
     <ul class="legend" aria-label="Calendars">
       {#each calendars as calendar (calendar.id)}
-        <li style="--c:{colorOf.get(calendar.id)}">{calendar.name}</li>
+        <li
+          style="--c:{colorOf.get(calendar.id)}"
+          class:gone={calendar.gone}
+          title={calendar.gone ? 'Gone from the server' : undefined}
+        >{calendar.name}{calendar.gone ? ' — gone from server' : ''}</li>
       {/each}
     </ul>
     <button class="cmd" onclick={openPalette}><kbd>Ctrl K</kbd> Commands</button>
@@ -942,6 +968,7 @@
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if syncing}<p class="syncing" role="status">Syncing…</p>{/if}
+  {#if outcomeStatus}<p class="syncoutcome" role="status">{outcomeStatus}</p>{/if}
 
   <div class="heads" role="row">
     <div class="gutter"></div>
@@ -1271,6 +1298,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .legend li.gone {
+    text-decoration: line-through;
+  }
   .legend li::before {
     content: '';
     display: inline-block;
@@ -1312,6 +1342,7 @@
     margin: 0 24px;
     color: #d9473f;
   }
+  .syncoutcome,
   .syncing {
     margin: 0 24px;
     color: var(--muted);
