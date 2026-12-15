@@ -107,11 +107,14 @@ export function parseQuick(
     })
   }
   // An explicit `at` must name a time: `at 25` (even mid-title) is a
-  // mistake, not a title — unless a capital follows, an address: `at 25 Main St`.
+  // mistake, not a title — unless a street suffix follows, an address:
+  // `at 25 Main St` parses, `at 25 Please` does not.
   if (
     !timed &&
     /\sat\s+\d/i.test(rest) &&
-    !/\s[Aa]t\s+\d+(?::\d+)?\s*(?:[Aa][Mm]|[Pp][Mm])?\s+[A-Z]/.test(rest)
+    !/\b(?:st|street|ave|avenue|rd|road|ln|lane|dr|drive|blvd|boulevard|way|ct|court|pl|place|park|trail|hwy|highway|sq|square|ter|terrace)\b/i.test(
+      rest,
+    )
   )
     return null
   if (lasting !== null && end === null) end = start + lasting
