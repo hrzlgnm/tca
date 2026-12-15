@@ -209,7 +209,8 @@ Rate limits (spec → Rate Limits), per authenticated user, with HTTP 429 when e
    - nothing else
    - Keep only the `EntryV2Time*` types and drop lump-sum entries. Show `customers_name`, `projects_name`, `services_name`, `text` and `billable` as the Time entry's label.
 2. **Auth.** For v1, take an API key: the user enters their email and the key from *Personal data*.
-   - Send `X-ClockodoApiUser`, `X-ClockodoApiKey` and `X-Clockodo-External-Application: tca;<project contact email>`.
+   - Send `X-ClockodoApiUser`, `X-ClockodoApiKey` and `X-Clockodo-External-Application: <app-id>;<user-email>`: tca's configured application identifier, then the login email.
+   - Superseded by #130: this deliberately deviates from Clockodo's documented `<project>;<project contact email>`. Only the shape follows it; the email half is the connected user's login email, not a project contact.
    - Keep the key in the OS keyring, never in the local store.
    - Expect a 401 after the user changes their Clockodo password, and prompt them to re-enter the key.
    - OAuth with PKCE as a public client is the better long-term choice (scoped `entries:read`, survives password changes, revocable). Adopt it only once redirect-URI support for desktop apps is confirmed.
@@ -224,4 +225,4 @@ Rate limits (spec → Rate Limits), per authenticated user, with HTTP 429 when e
    - Entries are returned in UTC and are never split at day boundaries, so the lane converts and clips per display day.
    - Alignment to quarter hours is not guaranteed by Clockodo, so render arbitrary spans.
    - Without `filter[users_id]` the lane would leak colleagues' entries.
-   - The `X-Clockodo-External-Application` header needs a stable contact email for the tca project, decided once and not per user.
+   - The `X-Clockodo-External-Application` header carries the user's login email, not a project contact email (a deliberate deviation, #130).

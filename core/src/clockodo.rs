@@ -5,8 +5,12 @@
 //! email and a personal API key, which lives in the keyring and only there.
 //! Every request names the application and the user in
 //! `X-Clockodo-External-Application`: tca's configured identifier, then the
-//! login email. Clockodo documents a project contact email there; the user's
-//! own is the one tca has.
+//! login email (#130).
+//!
+//! A deliberate deviation: Clockodo documents this header as
+//! `<project>;<project contact email>`. tca follows only the `<name>;<email>`
+//! shape; its email half is the login email of the user who connected, not
+//! a project contact address. Don't "correct" it to one.
 
 use std::{
     fmt,
