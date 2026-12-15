@@ -12,14 +12,14 @@ type Args = Record<string, unknown>
 
 function serve(handlers: Record<string, (args: Args) => unknown>) {
   const calls: [string, Args][] = []
+  // Most tests predate the Calendar rows: default to no Calendars unless
+  // a test serves its own.
+  const all = { list_calendars: () => [], ...handlers }
   mockIPC(
     (cmd, args) => {
       calls.push([cmd, args as Args])
-      const handler = handlers[cmd]
-      if (!handler) {
-        if (cmd === 'list_calendars') return []
-        throw new Error(`unexpected command ${cmd}`)
-      }
+      const handler = all[cmd]
+      if (!handler) throw new Error(`unexpected command ${cmd}`)
       return handler(args as Args)
     },
     { shouldMockEvents: true },

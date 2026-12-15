@@ -310,10 +310,9 @@ impl Sync {
                         reconciled: false,
                     });
                 }
-                if lock(store).is_calendar_gone(calendar.id)?
-                    || lock(store)
-                        .calendar(calendar.id)?
-                        .is_some_and(|current| current.disabled)
+                if lock(store)
+                    .calendar(calendar.id)?
+                    .is_none_or(|current| current.gone || current.disabled)
                 {
                     return Ok(SyncReport {
                         calendar: calendar.id,

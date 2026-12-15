@@ -1490,7 +1490,8 @@ fn pending_error(err: PendingError) -> ApiError {
 struct Context {
     calendar_names: HashMap<i64, String>,
     gone_calendars: HashSet<i64>,
-    read_only_calendars: HashSet<i64>,
+    /// Calendars whose Events can't be edited: Read-only or Disabled.
+    unwritable_calendars: HashSet<i64>,
     /// The user's address per Calendar, from the Account's login when it
     /// is one.
     me_by_calendar: HashMap<i64, Option<String>>,
@@ -1504,6 +1505,7 @@ struct Facts {
     series: bool,
     invitation: bool,
     read_only: bool,
+    /// Its Calendar is Read-only or Disabled, so it can't be edited.
     calendar_read_only: bool,
     /// The user's address in the Event's Calendar, for what differs per
     /// Occurrence.
@@ -1523,7 +1525,7 @@ impl Context {
         let mut context = Self {
             calendar_names: HashMap::new(),
             gone_calendars: HashSet::new(),
-            read_only_calendars: HashSet::new(),
+            unwritable_calendars: HashSet::new(),
             me_by_calendar: HashMap::new(),
             tracked: HashMap::new(),
         };
@@ -1546,7 +1548,7 @@ impl Context {
                 context.gone_calendars.insert(calendar.id.raw());
             }
             if calendar.read_only || calendar.disabled {
-                context.read_only_calendars.insert(calendar.id.raw());
+                context.unwritable_calendars.insert(calendar.id.raw());
             }
             context.me_by_calendar.insert(calendar.id.raw(), me);
         }
@@ -1569,7 +1571,7 @@ impl Context {
             .organizer
             .as_ref()
             .is_some_and(|organizer| !people.attendees.is_empty() && !is_me(organizer, me));
-        let calendar_read_only = self.read_only_calendars.contains(&local.calendar.raw());
+        let calendar_read_only = self.unwritable_calendars.contains(&local.calendar.raw());
         Facts {
             tracked: self
                 .tracked

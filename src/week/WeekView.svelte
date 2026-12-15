@@ -1727,7 +1727,7 @@
       </div>
     {/if}
     <ul class="legend" aria-label="Calendars">
-      {#each calendars.filter((c) => !c.disabled) as calendar (calendar.id)}
+      {#each enabledCalendars as calendar (calendar.id)}
         <li
           style="--c:{colorOf.get(calendar.id)}"
           class:gone={calendar.gone}
