@@ -72,6 +72,8 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
     (cmd, args) => {
       if (cmd === 'list_calendars') return more.list_calendars?.(args as Args) ?? calendars
       if (cmd === 'get_range') return { occurrences }
+      // The syncing note's mount-time activity ask is not a mutation.
+      if (cmd === 'sync_activity') return false
       if (cmd === 'get_occurrence') {
         const { id } = args as { id: OccurrenceView['id'] }
         const found = occurrences.find((one) => one.id.uid === id.uid)!
