@@ -145,9 +145,23 @@
       if (current !== loads) return
       calendars = listed
       occurrences = range.occurrences
+      refreshOpen(range.occurrences)
       error = null
     } catch (err) {
       if (current === loads) error = apiError(err).message
+    }
+  }
+
+  /** An open popover follows a reload's read-only state; its draft stays. */
+  function refreshOpen(fresh: OccurrenceView[]) {
+    const open = editing?.occurrence
+    if (!editing || !open) return
+    const now = fresh.find((one) => key(one) === key(open))
+    if (!now) return
+    if (now.readOnly === open.readOnly && now.calendarReadOnly === open.calendarReadOnly) return
+    editing = {
+      ...editing,
+      occurrence: { ...open, readOnly: now.readOnly, calendarReadOnly: now.calendarReadOnly },
     }
   }
 

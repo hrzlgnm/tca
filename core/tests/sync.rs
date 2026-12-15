@@ -1947,3 +1947,42 @@ fn a_calendar_granted_write_again_is_writable_at_the_next_sync() {
         .unwrap();
     assert!(!lock(&store).calendar(cal).unwrap().unwrap().read_only);
 }
+
+#[test]
+fn a_create_that_already_landed_settles_instead_of_reverting_when_the_calendar_turns_read_only() {
+    let (base, _requests) = scripted(vec![
+        Exchange {
+            method: "PROPFIND",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: READ_ONLY_C1,
+            headers: vec![],
+        },
+        Exchange {
+            method: "REPORT",
+            path: "/cal/",
+            status: "207 Multi-Status",
+            body: partial_report(),
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    state_with_a(&store, cal);
+    let landed = event("landed@tca");
+    tca_core::pending::queue_create(&mut lock(&store), cal, "/cal/landed.ics", &landed).unwrap();
+    // The app stopped after storing the server's copy, before settling.
+    lock(&store)
+        .record_server_copy(cal, "/cal/landed.ics", Some("\"1\""), &landed)
+        .unwrap();
+
+    Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap();
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    assert!(
+        lock(&store)
+            .local_event(cal, "landed@tca")
+            .unwrap()
+            .is_some()
+    );
+}

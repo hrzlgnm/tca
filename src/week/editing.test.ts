@@ -4,6 +4,7 @@
 // Creating, viewing and editing Events in the week view (decision #12),
 // driven through the DOM against a mocked core.
 
+import { emit } from '@tauri-apps/api/event'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -384,6 +385,51 @@ test('a read-only Calendar Event says its Calendar is read-only, in the popover 
   expect(within(popover).queryByRole('textbox')).toBeNull()
   expect(popover.textContent).toContain('Its Calendar is read-only.')
   expect(popover.textContent).not.toContain('Reply')
+})
+
+test('an open Event popover follows its Calendar turning read-only', async () => {
+  const standup = timed('Standup', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z')
+  const week = [standup]
+  serve(week)
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  expect(within(popover).getByRole('textbox', { name: 'Title' })).toBeTruthy()
+
+  week[0] = { ...standup, readOnly: true, calendarReadOnly: true }
+  await emit('calendarChanged', { calendarIds: [1] })
+  await waitFor(() => expect(popover.textContent).toContain('Its Calendar is read-only.'))
+  expect(within(popover).queryByRole('textbox')).toBeNull()
+})
+
+test('a new Event moves off a Calendar that turns read-only, and keeps its draft with none left', async () => {
+  let listed = calendars.map((calendar) => ({ ...calendar, readOnly: false }))
+  const sent = serve([], { list_calendars: () => listed })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14.5))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const picker = within(popover).getByRole('combobox', { name: 'Calendar' }) as HTMLSelectElement
+  expect(picker.value).toBe('1')
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Focus' } })
+
+  listed = listed.map((calendar) =>
+    calendar.id === 1 ? { ...calendar, readOnly: true } : calendar,
+  )
+  await emit('calendarChanged', { calendarIds: [1] })
+  await waitFor(() => expect(picker.value).toBe('2'))
+
+  listed = listed.map((calendar) => ({ ...calendar, readOnly: true }))
+  await emit('calendarChanged', { calendarIds: [2] })
+  await waitFor(() => expect(within(popover).queryAllByRole('option')).toHaveLength(0))
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  expect((await within(popover).findByRole('alert')).textContent).toContain('No writable Calendar')
+  expect(screen.getByRole('dialog', { name: 'New Event' })).toBe(popover)
+  expect((title as HTMLInputElement).value).toBe('Focus')
+  expect(sent).toEqual([])
 })
 
 test('Delete on a one-off deletes it, and Ctrl Z undoes the last change', async () => {

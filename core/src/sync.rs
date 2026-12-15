@@ -318,7 +318,11 @@ impl Sync {
                     });
                 }
                 let url = calendar_url(&base, &calendar.href)?;
+                let probed = std::time::Instant::now();
                 let probe = dav::calendar_probe(&self.client, &url, &login(creds))?;
+                // A change queued during a slow probe still gets its Undo
+                // window: the push judges it against the time after.
+                let now = elapsed_since(now, probed);
                 // Only the privilege set decides the flag (a 403 can also
                 // be a trashed href). A Read-only Calendar's changes revert
                 // here rather than after a write the server would refuse.
@@ -2102,7 +2106,22 @@ fn revert_calendar(store: &Mutex<Store>, calendar: CalendarId) -> Result<u32, Sy
     let mut reverted = 0;
     for change in &changes {
         match Intent::from_stored(&change.kind, &change.intent) {
-            Some(Intent::Create { .. }) => {
+            Some(Intent::Create { uid, .. }) => {
+                // A server copy of this very Event already stands (the
+                // app stopped after storing it but before settling): it
+                // landed, so it settles instead of being hidden.
+                let landed = lock(store)
+                    .server_copy(calendar, &change.target.href)?
+                    .is_some_and(|row| {
+                        !row.local
+                            && !row.deleted
+                            && !uid.is_empty()
+                            && EventResource::parse(&row.raw).is_ok_and(|event| event.uid() == uid)
+                    });
+                if landed {
+                    lock(store).remove_change_at_revision(change.id, change.revision)?;
+                    continue;
+                }
                 let _ = lock(store).tombstone(calendar, &change.target.href);
             }
             Some(Intent::Split {
