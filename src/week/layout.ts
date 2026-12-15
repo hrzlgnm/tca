@@ -163,6 +163,10 @@ export interface Column {
 const TODAY_WEIGHT = 1.5
 const WEEKEND_WEIGHT = 0.72
 
+/** Whether `day` is one of the rule's weekend days. */
+export const isWeekendDay = (rule: WeekRule, day: IsoDate) =>
+  rule.weekend.includes(weekday(day) + 1)
+
 /** Each day's column: today 1.5× wide, the rule's weekend days 0.72×. */
 export function columns(
   days: IsoDate[],
@@ -170,7 +174,7 @@ export function columns(
   rule: WeekRule = FALLBACK_WEEK_RULE,
 ): Column[] {
   const weights = days.map((day) =>
-    day === today ? TODAY_WEIGHT : rule.weekend.includes(weekday(day) + 1) ? WEEKEND_WEIGHT : 1,
+    day === today ? TODAY_WEIGHT : isWeekendDay(rule, day) ? WEEKEND_WEIGHT : 1,
   )
   const total = weights.reduce((sum, weight) => sum + weight, 0)
   let left = 0
@@ -348,6 +352,10 @@ export interface AllDayBar {
   first: number
   span: number
   row: number
+  /** The Occurrence starts before the first drawn day it covers. */
+  continuesBefore: boolean
+  /** The Occurrence ends after the last drawn day it covers. */
+  continuesAfter: boolean
 }
 
 /** The All-day Occurrences' bars, clipped to the week, each on the first
@@ -361,9 +369,20 @@ export function placeAllDay(occurrences: OccurrenceView[], days: IsoDate[]): All
     // A one-day Occurrence may come with its end equal to its start.
     const end = occurrence.end > start ? occurrence.end : addDays(start, 1)
     if (end <= days[0] || start >= weekEnd) continue
-    const first = Math.max(0, days.indexOf(start))
-    const last = end >= weekEnd ? days.length : days.indexOf(end)
-    bars.push({ occurrence, first, span: last - first, row: 0 })
+    // The drawn days need not be contiguous (a hidden weekend): the bar
+    // covers those of them the Occurrence touches.
+    const first = days.findIndex((day) => day >= start && day < end)
+    if (first < 0) continue
+    const after = days.findIndex((day) => day >= end)
+    const last = after < 0 ? days.length : after
+    bars.push({
+      occurrence,
+      first,
+      span: last - first,
+      row: 0,
+      continuesBefore: start < days[first],
+      continuesAfter: end > addDays(days[last - 1], 1),
+    })
   }
   bars.sort((a, b) => a.first - b.first || b.span - a.span)
   const rowEnds: number[] = []
@@ -374,6 +393,27 @@ export function placeAllDay(occurrences: OccurrenceView[], days: IsoDate[]): All
     bar.row = row
   }
   return bars
+}
+
+/** The given week's days an Occurrence touches, timed by wall time in
+ * the Display zone and All-day by its own dates (end exclusive, with an
+ * end no later than the start meaning the one day). */
+export function touchesDays(occurrence: OccurrenceView, days: IsoDate[], zone: string): IsoDate[] {
+  return days.filter((day) => {
+    if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string') {
+      if (typeof occurrence.start !== 'string' || typeof occurrence.end !== 'string') return false
+      const end = occurrence.end > occurrence.start ? occurrence.end : addDays(occurrence.start, 1)
+      return occurrence.start < addDays(day, 1) && end > day
+    }
+    // Seconds count: compare instants with the day's own bounds in the
+    // zone, so a seconds-long Occurrence inside the day still touches
+    // it — and a single point touches the day it falls in, as drawn.
+    const from = Date.parse(occurrence.start.instantUtc)
+    const to = Date.parse(occurrence.end.instantUtc)
+    const dayStart = Date.parse(zonedInstant(`${day}T00:00`, zone))
+    const dayEnd = Date.parse(zonedInstant(`${addDays(day, 1)}T00:00`, zone))
+    return to > from ? from < dayEnd && to > dayStart : from >= dayStart && from < dayEnd
+  })
 }
 
 /** The mini-month's 42 days: six weeks from the rule's first day on or
