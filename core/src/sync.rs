@@ -433,9 +433,10 @@ impl Sync {
                         // but only once the attempt is recorded; if that
                         // write fails the claim stays, as undo would
                         // otherwise allow discarding a landed write.
-                        claim.settled = lock(store)
-                            .note_attempt_at_revision(change.id, change.revision, None)
-                            .is_ok();
+                        claim.settled = matches!(
+                            lock(store).note_attempt_at_revision(change.id, change.revision, None,),
+                            Ok(true)
+                        );
                     } else {
                         // Refused before anything was written.
                         claim.settled = true;
@@ -448,9 +449,10 @@ impl Sync {
                     // say). Record the attempt so undo refuses after a
                     // restart too, then release the claim for a retry —
                     // unless recording failed, when the claim stays.
-                    claim.settled = lock(store)
-                        .note_attempt_at_revision(change.id, change.revision, None)
-                        .is_ok();
+                    claim.settled = matches!(
+                        lock(store).note_attempt_at_revision(change.id, change.revision, None),
+                        Ok(true)
+                    );
                     return Err(err);
                 }
             }

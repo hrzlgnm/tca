@@ -4169,6 +4169,66 @@ fn a_refused_login_on_the_read_back_releases_the_claim_keeps_the_attempt() {
 }
 
 #[test]
+fn a_revision_mismatch_recording_the_attempt_keeps_the_claim() {
+    // The retitle's read-back is held; meanwhile the intent is amended
+    // (revision bumped). The 401 then cannot record the attempt on the
+    // new revision, so the claim must stay: releasing it would let undo
+    // discard a write that may have landed under the old revision.
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+        HeldStep {
+            expect: "GET /cal/a.ics",
+            status: "200 OK",
+            body: FAKE_EVENT.to_owned(),
+            etag: "\"1\"",
+            hold: true,
+        },
+        held_step("PUT /cal/a.ics", "204 No Content", "", "\"2\""),
+        HeldStep {
+            expect: "GET /cal/a.ics",
+            status: "401 Unauthorized",
+            body: String::new(),
+            etag: "",
+            hold: true,
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), FAKE_EVENT.as_bytes())
+        .unwrap();
+    let store = std::sync::Arc::new(store);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let push =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
+    let wait = || {
+        signal_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    };
+    wait(); // The fresh GET is on the wire.
+    let _ = release_tx.send(());
+    wait(); // The read-back GET is held, PUT already sent.
+    let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
+    lock(&store)
+        .set_intent_bumping_revision(change, &intent)
+        .unwrap();
+    let _ = release_tx.send(());
+    assert!(matches!(push.join().unwrap(), Err(SyncError::Unauthorized)));
+    assert!(
+        lock(&store).is_in_flight(change),
+        "the claim stays: the attempt was not recorded on the new revision"
+    );
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 0);
+}
+
+#[test]
 fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
     // Push A's retitle on the second Calendar lands its PUT; the
     // read-back 401 is held. Push B, on the same Sync, starts a change
