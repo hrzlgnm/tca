@@ -117,7 +117,30 @@ ALTER TABLE calendars ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
 -- later push settles the change.
 ALTER TABLE pending_changes ADD COLUMN push_claimed_at_ms INTEGER;
 "#,
+    r#"
+-- The one Time tracker (Clockodo). Its API key lives in the keyring.
+CREATE TABLE time_tracker (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    email       TEXT NOT NULL,
+    user_id     INTEGER NOT NULL,
+    user_name   TEXT NOT NULL,
+    needs_login INTEGER NOT NULL DEFAULT 0
+);
+"#,
 ];
+
+/// The connected Time tracker's row. It holds no secrets: the API key
+/// lives in the keyring.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredTimeTracker {
+    /// The Clockodo login email.
+    pub email: String,
+    /// The user's own Clockodo id, which every Time entry read filters by.
+    pub user_id: i64,
+    pub user_name: String,
+    /// Clockodo refused the stored API key; the key must be entered again.
+    pub needs_login: bool,
+}
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -462,6 +485,53 @@ impl Store {
             "UPDATE accounts SET needs_login = ?2 WHERE id = ?1",
             params![id.0, needs_login],
         )?;
+        Ok(())
+    }
+
+    /// The connected Time tracker, if any.
+    pub fn time_tracker(&self) -> Result<Option<StoredTimeTracker>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT email, user_id, user_name, needs_login FROM time_tracker WHERE id = 1",
+                [],
+                |row| {
+                    Ok(StoredTimeTracker {
+                        email: row.get(0)?,
+                        user_id: row.get(1)?,
+                        user_name: row.get(2)?,
+                        needs_login: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Connects the Time tracker, replacing any connected before.
+    pub fn set_time_tracker(&self, tracker: &StoredTimeTracker) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO time_tracker (id, email, user_id, user_name, needs_login)
+             VALUES (1, ?1, ?2, ?3, ?4)",
+            params![
+                tracker.email,
+                tracker.user_id,
+                tracker.user_name,
+                tracker.needs_login
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_time_tracker_needs_login(&self, needs_login: bool) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE time_tracker SET needs_login = ?1 WHERE id = 1",
+            [needs_login],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_time_tracker(&self) -> Result<(), StoreError> {
+        self.conn.execute("DELETE FROM time_tracker", [])?;
         Ok(())
     }
 

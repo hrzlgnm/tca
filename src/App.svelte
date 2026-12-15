@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import Accounts from './Accounts.svelte'
+  import TimeTracker from './TimeTracker.svelte'
   import { displayZone, listAccounts } from './api'
   import WeekView from './week/WeekView.svelte'
 
@@ -10,6 +11,7 @@
   let accountsOpen = $state(false)
   // Something in Accounts is still running: leaving would hide its answer.
   let accountsWorking = $state(false)
+  let trackerWorking = $state(false)
 
   // The Display zone is the system's, which can change while tca is open
   // (travel, a manual change): looked at again on focus and every minute.
@@ -40,7 +42,7 @@
   let calendar = $state<HTMLElement>()
 
   async function closeAccounts() {
-    if (accountsWorking) return
+    if (accountsWorking || trackerWorking) return
     accountsOpen = false
     decide()
     // Back on a control that stays: whatever opened Accounts (the palette)
@@ -99,10 +101,11 @@
         {@attach focusIn}
         onkeydown={dialogKeys}
       >
-        <button class="back" onclick={closeAccounts} disabled={accountsWorking}>
+        <button class="back" onclick={closeAccounts} disabled={accountsWorking || trackerWorking}>
           Back to the calendar
         </button>
         <Accounts bind:working={accountsWorking} />
+        <TimeTracker bind:working={trackerWorking} />
       </div>
     {/if}
   {/if}

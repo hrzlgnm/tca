@@ -50,6 +50,19 @@ export const logInAgain = (id: number, password: string) =>
   invoke<null>('log_in_again', { id, password })
 export const removeAccount = (id: number) => invoke<null>('remove_account', { id })
 
+/** The connected Clockodo Time tracker; never its API key. */
+export interface TimeTrackerStatus {
+  email: string
+  userName: string
+  needsLogin: boolean
+}
+
+export const getClockodoStatus = () => invoke<TimeTrackerStatus | null>('get_clockodo_status')
+/** Connects, or logs a tracker that needs login in again. */
+export const connectClockodo = (email: string, apiKey: string) =>
+  invoke<TimeTrackerStatus>('connect_clockodo', { email, apiKey })
+export const disconnectClockodo = () => invoke<null>('disconnect_clockodo')
+
 /** A rejected command's Failure, or one made from whatever else was thrown. */
 export function failure(err: unknown): Failure {
   if (err && typeof err === 'object' && 'kind' in err && 'message' in err) {

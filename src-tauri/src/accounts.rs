@@ -10,11 +10,14 @@ use serde::{Deserialize, Serialize};
 use tauri::{State, async_runtime::spawn_blocking};
 use tca_core::{
     account::{AccountSetup, SetupError, SetupForm, Via},
+    clockodo::TimeTracker,
     store::{AccountId, Store},
 };
 
 pub struct Accounts {
     pub setup: AccountSetup,
+    /// The Clockodo Time tracker, which shares the store and keyring.
+    pub tracker: TimeTracker,
     /// The store, or why it could not be opened; every command then fails
     /// with that message, so the window still opens and says what is wrong.
     pub store: Result<Mutex<Store>, String>,
@@ -62,6 +65,16 @@ pub struct Failure {
     pub(crate) message: String,
     /// What discovery tried, for the Advanced field (`needsServerUrl` only).
     tried: Vec<String>,
+}
+
+impl Failure {
+    pub(crate) fn new(kind: &'static str, message: String) -> Self {
+        Self {
+            kind,
+            message,
+            tried: vec![],
+        }
+    }
 }
 
 impl From<SetupError> for Failure {
