@@ -19,8 +19,11 @@ use std::{
 
 use jiff::{SignedDuration, Timestamp};
 use keyring_core::{CredentialStore, Entry};
-use reqwest::{StatusCode, blocking::Client};
-use serde::Deserialize;
+use reqwest::{
+    StatusCode,
+    blocking::{Client, RequestBuilder},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
 use crate::store::{Store, StoreError, StoredTimeEntry, StoredTimeTracker};
@@ -41,6 +44,17 @@ pub enum TrackerError {
     WrongLogin,
     /// Clockodo's rate limit (429): try again later, never in a loop.
     RateLimited,
+    /// No Time tracker, or one whose key is refused or gone.
+    NeedsLogin,
+    /// Clockodo refused the request (400, 403, 404, 409) and said why;
+    /// nothing changed.
+    Refused(String),
+    /// The request never got an answer (connect failure, timeout, a body
+    /// cut short): Clockodo may or may not have acted on it.
+    Unreachable(String),
+    /// A booking tca could not confirm either way: the POST got no answer,
+    /// and neither did the check for its entry.
+    Uncertain(String),
     Server(String),
     Keyring(String),
     Store(StoreError),
@@ -58,6 +72,14 @@ impl fmt::Display for TrackerError {
             }
             Self::WrongLogin => f.write_str("Clockodo refused this email address and API key"),
             Self::RateLimited => f.write_str("Clockodo asked tca to slow down; try again later"),
+            Self::NeedsLogin => f.write_str("connect Clockodo again in Settings"),
+            Self::Refused(message) => f.write_str(message),
+            Self::Unreachable(what) => write!(f, "could not reach Clockodo: {what}"),
+            Self::Uncertain(what) => write!(
+                f,
+                "Clockodo did not answer ({what}), so tca can't tell whether it booked the \
+                 entry; check the Time-entry lane before booking again"
+            ),
             Self::Server(what) => write!(f, "Clockodo failed: {what}"),
             Self::Keyring(what) => write!(f, "the keyring failed: {what}"),
             Self::Store(err) => write!(f, "{err}"),
@@ -75,7 +97,7 @@ impl From<StoreError> for TrackerError {
 
 impl From<reqwest::Error> for TrackerError {
     fn from(err: reqwest::Error) -> Self {
-        Self::Server(err.without_url().to_string())
+        Self::Unreachable(err.without_url().to_string())
     }
 }
 
@@ -125,23 +147,35 @@ impl Api {
         }
     }
 
-    /// `GET` below the API root; 401 and 429 get their own errors.
-    pub(crate) fn get<T: for<'de> Deserialize<'de>>(
+    /// `GET` below the API root.
+    pub(crate) fn get<T: DeserializeOwned>(
         &self,
         path: &str,
         query: &[(&str, String)],
         login: Login<'_>,
     ) -> Result<T, TrackerError> {
-        let mut url = self
-            .base
-            .join(path)
-            .map_err(|err| TrackerError::Server(err.to_string()))?;
+        let mut url = self.url(path)?;
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        let response = self
-            .client
-            .get(url)
+        self.send(self.client.get(url), path, login)
+    }
+
+    fn url(&self, path: &str) -> Result<Url, TrackerError> {
+        self.base
+            .join(path)
+            .map_err(|err| TrackerError::Server(err.to_string()))
+    }
+
+    /// Sends `request` with the login and application headers. 401 and 429
+    /// get their own errors; a refusal carries Clockodo's own message.
+    fn send<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+        path: &str,
+        login: Login<'_>,
+    ) -> Result<T, TrackerError> {
+        let response = request
             .header("Accept", "application/json")
             .header("X-ClockodoApiUser", login.email)
             .header("X-ClockodoApiKey", login.api_key)
@@ -150,13 +184,89 @@ impl Api {
                 format!("{};{}", self.app_id, login.email),
             )
             .send()?;
-        match response.status() {
-            status if status.is_success() => serde_json::from_str(&response.text()?)
+        let status = response.status();
+        let body = response.text()?;
+        match status {
+            status if status.is_success() => serde_json::from_str(&body)
                 .map_err(|err| TrackerError::Server(format!("{path} sent {err}"))),
             StatusCode::UNAUTHORIZED => Err(TrackerError::WrongLogin),
             StatusCode::TOO_MANY_REQUESTS => Err(TrackerError::RateLimited),
+            StatusCode::BAD_REQUEST
+            | StatusCode::FORBIDDEN
+            | StatusCode::NOT_FOUND
+            | StatusCode::CONFLICT => Err(TrackerError::Refused(
+                serde_json::from_str::<ErrorReply>(&body)
+                    .ok()
+                    .and_then(|reply| reply.error.message)
+                    .filter(|message| !message.trim().is_empty())
+                    .unwrap_or_else(|| format!("Clockodo refused it ({status})")),
+            )),
             status => Err(TrackerError::Server(format!("{path} answered {status}"))),
         }
+    }
+
+    /// Every page of an active-only list, each item as Clockodo sends it.
+    fn list<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        filters: &[(&str, &str)],
+        login: Login<'_>,
+    ) -> Result<Vec<T>, TrackerError> {
+        let mut found = Vec::new();
+        for page in 1.. {
+            let mut query: Vec<(&str, String)> = filters
+                .iter()
+                .map(|&(name, value)| (name, value.to_owned()))
+                .collect();
+            query.push(("items_per_page", "5000".into()));
+            query.push(("page", page.to_string()));
+            let reply: ListReply<T> = self.get(path, &query, login)?;
+            found.extend(reply.data);
+            if reply.paging.current_page >= reply.paging.count_pages {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
+    /// The customers, projects, subprojects and services the user may book
+    /// on now: active ones only, and no completed projects (decision #17).
+    /// Clockodo already limits each list to what the user has access to
+    /// (#27).
+    fn pickers(&self, login: Login<'_>) -> Result<Pickers, TrackerError> {
+        const ACTIVE: (&str, &str) = ("filter[active]", "true");
+        const OPEN: (&str, &str) = ("filter[completed]", "false");
+        Ok(Pickers {
+            customers: self.list("v3/customers", &[ACTIVE], login)?,
+            projects: self.list("v4/projects", &[ACTIVE, OPEN], login)?,
+            subprojects: self.list("v3/subprojects", &[ACTIVE, OPEN], login)?,
+            services: self.list("v4/services", &[ACTIVE], login)?,
+        })
+    }
+
+    /// `POST /v2/entries`: never retried, since it isn't idempotent.
+    fn create(&self, login: Login<'_>, entry: &NewEntry<'_>) -> Result<Created, TrackerError> {
+        let path = "v2/entries";
+        let body =
+            serde_json::to_vec(entry).map_err(|err| TrackerError::Server(err.to_string()))?;
+        let request = self
+            .client
+            .post(self.url(path)?)
+            .header("Content-Type", "application/json")
+            .body(body);
+        let reply: CreateReply = self.send(request, path, login)?;
+        Ok(Created {
+            id: reply.entry.id,
+            billable: reply.entry.billable.is_some_and(|billable| billable >= 1),
+            stopped_clock: reply.stopped.is_some_and(|stopped| !stopped.is_null()),
+        })
+    }
+
+    /// `DELETE /v2/entries/{id}`.
+    fn delete(&self, login: Login<'_>, id: i64) -> Result<(), TrackerError> {
+        let path = format!("v2/entries/{id}");
+        let _: serde_json::Value = self.send(self.client.delete(self.url(&path)?), &path, login)?;
+        Ok(())
     }
 
     fn me(&self, login: Login<'_>) -> Result<Me, TrackerError> {
@@ -210,6 +320,135 @@ struct EntriesReply {
 struct Paging {
     current_page: u32,
     count_pages: u32,
+}
+
+#[derive(Deserialize)]
+struct ListReply<T> {
+    paging: Paging,
+    data: Vec<T>,
+}
+
+/// Clockodo's refusal: `{error: {message, fields}}`, with no reason codes
+/// for entries (decision #17).
+#[derive(Deserialize)]
+struct ErrorReply {
+    error: ErrorDetail,
+}
+
+#[derive(Deserialize)]
+struct ErrorDetail {
+    message: Option<String>,
+}
+
+/// What the tracking picker offers: the user's active customers, projects,
+/// subprojects and services. Read from Clockodo's field names, handed to
+/// the UI in camelCase.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pickers {
+    pub customers: Vec<PickCustomer>,
+    pub projects: Vec<PickProject>,
+    pub subprojects: Vec<PickSubproject>,
+    pub services: Vec<PickService>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct PickCustomer {
+    pub id: i64,
+    pub name: String,
+    #[serde(default, deserialize_with = "flag")]
+    pub billable_default: bool,
+    /// The services allowed here; empty allows every service (#17).
+    #[serde(default)]
+    pub service_assignments: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct PickProject {
+    pub id: i64,
+    #[serde(rename(deserialize = "customers_id"))]
+    pub customer_id: i64,
+    pub name: String,
+    #[serde(default, deserialize_with = "flag")]
+    pub billable_default: bool,
+    #[serde(default)]
+    pub service_assignments: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct PickSubproject {
+    pub id: i64,
+    #[serde(rename(deserialize = "projects_id"))]
+    pub project_id: i64,
+    pub name: String,
+    #[serde(default, deserialize_with = "flag")]
+    pub billable_default: bool,
+    #[serde(default)]
+    pub service_assignments: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickService {
+    pub id: i64,
+    pub name: String,
+}
+
+/// A billable default as `true`/`false` or `1`/`0`: the spec says boolean,
+/// older list versions send numbers.
+fn flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Flag {
+        Bool(bool),
+        Number(i64),
+        Null(()),
+    }
+    Ok(match Flag::deserialize(deserializer)? {
+        Flag::Bool(flag) => flag,
+        Flag::Number(number) => number >= 1,
+        Flag::Null(()) => false,
+    })
+}
+
+/// `POST /v2/entries`'s body for a span of work (decision #17).
+#[derive(Serialize)]
+pub struct NewEntry<'a> {
+    pub customers_id: i64,
+    pub projects_id: Option<i64>,
+    pub subprojects_id: Option<i64>,
+    pub services_id: i64,
+    /// 1 billable, 0 not; Clockodo may decide otherwise.
+    pub billable: u8,
+    pub time_since: &'a str,
+    pub time_until: &'a str,
+    pub text: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+struct CreateReply {
+    entry: CreatedEntry,
+    #[serde(default)]
+    stopped: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct CreatedEntry {
+    id: i64,
+    billable: Option<i64>,
+}
+
+/// The Time entry Clockodo made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Created {
+    pub id: i64,
+    /// As Clockodo stored it, which may differ from what was asked.
+    pub billable: bool,
+    /// Booking it stopped the user's running clock, which Undo can't
+    /// restart.
+    pub stopped_clock: bool,
 }
 
 /// One `EntryV2`, of any type: only the fields the lane reads.
@@ -279,7 +518,11 @@ pub struct TimeTracker {
     pub(crate) api: Api,
     /// Held for a whole refresh, request and write: refreshes run one at a
     /// time, so the one written last also read Clockodo last.
-    refreshing: Mutex<()>,
+    /// Also held for a whole booking or Undo, check to link: one
+    /// Occurrence can't be booked twice by two quick requests, and a refresh
+    /// read before a booking can't write over it (dropping its entry, and
+    /// with it the Occurrence's link).
+    pub(crate) refreshing: Mutex<()>,
 }
 
 impl TimeTracker {
@@ -398,16 +641,11 @@ impl TimeTracker {
             .map_err(|err| TrackerError::Server(err.to_string()))?;
         let entries = match self.api.entries(login, tracker.user_id, since, until) {
             Err(TrackerError::WrongLogin) => {
-                let store = lock(store);
-                // Only the tracker and key Clockodo refused need login: a
-                // reconnection while it answered stored a new key.
-                if store.time_tracker()?.as_ref() == Some(&tracker)
-                    && self.api_key(&tracker.email)?.as_deref() == Some(api_key.as_str())
-                {
-                    store.set_time_tracker_needs_login(true)?;
-                    return Ok(Refresh::LoggedOut);
-                }
-                return Ok(Refresh::Skipped);
+                return Ok(if self.refused(store, &tracker, &api_key)? {
+                    Refresh::LoggedOut
+                } else {
+                    Refresh::Skipped
+                });
             }
             other => other?,
         };
@@ -423,6 +661,132 @@ impl TimeTracker {
         } else {
             Refresh::Unchanged
         })
+    }
+
+    /// Clockodo refused `api_key`: marks the tracker "needs login", unless
+    /// it was reconnected meanwhile; then only the old key was refused.
+    /// Says whether it marked it.
+    fn refused(
+        &self,
+        store: &Mutex<Store>,
+        tracker: &StoredTimeTracker,
+        api_key: &str,
+    ) -> Result<bool, TrackerError> {
+        let store = lock(store);
+        if store.time_tracker()?.as_ref() == Some(tracker)
+            && self.api_key(&tracker.email)?.as_deref() == Some(api_key)
+        {
+            store.set_time_tracker_needs_login(true)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Runs `call` with the connected tracker's login; a refused key marks
+    /// the tracker "needs login".
+    fn with_login<T>(
+        &self,
+        store: &Mutex<Store>,
+        call: impl FnOnce(Login<'_>, &StoredTimeTracker) -> Result<T, TrackerError>,
+    ) -> Result<T, TrackerError> {
+        let tracker = lock(store)
+            .time_tracker()?
+            .filter(|tracker| !tracker.needs_login)
+            .ok_or(TrackerError::NeedsLogin)?;
+        let api_key = self
+            .api_key(&tracker.email)?
+            .ok_or(TrackerError::NeedsLogin)?;
+        let login = Login {
+            email: &tracker.email,
+            api_key: &api_key,
+        };
+        match call(login, &tracker) {
+            Err(TrackerError::WrongLogin) => {
+                self.refused(store, &tracker, &api_key)?;
+                Err(TrackerError::NeedsLogin)
+            }
+            other => other,
+        }
+    }
+
+    /// The customers, projects, subprojects and services to book on, as
+    /// Clockodo lists them now.
+    pub fn pickers(&self, store: &Mutex<Store>) -> Result<Pickers, TrackerError> {
+        self.with_login(store, |login, _| self.api.pickers(login))
+    }
+
+    /// Books `entry` once. Its POST isn't idempotent, so an unanswered one
+    /// is never sent again: tca reads the span back instead and takes an
+    /// entry there that Clockodo didn't list just before the POST as the
+    /// booking (decision #26). Unconfirmed either way, it is
+    /// [`TrackerError::Uncertain`]. Answers with the Clockodo user it
+    /// booked as.
+    pub fn create(
+        &self,
+        store: &Mutex<Store>,
+        entry: &NewEntry<'_>,
+    ) -> Result<(Created, i64), TrackerError> {
+        let span = |text: &str| {
+            text.parse::<Timestamp>()
+                .map_err(|err| TrackerError::Server(format!("{text:?}: {err}")))
+        };
+        let (since, until) = (span(entry.time_since)?, span(entry.time_until)?);
+        let (from, to) = (
+            since.saturating_sub(WIDEN).unwrap_or(since),
+            until.saturating_add(WIDEN).unwrap_or(until),
+        );
+        self.with_login(store, |login, tracker| {
+            self.create_as(login, tracker, entry, (since, until), (from, to))
+                .map(|created| (created, tracker.user_id))
+        })
+    }
+
+    /// [`TimeTracker::create`] once logged in as `tracker`.
+    fn create_as(
+        &self,
+        login: Login<'_>,
+        tracker: &StoredTimeTracker,
+        entry: &NewEntry<'_>,
+        (since, until): (Timestamp, Timestamp),
+        (from, to): (Timestamp, Timestamp),
+    ) -> Result<Created, TrackerError> {
+        {
+            // What is there before the POST, from Clockodo itself: the
+            // cache may not cover this span.
+            let known: Vec<i64> = self
+                .api
+                .entries(login, tracker.user_id, from, to)?
+                .into_iter()
+                .map(|before| before.id)
+                .collect();
+            let lost = match self.api.create(login, entry) {
+                Err(TrackerError::Unreachable(what) | TrackerError::Server(what)) => what,
+                other => return other,
+            };
+            let found = self
+                .api
+                .entries(login, tracker.user_id, from, to)
+                .map_err(|_| TrackerError::Uncertain(lost.clone()))?;
+            found
+                .into_iter()
+                .find(|made| {
+                    !known.contains(&made.id)
+                        && made.since == since.as_second()
+                        && made.until == until.as_second()
+                        && made.text.as_deref() == entry.text
+                })
+                .map(|made| Created {
+                    id: made.id,
+                    billable: made.billable,
+                    stopped_clock: false,
+                })
+                .ok_or(TrackerError::Unreachable(lost))
+        }
+    }
+
+    /// Deletes the Time entry `id` in Clockodo.
+    pub fn delete(&self, store: &Mutex<Store>, id: i64) -> Result<(), TrackerError> {
+        self.with_login(store, |login, _| self.api.delete(login, id))
     }
 
     /// Forgets the Time tracker and its API key. The key goes first, so a

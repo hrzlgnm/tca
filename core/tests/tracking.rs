@@ -1,0 +1,609 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! Booking Time entries from Events and undoing them (issue #44, decisions
+//! #17, #18, #26, #27) against a fake Clockodo on this machine, asserted on
+//! the JSON the UI receives.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+
+use keyring_core::{CredentialStore, mock};
+use serde_json::{Value, json};
+use tca_core::{
+    clockodo::TimeTracker,
+    contract::{self, ErrorKind, OccurrenceId, RangeQuery},
+    store::{CalendarId, NewAccount, Store},
+    tracking::{self, Booking, Choice},
+};
+use url::Url;
+
+const ME: &str = r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org"}}"#;
+
+const CUSTOMERS: &str = r#"{"paging":{"items_per_page":5000,"current_page":1,"count_pages":1,"count_items":2},
+"data":[{"id":1,"name":"Acme","active":true,"billable_default":true,"service_assignments":[5]},
+        {"id":2,"name":"Globex","active":true,"billable_default":false,"service_assignments":[]}]}"#;
+const PROJECTS: &str = r#"{"paging":{"items_per_page":5000,"current_page":1,"count_pages":1,"count_items":1},
+"data":[{"id":10,"customers_id":1,"name":"tca","active":true,"completed":false,"billable_default":true,"count_subprojects":0,"service_assignments":[]}]}"#;
+const SUBPROJECTS: &str = r#"{"paging":{"items_per_page":5000,"current_page":1,"count_pages":1,"count_items":0},"data":[]}"#;
+const SERVICES: &str = r#"{"paging":{"items_per_page":5000,"current_page":1,"count_pages":1,"count_items":2},
+"data":[{"id":5,"name":"Meetings","active":true},{"id":6,"name":"Development","active":true}]}"#;
+
+/// The entry Clockodo made from the Standup booking, billable as the
+/// server decided (not as asked).
+const CREATED: &str = r#"{"entry":{"id":900,"customers_id":1,"projects_id":10,"services_id":5,
+"billable":0,"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z",
+"duration":900,"text":"Standup","time_insert":"2026-12-14T08:20:00Z"}}"#;
+
+/// The four picker lists, in the order the core asks for them, then the
+/// span as Clockodo lists it just before the POST.
+const PICKERS: [(&str, &str); 5] = [
+    ("200 OK", CUSTOMERS),
+    ("200 OK", PROJECTS),
+    ("200 OK", SUBPROJECTS),
+    ("200 OK", SERVICES),
+    ("200 OK", NOTHING),
+];
+
+/// A one-off Event in Berlin time: Dec 14, 09:00–09:15 CET.
+const STANDUP: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:standup@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART;TZID=Europe/Berlin:20261214T090000\r\nDTEND;TZID=Europe/Berlin:20261214T091500\r\n\
+SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// A weekly UTC Series from Dec 15.
+const SERIES: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:weekly@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\n\
+SUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// Another one-off Event titled like the Standup, on Dec 16.
+const STANDUP_AGAIN: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:standup-2@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261216T080000Z\r\nDTEND:20261216T081500Z\r\n\
+SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// Answers each request in turn with `(status, body)`, handing each raw
+/// request (headers and body) back.
+fn fake_clockodo(replies: Vec<(&'static str, &'static str)>) -> (Url, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
+    let (sent, received) = channel();
+    std::thread::spawn(move || {
+        for (status, body) in replies {
+            let Ok((mut conn, _)) = listener.accept() else {
+                return;
+            };
+            let _ = sent.send(read_request(&mut conn));
+            // A request that never gets an answer: the connection drops.
+            if status == "DROP" {
+                continue;
+            }
+            let _ = write!(
+                conn,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (base, received)
+}
+
+/// One whole request: its headers, then as much body as they announce.
+fn read_request(conn: &mut std::net::TcpStream) -> String {
+    let mut raw = Vec::new();
+    let mut buf = [0; 4096];
+    loop {
+        let n = conn.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&raw);
+        if let Some(end) = text.find("\r\n\r\n") {
+            let length = text[..end]
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())?
+                })
+                .unwrap_or(0);
+            if raw.len() >= end + 4 + length {
+                break;
+            }
+        }
+    }
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
+/// The request's first line and its JSON body, if any.
+fn line_and_body(request: &str) -> (String, Value) {
+    let line = request.lines().next().unwrap_or_default().to_owned();
+    let body = request
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body)
+        .filter(|body| !body.is_empty())
+        .map(|body| serde_json::from_str(body).unwrap())
+        .unwrap_or(Value::Null);
+    (line, body)
+}
+
+/// tca's configured application identifier (`tauri.conf.json`).
+const APP_ID: &str = "com.github.hrzlgnm.tca";
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    store: Mutex<Store>,
+    tracker: TimeTracker,
+    cal: CalendarId,
+    requests: Receiver<String>,
+}
+
+/// A store holding the Standup, the weekly Series and a second Standup,
+/// with Clockodo connected; `replies` answer the requests after the login.
+fn fixture(replies: Vec<(&'static str, &'static str)>) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let account = store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "me@example.org".into(),
+            label: "Work".into(),
+        })
+        .unwrap();
+    let cal = store
+        .add_calendar(account, "/dav/calendars/me/work/", "Work")
+        .unwrap();
+    for (href, raw) in [
+        ("/dav/calendars/me/work/standup.ics", STANDUP),
+        ("/dav/calendars/me/work/weekly.ics", SERIES),
+        ("/dav/calendars/me/work/standup-2.ics", STANDUP_AGAIN),
+    ] {
+        store
+            .record_server_copy(cal, href, Some("\"1\""), raw.as_bytes())
+            .unwrap();
+    }
+    let (base, requests) = fake_clockodo([vec![("200 OK", ME)], replies].concat());
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    let tracker = TimeTracker::new(Some(keyring), base, APP_ID);
+    let store = Mutex::new(store);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+    requests.recv().unwrap(); // the login
+    Fixture {
+        _dir: dir,
+        store,
+        tracker,
+        cal,
+        requests,
+    }
+}
+
+fn standup(cal: CalendarId) -> OccurrenceId {
+    OccurrenceId {
+        calendar_id: cal.raw(),
+        uid: "standup@tca".into(),
+        recurrence_id: None,
+    }
+}
+
+/// Booking the Standup as Acme › tca › Meetings, billable, at its own time.
+fn standup_booking(cal: CalendarId) -> Booking {
+    Booking {
+        occurrence_id: standup(cal),
+        choice: Choice {
+            customer_id: 1,
+            project_id: Some(10),
+            subproject_id: None,
+            service_id: 5,
+            billable: true,
+        },
+        start: "2026-12-14T08:00:00Z".into(),
+        end: "2026-12-14T08:15:00Z".into(),
+        text: "Standup".into(),
+    }
+}
+
+fn week(cal: CalendarId) -> RangeQuery {
+    RangeQuery {
+        from_date: "2026-12-14".into(),
+        to_date: "2026-12-20".into(),
+        calendar_ids: vec![cal.raw()],
+        display_zone: "Europe/Berlin".into(),
+        include_time_entries: true,
+    }
+}
+
+fn json_of(value: impl serde::Serialize) -> Value {
+    serde_json::to_value(value).unwrap()
+}
+
+/// The range's Occurrence titled `title` on `date` (`YYYY-MM-DD`, UTC).
+fn occurrence<'a>(range: &'a Value, title: &str, date: &str) -> &'a Value {
+    range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| {
+            o["title"] == title
+                && o["start"]["instantUtc"]
+                    .as_str()
+                    .is_some_and(|at| at.starts_with(date))
+        })
+        .unwrap_or_else(|| panic!("no {title} on {date} in {range}"))
+}
+
+#[test]
+fn booking_an_event_posts_one_entry_and_marks_the_occurrence_tracked() {
+    let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
+
+    let booked = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+
+    // The picker lists are checked first, active ones only.
+    for path in [
+        "GET /api/v3/customers?",
+        "GET /api/v4/projects?",
+        "GET /api/v3/subprojects?",
+        "GET /api/v4/services?",
+    ] {
+        let request = f.requests.recv().unwrap();
+        assert!(request.starts_with(path), "{request}");
+        assert!(request.contains("filter%5Bactive%5D=true"), "{request}");
+    }
+    // The span as it is, so a lost answer can be told apart from it.
+    assert!(
+        f.requests
+            .recv()
+            .unwrap()
+            .starts_with("GET /api/v2/entries?")
+    );
+    let (line, body) = line_and_body(&f.requests.recv().unwrap());
+    assert!(line.starts_with("POST /api/v2/entries "), "{line}");
+    assert_eq!(
+        body,
+        json!({
+            "customers_id": 1,
+            "projects_id": 10,
+            "subprojects_id": null,
+            "services_id": 5,
+            "billable": 1,
+            "time_since": "2026-12-14T08:00:00Z",
+            "time_until": "2026-12-14T08:15:00Z",
+            "text": "Standup",
+        })
+    );
+
+    // What Clockodo stored, with billable as it decided and names from
+    // the picker lists.
+    assert_eq!(
+        json_of(&booked),
+        json!({
+            "entry": {
+                "id": 900,
+                "start": "2026-12-14T08:00:00Z",
+                "end": "2026-12-14T08:15:00Z",
+                "customer": "Acme",
+                "project": "tca",
+                "service": "Meetings",
+                "text": "Standup",
+                "billable": false,
+            },
+            "occurrenceId": json_of(standup(f.cal)),
+            "stoppedClock": false,
+        })
+    );
+
+    // The entry is in the lane and the Occurrence knows it, before any
+    // refresh.
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    assert_eq!(
+        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
+        900
+    );
+    assert_eq!(range["timeEntries"][0]["id"], 900);
+    // Only that Occurrence: its namesake two days on is not tracked.
+    assert_eq!(
+        occurrence(&range, "Standup", "2026-12-16")["trackedEntryId"],
+        Value::Null
+    );
+}
+
+/// The JSON of the error a failed call returns.
+fn error_of(err: contract::ApiError) -> (ErrorKind, String) {
+    (err.kind, err.message)
+}
+
+fn tracked_entry(f: &Fixture, title: &str, date: &str) -> Value {
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    occurrence(&range, title, date)["trackedEntryId"].clone()
+}
+
+#[test]
+fn a_tracked_occurrence_is_not_booked_twice() {
+    let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    for _ in 0..6 {
+        f.requests.recv().unwrap();
+    }
+
+    let err = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::DoubleBooking);
+    // Clockodo wasn't asked.
+    assert!(
+        f.requests
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_booking_becomes_the_mapping_suggested_by_series_first_then_by_title() {
+    let weekly_created: &str = r#"{"entry":{"id":901,"billable":1}}"#;
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED)],
+            PICKERS.to_vec(),
+            vec![("200 OK", weekly_created)],
+        ]
+        .concat(),
+    );
+    let namesake = OccurrenceId {
+        calendar_id: f.cal.raw(),
+        uid: "standup-2@tca".into(),
+        recurrence_id: None,
+    };
+    assert_eq!(
+        tracking::suggestion(&f.store.lock().unwrap(), &namesake).unwrap(),
+        None
+    );
+
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    // Same title, another Event: the title's mapping, names and all.
+    assert_eq!(
+        json_of(tracking::suggestion(&f.store.lock().unwrap(), &namesake).unwrap()),
+        json!({
+            "choice": {
+                "customerId": 1, "projectId": 10, "subprojectId": null,
+                "serviceId": 5, "billable": true,
+            },
+            "customer": "Acme", "project": "tca", "subproject": null,
+            "service": "Meetings", "via": "title",
+        })
+    );
+
+    // A Series Occurrence booked as Globex › Development is suggested for
+    // every Occurrence of that Series.
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    let weekly: OccurrenceId =
+        serde_json::from_value(occurrence(&range, "Weekly", "2026-12-15")["id"].clone()).unwrap();
+    tracking::book(
+        &f.tracker,
+        &f.store,
+        &Booking {
+            occurrence_id: weekly.clone(),
+            choice: Choice {
+                customer_id: 2,
+                project_id: None,
+                subproject_id: None,
+                service_id: 6,
+                billable: false,
+            },
+            start: "2026-12-15T10:00:00Z".into(),
+            end: "2026-12-15T11:00:00Z".into(),
+            text: "Weekly".into(),
+        },
+    )
+    .unwrap();
+    let next_week = OccurrenceId {
+        recurrence_id: Some("20261222T100000Z".into()),
+        ..weekly
+    };
+    let suggested = tracking::suggestion(&f.store.lock().unwrap(), &next_week)
+        .unwrap()
+        .unwrap();
+    assert_eq!(json_of(suggested.via), json!("series"));
+    assert_eq!(
+        (suggested.customer.as_str(), suggested.service.as_str()),
+        ("Globex", "Development")
+    );
+    // Only the booked Occurrence is tracked.
+    assert_eq!(tracked_entry(&f, "Weekly", "2026-12-15"), 901);
+}
+
+#[test]
+fn a_choice_clockodo_no_longer_offers_is_stale_and_not_posted() {
+    // Project 10 was archived: the active list no longer has it.
+    let no_projects: &str = r#"{"paging":{"items_per_page":5000,"current_page":1,"count_pages":1,"count_items":0},"data":[]}"#;
+    let f = fixture(vec![
+        ("200 OK", CUSTOMERS),
+        ("200 OK", no_projects),
+        ("200 OK", SUBPROJECTS),
+        ("200 OK", SERVICES),
+    ]);
+
+    let (kind, message) =
+        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+    assert_eq!(kind, ErrorKind::StaleMapping);
+    assert!(message.contains("project"), "{message}");
+    for _ in 0..4 {
+        f.requests.recv().unwrap();
+    }
+    assert!(
+        f.requests
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err()
+    );
+    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
+}
+
+#[test]
+fn clockodo_refusing_a_booking_says_why_and_tracks_nothing() {
+    // An edit lock, as the trial account answered it (#27).
+    let locked: &str = r#"{"error":{"message":"The entry is in a period which has been locked for you.","fields":["time_since"]}}"#;
+    let f = fixture([PICKERS.to_vec(), vec![("403 Forbidden", locked)]].concat());
+
+    let (kind, message) =
+        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+    assert_eq!(
+        message,
+        "The entry is in a period which has been locked for you."
+    );
+    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
+    // Nothing is remembered from a refused booking.
+    assert_eq!(
+        tracking::suggestion(&f.store.lock().unwrap(), &standup(f.cal)).unwrap(),
+        None
+    );
+}
+
+/// The Standup's span read back after a lost answer, holding the entry
+/// Clockodo made after all.
+const FOUND: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
+"entries":[{"id":900,"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z",
+"duration":900,"customers_name":"Acme","projects_name":"tca","services_name":"Meetings",
+"text":"Standup","billable":1}]}"#;
+const NOTHING: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":0},"entries":[]}"#;
+
+#[test]
+fn a_lost_answer_is_checked_by_reading_the_span_back_never_by_posting_again() {
+    let f = fixture([PICKERS.to_vec(), vec![("DROP", ""), ("200 OK", FOUND)]].concat());
+
+    let booked = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    assert_eq!(booked.entry.id, 900);
+    assert!(booked.entry.billable);
+    for _ in 0..5 {
+        f.requests.recv().unwrap();
+    }
+    assert!(
+        f.requests
+            .recv()
+            .unwrap()
+            .starts_with("POST /api/v2/entries ")
+    );
+    assert!(
+        f.requests
+            .recv()
+            .unwrap()
+            .starts_with("GET /api/v2/entries?")
+    );
+    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), 900);
+}
+
+#[test]
+fn a_lost_answer_with_no_entry_in_the_span_books_nothing() {
+    let f = fixture([PICKERS.to_vec(), vec![("DROP", ""), ("200 OK", NOTHING)]].concat());
+
+    let (kind, _) =
+        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+    assert_eq!(kind, ErrorKind::Network);
+    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
+}
+
+#[test]
+fn a_lost_answer_that_cant_be_checked_is_uncertain() {
+    let f = fixture([PICKERS.to_vec(), vec![("DROP", ""), ("DROP", "")]].concat());
+
+    let (kind, _) =
+        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+    assert_eq!(kind, ErrorKind::BookingUncertain);
+    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
+}
+
+#[test]
+fn undo_deletes_the_entry_and_untracks_its_occurrence() {
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED), ("200 OK", r#"{"success":true}"#)],
+        ]
+        .concat(),
+    );
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    for _ in 0..6 {
+        f.requests.recv().unwrap();
+    }
+
+    let undone = tracking::undo(&f.tracker, &f.store, 900).unwrap();
+    assert_eq!(
+        json_of(undone),
+        json!({ "occurrenceId": json_of(standup(f.cal)) })
+    );
+    assert!(
+        f.requests
+            .recv()
+            .unwrap()
+            .starts_with("DELETE /api/v2/entries/900 ")
+    );
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    assert_eq!(
+        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
+        Value::Null
+    );
+    assert_eq!(range["timeEntries"], json!([]));
+    // The mapping stays: tracking it again books the same way.
+    assert!(
+        tracking::suggestion(&f.store.lock().unwrap(), &standup(f.cal))
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn a_refused_undo_keeps_the_entry_and_says_why() {
+    let billed: &str = r#"{"error":{"message":"The entry has already been billed."}}"#;
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED), ("400 Bad Request", billed)],
+        ]
+        .concat(),
+    );
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+
+    let (kind, message) = error_of(tracking::undo(&f.tracker, &f.store, 900).unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+    assert_eq!(message, "The entry has already been billed.");
+    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), 900);
+}
+
+#[test]
+fn an_entry_deleted_in_clockodo_untracks_its_occurrence_on_the_next_refresh() {
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED), ("200 OK", NOTHING)],
+        ]
+        .concat(),
+    );
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+
+    let week = contract::range_window("2026-12-14", "2026-12-20", "Europe/Berlin").unwrap();
+    f.tracker.refresh(&f.store, week.start, week.end).unwrap();
+    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
+}
+
+#[test]
+fn a_lost_answer_never_takes_an_entry_that_was_there_before_the_post() {
+    // The user's own Standup entry, made elsewhere and never cached.
+    let f = fixture(vec![
+        ("200 OK", CUSTOMERS),
+        ("200 OK", PROJECTS),
+        ("200 OK", SUBPROJECTS),
+        ("200 OK", SERVICES),
+        ("200 OK", FOUND),
+        ("DROP", ""),
+        ("200 OK", FOUND),
+    ]);
+
+    let (kind, _) =
+        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+    assert_eq!(kind, ErrorKind::Network);
+    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
+}

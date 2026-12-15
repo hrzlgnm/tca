@@ -44,6 +44,7 @@
     onsave,
     ondelete,
     onclose,
+    ontrack,
   }: {
     anchor: Element | null
     /** `null` for an Event not created yet. */
@@ -54,6 +55,8 @@
     onsave: (saved: Saved) => void
     ondelete: () => void
     onclose: () => void
+    /** Books or shows its Time entry; left out when it can't be tracked. */
+    ontrack?: () => void
   } = $props()
 
   const time = (wall: WallTime) => wall.slice(11, 16)
@@ -185,6 +188,8 @@
     // Keys typed here are the form's, never the week view's.
     event.stopPropagation()
     if (event.key === 'Escape') onclose()
+    // In the read-only details, nothing is typed: c tracks, as in the week.
+    else if (event.key === 'c' && readOnly && ontrack) ontrack()
     // Enter on a button or the Calendar select keeps its own meaning.
     else if (event.key === 'Enter' && !readOnly && !ownsEnter(event.target)) save()
     else return
@@ -217,6 +222,15 @@
     unknown: '',
   }
 </script>
+
+{#snippet trackButton(run: () => void)}
+  <button type="button" class="track" onclick={run}>
+    {occurrence?.trackedEntryId != null
+      ? '✓ Tracked in Clockodo · show entry'
+      : 'Track in Clockodo'}
+    {#if readOnly}<kbd>c</kbd>{/if}
+  </button>
+{/snippet}
 
 <Popover {anchor} label={isNew ? 'New Event' : (occurrence?.title ?? '')} {onclose}>
   {#if asking}
@@ -253,6 +267,9 @@
           ? 'Its Calendar is read-only.'
           : 'Only a Reply can change it.'}
       </p>
+      {#if ontrack}
+        <div class="actions">{@render trackButton(ontrack)}</div>
+      {/if}
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -295,6 +312,7 @@
         {#if !isNew}
           <button type="button" class="delete" onclick={ondelete}>Delete</button>
         {/if}
+        {#if ontrack}{@render trackButton(ontrack)}{/if}
         <button type="submit" class="save">{isNew ? 'Create' : 'Save'}<kbd>Enter</kbd></button>
       </div>
     </form>

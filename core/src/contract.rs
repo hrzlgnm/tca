@@ -23,7 +23,7 @@ use crate::{
     pending::{self, PendingError},
     store::{
         CALENDAR_COLORS, CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError,
-        StoredCalendar, Target,
+        StoredCalendar, StoredTimeEntry, Target,
     },
 };
 
@@ -104,11 +104,11 @@ impl ApiError {
         }
     }
 
-    fn validation(message: impl Into<String>) -> Self {
+    pub(crate) fn validation(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Validation, message)
     }
 
-    fn not_found(message: impl Into<String>) -> Self {
+    pub(crate) fn not_found(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::NotFound, message)
     }
 }
@@ -195,7 +195,7 @@ pub struct OccurrenceView {
     pub declined: bool,
     pub pending: bool,
     pub conflict: bool,
-    /// The Time entry booked from it; always `null` until Tracking lands.
+    /// The Time entry booked from it, while that entry is cached.
     pub tracked_entry_id: Option<i64>,
 }
 
@@ -431,27 +431,33 @@ fn time_entries(
     window: &std::ops::Range<Timestamp>,
 ) -> Result<Vec<TimeEntryView>, ApiError> {
     let (from, to) = (window.start.as_second(), window.end.as_second());
+    store
+        .time_entries_overlapping(from, to)?
+        .into_iter()
+        .map(|entry| time_entry_view(entry, from..to))
+        .collect()
+}
+
+/// `entry` as the lane shows it, clipped to `clip` (Unix seconds).
+pub(crate) fn time_entry_view(
+    entry: StoredTimeEntry,
+    clip: std::ops::Range<i64>,
+) -> Result<TimeEntryView, ApiError> {
     let utc = |seconds: i64| {
         Timestamp::from_second(seconds)
             .map(|at| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
             .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))
     };
-    store
-        .time_entries_overlapping(from, to)?
-        .into_iter()
-        .map(|entry| {
-            Ok(TimeEntryView {
-                id: entry.id,
-                start: utc(entry.since.max(from))?,
-                end: utc(entry.until.min(to))?,
-                customer: entry.customer,
-                project: entry.project,
-                service: entry.service,
-                text: entry.text,
-                billable: entry.billable,
-            })
-        })
-        .collect()
+    Ok(TimeEntryView {
+        id: entry.id,
+        start: utc(entry.since.max(clip.start))?,
+        end: utc(entry.until.min(clip.end))?,
+        customer: entry.customer,
+        project: entry.project,
+        service: entry.service,
+        text: entry.text,
+        billable: entry.billable,
+    })
 }
 
 /// One Occurrence in detail, wherever it lies in time: for the popover
@@ -1309,7 +1315,7 @@ fn find_change(store: &Store, change_id: i64) -> Result<Option<PendingChange>, A
         .find(|change| change.id.raw() == change_id))
 }
 
-fn find_event(store: &Store, id: &OccurrenceId) -> Result<LocalEvent, ApiError> {
+pub(crate) fn find_event(store: &Store, id: &OccurrenceId) -> Result<LocalEvent, ApiError> {
     store
         .local_event(CalendarId::from_raw(id.calendar_id), &id.uid)?
         .ok_or_else(|| ApiError::not_found("that Event no longer exists"))
@@ -1422,6 +1428,9 @@ struct Context {
     /// The user's address per Calendar, from the Account's login when it
     /// is one.
     me_by_calendar: HashMap<i64, Option<String>>,
+    /// Booked Occurrences' Time entries, per Event (Calendar and UID),
+    /// then per recurrence identity (empty for a one-off).
+    tracked: HashMap<(i64, String), HashMap<String, i64>>,
 }
 
 /// An Event's flags, the same for each of its Occurrences.
@@ -1433,6 +1442,9 @@ struct Facts {
     /// The user's address in the Event's Calendar, for what differs per
     /// Occurrence.
     me: Option<String>,
+    /// The Time entry each booked Occurrence went into, by recurrence
+    /// identity (empty for a one-off).
+    tracked: HashMap<String, i64>,
 }
 
 impl Context {
@@ -1447,7 +1459,15 @@ impl Context {
             gone_calendars: HashSet::new(),
             read_only_calendars: HashSet::new(),
             me_by_calendar: HashMap::new(),
+            tracked: HashMap::new(),
         };
+        for (occurrence, entry) in store.tracked_occurrences()? {
+            context
+                .tracked
+                .entry((occurrence.calendar.raw(), occurrence.uid))
+                .or_default()
+                .insert(occurrence.recurrence_id, entry);
+        }
         for calendar in store.all_calendars()? {
             let me = logins
                 .get(&calendar.account.raw())
@@ -1485,6 +1505,11 @@ impl Context {
             .is_some_and(|organizer| !people.attendees.is_empty() && !is_me(organizer, me));
         let calendar_read_only = self.read_only_calendars.contains(&local.calendar.raw());
         Facts {
+            tracked: self
+                .tracked
+                .get(&(local.calendar.raw(), local.event.uid().to_owned()))
+                .cloned()
+                .unwrap_or_default(),
             me: me.map(str::to_owned),
             series: local.event.is_series(),
             invitation,
@@ -1542,7 +1567,10 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
         declined: facts.invitation && declined(local, one, facts.me.as_deref()),
         pending: local.pending,
         conflict: local.conflict,
-        tracked_entry_id: None,
+        tracked_entry_id: facts
+            .tracked
+            .get(one.recurrence_id.as_deref().unwrap_or_default())
+            .copied(),
     }
 }
 
