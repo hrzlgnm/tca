@@ -109,6 +109,14 @@ ALTER TABLE calendars ADD COLUMN gone INTEGER NOT NULL DEFAULT 0;
 -- until a sync or discovery says otherwise.
 ALTER TABLE calendars ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- A push has claimed this change. Set in begin_push before any request
+-- goes out and cleared when the push's outcome is recorded (issue
+-- #94): a leftover claim means the previous run died mid-push, so the
+-- write may have landed unrecorded and undo stays refused until a
+-- later push settles the change.
+ALTER TABLE pending_changes ADD COLUMN push_claimed_at_ms INTEGER;
+"#,
 ];
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -265,6 +273,10 @@ pub struct PendingChange {
     /// grace window from here (issue #110). Amends keep it. `None` for a
     /// change queued before tca recorded it, which is never held.
     pub queued_at: Option<Timestamp>,
+    /// When a push claimed this change, while its outcome is still
+    /// unrecorded (issue #94). Cleared as the outcome is recorded;
+    /// a leftover from a dead run refuses undo until a push settles it.
+    pub push_claimed_at: Option<Timestamp>,
 }
 
 /// How many of an Account's changes are in each state. Reverted ones count
@@ -1369,7 +1381,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT seq, calendar_id, href, recurrence_id, kind, intent, state,
                     conflict_reason, attempts, next_attempt_at, revision, write_uncertain,
-                    queued_at_ms
+                    queued_at_ms, push_claimed_at_ms
              FROM pending_changes ORDER BY seq",
         )?;
         let mut rows = stmt.query([])?;
@@ -1382,6 +1394,7 @@ impl Store {
             };
             let next_attempt_at: Option<i64> = row.get(9)?;
             let queued_at_ms: Option<i64> = row.get(12)?;
+            let push_claimed_at_ms: Option<i64> = row.get(13)?;
             changes.push(PendingChange {
                 id: ChangeId(row.get(0)?),
                 target: Target {
@@ -1401,6 +1414,16 @@ impl Store {
                     .map_err(|err| {
                         rusqlite::Error::FromSqlConversionFailure(
                             12,
+                            rusqlite::types::Type::Integer,
+                            Box::new(err),
+                        )
+                    })?,
+                push_claimed_at: push_claimed_at_ms
+                    .map(Timestamp::from_millisecond)
+                    .transpose()
+                    .map_err(|err| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            13,
                             rusqlite::types::Type::Integer,
                             Box::new(err),
                         )
@@ -1480,15 +1503,41 @@ impl Store {
         Ok(if !pending {
             PushClaim::Gone
         } else if self.in_flight.borrow_mut().insert(change) {
-            PushClaim::Claimed
+            // The claim is durable before any request goes out
+            // (issue #94): cleared when the outcome is recorded, so a
+            // crash mid-push leaves evidence the write may have
+            // landed. A leftover claim refuses undo until a later
+            // push settles the change.
+            match self.conn.execute(
+                "UPDATE pending_changes SET push_claimed_at_ms = ?2
+                  WHERE seq = ?1 AND state = 'pending'",
+                params![change.0, now_ms()],
+            ) {
+                Ok(1) => PushClaim::Claimed,
+                Ok(_) => {
+                    self.in_flight.borrow_mut().remove(&change);
+                    PushClaim::Gone
+                }
+                Err(err) => {
+                    self.in_flight.borrow_mut().remove(&change);
+                    return Err(err.into());
+                }
+            }
         } else {
             PushClaim::Busy
         })
     }
 
-    /// Clears the mark once the push recorded the change's outcome.
+    /// Clears the mark once the push recorded the change's outcome —
+    /// the durable claim too (issue #94), including settled pushes
+    /// that recorded no outcome because nothing was sent. A failed
+    /// clear only leaves a refusal a later settled push clears.
     pub fn end_push(&self, change: ChangeId) {
         self.in_flight.borrow_mut().remove(&change);
+        let _ = self.conn.execute(
+            "UPDATE pending_changes SET push_claimed_at_ms = NULL WHERE seq = ?1",
+            params![change.0],
+        );
     }
 
     /// Whether a push is sending the change right now.
@@ -1505,7 +1554,8 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE pending_changes
-              SET attempts = attempts + 1, next_attempt_at = ?2
+              SET attempts = attempts + 1, next_attempt_at = ?2,
+                  push_claimed_at_ms = NULL
               WHERE seq = ?1",
             params![change.0, next_attempt_at.map(|at| at.as_second())],
         )?;
@@ -1522,7 +1572,8 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE pending_changes
-              SET attempts = attempts + 1, write_uncertain = 1, next_attempt_at = ?2
+              SET attempts = attempts + 1, write_uncertain = 1, next_attempt_at = ?2,
+                  push_claimed_at_ms = NULL
               WHERE seq = ?1",
             params![change.0, next_attempt_at.map(|next| next.as_second())],
         )?;
@@ -1540,7 +1591,8 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let gone = self.conn.execute(
             "UPDATE pending_changes
-              SET attempts = attempts + 1, next_attempt_at = ?3
+              SET attempts = attempts + 1, next_attempt_at = ?3,
+                  push_claimed_at_ms = NULL
               WHERE seq = ?1 AND revision = ?2",
             params![
                 change.0,
@@ -1561,7 +1613,8 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let gone = self.conn.execute(
             "UPDATE pending_changes
-              SET state = 'conflict', conflict_reason = ?3
+              SET state = 'conflict', conflict_reason = ?3,
+                  push_claimed_at_ms = NULL
               WHERE seq = ?1 AND revision = ?2",
             params![change.0, i64::from(revision), reason],
         )?;

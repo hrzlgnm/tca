@@ -3961,6 +3961,71 @@ fn undo_and_discard_refuse_a_change_while_its_push_is_in_flight() {
 }
 
 #[test]
+fn a_push_claim_left_behind_by_a_crash_still_refuses_undo_after_reopen() {
+    // Issue #94: the claim is recorded durably before the request goes
+    // out. A crash after the server accepted the write but before the
+    // outcome was recorded leaves it behind; the restarted app has no
+    // in-memory claim and no recorded attempt, yet undo must still
+    // refuse — the edit may be live on the server. Discard, the
+    // explicit choice, behaves as it does after a recorded attempt.
+    let (base, _requests, _extra, _guard) = scripted(vec![]);
+    let (dir, store, _creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+
+    assert!(matches!(
+        lock(&store).begin_push(change).unwrap(),
+        tca_core::store::PushClaim::Claimed
+    ));
+    assert!(
+        lock(&store).pending_changes().unwrap()[0]
+            .push_claimed_at
+            .is_some(),
+        "the claim is durable before any request goes out"
+    );
+    drop(store);
+
+    let mut reopened = Store::open(&dir.path().join("tca.db")).unwrap();
+    let err = contract::undo_change(&mut reopened, change.raw()).unwrap_err();
+    assert_eq!(
+        err.kind,
+        ErrorKind::AlreadySynced,
+        "undo after a crash mid-push"
+    );
+    contract::discard_pending_change(&mut reopened, change.raw()).unwrap();
+    assert!(reopened.pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_settled_push_claim_does_not_leak_into_the_next_launch() {
+    // Issue #94: once a push settles without a write (its claim
+    // released, as on a refused login), the durable claim goes with
+    // it — a later reopen must not resurrect a refusal, and undo
+    // works as it did before the push.
+    let (base, _requests, _extra, _guard) = scripted(vec![]);
+    let (dir, store, _creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let change = lock(&store).pending_changes().unwrap()[0].id;
+
+    lock(&store).begin_push(change).unwrap();
+    lock(&store).end_push(change);
+    assert!(
+        lock(&store).pending_changes().unwrap()[0]
+            .push_claimed_at
+            .is_none(),
+        "settling clears the durable claim"
+    );
+    drop(store);
+
+    let mut reopened = Store::open(&dir.path().join("tca.db")).unwrap();
+    let stored = reopened.pending_changes().unwrap()[0].clone();
+    assert!(stored.push_claimed_at.is_none());
+    assert_eq!(stored.attempts, 0);
+    contract::undo_change(&mut reopened, change.raw()).unwrap();
+    assert!(reopened.pending_changes().unwrap().is_empty());
+}
+
+#[test]
 fn a_refused_login_releases_the_claim() {
     // A 401 proves the write never landed: the claim goes, nothing is
     // counted, and undo works as before.

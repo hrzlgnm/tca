@@ -707,7 +707,11 @@ pub fn undo_change(store: &mut Store, change_id: i64) -> Result<i64, ApiError> {
             "this change is no longer pending: it waits for you to decide",
         ));
     }
-    if change.attempts > 0 || change.write_uncertain {
+    // A leftover durable claim (issue #94) counts too: a previous run
+    // died mid-push with the outcome unrecorded, so the write may be
+    // live on the server. While a push is in flight in this process
+    // its claim refuses undo here just the same.
+    if change.attempts > 0 || change.write_uncertain || change.push_claimed_at.is_some() {
         return Err(too_late("this change may already have reached the server"));
     }
     pending::discard_change(store, change.id).map_err(|err| match err {
