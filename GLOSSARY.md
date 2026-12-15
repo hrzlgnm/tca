@@ -12,8 +12,16 @@ _Avoid_: Server, connection, profile
 A named, colored collection of Events living under one Account.
 _Avoid_: Collection, list
 
+**Display name**:
+The name tca shows for a **Calendar**. Set locally per Calendar, it overrides the name the server gives it; unset, the server name shows. Purely local — never written to the server.
+_Avoid_: Custom name, alias
+
+**Disabled Calendar**:
+A **Calendar** the user has switched off in Accounts. It stays in the store with its Events and unsynced changes held, but dormant: no sync, display, reminders, search or editing until re-enabled — stronger than merely hidden.
+_Avoid_: Offline calendar, muted calendar, excluded calendar
+
 **Read-only Calendar**:
-A Calendar the server doesn't let the user write to, by its `current-user-privilege-set`; tca shows it and refuses every change to its Events. Local display preferences (its colour or visibility) are not changes to it and stay allowed.
+A Calendar the server doesn't let the user write to, by its `current-user-privilege-set`; tca shows it and refuses every change to its Events. Local display preferences (its colour, visibility or Display name) are not changes to it and stay allowed.
 _Avoid_: Locked calendar, shared calendar, subscription
 
 **Event**:
