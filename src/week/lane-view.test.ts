@@ -189,7 +189,7 @@ test('Time entries run beside the day, merged back to back, with times, duration
   )
 })
 
-test('one customer keeps the same tint across day boundaries', async () => {
+test('one customer keeps the same tint and each segment its own details across day boundaries', async () => {
   const overnight: TimeEntryView = {
     ...mockups,
     start: '2026-12-15T23:00:00Z',
@@ -206,6 +206,124 @@ test('one customer keeps the same tint across day boundaries', async () => {
       part.closest<HTMLElement>('.lane')?.style.getPropertyValue('--customer-color'),
     ),
   ).toEqual(['#9de34a', '#9de34a'])
+  // Each day's segment keeps its own start and elapsed length.
+  expect(parts.map((part) => part.querySelector('.m')?.textContent?.trim())).toEqual([
+    '23:00 · 1h',
+    '00:00 · 1h',
+  ])
+})
+
+/** The two stacked lines of a card: its heading, then its time details. */
+function lines(part: HTMLElement) {
+  const heading = part.querySelector<HTMLElement>('.t')
+  const details = part.querySelector<HTMLElement>('.m')
+  expect(heading).not.toBeNull()
+  expect(details).not.toBeNull()
+  // In a column the two are on separate lines; in a row they share one.
+  expect(getComputedStyle(part).flexDirection).toBe('column')
+  expect(heading!.nextElementSibling).toBe(details)
+  return { heading: heading!.textContent?.trim(), details: details!.textContent?.trim() }
+}
+
+test.each(['combined', 'entries'] as const)(
+  'a Time entry card stacks its heading over its start and duration in the %s view',
+  async (view) => {
+    localStorage.setItem('tca.weekView', view)
+    const long = 'A very long description that would push the time details off the line'
+    serve({ tracker: ada, entries: [{ ...mockups, text: long }] })
+    render(WeekView, { zone: 'UTC' })
+
+    const part = await screen.findByRole('button', { name: /Acme · Website/ })
+    expect(lines(part)).toEqual({ heading: long, details: '08:00 · 1h' })
+  },
+)
+
+test('a Time entry without a description keeps its Customer and Project heading', async () => {
+  serve({ tracker: ada, entries: [{ ...mockups, text: null }] })
+  render(WeekView, { zone: 'UTC' })
+
+  const part = await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(lines(part)).toEqual({ heading: 'Acme · Website', details: '08:00 · 1h' })
+})
+
+test('a Time entry shorter than 30 minutes stays one compact line and still opens', async () => {
+  serve({
+    tracker: ada,
+    entries: [{ ...mockups, end: '2026-12-14T08:20:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const part = await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(part.classList.contains('short')).toBe(true)
+  // No room for a second line: just the heading, on the one line.
+  expect(part.querySelector('.m')).toBeNull()
+  expect(getComputedStyle(part).flexDirection).toBe('row')
+
+  await fireEvent.click(part)
+  expect(await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })).toBeTruthy()
+})
+
+test('a fold-crossing Time entry shows its wall start and elapsed duration', async () => {
+  vi.setSystemTime(new Date('2026-10-21T10:00:00Z'))
+  // 02:30 CEST to 03:30 CET on the Sunday the clocks fall back: two hours
+  // pass while the wall clock moves one.
+  serve({
+    tracker: ada,
+    entries: [{ ...mockups, start: '2026-10-25T00:30:00Z', end: '2026-10-25T02:30:00Z' }],
+  })
+  render(WeekView, { zone: 'Europe/Berlin' })
+
+  const part = await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(part.querySelector('.m')?.textContent?.trim()).toBe('02:30 · 2h')
+})
+
+test('adjacent entries keep their own start and duration in the Time entries view', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({ tracker: ada, entries: [mockups, review] })
+  render(WeekView, { zone: 'UTC' })
+
+  const parts = await screen.findAllByRole('button', { name: /Acme · Website/ })
+  expect(parts.map((part) => part.querySelector('.m')?.textContent?.trim())).toEqual([
+    '08:00 · 1h',
+    '09:00 · 45m',
+  ])
+})
+
+test('a short entry beside another keeps its own drawn height', async () => {
+  const ten = (id: number, start: string, end: string): TimeEntryView => ({
+    ...mockups,
+    id,
+    start,
+    end,
+    text: `Entry ${id}`,
+  })
+  serve({
+    tracker: ada,
+    entries: [
+      ten(1, '2026-12-14T08:00:00Z', '2026-12-14T08:10:00Z'),
+      ten(2, '2026-12-14T08:10:00Z', '2026-12-14T08:20:00Z'),
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const parts = await screen.findAllByRole('button', { name: /Acme · Website/ })
+  expect(parts).toHaveLength(2)
+  // HOUR is 60 with no measured height: the first is drawn only as tall
+  // as its ten minutes, never into the entry starting at its end.
+  expect(parseFloat(parts[0].style.height)).toBeLessThanOrEqual(10)
+  expect(parts.every((part) => part.classList.contains('short'))).toBe(true)
+})
+
+test('Time entry details truncate instead of spilling on a narrow card', async () => {
+  serve({ tracker: ada, entries: [{ ...mockups, text: 'A very long description' }] })
+  render(WeekView, { zone: 'UTC' })
+
+  const part = await screen.findByRole('button', { name: /Acme · Website/ })
+  const details = getComputedStyle(part.querySelector('.m')!)
+  expect(details.whiteSpace).toBe('nowrap')
+  expect(details.overflow).toBe('hidden')
+  expect(details.textOverflow).toBe('ellipsis')
+  expect(details.maxWidth).toBe('100%')
 })
 
 test('customers have distinct quiet tints while run labels and accessible names stay intact', async () => {
@@ -237,7 +355,7 @@ test('customers have distinct quiet tints while run labels and accessible names 
   expect(runs[1].classList.contains('unbillable')).toBe(true)
 })
 
-test('a custom customer color appears in the lane and entry editor', async () => {
+test('a custom customer color appears in the lane but not as a row in the editor', async () => {
   serve({ tracker: ada, entries: [{ ...mockups, colorCode: 0x1123456 }] })
   render(WeekView, { zone: 'UTC' })
   const run = await screen.findByRole('button', { name: /Acme · Website/ })
@@ -246,7 +364,9 @@ test('a custom customer color appears in the lane and entry editor', async () =>
   )
   await fireEvent.click(run)
   const editor = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
-  expect(editor.textContent).toContain('Acme · #123456')
+  // The booking path keeps the Customer; the Customer/color row is gone (#210).
+  for (const text of ['Acme', 'Website', 'Design']) expect(editor.textContent).toContain(text)
+  expect(editor.textContent).not.toContain('#123456')
 })
 
 test('Time entries distinguish known and unknown customer colors', async () => {
@@ -296,7 +416,7 @@ test('a run opens its editor, pre-filled from the entry (#126)', async () => {
   for (const text of ['Acme', 'Website', 'Design', '09:00–09:45', 'Review']) {
     expect(editor.textContent).toContain(text)
   }
-  expect(editor.textContent).toContain('Acme · Light green')
+  expect(editor.textContent).not.toContain('Light green')
   expect(within(editor).getByRole('button', { name: /^Save/ })).toBeTruthy()
   await fireEvent.keyDown(editor.querySelector('.track')!, { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())

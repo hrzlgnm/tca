@@ -39,8 +39,6 @@
     addDays,
     shiftWall,
     splitWall,
-    timeCustomerColorHex,
-    timeCustomerColorName,
     wallAt,
     wallMinutes,
     zonedInstant,
@@ -669,8 +667,6 @@
     element.focus()
   }
   const clock = (instant: string) => wallAt(instant, zone).slice(11, 16)
-  const colorName = (code: number | null | undefined) =>
-    timeCustomerColorName(code) ?? 'No color known'
 </script>
 
 {#snippet deleteEntryButton()}
@@ -700,16 +696,6 @@
 >
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="track" {onkeydown} tabindex="-1" {@attach focus}>
-    {#if entryTarget}
-      <p class="customer-color">
-        <span
-          class="swatch"
-          aria-hidden="true"
-          style:background={timeCustomerColorHex(entryTarget.entry.colorCode) ?? 'var(--muted)'}
-        ></span>
-        {entryTarget.entry.customer} · {colorName(entryTarget.entry.colorCode)}
-      </p>
-    {/if}
     {#if entryTarget?.reason && entryTarget.apply === 'update'}
       <p class="path">
         {entryTarget.entry.customer} › <b>{entryTarget.entry.project ?? 'No project'}</b> ›
@@ -718,9 +704,9 @@
       <p class="muted">
         {wallAt(entryTarget.entry.start, zone).slice(0, 10)} · {clock(
           entryTarget.entry.start,
-        )}–{clock(entryTarget.entry.end)} · {entryTarget.entry.billable
-          ? 'billable'
-          : 'not billable'} · {entryTarget.entry.text ?? ''}
+        )}–{clock(entryTarget.entry.end)}{#if entryTarget.entry.billable}
+          · <span class="billable" role="img" aria-label="Billable">€</span>{/if}
+        {entryTarget.entry.text ? ` · ${entryTarget.entry.text}` : ''}
       </p>
       <p class="warn" role="note">{entryTarget.reason}</p>
       <div class="actions">
@@ -734,9 +720,12 @@
           › {names.subproject}{/if} › <b>{names.service}</b>
       </p>
       <p class="muted">
-        {times ? `${clock(times.start)}–${clock(times.end)}` : ''} · {duration(length)} · {billable
-          ? 'billable'
-          : 'not billable'}{entryTarget?.apply === 'update' ? ` · ${text}` : ''}
+        {times ? `${clock(times.start)}–${clock(times.end)}` : ''} · {duration(
+          length,
+        )}{#if billable}
+          · <span class="billable" role="img" aria-label="Billable">
+            €
+          </span>{/if}{entryTarget?.apply === 'update' ? ` · ${text}` : ''}
       </p>
       {#if entryTarget?.apply !== 'update'}
         {@render descriptionField()}
@@ -849,20 +838,6 @@
   }
   .path {
     font-size: 13.5px;
-  }
-  .customer-color {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12.5px;
-    color: var(--muted);
-  }
-  .swatch {
-    flex: 0 0 0.75rem;
-    width: 0.75rem;
-    height: 0.75rem;
-    border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
-    border-radius: 50%;
   }
   .muted {
     color: var(--muted);
