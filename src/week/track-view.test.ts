@@ -952,8 +952,8 @@ test('a tracked Event shows its check and c opens its entry instead of booking t
   expect(calls.map(([cmd]) => cmd)).not.toContain('get_clockodo_pickers')
 })
 
-test('c on a tracked Event opens its entry even with the lane hidden', async () => {
-  localStorage.setItem('tca.timeLane', 'off')
+test('c on a tracked Event does nothing in the Calendar view (#134)', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
   const planning = {
     ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
     trackedEntryId: 1,
@@ -965,10 +965,11 @@ test('c on a tracked Event opens its entry even with the lane hidden', async () 
   })
   render(WeekView, { zone: 'UTC' })
 
-  await screen.findByRole('article', { name: /Planning/ })
+  const card = await screen.findByRole('article', { name: /Planning/ })
+  expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  expect(await screen.findByRole('dialog', { name: /Time entry: Acme/ })).toBeTruthy()
+  expect(screen.queryByRole('dialog')).toBeNull()
 })
 
 test('a cleared time field disables booking instead of breaking the dialog', async () => {

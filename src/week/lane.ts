@@ -12,15 +12,17 @@ import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from './l
 export const LANE_SHARE = 0.36
 
 /** Where a day's Events go when the lane takes its right side. */
-export const squeezed = (column: Column): Column => ({
+export const squeezed = (column: Column, share = LANE_SHARE): Column => ({
   ...column,
-  width: column.width * (1 - LANE_SHARE),
+  width: column.width * (1 - share),
 })
 
-/** The lane's place in a day, in percent of the grid. */
-export const laneBox = (column: Column) => ({
-  left: column.left + column.width * (1 - LANE_SHARE),
-  width: column.width * LANE_SHARE,
+/** The lane's place in a day, in percent of the grid: `LANE_SHARE` of it
+ * beside the Events, or the whole column (a share of 1) in the Time
+ * entries view (#134). */
+export const laneBox = (column: Column, share = LANE_SHARE) => ({
+  left: column.left + column.width * (1 - share),
+  width: column.width * share,
 })
 
 /** Back-to-back Time entries of one customer, project, service and
