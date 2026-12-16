@@ -605,6 +605,7 @@ test('an Invitation shows its details read-only, and keys do not move it', async
   expect(within(popover).queryByRole('textbox')).toBeNull()
   await waitFor(() => expect(popover.textContent).toContain('Organized by Boss'))
   expect(popover.textContent).toContain('me@example.com (you)')
+  expect(within(popover).getByRole('button', { name: 'Save reminders' })).toBeTruthy()
 })
 
 test('a gone Calendar Event says its Calendar is gone, not a Reply', async () => {
@@ -619,6 +620,10 @@ test('a gone Calendar Event says its Calendar is gone, not a Reply', async () =>
   await fireEvent.keyDown(window, { key: 'Tab' })
 
   expect(await screen.findByText(/its Calendar is gone from the server/)).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  expect(within(popover).queryByLabelText('Reminders')).toBeNull()
+  expect(within(popover).queryByRole('button', { name: 'Save reminders' })).toBeNull()
 })
 
 test('a read-only Calendar Event says its Calendar is read-only, in the popover too', async () => {
@@ -643,6 +648,8 @@ test('a read-only Calendar Event says its Calendar is read-only, in the popover 
   expect(within(popover).queryByRole('textbox')).toBeNull()
   expect(popover.textContent).toContain('Its Calendar is read-only.')
   expect(popover.textContent).not.toContain('Reply')
+  expect(within(popover).queryByLabelText('Reminders')).toBeNull()
+  expect(within(popover).queryByRole('button', { name: 'Save reminders' })).toBeNull()
 })
 
 test('an open Event popover follows its Calendar turning read-only', async () => {
@@ -660,6 +667,7 @@ test('an open Event popover follows its Calendar turning read-only', async () =>
   await emit('calendarChanged', { calendarIds: [1] })
   await waitFor(() => expect(popover.textContent).toContain('Its Calendar is read-only.'))
   expect(within(popover).queryByRole('textbox')).toBeNull()
+  expect(within(popover).queryByLabelText('Reminders')).toBeNull()
 })
 
 test('an open Event popover closes when its Calendar turns Disabled', async () => {

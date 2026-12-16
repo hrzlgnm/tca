@@ -38,7 +38,6 @@ fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_notification::init())
         // Must be registered first: a second launch focuses the running instance and exits.
         .plugin(
             tauri_plugin_single_instance::Builder::new()
@@ -54,6 +53,7 @@ fn main() {
                 .dbus_id(identity::effective_identifier().to_string())
                 .build(),
         )
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // A store that can't be opened (no data folder, corrupt, or from
             // a newer tca) is reported in the window rather than aborting.

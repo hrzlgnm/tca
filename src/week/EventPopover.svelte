@@ -105,6 +105,11 @@
   const choices = $derived(
     calendars.filter((calendar) => !calendar.gone && !calendar.readOnly && !calendar.disabled),
   )
+  const canEditReminders = $derived(
+    !occurrence?.calendarReadOnly &&
+      !occurrence?.calendarDisabled &&
+      choices.some((calendar) => calendar.id === occurrence?.id.calendarId),
+  )
   // Moving an Event reaches only its own Account's Calendars: the move
   // is one change, created and deleted under one Account's sync.
   const accountId = $derived(
@@ -313,37 +318,39 @@
           </button>
         </div>
       {/if}
-      <div class="reminders" aria-label="Reminders">
-        {#each reminderChoices as minutes}
+      {#if canEditReminders}
+        <div class="reminders" aria-label="Reminders">
+          {#each reminderChoices as minutes}
+            <button
+              type="button"
+              class:chosen={reminderOffsets.includes(minutes)}
+              aria-pressed={reminderOffsets.includes(minutes)}
+              onclick={() => toggleReminder(minutes)}
+            >
+              {minutes === 0
+                ? 'At start'
+                : minutes === 60
+                  ? '1 h'
+                  : minutes === 1440
+                    ? '1 day'
+                    : `${minutes} min`}
+            </button>
+          {/each}
+        </div>
+        <div class="actions">
           <button
             type="button"
-            class:chosen={reminderOffsets.includes(minutes)}
-            aria-pressed={reminderOffsets.includes(minutes)}
-            onclick={() => toggleReminder(minutes)}
+            onclick={() =>
+              onsave({
+                fields: { reminders: reminderOffsets },
+                calendarId,
+                scope: 'all',
+              })}
           >
-            {minutes === 0
-              ? 'At start'
-              : minutes === 60
-                ? '1 h'
-                : minutes === 1440
-                  ? '1 day'
-                  : `${minutes} min`}
+            Save reminders
           </button>
-        {/each}
-      </div>
-      <div class="actions">
-        <button
-          type="button"
-          onclick={() =>
-            onsave({
-              fields: { reminders: reminderOffsets },
-              calendarId,
-              scope: 'all',
-            })}
-        >
-          Save reminders
-        </button>
-      </div>
+        </div>
+      {/if}
       {#if ontrack}
         <div class="actions">{@render trackButton(ontrack)}</div>
       {/if}
@@ -501,7 +508,7 @@
     border: 1px solid var(--line2);
     border-radius: 999px;
     background: transparent;
-    color: var(--muted);
+    color: var(--fg);
     padding: 4px 8px;
     font: inherit;
     font-size: 12px;
