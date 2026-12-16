@@ -201,6 +201,19 @@ pub struct OccurrenceView {
     pub tracked_entry_id: Option<i64>,
 }
 
+/// One desktop Reminder due in a wall-clock planning window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderView {
+    pub calendar_id: i64,
+    pub uid: String,
+    pub recurrence_id: Option<String>,
+    pub trigger_at: String,
+    pub title: String,
+    pub location: Option<String>,
+    pub meeting_url: Option<String>,
+}
+
 /// [`get_range`]'s question. Dates are in the Display zone; both ends are
 /// included.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -449,6 +462,209 @@ pub fn range_window(
     Ok(midnight(from)?..midnight(after)?)
 }
 
+/// Desktop Reminders due in `[from_instant, to_instant)`, planned from
+/// the local view so Pending edits are included.
+pub fn get_due_reminders(
+    store: &Store,
+    from_instant: &str,
+    to_instant: &str,
+    zone_name: &str,
+) -> Result<Vec<ReminderView>, ApiError> {
+    let display = display_zone(zone_name)?;
+    let from: Timestamp = from_instant
+        .parse()
+        .map_err(|err| ApiError::validation(format!("bad from instant: {err}")))?;
+    let to: Timestamp = to_instant
+        .parse()
+        .map_err(|err| ApiError::validation(format!("bad to instant: {err}")))?;
+
+    let mut usernames = HashMap::new();
+    for account in store.accounts()? {
+        usernames.insert(account.id, account.account.username);
+    }
+    let mut calendars = HashMap::new();
+    for calendar in store.all_calendars()? {
+        if !calendar.gone && !calendar.disabled && !calendar.hidden {
+            calendars.insert(calendar.id, usernames.get(&calendar.account).cloned());
+        }
+    }
+
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    let actions = store.reminder_actions()?;
+    for action in &actions {
+        if action.action != "snooze" {
+            continue;
+        }
+        let Some(until) = action.snooze_until else {
+            continue;
+        };
+        if until < from.as_second() || until >= to.as_second() {
+            continue;
+        }
+        let Some(local) = store.local_events()?.into_iter().find(|local| {
+            local.event.uid() == action.uid && calendars.contains_key(&local.calendar)
+        }) else {
+            continue;
+        };
+        let key = (
+            action.uid.clone(),
+            (!action.recurrence_id.is_empty()).then(|| action.recurrence_id.clone()),
+            action.trigger_at,
+        );
+        if seen.insert(key) {
+            found.push(ReminderView {
+                calendar_id: local.calendar.raw(),
+                uid: action.uid.clone(),
+                recurrence_id: (!action.recurrence_id.is_empty())
+                    .then(|| action.recurrence_id.clone()),
+                trigger_at: Timestamp::from_second(action.trigger_at)
+                    .ok()
+                    .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+                    .unwrap_or_default(),
+                title: local.event.summary().unwrap_or(action.uid.clone()),
+                location: local.event.location(action.recurrence_id.as_str()),
+                meeting_url: None,
+            });
+        }
+    }
+    for local in store.local_events()? {
+        let Some(me) = calendars.get(&local.calendar).cloned().flatten() else {
+            continue;
+        };
+        let bytes = local.event.to_bytes();
+        let raw = String::from_utf8_lossy(&bytes);
+        if raw.contains("STATUS:CANCELLED") {
+            continue;
+        }
+        let people = local.event.people("");
+        let declined = people.attendees.iter().any(|attendee| {
+            attendee
+                .address
+                .eq_ignore_ascii_case(&format!("mailto:{me}"))
+                && attendee
+                    .partstat
+                    .as_deref()
+                    .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
+        });
+        if declined {
+            continue;
+        }
+        for reminder in local.event.reminders(from..to, &display) {
+            let recurrence_id = "";
+            if let Some(action) = actions.iter().find(|action| {
+                action.uid == local.event.uid()
+                    && action.recurrence_id == recurrence_id
+                    && action.trigger_at == reminder.at.as_second()
+            }) {
+                match action.action.as_str() {
+                    "dismiss" | "fired" => continue,
+                    "snooze"
+                        if action
+                            .snooze_until
+                            .is_some_and(|until| until > to.as_second()) =>
+                    {
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            let key = (
+                local.event.uid().to_owned(),
+                None::<String>,
+                reminder.at.as_second(),
+            );
+            if !seen.insert(key) {
+                continue;
+            }
+            found.push(ReminderView {
+                calendar_id: local.calendar.raw(),
+                uid: local.event.uid().to_owned(),
+                recurrence_id: None,
+                trigger_at: reminder.at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                title: reminder.summary,
+                location: local.event.location(""),
+                meeting_url: None,
+            });
+        }
+    }
+    found.sort_by(|a, b| a.trigger_at.cmp(&b.trigger_at).then(a.uid.cmp(&b.uid)));
+    Ok(found)
+}
+
+/// Snoozes one Reminder locally for five minutes or the requested deadline.
+pub fn snooze_reminder(
+    store: &Store,
+    calendar_id: i64,
+    uid: &str,
+    recurrence_id: Option<&str>,
+    trigger_at: &str,
+    snooze_until: &str,
+) -> Result<(), ApiError> {
+    let trigger: Timestamp = trigger_at
+        .parse()
+        .map_err(|err| ApiError::validation(format!("bad trigger instant: {err}")))?;
+    let until: Timestamp = snooze_until
+        .parse()
+        .map_err(|err| ApiError::validation(format!("bad snooze instant: {err}")))?;
+    store
+        .set_reminder_action(
+            CalendarId::from_raw(calendar_id),
+            uid,
+            recurrence_id.unwrap_or_default(),
+            trigger.as_second(),
+            "snooze",
+            Some(until.as_second()),
+        )
+        .map_err(ApiError::from)
+}
+
+/// Records that a Reminder was fired once, so later ticks do not repeat it.
+pub fn mark_reminder_fired(
+    store: &Store,
+    calendar_id: i64,
+    uid: &str,
+    recurrence_id: Option<&str>,
+    trigger_at: &str,
+) -> Result<(), ApiError> {
+    let trigger: Timestamp = trigger_at
+        .parse()
+        .map_err(|err| ApiError::validation(format!("bad trigger instant: {err}")))?;
+    store
+        .set_reminder_action(
+            CalendarId::from_raw(calendar_id),
+            uid,
+            recurrence_id.unwrap_or_default(),
+            trigger.as_second(),
+            "fired",
+            None,
+        )
+        .map_err(ApiError::from)
+}
+
+/// Dismisses one Reminder locally; the server VALARM stays untouched.
+pub fn dismiss_reminder(
+    store: &Store,
+    calendar_id: i64,
+    uid: &str,
+    recurrence_id: Option<&str>,
+    trigger_at: &str,
+) -> Result<(), ApiError> {
+    let trigger: Timestamp = trigger_at
+        .parse()
+        .map_err(|err| ApiError::validation(format!("bad trigger instant: {err}")))?;
+    store
+        .set_reminder_action(
+            CalendarId::from_raw(calendar_id),
+            uid,
+            recurrence_id.unwrap_or_default(),
+            trigger.as_second(),
+            "dismiss",
+            None,
+        )
+        .map_err(ApiError::from)
+}
+
 /// Every Occurrence in the Calendars asked for, from `fromDate` to
 /// `toDate` in the Display zone, in time order.
 pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiError> {
@@ -646,6 +862,8 @@ pub struct EventFields {
     pub location: Option<String>,
     pub start: Option<String>,
     pub end: Option<String>,
+    #[serde(default)]
+    pub reminders: Option<Vec<i64>>,
 }
 
 /// [`create_event`]'s question: a timed Event in one Calendar.
@@ -679,6 +897,7 @@ pub fn create_event(
             location: new.location.clone(),
             start: Some(new.start.clone()),
             end: Some(new.end.clone()),
+            reminders: None,
         },
         &display,
     )?;

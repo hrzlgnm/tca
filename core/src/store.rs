@@ -274,6 +274,19 @@ CREATE TABLE time_customer_booking_preferences (
     CHECK (service_id IS NOT NULL OR service IS NULL)
 ) STRICT, WITHOUT ROWID;
 "#,
+    r#"
+-- Local Reminder actions. The server's VALARM bytes stay unchanged;
+-- Dismiss and Snooze are per-tca acknowledgements only.
+CREATE TABLE reminder_actions (
+    calendar_id  INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
+    uid          TEXT NOT NULL,
+    recurrence_id TEXT NOT NULL DEFAULT '',
+    trigger_at   INTEGER NOT NULL,
+    action       TEXT NOT NULL CHECK (action IN ('fired', 'dismiss', 'snooze')),
+    snooze_until INTEGER,
+    PRIMARY KEY (calendar_id, uid, recurrence_id, trigger_at)
+) STRICT;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -534,6 +547,16 @@ impl CalendarId {
 pub const CALENDAR_COLORS: [&str; 7] = [
     "#6e56cf", "#0b8fd6", "#12a37f", "#d98a0b", "#d9473f", "#d63f8c", "#5a7d8f",
 ];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredReminderAction {
+    pub calendar: CalendarId,
+    pub uid: String,
+    pub recurrence_id: String,
+    pub trigger_at: i64,
+    pub action: String,
+    pub snooze_until: Option<i64>,
+}
 
 /// A Calendar of an Account, as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1721,6 +1744,53 @@ impl Store {
             "SELECT id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override FROM calendars ORDER BY id",
         )?;
         let rows = stmt.query_map([], calendar_from_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Records a local Dismiss or Snooze for one Reminder identity.
+    pub fn set_reminder_action(
+        &self,
+        calendar: CalendarId,
+        uid: &str,
+        recurrence_id: &str,
+        trigger_at: i64,
+        action: &str,
+        snooze_until: Option<i64>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO reminder_actions
+             (calendar_id, uid, recurrence_id, trigger_at, action, snooze_until)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (calendar_id, uid, recurrence_id, trigger_at)
+             DO UPDATE SET action = excluded.action, snooze_until = excluded.snooze_until",
+            params![
+                calendar.raw(),
+                uid,
+                recurrence_id,
+                trigger_at,
+                action,
+                snooze_until,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// All locally recorded Reminder actions.
+    pub fn reminder_actions(&self) -> Result<Vec<StoredReminderAction>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT calendar_id, uid, recurrence_id, trigger_at, action, snooze_until
+             FROM reminder_actions",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(StoredReminderAction {
+                calendar: CalendarId::from_raw(row.get(0)?),
+                uid: row.get(1)?,
+                recurrence_id: row.get(2)?,
+                trigger_at: row.get(3)?,
+                action: row.get(4)?,
+                snooze_until: row.get(5)?,
+            })
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 

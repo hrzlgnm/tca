@@ -15,6 +15,7 @@
     start: WallTime
     end: WallTime
     location: string
+    reminders?: number[]
     calendarId: number
     /** How long it really lasts, in minutes: across a fall-back the
      * shown end can read before the start. */
@@ -73,6 +74,7 @@
   let from = $state('')
   let to = $state('')
   let calendarId = $state(-1)
+  let reminderOffsets = $state<number[]>([])
   let filled: Draft | null = null
   $effect.pre(() => {
     const next = draft
@@ -85,6 +87,7 @@
       from = keep(from, filled ? time(filled.start) : undefined, time(next.start))
       to = keep(to, filled ? time(filled.end) : undefined, time(next.end))
       calendarId = keep(calendarId, filled?.calendarId, next.calendarId)
+      reminderOffsets = keep(reminderOffsets, filled?.reminders, next.reminders ?? [])
       filled = next
     })
   })
@@ -120,6 +123,12 @@
     }
     return onGrid(from) && onGrid(to) ? 300 : 'any'
   })
+
+  function toggleReminder(minutes: number) {
+    reminderOffsets = reminderOffsets.includes(minutes)
+      ? reminderOffsets.filter((offset) => offset !== minutes)
+      : [...reminderOffsets, minutes].sort((a, b) => b - a)
+  }
 
   function fields(): Saved | null {
     if (isNew && !choices.some((calendar) => calendar.id === calendarId)) {
@@ -157,6 +166,9 @@
     if (!allDay && (isNew || timesTouched)) {
       changed.start = start
       changed.end = end
+    }
+    if (isNew || reminderOffsets.join(',') !== (draft.reminders ?? []).join(',')) {
+      changed.reminders = reminderOffsets
     }
     if (!isNew && occurrence && calendarId !== occurrence.id.calendarId) {
       changed.calendarId = calendarId
@@ -306,6 +318,24 @@
         {/if}
       {/if}
       <input aria-label="Location" placeholder="Location" bind:value={location} />
+      <div class="reminders" aria-label="Reminders">
+        {#each [0, 5, 10, 15, 30, 60, 1440] as minutes}
+          <button
+            type="button"
+            class:chosen={reminderOffsets.includes(minutes)}
+            aria-pressed={reminderOffsets.includes(minutes)}
+            onclick={() => toggleReminder(minutes)}
+          >
+            {minutes === 0
+              ? 'At start'
+              : minutes < 60
+                ? `${minutes} min`
+                : minutes === 60
+                  ? '1 h'
+                  : '1 day'}
+          </button>
+        {/each}
+      </div>
       <select aria-label="Calendar" bind:value={calendarId}>
         {#each isNew ? choices : moveChoices as calendar (calendar.id)}
           <option value={calendar.id}>{calendar.name}</option>
@@ -373,6 +403,24 @@
   }
   .muted {
     color: var(--muted);
+  }
+  .reminders {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .reminders button {
+    border: 1px solid var(--line2);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--muted);
+    padding: 4px 8px;
+    font: inherit;
+    font-size: 12px;
+  }
+  .reminders button.chosen {
+    border-color: var(--accent);
+    color: var(--fg);
   }
   .error {
     color: var(--danger);

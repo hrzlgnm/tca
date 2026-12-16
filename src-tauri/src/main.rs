@@ -8,6 +8,7 @@ mod accounts;
 mod calendar;
 mod identity;
 mod navigation;
+mod reminders;
 mod sync;
 mod time_tracker;
 
@@ -37,6 +38,7 @@ fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         // Must be registered first: a second launch focuses the running instance and exits.
         .plugin(
             tauri_plugin_single_instance::Builder::new()
@@ -69,6 +71,7 @@ fn main() {
                 store,
             });
             app.manage(Arc::clone(&accounts));
+            reminders::start(app.handle().clone(), Arc::clone(&accounts))?;
             // Background sync (issue #104): a full reconcile on start, then
             // every five minutes; commands queue runs as changes land.
             let background = sync::BackgroundSync::new(app.handle().clone(), accounts);
@@ -135,6 +138,9 @@ fn main() {
             time_tracker::update_time_entry,
             time_tracker::restore_time_entry,
             time_tracker::delete_time_entry,
+            reminders::get_due_reminders,
+            reminders::snooze_reminder,
+            reminders::dismiss_reminder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tca");

@@ -18,3 +18,5 @@ tauri-plugin-single-instance = "2"
 keyring = "4.2"
 serde = { version = "1", features = ["derive"] }
 tca-core = { path = "../core" }
+tauri-plugin-notification = "2.8.1"
+jiff = "=1.1.1"

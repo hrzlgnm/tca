@@ -460,6 +460,8 @@ export interface EventFields {
   location?: string
   start?: WallTime
   end?: WallTime
+  /** Relative Reminder offsets in minutes; negative or zero are before start. */
+  reminders?: number[]
 }
 
 export interface NewEvent {
@@ -499,6 +501,49 @@ export const getSyncOutcomes = () => invoke<SyncOutcome[]>('sync_outcomes')
 /** Removes a live outcome from the replay queue. */
 export const acknowledgeSyncOutcome = (key: string) =>
   invoke<null>('acknowledge_sync_outcome', { key })
+
+export interface ReminderView {
+  calendarId: number
+  uid: string
+  recurrenceId: string | null
+  triggerAt: string
+  title: string
+  location: string | null
+  meetingUrl: string | null
+}
+
+export const getDueReminders = (fromInstant: string, toInstant: string, zoneName: string) =>
+  invoke<ReminderView[]>('get_due_reminders', {
+    fromInstant,
+    toInstant,
+    zoneName,
+  })
+export const snoozeReminder = (
+  calendarId: number,
+  uid: string,
+  recurrenceId: string | null,
+  triggerAt: string,
+  snoozeUntil: string,
+) =>
+  invoke<null>('snooze_reminder', {
+    calendarId,
+    uid,
+    recurrenceId,
+    triggerAt,
+    snoozeUntil,
+  })
+export const dismissReminder = (
+  calendarId: number,
+  uid: string,
+  recurrenceId: string | null,
+  triggerAt: string,
+) =>
+  invoke<null>('dismiss_reminder', {
+    calendarId,
+    uid,
+    recurrenceId,
+    triggerAt,
+  })
 
 /** The core's events. Each says only what changed; re-pull after it. */
 export const CoreEvent = {

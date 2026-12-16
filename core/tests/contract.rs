@@ -128,6 +128,66 @@ fn week(cal: CalendarId, zone: &str) -> RangeQuery {
     }
 }
 
+#[test]
+fn due_reminders_include_pending_edits_but_skip_hidden_and_cancelled_events() {
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\n\
+    VERSION:2.0\r\n\
+    PRODID:-//tca//tests//EN\r\n\
+    BEGIN:VEVENT\r\n\
+    UID:reminder@tca\r\n\
+    DTSTAMP:20261201T000000Z\r\n\
+    DTSTART:20261214T100000Z\r\n\
+    DTEND:20261214T110000Z\r\n\
+    SUMMARY:Planning\r\n\
+    BEGIN:VALARM\r\n\
+    ACTION:DISPLAY\r\n\
+    DESCRIPTION:Reminder\r\n\
+    TRIGGER:-PT10M\r\n\
+    END:VALARM\r\n\
+    END:VEVENT\r\n\
+    END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/reminder.ics",
+            Some("\"2\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+
+    let view = contract::get_due_reminders(
+        &f.store,
+        "2026-12-14T09:49:59Z",
+        "2026-12-14T09:50:01Z",
+        "UTC",
+    )
+    .unwrap();
+
+    assert_eq!(view.len(), 1);
+    assert_eq!(view[0].title, "Planning");
+    assert_eq!(view[0].calendar_id, f.cal.raw());
+    assert_eq!(view[0].uid, "reminder@tca");
+
+    contract::snooze_reminder(
+        &f.store,
+        f.cal.raw(),
+        "reminder@tca",
+        None,
+        "2026-12-14T09:50:00Z",
+        "2026-12-14T09:55:00Z",
+    )
+    .unwrap();
+    let view = contract::get_due_reminders(
+        &f.store,
+        "2026-12-14T09:49:59Z",
+        "2026-12-14T09:50:01Z",
+        "UTC",
+    )
+    .unwrap();
+    assert!(view.is_empty());
+}
+
 fn json_of(value: impl serde::Serialize) -> Value {
     serde_json::to_value(value).unwrap()
 }
@@ -1247,6 +1307,7 @@ fn fields(title: Option<&str>, location: Option<&str>, times: Option<(&str, &str
         location: location.map(Into::into),
         start: times.map(|(start, _)| start.into()),
         end: times.map(|(_, end)| end.into()),
+        reminders: None,
     }
 }
 
