@@ -601,6 +601,39 @@ test('Ctrl+dragging a lane entry copies it on drop, unlinked (#126)', async () =
   })
 })
 
+test('Ctrl+Shift+drop lets you edit a copied Time entry description before booking', async () => {
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    booked: manualBooked,
+    pickers: entryPickers,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(12)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, ctrlKey: true, shiftKey: true, pointerId: 1 })
+
+  await screen.findByRole('dialog', { name: 'Copy a Time entry in Clockodo' })
+  const description = await screen.findByRole('textbox', { name: 'Description' })
+  expect(description).toHaveProperty('value', 'Mockups')
+  expect(document.activeElement).toBe(description)
+  await fireEvent.input(description, { target: { value: 'Reviewed mockups' } })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    occurrenceId: null,
+    start: '2026-12-14T11:30:00Z',
+    end: '2026-12-14T12:30:00Z',
+    text: 'Reviewed mockups',
+  })
+})
+
 test('Shift+drop opens the editor on the pending move; Esc applies nothing (#126)', async () => {
   const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
   render(WeekView, { zone: 'UTC' })

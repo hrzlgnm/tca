@@ -678,9 +678,9 @@
       <p class="muted">
         {times ? `${clock(times.start)}–${clock(times.end)}` : ''} · {duration(length)} · {billable
           ? 'billable'
-          : 'not billable'}{target.kind === 'entry' ? ` · ${text}` : ''}
+          : 'not billable'}{entryTarget?.apply === 'update' ? ` · ${text}` : ''}
       </p>
-      {#if target.kind !== 'entry'}
+      {#if entryTarget?.apply !== 'update'}
         {@render descriptionField()}
       {/if}
       {#if confirmNote}<p class="muted">{confirmNote}</p>{/if}
