@@ -475,6 +475,24 @@ test('a custom reminder can be added, removed, and saved', async () => {
   await waitFor(() => expect(sent[0][1].event).not.toHaveProperty('reminders'))
 })
 
+test('Enter adds a custom reminder without saving the Event', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Focus' } })
+  const input = within(popover).getByLabelText('Custom reminder minutes')
+  await fireEvent.input(input, { target: { value: '7' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  expect(sent).toEqual([])
+  expect(within(popover).getByRole('button', { name: '7 min' })).toBeTruthy()
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() => expect(sent[0][1].event).toHaveProperty('reminders', [7]))
+})
+
 test.each([false, true])(
   'an existing custom reminder is visible and removable (readOnly: %s)',
   async (readOnly) => {
@@ -485,6 +503,7 @@ test.each([false, true])(
     render(WeekView, { zone: 'UTC' })
     await screen.findByRole('article', { name: /Standup/ })
     const popover = await openFirst('Standup')
+    expect(within(popover).getByRole('group', { name: 'Reminders' })).toBeTruthy()
     const custom = await within(popover).findByRole('button', { name: '7 min' })
     expect(custom.getAttribute('aria-pressed')).toBe('true')
     await fireEvent.click(custom)

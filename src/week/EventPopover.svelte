@@ -319,7 +319,7 @@
         </div>
       {/if}
       {#if canEditReminders}
-        <div class="reminders" aria-label="Reminders">
+        <div class="reminders" role="group" aria-label="Reminders">
           {#each reminderChoices as minutes}
             <button
               type="button"
@@ -399,7 +399,7 @@
           </button>
         </div>
       {/if}
-      <div class="reminders" aria-label="Reminders">
+      <div class="reminders" role="group" aria-label="Reminders">
         {#each reminderChoices as minutes}
           <button
             type="button"
@@ -425,6 +425,7 @@
           onkeydown={(event) => {
             if (event.key === 'Enter') {
               event.preventDefault()
+              event.stopPropagation()
               addCustomReminder()
             }
           }}
