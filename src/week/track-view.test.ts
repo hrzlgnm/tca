@@ -852,6 +852,40 @@ test('dragging a second-pass fold entry keeps its pass (#126 review)', async () 
   })
 })
 
+test('a drag into the spring-forward gap previews where the drop books (#134 review)', async () => {
+  vi.setSystemTime(new Date('2026-03-25T10:00:00Z'))
+  // 01:00–01:30 CET on the Sunday clocks skip 02:00–03:00.
+  const early = {
+    ...mockups,
+    id: 9,
+    start: '2026-03-29T00:00:00Z',
+    end: '2026-03-29T00:30:00Z',
+    text: 'Gap move',
+  }
+  const calls = serve({ tracker: ada, entries: [early], pickers: entryPickers })
+  render(WeekView, { zone: 'Europe/Berlin' })
+
+  const run = await screen.findByRole('button', { name: /Gap move/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const column = columns(weekDays('2026-03-25'), '2026-03-25')[6]
+  const x = ((column.left + column.width * 0.82) / 100) * WIDTH
+  const from = { clientX: x, clientY: 1.25 * HOUR }
+  // 02:30 on the wall does not exist that day: the drop books 03:30.
+  const to = { clientX: x, clientY: 2.75 * HOUR }
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  const preview = await screen.findByTestId('entry-preview')
+  expect(preview.textContent).toContain('03:30 – 04:00')
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({ start: '2026-03-29T01:30:00Z', end: '2026-03-29T02:00:00Z' })
+})
+
 test('opening the editor during a pending drop shows the settled fields (#126 review)', async () => {
   let release!: () => void
   const gate = new Promise<void>((resolve) => (release = resolve))

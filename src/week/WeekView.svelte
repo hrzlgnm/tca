@@ -1564,9 +1564,12 @@
     if (!entryDrag?.travelled || !entryDrag.point) return null
     const placed = entryPlacement(entryDrag.entry, entryDrag.offset, entryDrag.point)
     if (!placed) return null
-    const column = visibleDays.indexOf(splitWall(placed.startWall).day)
+    // From the placed instant, as the drop books it, not the pointer's
+    // wall label: they differ across a DST transition (#134 review).
+    const startAt = splitWall(wallAt(placed.start, zone))
+    const column = visibleDays.indexOf(startAt.day)
     if (column < 0) return null
-    const start = splitWall(placed.startWall).minutes / 60
+    const start = startAt.minutes / 60
     const endWall = splitWall(wallAt(placed.end, zone)).minutes / 60
     const elapsed = (Date.parse(placed.end) - Date.parse(placed.start)) / 3_600_000
     const end = Math.min(24, Math.max(endWall, start + elapsed))
