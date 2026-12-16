@@ -17,6 +17,7 @@
 </script>
 
 <script lang="ts">
+  import { tick } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import { fly } from 'svelte/transition'
   import { motion } from './motion'
@@ -84,13 +85,18 @@
 
   function show() {
     open = true
-    setActive(Math.max(chosenIndex, 0))
+    setActive(Math.max(chosenIndex, 0), false)
     measure()
+    watchLayout()
+    // The options render on the next update: scroll to the active one then.
+    void tick().then(scrollActive)
   }
 
   function hide() {
     open = false
     typed = ''
+    layout?.disconnect()
+    layout = undefined
   }
 
   function pick(index: number) {
@@ -107,14 +113,20 @@
     value = choices[next].id
   }
 
-  /** Moves the highlight, keeping the row in view. */
-  function setActive(index: number) {
+  function scrollActive() {
+    if (!open) return
+    document.getElementById(optionId(active))?.scrollIntoView?.({ block: 'nearest' })
+  }
+
+  /** Moves the highlight, keeping the row in view (unless the list is
+   * still rendering, as when it just opened). */
+  function setActive(index: number, scroll = true) {
     if (choices.length === 0) {
       active = 0
       return
     }
     active = Math.max(0, Math.min(index, choices.length - 1))
-    document.getElementById(optionId(active))?.scrollIntoView?.({ block: 'nearest' })
+    if (scroll) scrollActive()
   }
 
   function move(by: 1 | -1) {
@@ -208,7 +220,29 @@
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(measure)
   }
-  $effect(() => () => cancelAnimationFrame(frame))
+
+  // Late Event details can grow the popover above the field, moving it
+  // without a scroll or a window resize: watch the container it scrolls in.
+  let layout: ResizeObserver | undefined
+  function scrollContainer(element: HTMLElement | undefined) {
+    for (let node = element?.parentElement; node; node = node.parentElement) {
+      if (/(auto|scroll)/.test(getComputedStyle(node).overflowY)) return node
+    }
+    return null
+  }
+  function watchLayout() {
+    layout?.disconnect()
+    layout = undefined
+    const container = scrollContainer(trigger)
+    if (!container || typeof ResizeObserver === 'undefined') return
+    layout = new ResizeObserver(follow)
+    layout.observe(container)
+  }
+
+  $effect(() => () => {
+    cancelAnimationFrame(frame)
+    layout?.disconnect()
+  })
 </script>
 
 <svelte:window onpointerdown={outside} onresize={follow} onscrollcapture={follow} />
