@@ -242,14 +242,13 @@
   let uncertain = $state(false)
   const bookable = $derived(!busy && !uncertain && length > 0 && timesOnGrid)
 
-  /** A picked time must leave a span that can book (#207): an Event's
-   * end rolls into the next day on its own, but for an entry or a manual
-   * span an end at or before the start moves to the quarter hour after
+  /** A picked time must leave a span that can book (#207): an Event's end
+   * strictly before its start still means the next day (overnight), but
+   * any other end at or before the start moves to the quarter hour after
    * the start. An untouched seed is never rewritten, only a pick. */
   function pickedTime(which: 'start' | 'end', next: string) {
     if (which === 'start') from = next
     else to = next
-    if (occurrence) return
     if (target.kind === 'manual') {
       // The manual rule refuses an end before the start on the same day;
       // midnight alone still means the coming one.
@@ -260,7 +259,11 @@
           86_400_000,
       )
       const endDay = addDays(endWall.slice(0, 10), dayShift)
-      if (wallMinutes(`${day}T${from}`, `${endDay}T${to}`) > 0) return
+      const span = wallMinutes(`${day}T${from}`, `${endDay}T${to}`)
+      if (span > 0) return
+      // An end strictly before the start rolls into the next day; at the
+      // start it would book a whole day instead.
+      if (occurrence && which === 'end' && span < 0) return
     }
     const at = Number(from.slice(0, 2)) * 60 + Number(from.slice(3, 5))
     to = wallTime('2000-01-01', (Math.floor(at / 15) + 1) * 15).slice(11, 16)

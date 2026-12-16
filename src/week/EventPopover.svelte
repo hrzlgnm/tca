@@ -41,7 +41,15 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import CalendarPicker from './CalendarPicker.svelte'
-  import { addDays, keptOrOnQuarterHour, shiftWall, splitWall, zonedInstants } from './layout'
+  import {
+    addDays,
+    keptOrOnQuarterHour,
+    shiftWall,
+    splitWall,
+    wallMinutes,
+    wallTime,
+    zonedInstants,
+  } from './layout'
   import Popover from './Popover.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
   import TimeField from './TimeField.svelte'
@@ -237,6 +245,20 @@
       ? options
       : zonedInstants(endWall, zone)
   })
+
+  /** A picked time must leave a span: a start at or past the end pushes the
+   * end a quarter hour past it, and an end at the start does too; an end
+   * strictly before the start still means the next day (#207). */
+  function pickedTime(which: 'start' | 'end', next: string) {
+    if (which === 'start') from = next
+    else to = next
+    if (!day || allDay) return
+    const span = wallMinutes(`${day}T${from}`, `${addDays(day, extraDays)}T${to}`)
+    if (span > 0) return
+    if (which === 'end' && span < 0) return
+    const at = Number(from.slice(0, 2)) * 60 + Number(from.slice(3, 5))
+    to = wallTime('2000-01-01', (Math.floor(at / 15) + 1) * 15).slice(11, 16)
+  }
 
   function toggleReminder(minutes: number) {
     reminderOffsets = reminderOffsets.includes(minutes)
@@ -582,9 +604,9 @@
       {:else}
         <div class="when">
           <input type="date" aria-label="Day" bind:value={day} required />
-          <TimeField label="Start" bind:value={from} />
+          <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
           <span aria-hidden="true">–</span>
-          <TimeField label="End" bind:value={to} />
+          <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
         </div>
         {#if startInstants.length === 2 && !(typeof occurrence?.start === 'object' && occurrence.start.zoneId === null)}
           <label class="pass">

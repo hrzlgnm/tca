@@ -249,6 +249,37 @@ const booked = {
   occurrenceId: { calendarId: 1, uid: 'Planning', recurrenceId: null },
 }
 
+test('an Event end picked at its start books a quarter hour, not a whole day (#207)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  const calls = serve({ tracker: ada, occurrences: [planning], booked })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  await screen.findByRole('button', { name: /^Book/ })
+
+  // An End at the Start would roll into a whole-day booking; it moves a
+  // quarter hour past the Start instead.
+  const end = screen.getByRole('button', { name: /^End/ })
+  await fireEvent.click(end)
+  const menu = await screen.findByRole('dialog', { name: 'End time' })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Hours' })).getByRole('button', { name: '10' }),
+  )
+  expect(end.textContent).toContain('10:15')
+  await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    start: '2026-12-14T10:00:00Z',
+    end: '2026-12-14T10:15:00Z',
+  })
+})
+
 test('c on a selected Event books it through the stepper and reports what Clockodo stored', async () => {
   const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
   const calls = serve({ tracker: ada, occurrences: [planning], booked })

@@ -1396,6 +1396,36 @@ test('an Event end picked after midnight lands on the next day', async () => {
   expect(sent[0][1].fields).toMatchObject({ end: '2026-12-17T00:15' })
 })
 
+test('a picked Event time cannot flatten or invert the span: the end moves past the start (#207)', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+
+  // A start at the end (09:15) pushes the end a quarter hour past it.
+  await setTime(popover, 'Start', '09:15')
+  expect(within(popover).getByRole('button', { name: /^End/ }).textContent).toContain('09:30')
+
+  // A start past the end moves the end along with it.
+  await setTime(popover, 'Start', '10:00')
+  expect(within(popover).getByRole('button', { name: /^End/ }).textContent).toContain('10:30')
+
+  // An end at the start does not make a whole-day Event.
+  const end = within(popover).getByRole('button', { name: /^End/ })
+  await fireEvent.click(end)
+  const menu = await within(popover).findByRole('dialog', { name: 'End time' })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Minutes' })).getByRole('button', {
+      name: '00',
+    }),
+  )
+  expect(end.textContent).toContain('10:15')
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({ start: '2026-12-16T10:00', end: '2026-12-16T10:15' })
+})
+
 test.each([
   {
     name: 'Start pass',
