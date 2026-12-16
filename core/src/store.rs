@@ -2757,6 +2757,22 @@ impl Store {
         Ok(())
     }
 
+    /// The attempt count stored for a change, if it still exists. A push
+    /// recording an attempt unconditionally computes its backoff from
+    /// this rather than the snapshot it claimed, which an amendment may
+    /// have reset meanwhile (issue #226).
+    pub fn attempts(&self, change: ChangeId) -> Result<Option<u32>, StoreError> {
+        let attempts: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT attempts FROM pending_changes WHERE seq = ?1",
+                params![change.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(attempts.map(|count| u32::try_from(count).unwrap_or(0)))
+    }
+
     /// Counts one more failed push whose write may have landed
     /// unconfirmed, even if the Pending intent was amended meanwhile.
     pub fn note_unconfirmed_attempt(
