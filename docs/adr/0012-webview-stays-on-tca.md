@@ -1,0 +1,35 @@
+# The webview stays on tca: no external drops, no navigation away
+
+The webview may only ever display tca itself. WebKitGTK can answer a link dropped from another application by loading it, which would replace the calendar with a remote page that sits where the user expects tca and next to its command surface. We deny external drag-and-drop and every other way off the app at each layer that can deny it. The decision that counts is made in Rust, before a load proceeds, so it holds before the frontend has loaded and whatever the engine does with a cancelled drag.
+
+## The layers
+
+1. **Navigation policy (Rust, authoritative).** `may_navigate` in `src-tauri/src/navigation.rs` is the one answer to "where may the webview be": the origin tca is served from (`tauri://localhost`, `http://tauri.localhost` on Windows, the dev server in development builds), with no userinfo. Everything else, and anything that can't be parsed, is denied. The main window is created in code (`create: false` in `tauri.conf.json`) because only code can attach the handler.
+2. **No new windows (Rust).** Every `window.open` and `target="_blank"` is denied.
+3. **Drag guard (frontend).** `src/drag-guard.ts`, installed before the app mounts, cancels external drags over everything but editable text fields, and files everywhere. It can't act before it loads, hence layer 1.
+4. **Window drag-and-drop off.** `dragDropEnabled: false`: tca consumes no file drops. On Linux this only stops Tauri from listening for them. It does not stop the engine from taking drops, and it also removes Tauri's own swallowing of dropped URIs, so it protects nothing by itself there. It is what lets a link be dropped into a text field.
+5. **Content Security Policy.** Restrictive and spelled out, so foreign content could not load scripts, frames or connections. It is defence in depth and does **not** stop a top-level navigation. `connect-src` names Tauri's IPC origins, which Tauri does not add itself. The policy applies to the bundled app only: in development the Vite server serves the pages, without it.
+
+## Loopholes checked
+
+| Route | Covered by |
+| --- | --- |
+| Drop before the frontend has loaded | 1 |
+| Engine navigating despite a cancelled drag event | 1 |
+| File dropped on the window or a field | 1, 3 |
+| Link, middle-click paste-and-go, `location`, meta refresh, redirect off tca | 1 |
+| Form submitted elsewhere | 1, 5 |
+| `window.open`, `target="_blank"` | 2 |
+| Frames | 1, 5 |
+| Second-instance launch arguments | Ignored: the single-instance callback only focuses the window |
+| Deep links, URL schemes | None registered |
+| A URL the engine accepts but Rust's `url` crate can't parse | **Accepted.** Tauri's runtime allows these without asking layer 1 (`tauri-runtime-wry` 2.14). We know of no such URL that loads a page |
+
+## Consequences
+
+- **Reopening this is deliberate.** An "open in browser" link goes through a reviewed opener mechanism, never webview navigation. File import by drop, deep links or a second window each need this ADR revisited; layer 1 stays in every case.
+- **Capabilities stay at `core:default`.** No opener, fs, http or shell permission.
+- **The week view's own drags are unaffected.** They use pointer events, which the guard never sees.
+- **Observed engine behaviour** (WebKitGTK 2.52.6, X11, bundled build, December 2026). Links, text and files dropped from a GTK application onto the page, including during startup, did not navigate even without these layers, so this version does not show the quirk that prompted the decision. Navigation by `location`, link, form and meta refresh did replace tca before this change and no longer does. A dropped file is listed as `text/uri-list` with its value withheld rather than under `Files`, which is how the guard tells it from a link. Wayland and other WebKitGTK versions were not covered by this check.
+
+Spec: [Block external drag-and-drop and navigation away from tca](https://github.com/hrzlgnm/tca/issues/167).

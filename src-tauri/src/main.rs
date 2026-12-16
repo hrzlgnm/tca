@@ -7,6 +7,7 @@
 mod accounts;
 mod calendar;
 mod identity;
+mod navigation;
 mod sync;
 mod time_tracker;
 
@@ -52,11 +53,6 @@ fn main() {
                 .build(),
         )
         .setup(|app| {
-            if identity::is_dev_build()
-                && let Some(window) = app.get_webview_window("main")
-            {
-                let _ = window.set_title("tca (dev)");
-            }
             // A store that can't be opened (no data folder, corrupt, or from
             // a newer tca) is reported in the window rather than aborting.
             let store = open_store(app);
@@ -78,6 +74,8 @@ fn main() {
             let background = sync::BackgroundSync::new(app.handle().clone(), accounts);
             background.start();
             app.manage(background);
+            // Last, so the page finds everything its commands need.
+            navigation::open_main_window(app, identity::is_dev_build().then_some("tca (dev)"))?;
             Ok(())
         })
         // ADR 0004: also sync when the window regains focus.

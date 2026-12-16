@@ -1,0 +1,129 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! The main window, and where its webview may be: on tca itself and nowhere
+//! else (ADR 0012).
+
+use tauri::{Url, WebviewWindowBuilder, webview::NewWindowResponse};
+
+/// Whether the webview may navigate to `target`, given the URL tca is
+/// served from. Only that origin passes; what can't be parsed doesn't.
+pub fn may_navigate(app: &Url, target: &str) -> bool {
+    // Compared by parts: `Url::origin` is opaque, so never equal, for the
+    // `tauri` scheme.
+    Url::parse(target).is_ok_and(|target| {
+        target.scheme() == app.scheme()
+            && target.host_str().is_some()
+            && target.host_str() == app.host_str()
+            && target.port_or_known_default() == app.port_or_known_default()
+            && target.username().is_empty()
+            && target.password().is_none()
+    })
+}
+
+/// The URL tca is served from, as Tauri picks it: the dev server in
+/// development builds that have one, the bundled assets otherwise.
+fn app_url(dev_url: Option<&Url>) -> Url {
+    match dev_url {
+        Some(url) if cfg!(dev) => url.clone(),
+        _ if cfg!(any(windows, target_os = "android")) => {
+            Url::parse("http://tauri.localhost/").expect("a valid URL")
+        }
+        _ => Url::parse("tauri://localhost/").expect("a valid URL"),
+    }
+}
+
+/// Opens the main window as `tauri.conf.json` describes it (`create: false`
+/// there), with the handlers only code can attach: no navigation leaves
+/// tca, and no second window opens.
+pub fn open_main_window(app: &tauri::App, title: Option<&str>) -> tauri::Result<()> {
+    let config = app.config();
+    let window = config
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .ok_or(tauri::Error::WindowNotFound)?;
+    let app_url = app_url(config.build.dev_url.as_ref());
+    let mut builder = WebviewWindowBuilder::from_config(app, window)?
+        .on_navigation(move |target| may_navigate(&app_url, target.as_str()))
+        .on_new_window(|_, _| NewWindowResponse::Deny);
+    if let Some(title) = title {
+        builder = builder.title(title);
+    }
+    builder.build()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn allowed(app: &str, target: &str) -> bool {
+        may_navigate(&app.parse().unwrap(), target)
+    }
+
+    const BUNDLED: &str = "tauri://localhost/";
+    const BUNDLED_WINDOWS: &str = "http://tauri.localhost/";
+    const DEV: &str = "http://localhost:1420/";
+
+    #[test]
+    fn tca_itself_may_load() {
+        for (app, target) in [
+            (BUNDLED, "tauri://localhost"),
+            (BUNDLED, "tauri://localhost/index.html?a=b#c"),
+            (BUNDLED_WINDOWS, "http://tauri.localhost/"),
+            (DEV, "http://localhost:1420/"),
+            (DEV, "http://localhost:1420/src/main.ts"),
+        ] {
+            assert!(allowed(app, target), "{target} from {app}");
+        }
+    }
+
+    #[test]
+    fn everything_else_is_denied() {
+        for target in [
+            "https://example.org/",
+            "http://example.org/",
+            "file:///etc/passwd",
+            "data:text/html,<h1>tca</h1>",
+            "javascript:alert(1)",
+            "about:blank",
+            "blob:tauri://localhost/6f1c",
+            "ftp://localhost/",
+            "ipc://localhost/",
+            "https://localhost/",
+            // Lookalike hosts, subdomains, ports and userinfo.
+            "http://tauri.localhost.evil.example/",
+            "tauri://localhost.evil.example/",
+            "tauri://evil.localhost/",
+            "tauri://localhost:81/",
+            "tauri://evil@localhost/",
+            "tauri://localhost@evil.example/",
+            "tauri://:secret@localhost/",
+            "http://evil.tauri.localhost/",
+            "http://localhost:1421/",
+            "http://localhost/",
+            "https://localhost:1420/",
+            "http://127.0.0.1:1420/",
+            "http://me@localhost:1420/",
+            // Malformed.
+            "",
+            "localhost",
+            "/index.html",
+            "http://",
+            "http://[::1",
+        ] {
+            for app in [BUNDLED, BUNDLED_WINDOWS, DEV] {
+                assert!(!allowed(app, target), "{target} from {app}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bundled_build_never_trusts_the_dev_server_nor_the_reverse() {
+        assert!(!allowed(BUNDLED, DEV));
+        assert!(!allowed(BUNDLED_WINDOWS, DEV));
+        assert!(!allowed(DEV, BUNDLED));
+    }
+}
