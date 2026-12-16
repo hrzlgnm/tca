@@ -685,6 +685,67 @@ test('an existing all-day Event can change its inclusive end date', async () => 
   )
 })
 
+test('an existing timed Event switches to all-day', async () => {
+  const occurrence = standup()
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent[0]).toEqual([
+      'update_event',
+      {
+        id: occurrence.id,
+        fields: { start: '2026-12-16', end: '2026-12-17', allDay: true },
+        scope: 'all',
+        displayZone: 'UTC',
+      },
+    ]),
+  )
+})
+
+test('an existing all-day Event switches to timed at 09:00–10:00', async () => {
+  const occurrence = timed('Trip', '2026-12-15T00:00:00Z', '2026-12-17T00:00:00Z', {
+    allDay: true,
+    start: '2026-12-15',
+    end: '2026-12-17',
+  })
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('article', { name: 'Trip, all day' }))
+  const popover = await screen.findByRole('dialog', { name: 'Trip' })
+  await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+  expect((within(popover).getByLabelText('Start') as HTMLInputElement).value).toBe('09:00')
+  expect((within(popover).getByLabelText('End') as HTMLInputElement).value).toBe('10:00')
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent[0]).toEqual([
+      'update_event',
+      {
+        id: occurrence.id,
+        fields: { start: '2026-12-15T09:00', end: '2026-12-15T10:00', allDay: false },
+        scope: 'all',
+        displayZone: 'UTC',
+      },
+    ]),
+  )
+})
+
+test('a Series Occurrence offers no switch between timed and all-day', async () => {
+  serve([
+    standup({
+      isSeries: true,
+      id: { calendarId: 1, uid: 'Standup', recurrenceId: '20261216T090000Z' },
+    }),
+  ])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  expect(within(popover).queryByRole('checkbox', { name: 'All day' })).toBeNull()
+})
+
 test('an all-day end date before the start is not saved with Enter', async () => {
   const occurrence = timed('Trip', '2026-12-15T00:00:00Z', '2026-12-17T00:00:00Z', {
     allDay: true,

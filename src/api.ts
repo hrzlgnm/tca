@@ -465,6 +465,8 @@ export interface EventFields {
   end?: WallTime | ZonedTime
   /** Relative Reminder offsets in minutes; negative or zero are before start. */
   reminders?: number[]
+  /** Switches a single Event between timed and All-day, with both endpoints. */
+  allDay?: boolean
 }
 
 export interface NewEvent {

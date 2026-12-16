@@ -215,6 +215,18 @@ pub struct Changes {
     pub reminders: Option<Vec<i64>>,
     /// The endpoints are All-day dates represented as UTC midnights.
     pub all_day: bool,
+    /// Switches a single Event's endpoints to another kind before
+    /// `times` are written: needs `times`, and `all_day` to match.
+    pub kind: Option<Kind>,
+}
+
+/// The kind of endpoints a [`Changes::kind`] switch writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// DATE values with an exclusive DTEND.
+    AllDay,
+    /// Date-times on this IANA zone, with a VTIMEZONE defining it.
+    Timed(String),
 }
 
 /// Why an [`Edit`] could not be applied. The bytes are then left alone: a
@@ -238,6 +250,9 @@ pub enum EditError {
     UnsupportedRuleShift,
     /// A zoned Series cannot express a second-pass DTSTART in local time.
     UnrepresentableSeriesStart,
+    /// Only a single Event switches between timed and All-day: a Series'
+    /// RECURRENCE-IDs, EXDATEs and UNTIL would have to switch with it.
+    SeriesKindChange,
 }
 
 impl fmt::Display for EditError {
@@ -252,6 +267,9 @@ impl fmt::Display for EditError {
             ),
             Self::UnrepresentableSeriesStart => {
                 f.write_str("a Series cannot start on the second pass of a repeated hour")
+            }
+            Self::SeriesKindChange => {
+                f.write_str("a Series can't switch between timed and All-day")
             }
         }
     }
@@ -1228,6 +1246,17 @@ impl EventResource {
     /// Event keeps the zone it was written in; an end given as DURATION,
     /// or not at all, becomes a DURATION.
     fn update(&mut self, changes: &Changes) -> Result<(), EditError> {
+        if let Some(kind) = &changes.kind {
+            let (start, end) = changes.times.ok_or(EditError::NotTimed)?;
+            if self.is_series() {
+                return Err(EditError::SeriesKindChange);
+            }
+            let mut probe = self.clone();
+            probe.retype(kind, start, end)?;
+            probe.update_inner(changes)?;
+            *self = probe;
+            return Ok(());
+        }
         // A Series ("all") edit also reaches its Overrides and EXDATEs
         // (see update_inner): work on a clone, so a shift that cannot
         // be told on the Series' clock leaves every byte alone.
@@ -1238,6 +1267,105 @@ impl EventResource {
             return Ok(());
         }
         self.update_inner(changes)
+    }
+
+    /// Rewrites the Primary's DTSTART and DTEND (dropping a DURATION) as
+    /// `kind` at `start` and `end`, in place, so the ordinary update can
+    /// then write the exact times on their new clock. A timed kind also
+    /// gets a VTIMEZONE for its zone unless the resource defines one.
+    fn retype(&mut self, kind: &Kind, start: i64, end: i64) -> Result<(), EditError> {
+        let (start_line, end_line) = match kind {
+            Kind::AllDay => {
+                let date = |at: i64| {
+                    let at = IcalRecurDateTime::from_seconds(at);
+                    format!("{:04}{:02}{:02}", at.year, at.month, at.day)
+                };
+                (
+                    format!("DTSTART;VALUE=DATE:{}", date(start)),
+                    format!("DTEND;VALUE=DATE:{}", date(end)),
+                )
+            }
+            Kind::Timed(zone_name) => {
+                let zone = TimeZone::get(zone_name).map_err(|_| EditError::NotTimed)?;
+                let wall = |at: i64| {
+                    Timestamp::from_second(at).ok().map(|at| {
+                        at.to_zoned_datetime(zone.clone())
+                            .strftime("%Y%m%dT%H%M%S")
+                            .to_string()
+                    })
+                };
+                let defined = self.cst.items.iter().any(|item| {
+                    matches!(item, IcalItem::Component(child)
+                        if child.begin.as_ref().is_some_and(|begin| {
+                            begin.raw_value_str().eq_ignore_ascii_case("VTIMEZONE")
+                        }) && prop_line(child, "TZID")
+                            .is_some_and(|tzid| tzid.raw_value_str().trim() == zone_name))
+                });
+                if !defined {
+                    let text = vtimezone(&zone, zone_name, start.min(end), start.max(end));
+                    let timezone = IcalCst::parse(
+                        format!("BEGIN:VCALENDAR\r\n{text}END:VCALENDAR\r\n").as_bytes(),
+                    )
+                    .ok()
+                    .and_then(|calendar| {
+                        calendar.items.into_iter().find_map(|item| match item {
+                            IcalItem::Component(child) => Some(child.into_static()),
+                            _ => None,
+                        })
+                    })
+                    .ok_or(EditError::NotTimed)?;
+                    let at = self
+                        .cst
+                        .items
+                        .iter()
+                        .position(|item| matches!(item, IcalItem::Component(_)))
+                        .unwrap_or(self.cst.items.len());
+                    self.cst
+                        .items
+                        .insert(at, IcalItem::Component(Box::new(timezone)));
+                }
+                (
+                    format!(
+                        "DTSTART;TZID={zone_name}:{}",
+                        wall(start).ok_or(EditError::NotTimed)?
+                    ),
+                    format!(
+                        "DTEND;TZID={zone_name}:{}",
+                        wall(end).ok_or(EditError::NotTimed)?
+                    ),
+                )
+            }
+        };
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n{start_line}\r\n{end_line}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let mut lines = IcalCst::parse(raw.as_bytes())
+            .ok()
+            .and_then(|calendar| {
+                calendar.items.into_iter().find_map(|item| match item {
+                    IcalItem::Component(event) => Some(event.into_static().items),
+                    _ => None,
+                })
+            })
+            .ok_or(EditError::NotTimed)?
+            .into_iter()
+            .filter(|item| matches!(item, IcalItem::Prop(_)));
+        let (Some(new_start), Some(new_end)) = (lines.next(), lines.next()) else {
+            return Err(EditError::NotTimed);
+        };
+        let primary = self.primary_mut();
+        let named = |item: &IcalItem<'_>, name: &str| matches!(item, IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case(name));
+        let at = primary
+            .items
+            .iter()
+            .position(|item| named(item, "DTSTART"))
+            .ok_or(EditError::NotTimed)?;
+        primary.items[at] = new_start;
+        primary
+            .items
+            .retain(|item| !named(item, "DTEND") && !named(item, "DURATION"));
+        primary.items.insert(at + 1, new_end);
+        Ok(())
     }
 
     fn update_inner(&mut self, changes: &Changes) -> Result<(), EditError> {
@@ -1739,6 +1867,9 @@ impl EventResource {
     ) -> Result<(), EditError> {
         if !self.is_series() {
             return Err(EditError::NotSeries);
+        }
+        if changes.kind.is_some() {
+            return Err(EditError::SeriesKindChange);
         }
         let mut probe = self.clone();
         probe.apply_override_inner(recurrence_id, changes)?;

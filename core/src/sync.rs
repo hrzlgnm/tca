@@ -1025,6 +1025,7 @@ impl Sync {
                         EditError::NotTimed
                         | EditError::NotSeries
                         | EditError::UnrepresentableSeriesStart
+                        | EditError::SeriesKindChange
                         | EditError::UnsupportedRuleShift => pending::EDIT_NO_LONGER_APPLIES.into(),
                     },
                 };

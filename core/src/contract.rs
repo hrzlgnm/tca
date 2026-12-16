@@ -19,7 +19,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ical::{Changes, Edit, EventResource, Party, Placed, When},
+    ical::{Changes, Edit, EditError, EventResource, Kind, Party, Placed, When},
     pending::{self, PendingError},
     store::{
         CALENDAR_COLORS, CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError,
@@ -1008,6 +1008,11 @@ pub struct EventFields {
     pub end: Option<TimeEdit>,
     #[serde(default)]
     pub reminders: Option<Vec<i64>>,
+    /// Switches a single Event between timed and All-day; needs both
+    /// `start` and `end` in the new kind. A timed Event gets the Display
+    /// zone, as a new one does.
+    #[serde(default)]
+    pub all_day: Option<bool>,
 }
 
 /// [`create_event`]'s question: a timed Event in one Calendar.
@@ -1076,7 +1081,7 @@ pub fn create_event(
             location: new.location.clone(),
             times: None,
             reminders: new.reminders.clone(),
-            all_day: false,
+            ..Changes::default()
         }
     } else {
         changes_of(
@@ -1087,6 +1092,7 @@ pub fn create_event(
                 start: Some(new.start.clone()),
                 end: Some(new.end.clone()),
                 reminders: new.reminders.clone(),
+                all_day: None,
             },
             &display,
             false,
@@ -1172,6 +1178,7 @@ pub fn update_event(
         && fields.start.is_none()
         && fields.end.is_none()
         && fields.reminders.is_none()
+        && fields.all_day.is_none()
         && moving_to.is_none()
     {
         return Err(ApiError::validation("the edit changes nothing"));
@@ -1181,18 +1188,43 @@ pub fn update_event(
         && fields.start.is_none()
         && fields.end.is_none()
         && fields.calendar_id.is_none()
+        && fields.all_day.is_none()
         && fields.reminders.is_some();
     let local = editable(store, id, scope, reminder_only)?;
+    let was_all_day = local.event.is_all_day();
+    let all_day = fields.all_day.unwrap_or(was_all_day);
+    let switching = all_day != was_all_day;
+    if switching {
+        if local.event.is_series() {
+            return Err(ApiError::validation(
+                EditError::SeriesKindChange.to_string(),
+            ));
+        }
+        if fields.start.is_none() || fields.end.is_none() {
+            return Err(ApiError::validation(
+                "switching between timed and All-day needs a new start and end",
+            ));
+        }
+    }
     // Floating time belongs to no zone: the wall clock told is the one
     // written, whichever zone the user is in (the seam reads a floating
-    // value as that wall clock on UTC).
-    let all_day = local.event.is_all_day();
-    let clock = if local.event.is_floating() || all_day {
+    // value as that wall clock on UTC). An Event switched to timed gets
+    // the Display zone, as a new one does.
+    let clock = if all_day || (!switching && local.event.is_floating()) {
         TimeZone::UTC
     } else {
         display.clone()
     };
     let mut changes = changes_of(fields, &clock, all_day)?;
+    if switching {
+        changes.kind = Some(if all_day {
+            Kind::AllDay
+        } else {
+            Kind::Timed(display.iana_name().map(str::to_owned).ok_or_else(|| {
+                ApiError::validation("the Display zone has no IANA name to write")
+            })?)
+        });
+    }
     if moving_to.is_none() && changes == Changes::default() {
         return Err(ApiError::validation("the edit changes nothing"));
     }
@@ -1217,7 +1249,9 @@ pub fn update_event(
                     .as_second(),
             )),
         });
-    if let Some((start, end)) = changes.times {
+    // A switch of kind writes the told times as they are: the old ones
+    // are of the other kind, so there is no instant to keep.
+    if let Some((start, end)) = changes.times.filter(|_| !switching) {
         match scope {
             Scope::All if local.event.is_series() && id.recurrence_id.is_some() => {
                 let was = occurrence_times.ok_or_else(|| {
@@ -1625,6 +1659,7 @@ fn changes_of(fields: &EventFields, clock: &TimeZone, all_day: bool) -> Result<C
         times,
         reminders: fields.reminders.clone(),
         all_day: all_day && times.is_some(),
+        kind: None,
     })
 }
 

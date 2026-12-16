@@ -1333,6 +1333,7 @@ fn fields(title: Option<&str>, location: Option<&str>, times: Option<(&str, &str
         start: times.map(|(start, _)| start.into()),
         end: times.map(|(_, end)| end.into()),
         reminders: None,
+        all_day: None,
     }
 }
 
@@ -2601,4 +2602,109 @@ END:VCALENDAR\r\n";
         .map(|occurrence| occurrence["declined"].as_bool().unwrap())
         .collect();
     assert_eq!(declined, vec![false, true]);
+}
+
+fn switching(start: &str, end: &str, all_day: bool) -> EventFields {
+    EventFields {
+        all_day: Some(all_day),
+        ..fields(None, None, Some((start, end)))
+    }
+}
+
+#[test]
+fn a_timed_event_switches_to_all_day() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    let result = json_of(
+        contract::update_event(
+            &mut f.store,
+            &standup,
+            &switching("2026-12-14", "2026-12-16", true),
+            Scope::All,
+            "Europe/Berlin",
+        )
+        .unwrap(),
+    );
+    assert_eq!(result["upserted"][0]["allDay"], true);
+    assert_eq!(result["upserted"][0]["start"], "2026-12-14");
+    assert_eq!(result["upserted"][0]["end"], "2026-12-16");
+    let event = f.store.local_event(f.cal, "standup@tca").unwrap().unwrap();
+    let raw = String::from_utf8(event.event.to_bytes()).unwrap();
+    assert!(raw.contains("DTSTART;VALUE=DATE:20261214\r\n"), "{raw}");
+    assert!(raw.contains("DTEND;VALUE=DATE:20261216\r\n"), "{raw}");
+    assert!(!raw.contains("TZID=Europe/Berlin:"), "{raw}");
+    assert!(raw.contains("SUMMARY:Standup\r\n"), "{raw}");
+}
+
+#[test]
+fn an_all_day_event_switches_to_timed_on_the_display_zone() {
+    let mut f = fixture();
+    let offsite = id(f.cal, "allday@tca", None);
+    let result = json_of(
+        contract::update_event(
+            &mut f.store,
+            &offsite,
+            &switching("2026-12-17T09:00", "2026-12-17T10:00", false),
+            Scope::All,
+            "Europe/Berlin",
+        )
+        .unwrap(),
+    );
+    let moved = &result["upserted"][0];
+    assert_eq!(moved["allDay"], false);
+    assert_eq!(moved["start"]["local"], "2026-12-17T09:00:00");
+    assert_eq!(moved["start"]["zoneId"], "Europe/Berlin");
+    assert_eq!(moved["end"]["instantUtc"], "2026-12-17T09:00:00Z");
+    let event = f.store.local_event(f.cal, "allday@tca").unwrap().unwrap();
+    let raw = String::from_utf8(event.event.to_bytes()).unwrap();
+    assert!(
+        raw.contains("DTSTART;TZID=Europe/Berlin:20261217T090000\r\n"),
+        "{raw}"
+    );
+    assert!(
+        raw.contains("DTEND;TZID=Europe/Berlin:20261217T100000\r\n"),
+        "{raw}"
+    );
+    assert!(
+        raw.contains("BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\n"),
+        "{raw}"
+    );
+    assert!(!raw.contains("VALUE=DATE"), "{raw}");
+    let reread = tca_core::ical::EventResource::parse(raw.clone()).unwrap();
+    assert_eq!(reread.to_bytes(), raw.as_bytes());
+}
+
+#[test]
+fn a_switch_of_kind_needs_both_endpoints_and_a_single_event() {
+    let mut f = fixture();
+    let series = contract::update_event(
+        &mut f.store,
+        &id(f.cal, "weekly@tca", None),
+        &switching("2026-12-15", "2026-12-16", true),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(series.kind, ErrorKind::Validation);
+    let one_end = contract::update_event(
+        &mut f.store,
+        &id(f.cal, "standup@tca", None),
+        &EventFields {
+            all_day: Some(true),
+            ..fields(None, None, None)
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(one_end.kind, ErrorKind::Validation);
+    // The same kind as now is no switch: an ordinary date edit.
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "allday@tca", None),
+        &switching("2026-12-18", "2026-12-19", true),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
 }

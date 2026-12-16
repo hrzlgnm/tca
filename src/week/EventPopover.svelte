@@ -71,9 +71,13 @@
   } = $props()
 
   const time = (wall: WallTime) => wall.slice(11, 16)
+  let allDay = $state(false)
   // How many midnights the Event runs past, kept when its day changes.
+  // An All-day Event switched to timed starts over on one day.
   const extraDays = $derived(
-    (Date.parse(draft.end.slice(0, 10)) - Date.parse(draft.start.slice(0, 10))) / 86_400_000,
+    occurrence?.allDay && !allDay
+      ? 0
+      : (Date.parse(draft.end.slice(0, 10)) - Date.parse(draft.start.slice(0, 10))) / 86_400_000,
   )
 
   // The form starts from the draft; a new draft (the location arriving)
@@ -156,10 +160,16 @@
       calendarId = choices[0]?.id ?? -1
     }
   })
-  let allDay = $state(false)
+  const wasAllDay = $derived(occurrence?.allDay ?? false)
   $effect.pre(() => {
-    allDay = isNew ? allDay : (occurrence?.allDay ?? false)
+    // Follows the Event's own kind only when that changes, so a
+    // reload of the same Event keeps a switch the user made.
+    if (!isNew) allDay = wasAllDay
   })
+  /** A single Event switches between timed and All-day; a Series'
+   * Occurrence ids and exclusions would have to switch with it. */
+  const canSwitchKind = $derived(isNew || !occurrence?.isSeries)
+  const switchingKind = $derived(!isNew && allDay !== wasAllDay)
   /** The five-minute grid applies while both times sit on it; an
    * untouched off-grid time must not block the submit (native step
    * validation runs before `onsubmit`) for a title-only change. */
@@ -281,7 +291,7 @@
     if (isNew ? location.trim() : location.trim() !== draft.location) {
       changed.location = location.trim()
     }
-    if (!allDay && (isNew || timesTouched)) {
+    if (!allDay && (isNew || timesTouched || switchingKind)) {
       changed.start = endpoint(
         start,
         draft.start,
@@ -295,10 +305,11 @@
         endPass,
       )
     }
-    if (allDay && (isNew || endDay !== addDays(draft.end.slice(0, 10), -1))) {
+    if (allDay && (isNew || switchingKind || endDay !== addDays(draft.end.slice(0, 10), -1))) {
       changed.start = day
       changed.end = addDays(endDay, 1)
     }
+    if (switchingKind) changed.allDay = allDay
     if (
       (isNew && reminderOffsets.length > 0) ||
       (!isNew && reminderOffsets.join(',') !== (draft.reminders ?? []).join(','))
@@ -493,12 +504,17 @@
         oninput={() => (error = null)}
         {@attach focusTitle}
       />
-      {#if isNew}
+      {#if canSwitchKind}
         <label class="all-day">
           <input
             type="checkbox"
             bind:checked={allDay}
             onchange={(event) => {
+              if (!event.currentTarget.checked && wasAllDay && from === time(draft.start)) {
+                // An All-day Event has no times of its own to restore.
+                from = '09:00'
+                to = '10:00'
+              }
               if (event.currentTarget.checked) {
                 const end = endWall ? splitWall(endWall) : null
                 endDay =
