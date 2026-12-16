@@ -3430,7 +3430,7 @@
     height: 100%;
     transform: scaleX(var(--remaining));
     transform-origin: left center;
-    background: var(--accent);
+    background: color-mix(in srgb, var(--accent) 75%, var(--bg));
     transition: transform 250ms linear;
   }
   .toast button {
