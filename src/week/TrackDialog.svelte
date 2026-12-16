@@ -21,6 +21,7 @@
     getClockodoPickers,
     getLastUsedChoice,
     getTrackingSuggestion,
+    timeEntrySnapshot,
     updateTimeEntry,
     type Booked,
     type Booking,
@@ -455,6 +456,7 @@
           return choice
             ? {
                 entryId: prior.id,
+                expected: timeEntrySnapshot(prior),
                 choice,
                 start: prior.start,
                 end: prior.end,
@@ -508,6 +510,7 @@
         onedited?.(
           await updateTimeEntry({
             entryId: entryTarget.entry.id,
+            expected: timeEntrySnapshot(entryTarget.prior),
             choice,
             start: times.start,
             end: times.end,

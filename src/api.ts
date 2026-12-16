@@ -146,7 +146,7 @@ export const bookTracking = (booking: Booking) => invoke<Booked>('book_tracking'
 /** Deletes an entry just booked; `timeEntriesChanged` follows. */
 export const undoTracking = (entryId: number) =>
   invoke<{ occurrenceId: OccurrenceId | null }>('undo_tracking', { entryId })
-/** Replaces a Time entry's fields (#126); `timeEntriesChanged` follows. */
+/** Replaces a Time entry's fields (#126); `timeEntriesChanged` follows every attempt. */
 export const updateTimeEntry = (edit: EntryEdit) => invoke<Booked>('update_time_entry', { edit })
 /** Deletes a Time entry being edited (#126); `timeEntriesChanged` follows. */
 export const deleteTimeEntry = (entryId: number, zone: string) =>
@@ -243,9 +243,28 @@ export interface TimeEntryView {
   serviceId: number | null
 }
 
-/** One edit to a Time entry (#126): its id and new fields, no Occurrence. */
+/** A Time entry version without the range-specific clipping flag. */
+export type TimeEntrySnapshot = Omit<TimeEntryView, 'clipped'>
+
+export const timeEntrySnapshot = (entry: TimeEntryView): TimeEntrySnapshot => ({
+  id: entry.id,
+  start: entry.start,
+  end: entry.end,
+  customer: entry.customer,
+  project: entry.project,
+  service: entry.service,
+  text: entry.text,
+  billable: entry.billable,
+  customerId: entry.customerId,
+  projectId: entry.projectId,
+  subprojectId: entry.subprojectId,
+  serviceId: entry.serviceId,
+})
+
+/** One edit to a Time entry (#126): its expected version and new fields, no Occurrence. */
 export interface EntryEdit {
   entryId: number
+  expected: TimeEntrySnapshot
   choice: Choice
   start: string
   end: string

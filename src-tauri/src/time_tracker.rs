@@ -4,7 +4,7 @@
 //! Time tracker commands (ADR 0007): connect, status and disconnect for
 //! Clockodo, and booking Time entries from Events. The API key crosses IPC
 //! once, as an input, and is never returned. Each connection change is
-//! announced with `clockodoChanged`; a booking or Undo with
+//! announced with `clockodoChanged`; a booking, edit attempt or Undo with
 //! `timeEntriesChanged`.
 
 use std::sync::Arc;
@@ -259,9 +259,10 @@ pub async fn update_time_entry(
     let edited = tracking(&app, &accounts, move |a| {
         tracking::update_time_entry(&a.tracker, store_of(a)?, &edit)
     })
-    .await?;
+    .await;
+    // A stale refusal may reconcile the cache before returning an error.
     let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
-    Ok(edited)
+    edited
 }
 
 /// Deletes a Time entry the user is editing (#126), as opposed to
