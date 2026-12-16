@@ -601,6 +601,63 @@ test('a new all-day Event accepts an inclusive end date', async () => {
   )
 })
 
+test.each([
+  { name: 'same day', endColumn: 2, endHour: 23, expected: '2026-12-16', exclusive: '2026-12-17' },
+  {
+    name: 'at midnight',
+    endColumn: 3,
+    endHour: 0,
+    expected: '2026-12-16',
+    exclusive: '2026-12-17',
+  },
+  {
+    name: 'after midnight',
+    endColumn: 3,
+    endHour: 1,
+    expected: '2026-12-17',
+    exclusive: '2026-12-18',
+  },
+  {
+    name: 'multiple days later',
+    endColumn: 4,
+    endHour: 1,
+    expected: '2026-12-18',
+    exclusive: '2026-12-19',
+  },
+  {
+    name: 'with an edited end time',
+    endColumn: 2,
+    endHour: 23,
+    editEnd: '01:00',
+    expected: '2026-12-17',
+    exclusive: '2026-12-18',
+  },
+])(
+  'an all-day draft includes its final occupied date $name',
+  async ({ endColumn, endHour, editEnd, expected, exclusive }) => {
+    const sent = serve([])
+    render(WeekView, { zone: 'UTC' })
+    await screen.findByRole('button', { name: /W51/ })
+    const grid = sizeGrid()
+    await drag(grid, point(2, 22), point(endColumn, endHour))
+    const popover = await screen.findByRole('dialog', { name: 'New Event' })
+    const title = within(popover).getByRole('textbox', { name: 'Title' })
+    await fireEvent.input(title, { target: { value: 'Trip' } })
+    if (editEnd) {
+      await fireEvent.input(within(popover).getByLabelText('End'), { target: { value: editEnd } })
+    }
+    await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+    expect((within(popover).getByLabelText('End date') as HTMLInputElement).value).toBe(expected)
+    await fireEvent.keyDown(title, { key: 'Enter' })
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0][1].event).toMatchObject({
+      start: '2026-12-16',
+      end: exclusive,
+      allDay: true,
+    })
+  },
+)
+
 test('an existing all-day Event can change its inclusive end date', async () => {
   const occurrence = timed('Trip', '2026-12-15T00:00:00Z', '2026-12-17T00:00:00Z', {
     allDay: true,
@@ -1404,6 +1461,202 @@ test('renaming an Event that ends in the repeated fall-back hour leaves its time
   await fireEvent.keyDown(title, { key: 'Enter' })
   await waitFor(() => expect(sent).toHaveLength(1))
   expect(sent[0][1].fields).toEqual({ title: 'Night shift' })
+})
+
+test.each([
+  {
+    name: 'Start pass',
+    start: '2026-10-25T00:15:00Z',
+    end: '2026-10-25T02:30:00Z',
+    changed: 'start',
+    local: '2026-10-25T02:15:00',
+    instant: '2026-10-25T01:15:00Z',
+  },
+  {
+    name: 'End pass',
+    start: '2026-10-24T23:30:00Z',
+    end: '2026-10-25T00:15:00Z',
+    changed: 'end',
+    local: '2026-10-25T02:15:00',
+    instant: '2026-10-25T01:15:00Z',
+  },
+])(
+  'saving only $name changes the selected instant',
+  async ({ name, start, end, changed, local, instant }) => {
+    vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+    const occurrence = timed('Fold', start, end)
+    const sent = serve([occurrence])
+    render(WeekView, { zone: 'Europe/Berlin' })
+    await screen.findByRole('article', { name: /Fold/ })
+    const popover = await openFirst('Fold')
+    const pass = within(popover).getByLabelText(name) as HTMLSelectElement
+    await waitFor(() => expect(pass.value).toBe('0'))
+    await fireEvent.change(pass, { target: { value: '1' } })
+    await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), {
+      key: 'Enter',
+    })
+    await waitFor(() => expect(sent).toHaveLength(1))
+    const fields = sent[0][1].fields as Record<string, unknown>
+    expect(fields[changed]).toEqual({ local, zoneId: 'Europe/Berlin', instantUtc: instant })
+    expect(fields[changed === 'start' ? 'end' : 'start']).toEqual(
+      occurrence[changed === 'start' ? 'end' : 'start'],
+    )
+  },
+)
+
+test('an overnight Event offers the end date’s repeated-hour passes', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const occurrence = timed('Overnight', '2026-10-24T21:30:00Z', '2026-10-25T01:15:00Z')
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findAllByRole('article', { name: /Overnight/ })
+  const popover = await openFirst('Overnight')
+  const pass = within(popover).getByLabelText('End pass') as HTMLSelectElement
+  await waitFor(() => expect(pass.value).toBe('1'))
+  await fireEvent.change(pass, { target: { value: '0' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({
+    start: occurrence.start,
+    end: {
+      local: '2026-10-25T02:15:00',
+      zoneId: 'Europe/Berlin',
+      instantUtc: '2026-10-25T00:15:00Z',
+    },
+  })
+})
+
+test('an end time rolled into the next day offers that day’s repeated-hour passes', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const sent = serve([timed('Late', '2026-10-24T20:00:00Z', '2026-10-24T21:00:00Z')])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Late/ })
+  const popover = await openFirst('Late')
+  await fireEvent.input(within(popover).getByLabelText('End'), { target: { value: '02:15' } })
+  const pass = within(popover).getByLabelText('End pass') as HTMLSelectElement
+  await fireEvent.change(pass, { target: { value: '1' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect((sent[0][1].fields as Record<string, unknown>).end).toEqual({
+    local: '2026-10-25T02:15:00',
+    zoneId: 'Europe/Berlin',
+    instantUtc: '2026-10-25T01:15:00Z',
+  })
+})
+
+test('moving an Event to the day before a fold offers passes for its computed end', async () => {
+  vi.setSystemTime(new Date('2026-10-24T10:00:00Z'))
+  const sent = serve([timed('Late', '2026-10-23T21:30:00Z', '2026-10-24T00:15:00Z')])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findAllByRole('article', { name: /Late/ })
+  const popover = await openFirst('Late')
+  await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '2026-10-24' } })
+  await fireEvent.change(within(popover).getByLabelText('End pass'), { target: { value: '1' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect((sent[0][1].fields as Record<string, unknown>).end).toEqual({
+    local: '2026-10-25T02:15:00',
+    zoneId: 'Europe/Berlin',
+    instantUtc: '2026-10-25T01:15:00Z',
+  })
+})
+
+test('changing a pass back to its original value does not submit', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const sent = serve([timed('Fold', '2026-10-25T00:15:00Z', '2026-10-25T02:30:00Z')])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Fold/ })
+  const popover = await openFirst('Fold')
+  const pass = within(popover).getByLabelText('Start pass')
+  await fireEvent.change(pass, { target: { value: '1' } })
+  await fireEvent.change(pass, { target: { value: '0' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Fold' })).toBeNull())
+  expect(sent).toEqual([])
+})
+
+test('an invalid pass-only edit does not silently move the end to tomorrow', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const occurrence = timed('Fold', '2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Fold/ })
+  const popover = await openFirst('Fold')
+  await fireEvent.change(within(popover).getByLabelText('End pass'), { target: { value: '0' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect((sent[0][1].fields as Record<string, unknown>).end).toEqual({
+    local: '2026-10-25T02:15:00',
+    zoneId: 'Europe/Berlin',
+    instantUtc: '2026-10-25T00:15:00Z',
+  })
+})
+
+test('a Series pass-only edit is carried through the chosen scope', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const occurrence = timed('Series', '2026-10-25T00:15:00Z', '2026-10-25T02:30:00Z', {
+    id: { calendarId: 1, uid: 'Series', recurrenceId: '20261025T001500Z' },
+    isSeries: true,
+  })
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Series/ })
+  const popover = await openFirst('Series')
+  await fireEvent.change(within(popover).getByLabelText('Start pass'), { target: { value: '1' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  const scope = await screen.findByRole('listbox', { name: /Save changes/ })
+  await fireEvent.keyDown(scope, { key: '3' })
+  await fireEvent.keyDown(scope, { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].scope).toBe('all')
+  expect((sent[0][1].fields as Record<string, unknown>).start).toEqual({
+    local: '2026-10-25T02:15:00',
+    zoneId: 'Europe/Berlin',
+    instantUtc: '2026-10-25T01:15:00Z',
+  })
+})
+
+test('a pass selection survives a delayed Event detail response', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const occurrence = timed('Fold', '2026-10-25T00:15:00Z', '2026-10-25T02:30:00Z')
+  let answer: (detail: OccurrenceDetail) => void = () => {}
+  const sent = serve([occurrence], {
+    get_occurrence: () => new Promise<OccurrenceDetail>((resolve) => (answer = resolve)),
+  })
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Fold/ })
+  const popover = await openFirst('Fold')
+  const pass = within(popover).getByLabelText('Start pass') as HTMLSelectElement
+  await fireEvent.change(pass, { target: { value: '1' } })
+  answer(detailOf(occurrence, { location: 'Room' }))
+  await waitFor(() =>
+    expect((within(popover).getByLabelText('Location') as HTMLInputElement).value).toBe('Room'),
+  )
+  expect(pass.value).toBe('1')
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect((sent[0][1].fields as Record<string, unknown>).start).toEqual({
+    local: '2026-10-25T02:15:00',
+    zoneId: 'Europe/Berlin',
+    instantUtc: '2026-10-25T01:15:00Z',
+  })
+})
+
+test('a floating Event pass-only selection does not submit a time change', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const occurrence = timed('Floating', '2026-10-25T00:15:00Z', '2026-10-25T02:30:00Z')
+  if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string')
+    throw new Error('Expected timed Event')
+  occurrence.start.zoneId = null
+  occurrence.end.zoneId = null
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Floating/ })
+  const popover = await openFirst('Floating')
+  await fireEvent.change(within(popover).getByLabelText('Start pass'), { target: { value: '1' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Floating' })).toBeNull())
+  expect(sent).toEqual([])
 })
 
 test('saving with an emptied day says what is missing', async () => {

@@ -92,6 +92,10 @@
   const reminderChoices = $derived(
     [...new Set([0, 5, 10, 15, 30, 60, 1440, ...reminderOffsets])].sort((a, b) => a - b),
   )
+  const originalPass = (wall: WallTime, original: ZonedTime | string | undefined) =>
+    typeof original === 'object'
+      ? Math.max(0, zonedInstants(wall, zone).indexOf(original.instantUtc))
+      : 0
   let filled: Draft | null = null
   $effect.pre(() => {
     const next = draft
@@ -109,16 +113,16 @@
       endDay = keep(endDay, filled ? lastDay(filled) : undefined, lastDay(next))
       from = keep(from, filled ? time(filled.start) : undefined, time(next.start))
       to = keep(to, filled ? time(filled.end) : undefined, time(next.end))
-      const startOptions = zonedInstants(next.start, zone)
-      const endOptions = zonedInstants(next.end, zone)
-      startPass =
-        typeof occurrence?.start === 'object'
-          ? Math.max(0, startOptions.indexOf(occurrence.start.instantUtc))
-          : 0
-      endPass =
-        typeof occurrence?.end === 'object'
-          ? Math.max(0, endOptions.indexOf(occurrence.end.instantUtc))
-          : 0
+      startPass = keep(
+        startPass,
+        filled ? originalPass(filled.start, occurrence?.start) : undefined,
+        originalPass(next.start, occurrence?.start),
+      )
+      endPass = keep(
+        endPass,
+        filled ? originalPass(filled.end, occurrence?.end) : undefined,
+        originalPass(next.end, occurrence?.end),
+      )
       calendarId = keep(calendarId, filled?.calendarId, next.calendarId)
       if (!filled || reminderOffsets.join(',') === (filled.reminders ?? []).join(',')) {
         reminderOffsets = next.reminders ?? []
@@ -167,7 +171,33 @@
     return onGrid(from) && onGrid(to) ? 300 : 'any'
   })
   const startInstants = $derived(day && from ? zonedInstants(`${day}T${from}`, zone) : [])
-  const endInstants = $derived(day && to ? zonedInstants(`${day}T${to}`, zone) : [])
+  const endWall = $derived.by(() => {
+    if (!day || !from || !to) return ''
+    const start = `${day}T${from}`
+    let end = `${addDays(day, extraDays)}T${to}`
+    const clockKept = from === time(draft.start) && to === time(draft.end)
+    if (clockKept && day !== splitWall(draft.start).day && draft.length !== undefined) {
+      return shiftWall(start, draft.length)
+    }
+    // A pass-only edit must leave the original wall endpoints intact, even
+    // if the selected instants need validation or their wall order reverses.
+    if (!isNew && clockKept && day === splitWall(draft.start).day) return end
+    if (end <= start) {
+      const startOptions = zonedInstants(start, zone)
+      const endOptions = zonedInstants(end, zone)
+      const startInstant = startOptions[startPass] ?? startOptions[0]
+      const endInstant = endOptions[endPass] ?? endOptions[0]
+      const foldValid =
+        startOptions.length === 2 &&
+        endOptions.length === 2 &&
+        startInstant &&
+        endInstant &&
+        Date.parse(endInstant) > Date.parse(startInstant)
+      if (!foldValid) end = shiftWall(end, 24 * 60)
+    }
+    return end
+  })
+  const endInstants = $derived(endWall ? zonedInstants(endWall, zone) : [])
 
   function toggleReminder(minutes: number) {
     reminderOffsets = reminderOffsets.includes(minutes)
@@ -203,30 +233,20 @@
       return null
     }
     const start = `${day}T${from}`
-    let end = `${addDays(day, extraDays)}T${to}`
-    if (end <= start) {
-      const startOptions = zonedInstants(start, zone)
-      const endOptions = zonedInstants(end, zone)
-      const startInstant = startOptions[startPass] ?? startOptions[0]
-      const endInstant = endOptions[endPass] ?? endOptions[0]
-      const foldValid =
-        startOptions.length === 2 &&
-        endOptions.length === 2 &&
-        startInstant &&
-        endInstant &&
-        Date.parse(endInstant) > Date.parse(startInstant)
-      if (!foldValid) end = shiftWall(end, 24 * 60)
-    }
-    // Only the day moved: it keeps its real length, not the one its
-    // shown times would make.
-    const clockKept = from === draft.start.slice(11, 16) && to === draft.end.slice(11, 16)
-    if (clockKept && draft.length !== undefined) end = shiftWall(start, draft.length)
     // Times go only when one was touched: across a fall-back the shown
     // end can read before the start, and must not be "fixed" a day on.
     const timesTouched =
       day !== splitWall(draft.start).day ||
       from !== draft.start.slice(11, 16) ||
-      to !== draft.end.slice(11, 16)
+      to !== draft.end.slice(11, 16) ||
+      (typeof occurrence?.start === 'object' &&
+        occurrence.start.zoneId !== null &&
+        startInstants.length === 2 &&
+        startPass !== originalPass(draft.start, occurrence.start)) ||
+      (typeof occurrence?.end === 'object' &&
+        occurrence.end.zoneId !== null &&
+        endInstants.length === 2 &&
+        endPass !== originalPass(draft.end, occurrence.end))
     const endpoint = (
       wall: string,
       draftWall: string,
@@ -258,7 +278,7 @@
         startPass,
       )
       changed.end = endpoint(
-        end,
+        endWall,
         draft.end,
         typeof occurrence?.end === 'object' ? occurrence.end : undefined,
         endPass,
@@ -468,7 +488,13 @@
             type="checkbox"
             bind:checked={allDay}
             onchange={(event) => {
-              if (event.currentTarget.checked) endDay = addDays(day, Math.max(extraDays - 1, 0))
+              if (event.currentTarget.checked) {
+                const end = endWall ? splitWall(endWall) : null
+                endDay =
+                  end && end.minutes === 0 && end.day > day
+                    ? addDays(end.day, -1)
+                    : (end?.day ?? day)
+              }
             }}
           />
           All day
