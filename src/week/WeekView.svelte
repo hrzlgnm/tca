@@ -882,8 +882,10 @@
       await resync()
       return
     }
+    // Starting Undo retires its toast and countdown at once; only the
+    // shortcut also skips the follow-up "Undone" message.
     const dismissingUndoToast = fromShortcut && Boolean(toast?.undo)
-    if (dismissingUndoToast) dismissToast()
+    if (toast?.undo) dismissToast()
     stepping = true
     try {
       if (entry.restoreEdit !== undefined) await updateTimeEntry(entry.restoreEdit)

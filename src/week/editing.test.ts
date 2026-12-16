@@ -802,6 +802,23 @@ test('a replacement Undo toast starts full and a non-Undo toast has no progress'
   ).toBe('9000')
 })
 
+test('clicking Undo retires its toast while the undo is still running', async () => {
+  const sent = serve([standup()], {
+    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+    undo_change: () => new Promise(() => {}),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Daily' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  const toast = await findToast()
+  await fireEvent.click(within(toast).getByRole('button', { name: /Undo/ }))
+  await waitFor(() => expect(sent.at(-1)?.[0]).toBe('undo_change'))
+  expect(screen.queryByTestId('toast')).toBeNull()
+})
+
 test('Enter on the Delete button deletes rather than saving', async () => {
   const sent = serve([standup()], { delete_event: () => result(8) })
   render(WeekView, { zone: 'UTC' })
