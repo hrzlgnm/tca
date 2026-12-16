@@ -147,6 +147,14 @@ export function splitWall(wall: WallTime): { day: IsoDate; minutes: number } {
 export const wallMinutes = (from: WallTime, to: WallTime) =>
   (Date.parse(`${to}:00Z`) - Date.parse(`${from}:00Z`)) / 60_000
 
+/** Whether a time input's `HH:MM[:SS]` value sits on the quarter-hour
+ * grid; a cleared field has no time to constrain (#207). */
+export function onQuarterHour(value: string): boolean {
+  if (value === '') return true
+  const [hours, minutes, seconds = 0] = value.split(':').map(Number)
+  return (hours * 3600 + minutes * 60 + seconds) % 900 === 0
+}
+
 /** `wall` moved by `minutes`, on the wall clock. */
 export function shiftWall(wall: WallTime, minutes: number): WallTime {
   const { day, minutes: at } = splitWall(wall)

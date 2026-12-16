@@ -952,6 +952,88 @@ test('saving a DST-fold entry unchanged keeps both original instants (#126 revie
   })
 })
 
+test('saving an entry with off-grid times unchanged keeps them exact (#207)', async () => {
+  const odd = {
+    ...mockups,
+    id: 8,
+    start: '2026-12-14T08:07:00Z',
+    end: '2026-12-14T09:23:00Z',
+    text: 'Odd',
+  }
+  const calls = serve({ tracker: ada, entries: [odd], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 8,
+    start: '2026-12-14T08:07:00Z',
+    end: '2026-12-14T09:23:00Z',
+  })
+})
+
+test('editing a Time entry refuses an off-grid change and keeps the untouched endpoint (#207)', async () => {
+  const odd = {
+    ...mockups,
+    id: 8,
+    start: '2026-12-14T08:07:00Z',
+    end: '2026-12-14T09:23:00Z',
+    text: 'Odd',
+  }
+  const calls = serve({ tracker: ada, entries: [odd], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'tca' }))
+  // The singleton service is preselected, and the entry's own times are seeded.
+  const start = await screen.findByLabelText('Start')
+  expect((start as HTMLInputElement).value).toBe('08:07')
+  await fireEvent.input(start, { target: { value: '08:10' } })
+  expect(screen.getByRole('button', { name: /^Save/ })).toHaveProperty('disabled', true)
+  await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+  expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
+
+  await fireEvent.input(start, { target: { value: '08:15' } })
+  await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 8,
+    start: '2026-12-14T08:15:00Z',
+    end: '2026-12-14T09:23:00Z',
+  })
+})
+
+test('booking refuses an off-grid change and books on the quarter hour (#207)', async () => {
+  const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  const end = await screen.findByLabelText('End')
+  expect((end as HTMLInputElement).value).toBe('11:30')
+  await fireEvent.input(end, { target: { value: '11:37' } })
+  expect(screen.getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', true)
+  await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+
+  await fireEvent.input(end, { target: { value: '11:45' } })
+  await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    start: '2026-12-16T10:30:00Z',
+    end: '2026-12-16T11:45:00Z',
+  })
+})
+
 test('editing a 23:30 manual span times stays on the same day (#126 review)', async () => {
   vi.setSystemTime(new Date('2026-12-16T23:30:00Z'))
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })

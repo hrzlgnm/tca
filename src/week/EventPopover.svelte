@@ -41,7 +41,7 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import CalendarPicker from './CalendarPicker.svelte'
-  import { addDays, shiftWall, splitWall, zonedInstants } from './layout'
+  import { addDays, onQuarterHour, shiftWall, splitWall, zonedInstants } from './layout'
   import Popover from './Popover.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
 
@@ -197,16 +197,10 @@
    * Occurrence ids and exclusions would have to switch with it. */
   const canSwitchKind = $derived(isNew || !occurrence?.isSeries)
   const switchingKind = $derived(!isNew && allDay !== wasAllDay)
-  /** The five-minute grid applies while both times sit on it; an
+  /** The quarter-hour grid applies while both times sit on it; an
    * untouched off-grid time must not block the submit (native step
    * validation runs before `onsubmit`) for a title-only change. */
-  const gridStep = $derived.by(() => {
-    const onGrid = (value: string) => {
-      const minutes = Number(value.slice(3, 5))
-      return value === '' || (Number.isFinite(minutes) && minutes % 5 === 0)
-    }
-    return onGrid(from) && onGrid(to) ? 300 : 'any'
-  })
+  const gridStep = $derived(onQuarterHour(from) && onQuarterHour(to) ? 900 : 'any')
   const startInstants = $derived(day && from ? zonedInstants(`${day}T${from}`, zone) : [])
   const endWall = $derived.by(() => {
     if (!day || !from || !to) return ''
@@ -284,6 +278,16 @@
     // caught here, before it is read as a date.
     if (!allDay && (!day || !from || !to)) {
       error = 'Give it a day and times'
+      return null
+    }
+    // Only a time the user changed must land on the quarter hour: an
+    // off-grid time carried through an edit is kept as it is (#207).
+    if (
+      !allDay &&
+      ((from !== draft.start.slice(11, 16) && !onQuarterHour(from)) ||
+        (to !== draft.end.slice(11, 16) && !onQuarterHour(to)))
+    ) {
+      error = 'Times must be in 15-minute steps'
       return null
     }
     const start = `${day}T${from}`
