@@ -3869,7 +3869,6 @@
     gap: 0.5em;
   }
   .grid.entries .lane.colored .run {
-    background: color-mix(in srgb, var(--muted) 16%, transparent);
     border: 2px solid var(--customer-color);
   }
   .grid.entries .run .m {
