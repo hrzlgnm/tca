@@ -4,7 +4,6 @@
 import { expect, test } from 'vitest'
 import type { OccurrenceView } from '../api'
 import {
-  arrowKeyTime,
   cardBox,
   columns,
   isoWeek,
@@ -13,7 +12,6 @@ import {
   onQuarterHour,
   placeAllDay,
   placeTimed,
-  quarterHourStep,
   resolveWeekRule,
   shiftWall,
   shownWeekTitle,
@@ -441,34 +439,19 @@ test('a repeated hour returns both exact instants', () => {
   expect(zonedInstants('2026-10-25T03:30', 'Europe/Berlin')).toEqual(['2026-10-25T02:30:00Z'])
 })
 
-test('a time input steps by the quarter hour, but keeps an off-grid value valid', () => {
+test('a time sits on the quarter-hour grid unless its minutes are off it', () => {
   expect(onQuarterHour('09:15')).toBe(true)
   expect(onQuarterHour('23:45')).toBe(true)
   expect(onQuarterHour('00:00')).toBe(true)
   expect(onQuarterHour('09:07')).toBe(false)
   expect(onQuarterHour('09:15:30')).toBe(false)
   expect(onQuarterHour('')).toBe(false)
-  expect(quarterHourStep('')).toBe(900)
-  expect(quarterHourStep('09:15')).toBe(900)
-  expect(quarterHourStep('09:07')).toBe('any')
 })
 
 test('a kept time may be off the grid; a changed one must be on it', () => {
   expect(keptOrOnQuarterHour('09:07', '09:07')).toBe(true)
   expect(keptOrOnQuarterHour('09:07', '09:00')).toBe(false)
   expect(keptOrOnQuarterHour('09:15', '09:00')).toBe(true)
-})
-
-test('an arrow key moves a time by the quarter hour, snapping off-grid first', () => {
-  expect(arrowKeyTime('ArrowUp', '09:00')).toBe('09:15')
-  expect(arrowKeyTime('ArrowDown', '09:00')).toBe('08:45')
-  expect(arrowKeyTime('ArrowUp', '09:07')).toBe('09:15')
-  expect(arrowKeyTime('ArrowDown', '09:07')).toBe('09:00')
-  // Across midnight in both directions.
-  expect(arrowKeyTime('ArrowUp', '23:45')).toBe('00:00')
-  expect(arrowKeyTime('ArrowDown', '00:00')).toBe('23:45')
-  expect(arrowKeyTime('ArrowLeft', '09:00')).toBeNull()
-  expect(arrowKeyTime('ArrowUp', '')).toBeNull()
 })
 
 test('wall times count on across midnight and back to instants in a zone', () => {

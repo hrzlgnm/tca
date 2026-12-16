@@ -41,17 +41,10 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import CalendarPicker from './CalendarPicker.svelte'
-  import {
-    addDays,
-    arrowKeyTime,
-    keptOrOnQuarterHour,
-    quarterHourStep,
-    shiftWall,
-    splitWall,
-    zonedInstants,
-  } from './layout'
+  import { addDays, keptOrOnQuarterHour, shiftWall, splitWall, zonedInstants } from './layout'
   import Popover from './Popover.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
+  import TimeField from './TimeField.svelte'
 
   let {
     anchor,
@@ -244,15 +237,6 @@
       ? options
       : zonedInstants(endWall, zone)
   })
-
-  /** Arrow keys on a time input move it by the quarter hour: the
-   * platform's own step is one minute whatever `step` says (#207). */
-  function timeKey(event: KeyboardEvent, value: string, set: (next: string) => void) {
-    const next = arrowKeyTime(event.key, value)
-    if (next === null) return
-    event.preventDefault()
-    set(next)
-  }
 
   function toggleReminder(minutes: number) {
     reminderOffsets = reminderOffsets.includes(minutes)
@@ -598,23 +582,9 @@
       {:else}
         <div class="when">
           <input type="date" aria-label="Day" bind:value={day} required />
-          <input
-            type="time"
-            aria-label="Start"
-            bind:value={from}
-            step={quarterHourStep(from)}
-            required
-            onkeydown={(event) => timeKey(event, from, (next) => (from = next))}
-          />
+          <TimeField label="Start" bind:value={from} />
           <span aria-hidden="true">–</span>
-          <input
-            type="time"
-            aria-label="End"
-            bind:value={to}
-            step={quarterHourStep(to)}
-            required
-            onkeydown={(event) => timeKey(event, to, (next) => (to = next))}
-          />
+          <TimeField label="End" bind:value={to} />
         </div>
         {#if startInstants.length === 2 && !(typeof occurrence?.start === 'object' && occurrence.start.zoneId === null)}
           <label class="pass">
@@ -753,7 +723,7 @@
   .when input[type='date'] {
     flex: 1.4 1 8.5rem;
   }
-  .when input[type='time'] {
+  .when :global(.time-field) {
     flex: 1 1 5rem;
   }
   h2 {

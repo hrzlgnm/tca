@@ -198,6 +198,16 @@ function serve(served: Served) {
   return calls
 }
 
+/** Picks a time from a field's hour and minute selects. */
+async function setTime(label: string, value: string) {
+  await fireEvent.change(await screen.findByLabelText(`${label} hour`), {
+    target: { value: value.slice(0, 2) },
+  })
+  await fireEvent.change(screen.getByLabelText(`${label} minute`), {
+    target: { value: value.slice(3, 5) },
+  })
+}
+
 beforeEach(() => {
   localStorage.clear()
   // Wednesday, December 16th, 2026, 10:30 UTC.
@@ -975,7 +985,7 @@ test('saving an entry with off-grid times unchanged keeps them exact (#207)', as
   })
 })
 
-test('editing a Time entry refuses an off-grid change and keeps the untouched endpoint (#207)', async () => {
+test('editing a Time entry picks times from the quarter-hour fields (#207)', async () => {
   const calls = serve({ tracker: ada, entries: [odd], pickers: entryPickers })
   render(WeekView, { zone: 'UTC' })
 
@@ -984,25 +994,25 @@ test('editing a Time entry refuses an off-grid change and keeps the untouched en
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'tca' }))
   // The singleton service is preselected, and the entry's own times are seeded.
-  const start = await screen.findByLabelText('Start')
-  expect((start as HTMLInputElement).value).toBe('08:07')
-  await fireEvent.input(start, { target: { value: '08:10' } })
-  expect(screen.getByRole('button', { name: /^Save/ })).toHaveProperty('disabled', true)
-  await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
-  expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
+  const startHour = await screen.findByLabelText('Start hour')
+  const startMinute = screen.getByLabelText('Start minute')
+  expect((startHour as HTMLSelectElement).value).toBe('08')
+  expect((startMinute as HTMLSelectElement).value).toBe('07')
 
-  await fireEvent.input(start, { target: { value: '08:15' } })
+  await fireEvent.change(startHour, { target: { value: '09' } })
+  // The off-grid minute snaps to the nearest quarter with the hour.
+  expect((startMinute as HTMLSelectElement).value).toBe('00')
   await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
   const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
   expect(edit.edit).toMatchObject({
     entryId: 8,
-    start: '2026-12-14T08:15:00Z',
+    start: '2026-12-14T09:00:00Z',
     end: '2026-12-14T09:23:00Z',
   })
 })
 
-test('booking refuses an off-grid change and books on the quarter-hour grid (#207)', async () => {
+test('booking picks times from the quarter-hour fields (#207)', async () => {
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
@@ -1011,16 +1021,12 @@ test('booking refuses an off-grid change and books on the quarter-hour grid (#20
   await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
-  const end = await screen.findByLabelText('End')
-  expect((end as HTMLInputElement).value).toBe('11:30')
-  await fireEvent.input(end, { target: { value: '11:37' } })
-  expect(screen.getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', true)
-  await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
-  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+  const endHour = await screen.findByLabelText('End hour')
+  const endMinute = screen.getByLabelText('End minute')
+  expect((endHour as HTMLSelectElement).value).toBe('11')
+  expect((endMinute as HTMLSelectElement).value).toBe('30')
 
-  // An arrow key snaps onto the grid and moves a further quarter.
-  await fireEvent.keyDown(end, { key: 'ArrowUp' })
-  expect((end as HTMLInputElement).value).toBe('11:45')
+  await fireEvent.change(endMinute, { target: { value: '45' } })
   await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -1040,8 +1046,8 @@ test('editing a 23:30 manual span times stays on the same day (#126 review)', as
   await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
-  await fireEvent.input(await screen.findByLabelText('Start'), { target: { value: '09:00' } })
-  await fireEvent.input(await screen.findByLabelText('End'), { target: { value: '10:00' } })
+  await setTime('Start', '09:00')
+  await setTime('End', '10:00')
   await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
@@ -1383,24 +1389,6 @@ test('c on a tracked Event does nothing in the Calendar view (#134)', async () =
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
   expect(screen.queryByRole('dialog')).toBeNull()
-})
-
-test('a cleared time field disables booking instead of breaking the dialog', async () => {
-  serve({
-    tracker: ada,
-    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
-  })
-  render(WeekView, { zone: 'UTC' })
-
-  await screen.findByRole('article', { name: /Planning/ })
-  await fireEvent.keyDown(window, { key: 'Tab' })
-  await fireEvent.keyDown(window, { key: 'c' })
-  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
-  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
-  // The only service is preselected (#127): already at confirm.
-  await screen.findByRole('button', { name: /^Book/ })
-  await fireEvent.input(await screen.findByLabelText('Start'), { target: { value: '' } })
-  expect(screen.getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', true)
 })
 
 test('an unconfirmed booking keeps the confirm line and can’t be booked again from it', async () => {
