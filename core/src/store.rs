@@ -213,6 +213,24 @@ CREATE TABLE last_used_choice (
 -- Rows written before this column read back as no choice.
 ALTER TABLE last_used_choice ADD COLUMN user_id INTEGER;
 "#,
+    r#"
+-- Editing Time entries (#126): the ids each cached entry was booked
+-- with, so the editor pre-fills from the entry itself; and the Time
+-- tracker's edit lock as last read at connect, pre-flighted before
+-- every write. Both nullable: rows cached before this migration have
+-- no ids until the next refresh.
+ALTER TABLE time_entries ADD COLUMN customer_id INTEGER;
+ALTER TABLE time_entries ADD COLUMN project_id INTEGER;
+ALTER TABLE time_entries ADD COLUMN subproject_id INTEGER;
+ALTER TABLE time_entries ADD COLUMN service_id INTEGER;
+ALTER TABLE time_tracker ADD COLUMN edit_lock TEXT;
+"#,
+    r#"
+-- The rolling edit lock in days, raw (#126 review): its boundary moves
+-- with the current day, so only the setting is stored and the first
+-- editable day is recomputed on every read.
+ALTER TABLE time_tracker ADD COLUMN edit_lock_dyn INTEGER;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -296,6 +314,24 @@ impl From<StoredChoice> for StoredMapping {
     }
 }
 
+/// A connected tracker's effective first editable day, for today.
+pub fn effective_edit_lock_of(tracker: &StoredTimeTracker) -> Option<String> {
+    effective_edit_lock(
+        tracker.edit_lock.as_deref(),
+        tracker.edit_lock_dyn,
+        utc_today(),
+    )
+}
+
+/// Today in UTC, for the rolling edit lock's boundary.
+fn utc_today() -> jiff::civil::Date {
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%d")
+        .to_string()
+        .parse()
+        .unwrap_or_else(|_| jiff::civil::date(1970, 1, 1))
+}
+
 /// The nine shared columns of `tracking_mappings` and `last_used_choice`.
 fn choice_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredChoice> {
     Ok(StoredChoice {
@@ -332,6 +368,13 @@ pub struct StoredTimeEntry {
     pub service: String,
     pub text: Option<String>,
     pub billable: bool,
+    /// The ids it was booked with, when Clockodo listed them (#126);
+    /// `None` on rows cached before they were stored — the editor then
+    /// starts at the customer step instead of pre-filling.
+    pub customer_id: Option<i64>,
+    pub project_id: Option<i64>,
+    pub subproject_id: Option<i64>,
+    pub service_id: Option<i64>,
 }
 
 /// The connected Time tracker's row. It holds no secrets: the API key
@@ -345,6 +388,30 @@ pub struct StoredTimeTracker {
     pub user_name: String,
     /// Clockodo refused the stored API key; the key must be entered again.
     pub needs_login: bool,
+    /// The fixed edit lock (`YYYY-MM-DD`) as last read at connect;
+    /// entries starting before the effective boundary refuse writes.
+    pub edit_lock: Option<String>,
+    /// The rolling edit lock in days, as last read at connect.
+    pub edit_lock_dyn: Option<i64>,
+}
+
+/// The edit lock's first editable day from the fixed date and the
+/// rolling days-back setting, whichever locks more, for `today`.
+pub fn effective_edit_lock(
+    fixed: Option<&str>,
+    dyn_days: Option<i64>,
+    today: jiff::civil::Date,
+) -> Option<String> {
+    let fixed = fixed.filter(|date| !date.is_empty());
+    let rolling = dyn_days
+        .filter(|days| *days >= 1)
+        .and_then(|days| today.checked_sub(jiff::Span::new().days(days - 1)).ok())
+        .map(|day| day.strftime("%Y-%m-%d").to_string());
+    match (fixed, rolling) {
+        (Some(fixed), Some(rolling)) => Some(fixed.to_owned().max(rolling)),
+        (Some(fixed), None) => Some(fixed.to_owned()),
+        (None, rolling) => rolling,
+    }
 }
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -727,7 +794,8 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT email, user_id, user_name, needs_login FROM time_tracker WHERE id = 1",
+                "SELECT email, user_id, user_name, needs_login, edit_lock, edit_lock_dyn
+                 FROM time_tracker WHERE id = 1",
                 [],
                 |row| {
                     Ok(StoredTimeTracker {
@@ -735,6 +803,8 @@ impl Store {
                         user_id: row.get(1)?,
                         user_name: row.get(2)?,
                         needs_login: row.get(3)?,
+                        edit_lock: row.get(4)?,
+                        edit_lock_dyn: row.get(5)?,
                     })
                 },
             )
@@ -753,13 +823,16 @@ impl Store {
     ) -> Result<(), E> {
         let tx = self.conn.transaction().map_err(StoreError::from)?;
         tx.execute(
-            "INSERT OR REPLACE INTO time_tracker (id, email, user_id, user_name, needs_login)
-             VALUES (1, ?1, ?2, ?3, ?4)",
+            "INSERT OR REPLACE INTO time_tracker
+                 (id, email, user_id, user_name, needs_login, edit_lock, edit_lock_dyn)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 tracker.email,
                 tracker.user_id,
                 tracker.user_name,
-                tracker.needs_login
+                tracker.needs_login,
+                tracker.edit_lock,
+                tracker.edit_lock_dyn
             ],
         )
         .map_err(StoreError::from)?;
@@ -814,17 +887,25 @@ impl Store {
             for entry in entries {
                 changed |= tx.execute(
                     "INSERT INTO time_entries
-                         (id, since, until, customer, project, service, text, billable)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                         (id, since, until, customer, project, service, text, billable,
+                          customer_id, project_id, subproject_id, service_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                      ON CONFLICT (id) DO UPDATE SET
                          since = excluded.since, until = excluded.until,
                          customer = excluded.customer, project = excluded.project,
                          service = excluded.service, text = excluded.text,
-                         billable = excluded.billable
-                     WHERE (since, until, customer, project, service, text, billable)
+                         billable = excluded.billable,
+                         customer_id = excluded.customer_id,
+                         project_id = excluded.project_id,
+                         subproject_id = excluded.subproject_id,
+                         service_id = excluded.service_id
+                     WHERE (since, until, customer, project, service, text, billable,
+                            customer_id, project_id, subproject_id, service_id)
                          IS NOT (excluded.since, excluded.until, excluded.customer,
                                  excluded.project, excluded.service, excluded.text,
-                                 excluded.billable)",
+                                 excluded.billable, excluded.customer_id,
+                                 excluded.project_id, excluded.subproject_id,
+                                 excluded.service_id)",
                     params![
                         entry.id,
                         entry.since,
@@ -833,7 +914,11 @@ impl Store {
                         entry.project,
                         entry.service,
                         entry.text,
-                        entry.billable
+                        entry.billable,
+                        entry.customer_id,
+                        entry.project_id,
+                        entry.subproject_id,
+                        entry.service_id
                     ],
                 )? > 0;
             }
@@ -849,7 +934,8 @@ impl Store {
         to: i64,
     ) -> Result<Vec<StoredTimeEntry>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, since, until, customer, project, service, text, billable
+            "SELECT id, since, until, customer, project, service, text, billable,
+                    customer_id, project_id, subproject_id, service_id
              FROM time_entries WHERE since < ?2 AND until > ?1 ORDER BY since, id",
         )?;
         let entries = stmt
@@ -863,6 +949,10 @@ impl Store {
                     service: row.get(5)?,
                     text: row.get(6)?,
                     billable: row.get(7)?,
+                    customer_id: row.get(8)?,
+                    project_id: row.get(9)?,
+                    subproject_id: row.get(10)?,
+                    service_id: row.get(11)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -884,8 +974,9 @@ impl Store {
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT OR REPLACE INTO time_entries
-                 (id, since, until, customer, project, service, text, billable)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 (id, since, until, customer, project, service, text, billable,
+                  customer_id, project_id, subproject_id, service_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 entry.id,
                 entry.since,
@@ -894,7 +985,11 @@ impl Store {
                 entry.project,
                 entry.service,
                 entry.text,
-                entry.billable
+                entry.billable,
+                entry.customer_id,
+                entry.project_id,
+                entry.subproject_id,
+                entry.service_id
             ],
         )?;
         if let Some(occurrence) = occurrence {
@@ -956,6 +1051,53 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Records an edited Time entry in the cache (#126). No Occurrence
+    /// link, Tracking mapping or last-used Choice is touched: editing
+    /// is not booking.
+    pub fn record_update(&mut self, entry: &StoredTimeEntry) -> Result<(), StoreError> {
+        // An upsert, never REPLACE: replacing the row would cascade-
+        // delete the Occurrence tracked into it.
+        self.conn.execute(
+            "INSERT INTO time_entries
+                 (id, since, until, customer, project, service, text, billable,
+                  customer_id, project_id, subproject_id, service_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT (id) DO UPDATE SET
+                 since = excluded.since, until = excluded.until,
+                 customer = excluded.customer, project = excluded.project,
+                 service = excluded.service, text = excluded.text,
+                 billable = excluded.billable, customer_id = excluded.customer_id,
+                 project_id = excluded.project_id,
+                 subproject_id = excluded.subproject_id,
+                 service_id = excluded.service_id",
+            params![
+                entry.id,
+                entry.since,
+                entry.until,
+                entry.customer,
+                entry.project,
+                entry.service,
+                entry.text,
+                entry.billable,
+                entry.customer_id,
+                entry.project_id,
+                entry.subproject_id,
+                entry.service_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The edit lock's first editable day, if a tracker is connected:
+    /// fixed and rolling settings combined for today, recomputed on
+    /// every read so a rolling boundary moves with the day (#126 review).
+    pub fn edit_lock(&self) -> Result<Option<String>, StoreError> {
+        Ok(match self.time_tracker()? {
+            Some(tracker) => effective_edit_lock_of(&tracker),
+            None => None,
+        })
     }
 
     /// The Tracking mapping stored under `key`, if any.

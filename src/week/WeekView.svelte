@@ -18,6 +18,7 @@
   import { fade, fly, scale } from 'svelte/transition'
   import {
     apiError,
+    bookTracking,
     CoreEvent,
     createEvent,
     deleteEvent,
@@ -34,6 +35,7 @@
     syncNow,
     undoChange,
     undoTracking,
+    updateTimeEntry,
     updateEvent,
     type CalendarView,
     type EventFields,
@@ -48,6 +50,9 @@
     type TimeEntryView,
     type TimeTrackerStatus,
     type Booked,
+    type Booking,
+    type Choice,
+    type EntryEdit,
   } from '../api'
   import {
     addDays,
@@ -95,7 +100,7 @@
   import Popover from './Popover.svelte'
   import { parseQuick } from './quick'
   import ScopePrompt from './ScopePrompt.svelte'
-  import { bookedText } from './track'
+  import { bookedText, choiceOfEntry, overlapText, type TrackTarget } from './track'
   import TrackDialog from './TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
 
@@ -369,15 +374,36 @@
     const current = ++trackerReads
     try {
       const status = await getClockodoStatus()
-      if (current === trackerReads) tracker = status
+      // Assign only on change: a fresh-but-equal status would retrigger
+      // the effect that refreshes entries, which reads the status again.
+      if (current === trackerReads && JSON.stringify(status) !== JSON.stringify(tracker)) {
+        tracker = status
+      }
     } catch {
       if (current === trackerReads) tracker = null
     }
   }
   function refreshEntries() {
-    if (!tracker || tracker.needsLogin) return
+    // A failed status read nulls the tracker; retry it here or the
+    // guard below would never read status again (#126 review).
+    if (!tracker) {
+      void readTracker()
+      return
+    }
+    if (tracker.needsLogin) return
+    // Status too: the rolling edit-lock boundary moves with the day,
+    // and a cached status would keep yesterday's answer (#126 review).
+    void readTracker()
     // A failed refresh keeps the cached lane; the next one tries again.
     refreshTimeEntries(days[0], days[6], zone).catch(() => {})
+  }
+  /** Resync from Clockodo, then reload (#126 review): a mutation that
+   * failed without a usable answer may still have landed elsewhere, and
+   * `load()` alone would reread the stale cache and show it again. */
+  async function resync() {
+    void readTracker()
+    await refreshTimeEntries(visibleDays[0], visibleDays.at(-1)!, zone).catch(() => {})
+    await load()
   }
   $effect(() => {
     void days
@@ -663,11 +689,28 @@
     changeId: number | null
     /** The Time entry a booking made, which its Undo deletes. */
     bookedEntryId?: number
+    /** The entry this history step deleted or edited, so Undoing a
+     * recreation can remap older steps onto the new id (#126 review). */
+    entryId?: number
+    /** An edit or move's previous fields, which its Undo writes back
+     * (#126). */
+    restoreEdit?: EntryEdit
+    /** A deletion's fields, which its Undo re-books under a new id. */
+    recreate?: Booking
   }
   const undoable = (entry: Entry | undefined) =>
-    !!entry && (entry.changeId !== null || entry.bookedEntryId !== undefined)
+    !!entry &&
+    (entry.changeId !== null ||
+      entry.bookedEntryId !== undefined ||
+      entry.restoreEdit !== undefined ||
+      entry.recreate !== undefined)
   let done = $state<Entry[]>([])
   let undone = $state<Entry[]>([])
+  /** Entry ids whose recreation outcome is uncertain, keyed outside
+   * the history entries: the same entry reached via the toast and via
+   * Ctrl-Z is wrapped in separate $state proxies, so a flag on the
+   * object would not carry between them (#126 review). */
+  const uncertainRecreations = new Set<number>()
 
   /** The core's answer, shown until the next pull brings the same. */
   function absorb(result: MutationResult, selectStart?: string) {
@@ -745,9 +788,34 @@
 
   async function undo(entry = done.at(-1)) {
     if (!entry || !undoable(entry) || stepping) return
+    // An uncertain recreation is never POSTed twice: resync first and
+    // let the lane show what Clockodo actually holds (#126 review).
+    if (
+      entry.recreate !== undefined &&
+      entry.entryId !== undefined &&
+      uncertainRecreations.has(entry.entryId)
+    ) {
+      say('That recreation\u2019s outcome is uncertain — resyncing instead of booking again')
+      await resync()
+      return
+    }
     stepping = true
     try {
-      if (entry.bookedEntryId !== undefined) await undoTracking(entry.bookedEntryId)
+      if (entry.restoreEdit !== undefined) await updateTimeEntry(entry.restoreEdit)
+      else if (entry.recreate !== undefined) {
+        const recreated = await bookTracking(entry.recreate)
+        // The recreation has a new id: older history steps that edited
+        // or booked the deleted entry must aim at it (#126 review).
+        if (entry.entryId !== undefined && recreated.entry.id !== entry.entryId) {
+          for (const step of [...done, ...undone]) {
+            if (step.restoreEdit?.entryId === entry.entryId) {
+              step.restoreEdit = { ...step.restoreEdit, entryId: recreated.entry.id }
+            }
+            if (step.bookedEntryId === entry.entryId) step.bookedEntryId = recreated.entry.id
+            if (step.entryId === entry.entryId) step.entryId = recreated.entry.id
+          }
+        }
+      } else if (entry.bookedEntryId !== undefined) await undoTracking(entry.bookedEntryId)
       else await undoChange(entry.changeId!)
       done = done.filter((other) => other !== entry)
       if (entry.apply) undone = [...undone, entry]
@@ -755,6 +823,23 @@
       load()
     } catch (err) {
       fail(err)
+      const failed = apiError(err)
+      // A recreation whose POST may have landed must not repeat (#126 review).
+      if (
+        entry.recreate !== undefined &&
+        failed.kind === 'bookingUncertain' &&
+        entry.entryId !== undefined
+      ) {
+        uncertainRecreations.add(entry.entryId)
+      }
+      // A failed Time entry Undo may have landed without an answer:
+      // resync from Clockodo before showing the lane again (#126 review).
+      if (
+        entry.bookedEntryId !== undefined ||
+        entry.restoreEdit !== undefined ||
+        entry.recreate !== undefined
+      )
+        await resync()
     } finally {
       stepping = false
     }
@@ -792,11 +877,7 @@
   }
 
   // Booking a Time entry from an Event (#44): the dialog at its card.
-  /** What the tracking dialog books: an Event's Time entry, or a manual
-   * span with no Event involved (#126). */
-  type TrackTarget =
-    | { kind: 'event'; occurrence: OccurrenceView }
-    | { kind: 'manual'; span: { start: string; end: string } }
+  /** What the tracking dialog books: see `TrackTarget` in TrackDialog. */
   let tracking = $state<{ target: TrackTarget; anchor: Element | null } | null>(null)
   /** Books a Time entry with no Event involved (#126). */
   function bookManual(span: { start: string; end: string }, anchor: Element | null) {
@@ -862,6 +943,83 @@
     // A new action: what was undone before can't be redone over it.
     undone = []
     say(bookedText(result), entry)
+    load()
+  }
+
+  /** Why a lane entry is read-only here, if it is (#126): shown in the
+   * editor, and refused again core-side. Multi-day and type come from
+   * the entry; the lock from the connected tracker's stored date. */
+  const entryReason = (entry: TimeEntryView): string | null => {
+    // A clipped entry's shown times are not its own (#126 review):
+    // editing from them would silently shrink it.
+    if (entry.clipped) {
+      return 'This entry extends beyond the shown range, so its full span is not visible here — edit it in Clockodo.'
+    }
+    const day = (iso: string) => splitWall(wallAt(iso, zone)).day
+    if (day(entry.start) !== day(entry.end)) {
+      return 'Multi-day Time entries are read-only in tca — edit them in Clockodo.'
+    }
+    // The lock compares Display-zone days; core pre-flights the same
+    // days from the zone every write carries (#126 review).
+    if (tracker?.editLock && day(entry.start) < tracker.editLock) {
+      return `This entry is before the edit lock (${tracker.editLock}) and cannot be changed in tca.`
+    }
+    return null
+  }
+
+  const entryById = (id: number) => timeEntries.find((one) => one.id === id)
+
+  const entryChoiceOf = choiceOfEntry
+
+  /** Opens the editor on a lane entry, or a copy of it (#126). */
+  async function openEntry(
+    entry: TimeEntryView,
+    apply: 'update' | 'create',
+    anchor: Element | null = grid ?? null,
+    prior: TimeEntryView = entry,
+  ) {
+    // A preceding drop applies first, so this opens on settled fields;
+    // a pending placement passed in (prior !== entry) keeps its fields
+    // (#126 review).
+    const placedByDrag = prior !== entry
+    await entryDrops
+    if (!placedByDrag) {
+      const settled = entryById(entry.id) ?? entry
+      entry = apply === 'update' ? settled : entry
+      prior = settled
+    }
+    tracking = {
+      target: { kind: 'entry', entry, prior, apply, reason: entryReason(entry) },
+      anchor,
+    }
+  }
+
+  /** An edit landed (#126): Undo writes the previous fields back. */
+  function edited(result: Booked, prior: EntryEdit | null) {
+    tracking = null
+    const entry: Entry = {
+      label: `Edit “${result.entry.text ?? 'Time entry'}”`,
+      changeId: null,
+      ...(prior ? { restoreEdit: prior } : {}),
+    }
+    done = [...done, entry]
+    undone = []
+    say(bookedText(result), undoable(entry) ? entry : null)
+    load()
+  }
+
+  /** An entry was deleted (#126): Undo re-books its fields (new id). */
+  function deleted(prior: Booking | null, entryId: number) {
+    tracking = null
+    const entry: Entry = {
+      label: 'Delete a Time entry',
+      changeId: null,
+      entryId,
+      ...(prior ? { recreate: prior } : {}),
+    }
+    done = [...done, entry]
+    undone = []
+    say('Deleted the Time entry', undoable(entry) ? entry : null)
     load()
   }
 
@@ -1269,9 +1427,47 @@
     return wallTime(visibleDays[column], Math.max(0, Math.min(24 * 60, minutes)))
   }
 
+  /** The `data-key` prefix lane entries carry in the grid. */
+  const LANE_PREFIX = 'lane:'
+
+  /** A press on a lane entry (#126): drag to move or copy it, click to
+   * edit. Read-only entries never start a drag. */
+  let entryDrag: {
+    entry: TimeEntryView
+    /** Minutes from the press point back to the entry's start. */
+    offset: number
+    x: number
+    y: number
+    travelled: boolean
+  } | null = null
+  /** Set by a travelled entry drag, so its trailing click does not
+   * reopen the editor it just applied. */
+  let suppressLaneClick = false
+
   function onGridDown(event: PointerEvent) {
     if (event.button !== 0 || asking) return
     const card = (event.target as Element).closest<HTMLElement>('[data-key]')
+    // A lane entry's press owns the gesture before the card logic below
+    // dismisses data-key elements that are not Occurrences (#126).
+    // A fresh press consumes any stale click suppression (#126 review).
+    suppressLaneClick = false
+    if (card?.dataset.key?.startsWith(LANE_PREFIX) && tracker && !tracker.needsLogin && !tracking) {
+      const entry = entryById(Number(card.dataset.key.slice(LANE_PREFIX.length)))
+      const pressPoint = entry ? pointAt(event.clientX, event.clientY) : null
+      if (entry && pressPoint && !entryReason(entry) && !dropping.has(entry.id)) {
+        entryDrag = {
+          entry,
+          offset: wallMinutes(wallAt(entry.start, zone), pressPoint),
+          x: event.clientX,
+          y: event.clientY,
+          travelled: false,
+        }
+        // Capture on the pressed entry itself: capturing the whole
+        // grid retargets the release and eats its click (#126 review).
+        card.setPointerCapture?.(event.pointerId)
+        return
+      }
+    }
     const occurrence = card ? (shown.find((one) => key(one) === card.dataset.key) ?? null) : null
     if (card && !occurrence) return
     const point = pointAt(event.clientX, event.clientY)
@@ -1311,7 +1507,135 @@
     grid?.setPointerCapture?.(event.pointerId)
   }
 
+  /** Applies a dropped entry drag (#126): modifiers are read at the
+   * drop — plain moves, `Ctrl` copies, either with `Shift` opens the
+   * editor on the pending placement instead. A drop ending after
+   * midnight, or an immediate one onto the edit lock, applies nothing. */
+  /** Entry mutations applied one at a time, in drop order: a second
+   * drop's prior fields are captured only after the first settles, so
+   * Undo of the latest restores the intermediate state (#126 review). */
+  let entryDrops: Promise<unknown> = Promise.resolve()
+  /** Entries with a drop still applying: a fresh press on one waits
+   * for the editor path instead of capturing stale fields. */
+  const dropping = new Set<number>()
+
+  async function dropEntry(event: PointerEvent) {
+    const pending = entryDrag!
+    entryDrag = null
+    suppressLaneClick = true
+    dropping.add(pending.entry.id)
+    entryDrops = entryDrops
+      .then(() => applyDrop(event, pending))
+      .finally(() => {
+        dropping.delete(pending.entry.id)
+      })
+    await entryDrops
+  }
+
+  async function applyDrop(event: PointerEvent, pending: NonNullable<typeof entryDrag>) {
+    const point = pointAt(event.clientX, event.clientY)
+    if (!point) return
+    // Re-read the entry as the preceding drop left it.
+    const fresh = entryById(pending.entry.id)
+    if (!fresh) return
+    pending = { ...pending, entry: fresh }
+    const { entry } = pending
+    const startWall = shiftWall(point, -pending.offset)
+    // Move by elapsed delta from the entry's own instant, not by
+    // rebuilding wall labels: in a repeated hour the labels cannot
+    // tell first from second pass, but the grab's pass is the entry's
+    // own (#126 review). An unchanged placement falls out as entry.start.
+    const startMs =
+      Date.parse(entry.start) +
+      (Date.parse(zonedInstant(startWall, zone)) -
+        Date.parse(zonedInstant(wallAt(entry.start, zone), zone)))
+    const start = new Date(startMs).toISOString().replace(/\.000Z$/, 'Z')
+    // Elapsed, not wall-clock, duration: across a DST transition the
+    // wall labels stretch or fold, the span of work must not (#126 review).
+    const elapsed = Date.parse(entry.end) - Date.parse(entry.start)
+    const end = new Date(Date.parse(start) + elapsed).toISOString().replace(/\.000Z$/, 'Z')
+    if (splitWall(wallAt(end, zone)).day !== splitWall(startWall).day) return
+    const span = { start, end }
+    const placed = { ...entry, ...span }
+    if (event.shiftKey) {
+      openEntry(placed, event.ctrlKey ? 'create' : 'update', grid ?? null, entry)
+      return
+    }
+    const choice = entryChoiceOf(entry)
+    if (!choice) {
+      openEntry(placed, event.ctrlKey ? 'create' : 'update', grid ?? null, entry)
+      return
+    }
+    if (tracker?.editLock && splitWall(startWall).day < tracker.editLock) {
+      say(`Entries before ${tracker.editLock} are locked by the edit lock`)
+      return
+    }
+    const prior: EntryEdit = {
+      entryId: entry.id,
+      choice,
+      start: entry.start,
+      end: entry.end,
+      text: entry.text ?? '',
+      zone,
+    }
+    const overlapNote = (excludeId?: number) =>
+      overlapText(
+        timeEntries.filter((one) => one.id !== excludeId),
+        span.start,
+        span.end,
+      )
+    const finish = (message: string, doneEntry: Entry) => {
+      done = [...done, doneEntry]
+      undone = []
+      say(message, doneEntry)
+    }
+    try {
+      if (event.ctrlKey) {
+        const result = await bookTracking({
+          occurrenceId: null,
+          choice,
+          start: span.start,
+          end: span.end,
+          text: entry.text ?? '',
+          zone,
+        })
+        timeEntries = [...timeEntries, result.entry]
+        finish(bookedText(result) + (overlapNote() ? ` · ${overlapNote()}` : ''), {
+          label: 'Copy a Time entry',
+          changeId: null,
+          bookedEntryId: result.entry.id,
+        })
+      } else {
+        const result = await updateTimeEntry({ ...prior, start: span.start, end: span.end })
+        // Patch the lane from the returned entry at once: the reload
+        // below may lag, and a queued drop re-reads from here (#126 review).
+        timeEntries = timeEntries.map((one) => (one.id === result.entry.id ? result.entry : one))
+        const note = overlapNote(entry.id)
+        finish(bookedText(result) + (note ? ` · ${note}` : ''), {
+          label: `Move “${result.entry.text ?? 'Time entry'}”`,
+          changeId: null,
+          restoreEdit: prior,
+        })
+      }
+    } catch (err) {
+      fail(err)
+      // The drop may have landed without an answer: resync from
+      // Clockodo before reloading, or the stale cache shows again.
+      await resync()
+      return
+    }
+    // Awaited: a queued second drop re-reads the entry as this one
+    // left it, never the stale pre-move fields (#126 review).
+    await load()
+  }
+
   function onGridMove(event: PointerEvent) {
+    if (entryDrag) {
+      if (Math.hypot(event.clientX - entryDrag.x, event.clientY - entryDrag.y) >= 4) {
+        entryDrag.travelled = true
+      }
+      return
+    }
     if (laneDrag) {
       if (Math.hypot(event.clientX - laneDrag.x, event.clientY - laneDrag.y) >= 4) {
         laneDrag.travelled = true
@@ -1351,6 +1675,14 @@
   }
 
   function onGridUp(event: PointerEvent) {
+    if (entryDrag?.travelled) {
+      void dropEntry(event)
+      // The trailing click may never reach the captured button; the
+      // suppression is time-boxed so it cannot swallow a later click.
+      setTimeout(() => (suppressLaneClick = false), 350)
+      return
+    }
+    if (entryDrag) entryDrag = null
     if (laneDrag) {
       const pending = laneDrag
       laneDrag = null
@@ -1633,6 +1965,12 @@
   )
 
   function onkeydown(event: KeyboardEvent) {
+    // Before every early return below: a focused lane button's Escape
+    // must still abandon a pending drag (#126 round-3 review).
+    if (event.key === 'Escape') {
+      entryDrag = null
+      laneDrag = null
+    }
     if (event.key === 'Escape' && colorFor) {
       const id = colorFor.id
       colorForId = null
@@ -2015,7 +2353,11 @@
         onpointermove={onGridMove}
         onpointerup={onGridUp}
         onpointercancel={() => {
+          // A touch the browser took over (scroll, gesture) ends lane
+          // and entry drags without applying anything (#126 review).
+          entryDrag = null
           laneDrag = null
+          suppressLaneClick = false
           if (drag?.occurrence) {
             unmove(drag.occurrence)
             restoreStagedPreview(drag.occurrence)
@@ -2112,22 +2454,40 @@
             style="top:{run.start * HOUR + 1}px; height:{Math.max(height, MIN_CARD_HOURS) * HOUR -
               2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
           >
-            <button
-              class="run"
-              class:unbillable={!run.billable}
-              data-key="lane:{run.ids[0]}"
-              aria-label="{label}, {clockText(run.start)}–{clockText(run.endLabel)}"
-              title={tracker?.needsLogin
-                ? 'Clockodo needs login: these Time entries may be out of date'
-                : undefined}
-              onclick={(event) => (laneOpen = { run, anchor: event.currentTarget })}
-            >
-              <span class="t">{label || run.customer}</span>
-              {#if height >= 0.75}
-                <span class="m">{clockText(run.start)} – {clockText(run.endLabel)}</span>
-              {/if}
-              {#if height >= 0.5}<span class="m">{duration(run.ms)}</span>{/if}
-            </button>
+            {#each run.parts as part, pi (part.id)}
+              {@const partHeight = part.end - part.start}
+              {@const nextPart = run.parts[pi + 1]}
+              {@const targetHeight = nextPart
+                ? Math.min(
+                    Math.max(partHeight, MIN_CARD_HOURS),
+                    Math.max(nextPart.start - part.start, partHeight),
+                  )
+                : Math.max(partHeight, MIN_CARD_HOURS)}
+              <button
+                class="run part"
+                class:unbillable={!run.billable}
+                data-key="{LANE_PREFIX}{part.id}"
+                style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR}px"
+                aria-label="{label}, {clockText(part.startLabel)}–{clockText(part.endLabel)}"
+                title={tracker?.needsLogin
+                  ? 'Clockodo needs login: these Time entries may be out of date'
+                  : undefined}
+                onclick={(event) => {
+                  if (suppressLaneClick) {
+                    suppressLaneClick = false
+                    return
+                  }
+                  const entry = entryById(part.id)
+                  if (entry) openEntry(entry, 'update', event.currentTarget)
+                }}
+              >
+                <span class="t">{label || run.customer}</span>
+                {#if partHeight >= 0.75}
+                  <span class="m">{clockText(part.startLabel)} – {clockText(part.endLabel)}</span>
+                {/if}
+                {#if partHeight >= 0.5}<span class="m">{duration(part.to - part.from)}</span>{/if}
+              </button>
+            {/each}
           </div>
         {/each}
         {#if visibleDays.includes(nowAt.day)}
@@ -2216,13 +2576,16 @@
   {/if}
 
   {#if tracking}
-    {#key tracking.target.kind === 'event' ? key(tracking.target.occurrence) : `${tracking.target.span.start}/${tracking.target.span.end}`}
+    {#key tracking.target.kind === 'event' ? key(tracking.target.occurrence) : tracking.target.kind === 'manual' ? `${tracking.target.span.start}/${tracking.target.span.end}` : `entry:${tracking.target.entry.id}:${tracking.target.apply}:${tracking.target.entry.start}`}
       <TrackDialog
         anchor={tracking.anchor}
         target={tracking.target}
         entries={timeEntries}
         {zone}
         onbooked={booked}
+        onedited={edited}
+        ondeleted={deleted}
+        onfailed={() => void resync()}
         onclose={() => (tracking = null)}
       />
     {/key}
@@ -2856,6 +3219,18 @@
   }
   .run.unbillable {
     opacity: 0.65;
+  }
+  /* Each entry in a merged run is its own drag surface (#126 review):
+   * absolutely placed over its segment, never touch-panned away. */
+  .run.part {
+    position: absolute;
+    left: 0;
+    width: 100%;
+    /* A short entry stays tappable; adjacent parts are absolutely
+     * placed, so the extra height overlaps its neighbours
+     * symmetrically instead of shifting them (#126 review). */
+    min-height: 24px;
+    touch-action: none;
   }
   .run .t {
     font-weight: 600;

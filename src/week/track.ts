@@ -5,7 +5,23 @@
 // offers at each step, and how the overlap warning and the booked toast
 // read.
 
-import type { Booked, Choice, PickService, Pickers, TimeEntryView } from '../api'
+import type { Booked, Choice, OccurrenceView, PickService, Pickers, TimeEntryView } from '../api'
+
+/** What saving the tracking dialog does, by target kind: track an
+ * Event, book a manual span, or apply an existing Time entry
+ * (`update` replaces it, `create` copies it; `reason` read-only). */
+export type TrackTarget =
+  | { kind: 'event'; occurrence: OccurrenceView }
+  | { kind: 'manual'; span: { start: string; end: string } }
+  | {
+      kind: 'entry'
+      entry: TimeEntryView
+      /** The entry as it stands, for Undo's prior fields when `entry`
+       * is a pending placement (#126 review). */
+      prior: TimeEntryView
+      apply: 'update' | 'create'
+      reason: string | null
+    }
 import { duration } from './lane'
 
 export type Step = 'customer' | 'project' | 'subproject' | 'service'
@@ -80,6 +96,20 @@ export function usableChoice(pickers: Pickers, choice: Choice): Partial<Choice> 
     usable.serviceId = choice.serviceId
   }
   return usable
+}
+
+/** The choice a Time entry was booked with, when Clockodo listed its
+ * ids; otherwise null, and the editor starts at the customer step. */
+export function choiceOfEntry(entry: TimeEntryView): Choice | null {
+  return entry.customerId !== null && entry.serviceId !== null
+    ? {
+        customerId: entry.customerId,
+        projectId: entry.projectId,
+        subprojectId: entry.subprojectId,
+        serviceId: entry.serviceId,
+        billable: entry.billable,
+      }
+    : null
 }
 
 const label = (entry: TimeEntryView) =>

@@ -44,6 +44,31 @@ pub struct Booking {
     /// The entry's description; the Event title unless edited, empty
     /// for a manual booking.
     pub text: String,
+    /// The Display zone (`tzdata` name): day boundaries for the lock
+    /// and single-day checks are the user's days, not UTC's (#126 review).
+    #[serde(default = "utc_zone")]
+    pub zone: String,
+}
+
+fn utc_zone() -> String {
+    "UTC".to_owned()
+}
+
+/// One edit to a booked Time entry (#126): the entry's id and its new
+/// fields. Carries no Occurrence — an edit never writes a link, a
+/// Tracking mapping or the last-used choice.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryEdit {
+    pub entry_id: i64,
+    pub choice: Choice,
+    /// RFC 3339 instants on one day.
+    pub start: String,
+    pub end: String,
+    pub text: String,
+    /// The Display zone: day boundaries are the user's days (#126 review).
+    #[serde(default = "utc_zone")]
+    pub zone: String,
 }
 
 /// [`book`]'s answer: the Time entry as Clockodo stored it.
@@ -91,7 +116,9 @@ impl From<TrackerError> for ApiError {
             TrackerError::NeedsLogin | TrackerError::WrongLogin | TrackerError::NoKeyring => {
                 ErrorKind::NeedsLogin
             }
-            TrackerError::Refused(_) | TrackerError::InvalidEmail => ErrorKind::Validation,
+            TrackerError::Refused(_) | TrackerError::NotFound(_) | TrackerError::InvalidEmail => {
+                ErrorKind::Validation
+            }
             TrackerError::Uncertain(_) => ErrorKind::BookingUncertain,
             TrackerError::RateLimited | TrackerError::Unreachable(_) | TrackerError::Server(_) => {
                 ErrorKind::Network
@@ -203,13 +230,16 @@ pub fn book(
         }
         None => (None, Vec::new()),
     };
-    let instant = |text: &str| {
-        text.parse::<Timestamp>()
-            .map_err(|_| ApiError::validation(format!("{text:?} is not a time")))
-    };
-    let (since, until) = (instant(&booking.start)?, instant(&booking.end)?);
-    if until <= since {
-        return Err(ApiError::validation("the entry must end after it starts"));
+    let (since, until) = span_of(&booking.start, &booking.end)?;
+    // A manual Time entry is single-day: never created into a span of
+    // a day or more (#126). An Event's own overnight span books as it
+    // always has.
+    if booking.occurrence_id.is_none()
+        && spans_days(since.as_second(), until.as_second(), &booking.zone)
+    {
+        return Err(ApiError::validation(
+            "a Time entry cannot span more than a day",
+        ));
     }
     // A manual Time entry is single-day: never created into a span of
     // a day or more (#126 review). An Event's overnight span books as
@@ -219,6 +249,10 @@ pub fn book(
             "a Time entry cannot span more than a day",
         ));
     }
+    // Entries before the edit lock refuse writes before any request
+    // goes out (#126); the lock as last read at connect lives in the
+    // store, so pre-flight needs no extra call.
+    locked_out(store, since, &booking.zone)?;
     // The recheck bypasses the picker cache with a fresh fetch (#127),
     // which also reseeds it with what Clockodo offers now.
     let mapping = named(&booking.choice, &tracker.fresh_pickers(store)?)?;
@@ -247,6 +281,10 @@ pub fn book(
         service: mapping.service.clone(),
         text: text.map(str::to_owned),
         billable: created.billable,
+        customer_id: Some(mapping.customer_id),
+        project_id: mapping.project_id,
+        subproject_id: mapping.subproject_id,
+        service_id: Some(mapping.service_id),
     };
     let recorded = {
         let mut store = lock(store);
@@ -301,6 +339,262 @@ pub fn book(
     })
 }
 
+/// A booking's or edit's instants, parsed and ordered: the one span
+/// validation the write paths share.
+fn span_of(start: &str, end: &str) -> Result<(Timestamp, Timestamp), ApiError> {
+    let instant = |text: &str| {
+        text.parse::<Timestamp>()
+            .map_err(|_| ApiError::validation(format!("{text:?} is not a time")))
+    };
+    let (since, until) = (instant(start)?, instant(end)?);
+    if until <= since {
+        return Err(ApiError::validation("the entry must end after it starts"));
+    }
+    Ok((since, until))
+}
+
+/// The day (`YYYY-MM-DD`) an instant falls on in `zone`; ISO dates
+/// compare lexicographically, which is all the lock checks need. An
+/// unknown zone name falls back to UTC rather than refusing the write.
+fn day_in(seconds: i64, zone: &str) -> String {
+    let tz = jiff::tz::TimeZone::get(zone).unwrap_or(jiff::tz::TimeZone::UTC);
+    Timestamp::from_second(seconds)
+        .map(|at| at.to_zoned_datetime(tz).strftime("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+/// Whether `since..until` touches more than one day in `zone`,
+/// counting an end exactly at midnight as belonging to the day it
+/// closes (#126 review): 23:00–00:00 is single-day, 23:30–00:30 not.
+fn spans_days(since: i64, until: i64, zone: &str) -> bool {
+    day_in(since, zone) != day_in(until.saturating_sub(1), zone)
+}
+
+/// Whether a `YYYY-MM-DD` day falls before the edit lock, when known.
+fn before_lock(day: &str, lock: Option<&str>) -> bool {
+    lock.is_some_and(|lock| day < lock)
+}
+
+/// Refuses a write starting before the edit lock, when one is known.
+fn locked_out(store: &Mutex<Store>, at: Timestamp, zone: &str) -> Result<(), ApiError> {
+    let lock = lock(store).edit_lock()?;
+    let day = day_in(at.as_second(), zone);
+    if let Some(lock) = lock.filter(|lock| before_lock(&day, Some(lock))) {
+        return Err(ApiError::validation(format!(
+            "entries before {lock} are locked by the edit lock"
+        )));
+    }
+    Ok(())
+}
+
+/// The core-side half of the single-day invariant (#126): a cached
+/// entry spanning two days in the Display zone, or starting before
+/// the edit lock, is refused edits and deletes alike — the UI shows
+/// the same reasons read-only, but the invariant must not depend on
+/// the popover.
+fn editable(entry: &StoredTimeEntry, edit_lock: Option<&str>, zone: &str) -> Result<(), ApiError> {
+    if spans_days(entry.since, entry.until, zone) {
+        return Err(ApiError::validation(
+            "multi-day Time entries cannot be edited or deleted in tca",
+        ));
+    }
+    if before_lock(&day_in(entry.since, zone), edit_lock) {
+        return Err(ApiError::validation(format!(
+            "this entry is before the edit lock ({})",
+            edit_lock.unwrap_or_default()
+        )));
+    }
+    // No id check: an entry cached before its ids were stored carries
+    // none, but an edit supplies a fresh choice and a delete needs
+    // only the id — refusing either would strand such rows forever.
+    Ok(())
+}
+
+/// A store-tracked Occurrence in contract terms.
+fn occurrence_id_of(occurrence: TrackedOccurrence) -> OccurrenceId {
+    OccurrenceId {
+        calendar_id: occurrence.calendar.raw(),
+        uid: occurrence.uid,
+        recurrence_id: Some(occurrence.recurrence_id).filter(|rid| !rid.is_empty()),
+    }
+}
+
+/// The Occurrence tracked into `entry_id`, in contract terms.
+fn occurrence_of(store: &Store, entry_id: i64) -> Result<Option<OccurrenceId>, ApiError> {
+    Ok(store
+        .tracked_occurrences()?
+        .into_iter()
+        .find(|(_, tracked)| *tracked == entry_id)
+        .map(|(occurrence, _)| occurrence_id_of(occurrence)))
+}
+
+/// The cached entry `id`, if the lane holds it.
+fn cached(store: &Mutex<Store>, id: i64) -> Result<Option<StoredTimeEntry>, ApiError> {
+    Ok(lock(store)
+        .time_entries_overlapping(i64::MIN, i64::MAX)?
+        .into_iter()
+        .find(|entry| entry.id == id))
+}
+
+/// Replaces Time entry `entry_id`'s fields in Clockodo, once (#126):
+/// the same recheck, errors and lost-answer resync as booking, but no
+/// Occurrence link, Tracking mapping or last-used choice is written —
+/// editing is not booking. Undo is the caller writing the prior
+/// fields back through here.
+pub fn update_time_entry(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    edit: &EntryEdit,
+) -> Result<Booked, ApiError> {
+    let _one_at_a_time = lock(&tracker.refreshing);
+    let (since, until) = span_of(&edit.start, &edit.end)?;
+    // The single-day invariant binds the new span, not only the entry
+    // being edited: an edit never creates a multi-day entry (#126).
+    if spans_days(since.as_second(), until.as_second(), &edit.zone) {
+        return Err(ApiError::validation(
+            "a Time entry cannot span more than a day",
+        ));
+    }
+    let current = cached(store, edit.entry_id)?
+        .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
+    let edit_lock = lock(store).edit_lock()?;
+    editable(&current, edit_lock.as_deref(), &edit.zone)?;
+    locked_out(store, since, &edit.zone)?;
+    // The entry and its user are one snapshot: a reconnect during the
+    // picker fetch must not send the old user's ids under the new
+    // login (#126 review).
+    let user = lock(store).time_tracker()?.map(|now| now.user_id);
+    let pickers = tracker.fresh_pickers(store)?;
+    if lock(store).time_tracker()?.map(|now| now.user_id) != user {
+        return Err(ApiError::validation(
+            "Clockodo was reconnected while saving: pick the entry up again",
+        ));
+    }
+    let mapping = match named(&edit.choice, &pickers) {
+        Ok(mapping) => mapping,
+        // Undoing an edit replays the saved choice: if Clockodo has
+        // since archived its project or service, the entry's own
+        // current ids and names are the only honest fallback — the
+        // edit being undone changed fields, not identity (#126 review).
+        Err(err) if err.kind == ErrorKind::StaleMapping => {
+            // Only an unchanged identity falls back to the cached entry:
+            // a requested replacement that went stale must surface as
+            // StaleMapping, never silently book the old choice (#126 review).
+            let same_identity = current.customer_id == Some(edit.choice.customer_id)
+                && current.project_id == edit.choice.project_id
+                && current.subproject_id == edit.choice.subproject_id
+                && current.service_id == Some(edit.choice.service_id);
+            match (same_identity, current.customer_id, current.service_id) {
+                (true, Some(customer_id), Some(service_id)) => StoredMapping {
+                    customer_id,
+                    customer: current.customer.clone(),
+                    project_id: current.project_id,
+                    project: current.project.clone(),
+                    subproject_id: current.subproject_id,
+                    subproject: current.subproject_id.and_then(|id| {
+                        pickers
+                            .subprojects
+                            .iter()
+                            .find(|sub| sub.id == id)
+                            .map(|sub| sub.name.clone())
+                    }),
+                    service_id,
+                    service: current.service.clone(),
+                    billable: edit.choice.billable,
+                },
+                _ => return Err(err),
+            }
+        }
+        Err(err) => return Err(err),
+    };
+    let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let (time_since, time_until) = (utc(since), utc(until));
+    let text = Some(edit.text.trim()).filter(|text| !text.is_empty());
+    // The user the PUT actually went out as, returned by the tracker:
+    // captured here after the fact it could name a reconnected login
+    // that never sent anything (#126 round-3 review).
+    let (created, user) = tracker.update(
+        store,
+        edit.entry_id,
+        &NewEntry {
+            customers_id: mapping.customer_id,
+            projects_id: mapping.project_id,
+            subprojects_id: mapping.subproject_id,
+            services_id: mapping.service_id,
+            billable: u8::from(mapping.billable),
+            time_since: &time_since,
+            time_until: &time_until,
+            text,
+        },
+    )?;
+    let entry = StoredTimeEntry {
+        id: edit.entry_id,
+        since: since.as_second(),
+        until: until.as_second(),
+        customer: mapping.customer.clone(),
+        project: mapping.project.clone(),
+        service: mapping.service.clone(),
+        text: text.map(str::to_owned),
+        billable: created.billable,
+        customer_id: Some(mapping.customer_id),
+        project_id: mapping.project_id,
+        subproject_id: mapping.subproject_id,
+        service_id: Some(mapping.service_id),
+    };
+    let mut store = lock(store);
+    // Reconnected as someone else while the PUT was in flight: this
+    // answer is the previous login's and must not enter this cache.
+    if store.time_tracker()?.map(|now| now.user_id) != Some(user) {
+        return Err(ApiError::validation(
+            "Clockodo was reconnected while saving: the change went to the previous login; \
+             check its Time entries in Clockodo",
+        ));
+    }
+    store.record_update(&entry)?;
+    let occurrence_id = occurrence_of(&store, edit.entry_id)?;
+    Ok(Booked {
+        entry: contract::time_entry_view(entry, i64::MIN..i64::MAX)?,
+        occurrence_id,
+        stopped_clock: false,
+    })
+}
+
+/// Deletes Time entry `entry_id` from the Time tracker and the lane
+/// (#126): the guarded counterpart of [`undo`], which retracts a
+/// just-booked Time entry. Multi-day and locked entries refuse here as
+/// they do edits; deleting removes any Event's tracked marker.
+pub fn delete_time_entry(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    entry_id: i64,
+    zone: &str,
+) -> Result<Undone, ApiError> {
+    let _one_at_a_time = lock(&tracker.refreshing);
+    let current = cached(store, entry_id)?
+        .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
+    let edit_lock = lock(store).edit_lock()?;
+    editable(&current, edit_lock.as_deref(), zone)?;
+    // The DELETE reconciles its own lost answer under its login;
+    // `user` here is only the reconnect check below's baseline.
+    let user = match tracker.delete(store, entry_id) {
+        Ok((_, sent_as)) => Some(sent_as),
+        Err(err) => return Err(err.into()),
+    };
+    // Reconnected as someone else while the DELETE was in flight: this
+    // cache is a different account's and keeps its own rows.
+    let mut store = lock(store);
+    if store.time_tracker()?.map(|now| now.user_id) != user {
+        return Err(ApiError::validation(
+            "Clockodo was reconnected while deleting: the entry was deleted from the previous login; \
+             check its Time entries in Clockodo",
+        ));
+    }
+    let occurrence = store.remove_time_entry(entry_id)?;
+    Ok(Undone {
+        occurrence_id: occurrence.map(occurrence_id_of),
+    })
+}
+
 /// Deletes the Time entry `entry_id` in Clockodo and from the lane; the
 /// Occurrence booked into it is no longer tracked. A refusal (an edit
 /// lock, a billed entry) comes back with Clockodo's message.
@@ -314,11 +608,7 @@ pub fn undo(
     tracker.delete(store, entry_id)?;
     let occurrence = lock(store).remove_time_entry(entry_id)?;
     Ok(Undone {
-        occurrence_id: occurrence.map(|occurrence| OccurrenceId {
-            calendar_id: occurrence.calendar.raw(),
-            uid: occurrence.uid,
-            recurrence_id: Some(occurrence.recurrence_id).filter(|rid| !rid.is_empty()),
-        }),
+        occurrence_id: occurrence.map(occurrence_id_of),
     })
 }
 

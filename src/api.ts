@@ -55,6 +55,8 @@ export interface TimeTrackerStatus {
   email: string
   userName: string
   needsLogin: boolean
+  /** The edit lock's first editable day (`YYYY-MM-DD`), when known. */
+  editLock: string | null
 }
 
 export const getClockodoStatus = () => invoke<TimeTrackerStatus | null>('get_clockodo_status')
@@ -121,6 +123,8 @@ export interface Booking {
   start: string
   end: string
   text: string
+  /** The Display zone: lock and single-day days are the user's (#126 review). */
+  zone: string
 }
 
 /** The Time entry Clockodo stored, billable as it decided. */
@@ -142,6 +146,11 @@ export const bookTracking = (booking: Booking) => invoke<Booked>('book_tracking'
 /** Deletes an entry just booked; `timeEntriesChanged` follows. */
 export const undoTracking = (entryId: number) =>
   invoke<{ occurrenceId: OccurrenceId | null }>('undo_tracking', { entryId })
+/** Replaces a Time entry's fields (#126); `timeEntriesChanged` follows. */
+export const updateTimeEntry = (edit: EntryEdit) => invoke<Booked>('update_time_entry', { edit })
+/** Deletes a Time entry being edited (#126); `timeEntriesChanged` follows. */
+export const deleteTimeEntry = (entryId: number, zone: string) =>
+  invoke<{ occurrenceId: OccurrenceId | null }>('delete_time_entry', { entryId, zone })
 
 /** A rejected command's Failure, or one made from whatever else was thrown. */
 export function failure(err: unknown): Failure {
@@ -224,6 +233,24 @@ export interface TimeEntryView {
   service: string
   text: string | null
   billable: boolean
+  /** The shown range cut this entry's span: its start/end are clipped
+   * and it must never be edited from them (#126 review). */
+  clipped: boolean
+  /** The ids it was booked with (#126), when Clockodo listed them. */
+  customerId: number | null
+  projectId: number | null
+  subprojectId: number | null
+  serviceId: number | null
+}
+
+/** One edit to a Time entry (#126): its id and new fields, no Occurrence. */
+export interface EntryEdit {
+  entryId: number
+  choice: Choice
+  start: string
+  end: string
+  text: string
+  zone: string
 }
 
 export interface RangeView {

@@ -14,7 +14,12 @@ import WeekView from './WeekView.svelte'
 type Args = Record<string, unknown>
 
 const calendars = [{ id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false }]
-const ada: TimeTrackerStatus = { email: 'ada@example.org', userName: 'Ada', needsLogin: false }
+const ada: TimeTrackerStatus = {
+  email: 'ada@example.org',
+  userName: 'Ada',
+  needsLogin: false,
+  editLock: null,
+}
 
 function timed(title: string, startUtc: string, endUtc: string): OccurrenceView {
   const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })
@@ -48,6 +53,11 @@ const mockups: TimeEntryView = {
   service: 'Design',
   text: 'Mockups',
   billable: true,
+  clipped: false,
+  customerId: 1,
+  projectId: 10,
+  subprojectId: null,
+  serviceId: 5,
 }
 const review: TimeEntryView = {
   ...mockups,
@@ -67,14 +77,21 @@ interface Served {
   suggestion?: unknown
   /** What `get_last_used_choice` answers (#126). */
   lastUsed?: unknown
+  /** How many initial `get_clockodo_status` reads fail (#126 review). */
+  statusFailures?: number
   /** What `get_clockodo_pickers` answers, instead of the one-service lists. */
   pickers?: unknown
   /** What `book_tracking` rejects with, instead of answering. */
   bookError?: unknown
+  updateError?: unknown
+  undoError?: unknown
+  /** Holds `update_time_entry` answers until resolved (#126 review). */
+  updateGate?: Promise<unknown>
 }
 
 function serve(served: Served) {
   const calls: [string, Args][] = []
+  const live = (served.entries ?? []).map((one) => ({ ...one }))
   mockIPC(
     (cmd, args) => {
       calls.push([cmd, args as Args])
@@ -82,10 +99,14 @@ function serve(served: Served) {
         case 'list_calendars':
           return calendars
         case 'get_range':
-          return { occurrences: served.occurrences ?? [], timeEntries: served.entries ?? [] }
+          return { occurrences: served.occurrences ?? [], timeEntries: live }
         case 'sync_activity':
           return false
         case 'get_clockodo_status':
+          if (served.statusFailures) {
+            served.statusFailures--
+            throw { kind: 'internal', message: 'status boom' }
+          }
           return served.tracker ?? null
         case 'refresh_time_entries':
           return null
@@ -106,6 +127,20 @@ function serve(served: Served) {
           return served.suggestion ?? null
         case 'get_last_used_choice':
           return served.lastUsed ?? null
+        case 'update_time_entry': {
+          if (served.updateError) throw served.updateError
+          const edit = (
+            args as { edit: { entryId: number; start: string; end: string; text: string } }
+          ).edit
+          const apply = () => {
+            const target = live.find((one) => one.id === edit.entryId)
+            if (target) Object.assign(target, { start: edit.start, end: edit.end, text: edit.text })
+            return { ...booked, occurrenceId: null }
+          }
+          return served.updateGate ? served.updateGate.then(apply) : apply()
+        }
+        case 'delete_time_entry':
+          return { occurrenceId: { calendarId: 1, uid: 'mockups@tca', recurrenceId: null } }
         case 'get_clockodo_pickers':
           return (
             served.pickers ?? {
@@ -119,6 +154,7 @@ function serve(served: Served) {
           if (served.bookError) throw served.bookError
           return served.booked
         case 'undo_tracking':
+          if (served.undoError) throw served.undoError
           return { occurrenceId: (args as Args).entryId }
       }
       throw new Error(`unexpected command ${cmd}`)
@@ -151,6 +187,11 @@ const booked = {
     service: 'Meetings',
     text: 'Planning',
     billable: false,
+    clipped: false,
+    customerId: 1,
+    projectId: 10,
+    subprojectId: null,
+    serviceId: 5,
   },
   occurrenceId: { calendarId: 1, uid: 'Planning', recurrenceId: null },
   stoppedClock: false,
@@ -207,6 +248,23 @@ const lastUsed = {
 }
 
 const manualBooked = { ...booked, occurrenceId: null }
+
+/** Lists containing the lane entries' booked ids, so an editor pre-fills. */
+const entryPickers = {
+  customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+  projects: [
+    {
+      id: 10,
+      customerId: 1,
+      name: 'tca',
+      billableDefault: true,
+      countSubprojects: 0,
+      serviceAssignments: [],
+    },
+  ],
+  subprojects: [],
+  services: [{ id: 5, name: 'Meetings' }],
+}
 
 test('b books a Time entry without an Event, pre-filled from the last-used choice (#126)', async () => {
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
@@ -337,6 +395,262 @@ test('Undo after a manual booking deletes only the new Time entry (#126)', async
   await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
 
   await waitFor(() => expect(calls).toContainEqual(['undo_tracking', { entryId: 900 }]))
+})
+
+test('clicking a lane entry edits it, and Undo writes the old fields back (#126)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 1,
+    choice: { customerId: 1, projectId: 10, serviceId: 5, billable: true },
+    start: '2026-12-14T08:00:00Z',
+    end: '2026-12-14T09:00:00Z',
+    text: 'Mockups',
+  })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
+  await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'update_time_entry')).toHaveLength(2))
+})
+
+test('deleting from the editor removes the entry, and Undo re-books it (#126)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  await waitFor(() =>
+    expect(calls).toContainEqual(['delete_time_entry', { entryId: 1, zone: 'UTC' }]),
+  )
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  // Undo re-books the deletion's fields under the Occurrence it returned,
+  // so the tracked marker comes back with the entry (#126 review).
+  expect(args.booking).toMatchObject({
+    occurrenceId: { calendarId: 1, uid: 'mockups@tca', recurrenceId: null },
+    start: '2026-12-14T08:00:00Z',
+    end: '2026-12-14T09:00:00Z',
+    text: 'Mockups',
+  })
+})
+
+test('an uncertain recreation is not POSTed again by Ctrl-Z after toast Undo (#126 review)', async () => {
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    pickers: entryPickers,
+    bookError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
+  await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'book_tracking')).toHaveLength(1))
+
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('refresh_time_entries'))
+  expect(calls.filter(([cmd]) => cmd === 'book_tracking')).toHaveLength(1)
+})
+
+test('an entry before the edit lock opens read-only, with the reason (#126)', async () => {
+  serve({ tracker: { ...ada, editLock: '2026-12-15' }, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(dialog.textContent).toContain('before the edit lock')
+  expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
+})
+
+const lanePoint = async (hours: number) => {
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const column = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+  return { clientX: ((column.left + column.width * 0.82) / 100) * WIDTH, clientY: hours * HOUR }
+}
+
+test('dragging a lane entry moves it on drop, keeping its span (#126)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(10)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 1,
+    start: '2026-12-14T09:30:00Z',
+    end: '2026-12-14T10:30:00Z',
+  })
+})
+
+test('a failed drop resyncs from Clockodo before reloading (#126 review)', async () => {
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    updateError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(10)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+
+  await waitFor(() => {
+    const cmds = calls.map(([cmd]) => cmd)
+    const failed = cmds.lastIndexOf('update_time_entry')
+    expect(failed).toBeGreaterThan(-1)
+    const refreshed = cmds.indexOf('refresh_time_entries', failed + 1)
+    expect(refreshed).toBeGreaterThan(failed)
+    expect(cmds.indexOf('get_range', refreshed + 1)).toBeGreaterThan(refreshed)
+  })
+})
+
+test('a failed Undo of a booking resyncs from Clockodo before reloading (#126 review)', async () => {
+  const calls = serve({
+    tracker: ada,
+    booked: manualBooked,
+    lastUsed,
+    undoError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
+
+  await waitFor(() => {
+    const cmds = calls.map(([cmd]) => cmd)
+    const failed = cmds.lastIndexOf('undo_tracking')
+    expect(failed).toBeGreaterThan(-1)
+    const refreshed = cmds.indexOf('refresh_time_entries', failed + 1)
+    expect(refreshed).toBeGreaterThan(failed)
+    expect(cmds.indexOf('get_range', refreshed + 1)).toBeGreaterThan(refreshed)
+  })
+})
+
+test('Ctrl+dragging a lane entry copies it on drop, unlinked (#126)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], booked: manualBooked })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(12)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, ctrlKey: true, pointerId: 1 })
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    occurrenceId: null,
+    start: '2026-12-14T11:30:00Z',
+    end: '2026-12-14T12:30:00Z',
+    text: 'Mockups',
+  })
+})
+
+test('Shift+drop opens the editor on the pending move; Esc applies nothing (#126)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(12)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, shiftKey: true, pointerId: 1 })
+
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  await waitFor(() => expect(dialog.textContent).toContain('11:30–12:30'))
+  await fireEvent.keyDown(dialog.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+})
+
+test('Escape on the focused lane button mid-drag cancels the pending move (#126 review)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(12)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.keyDown(run, { key: 'Escape' })
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+
+  expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+})
+
+test('a failed tracker-status read is retried on the next refresh (#126 review)', async () => {
+  serve({ tracker: ada, statusFailures: 1 })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Time entries' })).toBeNull())
+  await fireEvent.focus(window)
+  expect(await screen.findByRole('button', { name: 'Time entries' })).toBeTruthy()
+})
+
+test('an entry turns read-only in the mounted view when the lock boundary advances (#126 review)', async () => {
+  const tracker = { ...ada }
+  serve({ tracker, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Website · Design/ })
+  // The boundary crosses the entry's day: the next status read reports
+  // it, and the mounted view's next opening is read-only.
+  tracker.editLock = '2026-12-15'
+  await fireEvent.focus(window)
+  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(dialog.textContent).toContain('before the edit lock')
+  expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull()
+})
+
+test('saving a DST-fold entry unchanged keeps both original instants (#126 review)', async () => {
+  vi.setSystemTime(new Date('2026-10-21T10:00:00Z'))
+  const fold = {
+    ...mockups,
+    id: 7,
+    start: '2026-10-25T00:30:00Z',
+    end: '2026-10-25T01:15:00Z',
+    text: 'Fold',
+  }
+  const calls = serve({ tracker: ada, entries: [fold], pickers: entryPickers })
+  render(WeekView, { zone: 'Europe/Berlin' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 7,
+    start: '2026-10-25T00:30:00Z',
+    end: '2026-10-25T01:15:00Z',
+  })
 })
 
 test('editing a 23:30 manual span times stays on the same day (#126 review)', async () => {
@@ -492,6 +806,64 @@ test('a multi-day Event keeps its seeded end day when booked (#126 review)', asy
     start: '2026-12-18T09:00:00Z',
     end: '2026-12-21T10:00:00Z',
   })
+})
+
+test('dragging a second-pass fold entry keeps its pass (#126 review)', async () => {
+  vi.setSystemTime(new Date('2026-10-21T10:00:00Z'))
+  const fold = {
+    ...mockups,
+    id: 9,
+    start: '2026-10-25T01:10:00Z',
+    end: '2026-10-25T01:40:00Z',
+    text: 'Fold move',
+  }
+  const calls = serve({ tracker: ada, entries: [fold], pickers: entryPickers })
+  render(WeekView, { zone: 'Europe/Berlin' })
+
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const column = columns(weekDays('2026-10-21'), '2026-10-21')[6]
+  const x = ((column.left + column.width * 0.82) / 100) * WIDTH
+  const from = { clientX: x, clientY: 2.4167 * HOUR }
+  const to = { clientX: x, clientY: 2.6667 * HOUR }
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 9,
+    start: '2026-10-25T01:25:00Z',
+    end: '2026-10-25T01:55:00Z',
+  })
+})
+
+test('opening the editor during a pending drop shows the settled fields (#126 review)', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers, updateGate: gate })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(10)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+  // The drop is still in flight; the trailing click is suppressed, and
+  // the next click must wait for the drop to settle before opening.
+  await fireEvent.click(run)
+  await fireEvent.click(run)
+  expect(screen.queryByRole('dialog', { name: 'Edit a Time entry in Clockodo' })).toBeNull()
+
+  release()
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  await waitFor(() => expect(dialog.textContent).toContain('09:30–10:30'))
+  expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry')
 })
 
 test('with several services available the picker still lists them all (#127)', async () => {

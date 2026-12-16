@@ -10,13 +10,14 @@ use std::net::TcpListener;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
+use jiff::Timestamp;
 use keyring_core::{CredentialStore, mock};
 use serde_json::{Value, json};
 use tca_core::{
     clockodo::TimeTracker,
     contract::{self, ErrorKind, OccurrenceId, RangeQuery},
-    store::{CalendarId, NewAccount, Store},
-    tracking::{self, Booking, Choice},
+    store::{CalendarId, NewAccount, Store, StoredTimeEntry},
+    tracking::{self, Booking, Choice, EntryEdit},
 };
 use url::Url;
 
@@ -146,6 +147,10 @@ struct Fixture {
 /// A store holding the Standup, the weekly Series and a second Standup,
 /// with Clockodo connected; `replies` answer the requests after the login.
 fn fixture(replies: Vec<(&'static str, &'static str)>) -> Fixture {
+    fixture_me(replies, ME)
+}
+
+fn fixture_me(replies: Vec<(&'static str, &'static str)>, me: &'static str) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
     let account = store
@@ -167,7 +172,7 @@ fn fixture(replies: Vec<(&'static str, &'static str)>) -> Fixture {
             .record_server_copy(cal, href, Some("\"1\""), raw.as_bytes())
             .unwrap();
     }
-    let (base, requests) = fake_clockodo([vec![("200 OK", ME)], replies].concat());
+    let (base, requests) = fake_clockodo([vec![("200 OK", me)], replies].concat());
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     let tracker = TimeTracker::new(Some(keyring), base, APP_ID);
     let store = Mutex::new(store);
@@ -206,6 +211,7 @@ fn standup_booking(cal: CalendarId) -> Booking {
         start: "2026-12-14T08:00:00Z".into(),
         end: "2026-12-14T08:15:00Z".into(),
         text: "Standup".into(),
+        zone: "UTC".into(),
     }
 }
 
@@ -292,6 +298,11 @@ fn booking_an_event_posts_one_entry_and_marks_the_occurrence_tracked() {
                 "service": "Meetings",
                 "text": "Standup",
                 "billable": false,
+                "clipped": false,
+                "customerId": 1,
+                "projectId": 10,
+                "subprojectId": Value::Null,
+                "serviceId": 5,
             },
             "occurrenceId": json_of(standup(f.cal)),
             "stoppedClock": false,
@@ -332,6 +343,7 @@ fn booking_without_an_event_posts_an_unlinked_entry_and_remembers_the_choice() {
         start: "2026-12-14T08:00:00Z".into(),
         end: "2026-12-14T08:15:00Z".into(),
         text: String::new(),
+        zone: "UTC".into(),
     };
     let booked = tracking::book(&f.tracker, &f.store, &manual).unwrap();
     assert_eq!(booked.occurrence_id, None);
@@ -381,6 +393,7 @@ fn the_last_used_choice_does_not_cross_clockodo_accounts() {
         start: "2026-12-14T08:00:00Z".into(),
         end: "2026-12-14T08:15:00Z".into(),
         text: String::new(),
+        zone: "UTC".into(),
     };
     tracking::book(&f.tracker, &f.store, &manual).unwrap();
     assert_eq!(
@@ -409,6 +422,233 @@ fn an_event_booking_updates_the_last_used_choice() {
         tracking::last_used_choice(&f.store.lock().unwrap()).unwrap(),
         Some(standup_booking(f.cal).choice)
     );
+}
+
+const UPDATED: &str = r#"{"entry":{"id":900,"customers_id":1,"projects_id":10,"services_id":5,
+"billable":0,"time_since":"2026-12-14T09:00:00Z","time_until":"2026-12-14T09:45:00Z",
+"duration":2700,"text":"Standup notes","time_insert":"2026-12-14T08:20:00Z"}}"#;
+
+const ONE_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
+"entries":[{"id":900,"customers_id":1,"projects_id":10,"services_id":5,"billable":0,
+"time_since":"2026-12-14T09:00:00Z","time_until":"2026-12-14T09:45:00Z","duration":2700,
+"text":"Standup notes","time_insert":"2026-12-14T08:20:00Z"}]}"#;
+
+/// Editing the Standup's entry: new time, text and billable, same ids.
+fn standup_edit() -> EntryEdit {
+    EntryEdit {
+        entry_id: 900,
+        choice: Choice {
+            customer_id: 1,
+            project_id: Some(10),
+            subproject_id: None,
+            service_id: 5,
+            billable: false,
+        },
+        start: "2026-12-14T09:00:00Z".into(),
+        end: "2026-12-14T09:45:00Z".into(),
+        text: "Standup notes".into(),
+        zone: "UTC".into(),
+    }
+}
+
+/// Caches one entry directly, as a refresh would have.
+fn seed_entry(f: &Fixture, id: i64, since: &str, until: &str) {
+    let entry = StoredTimeEntry {
+        id,
+        since: since.parse::<Timestamp>().unwrap().as_second(),
+        until: until.parse::<Timestamp>().unwrap().as_second(),
+        customer: "Acme".into(),
+        project: Some("tca".into()),
+        service: "Meetings".into(),
+        text: Some("Seeded".into()),
+        billable: true,
+        customer_id: Some(1),
+        project_id: Some(10),
+        subproject_id: None,
+        service_id: Some(5),
+    };
+    f.store
+        .lock()
+        .unwrap()
+        .replace_time_entries(i64::MIN..i64::MAX, &[entry])
+        .unwrap();
+}
+
+/// Editing an entry writes only its fields: the Event keeps its marker
+/// and its Tracking mapping, and the last-used choice does not move
+/// (#126 editing layer).
+#[test]
+fn editing_a_time_entry_updates_only_its_fields() {
+    let picker_lists: Vec<(&str, &str)> = PICKERS[..4].to_vec();
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED)],
+            picker_lists,
+            vec![("200 OK", UPDATED)],
+        ]
+        .concat(),
+    );
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    while f.requests.try_recv().is_ok() {}
+
+    let edited = tracking::update_time_entry(&f.tracker, &f.store, &standup_edit()).unwrap();
+    let put = f.requests.try_iter().find(|r| r.contains("PUT")).unwrap();
+    assert!(put.starts_with("PUT /api/v2/entries/900"), "{put}");
+    assert_eq!(edited.entry.text.as_deref(), Some("Standup notes"));
+    assert!(!edited.entry.billable);
+
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    let entry = &range["timeEntries"][0];
+    assert_eq!(entry["text"], "Standup notes");
+    assert_eq!(entry["start"], "2026-12-14T09:00:00Z");
+    assert_eq!(entry["customerId"], 1);
+    assert_eq!(entry["billable"], false);
+    // The Event stays tracked, its mapping still suggests the booked
+    // choice, and the last-used choice is the booking's, not the edit's.
+    assert_eq!(
+        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
+        900
+    );
+    let suggested = tracking::suggestion(
+        &f.store.lock().unwrap(),
+        &OccurrenceId {
+            calendar_id: f.cal.raw(),
+            uid: "standup@tca".into(),
+            recurrence_id: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(suggested.choice.billable);
+    assert_eq!(
+        tracking::last_used_choice(&f.store.lock().unwrap()).unwrap(),
+        Some(standup_booking(f.cal).choice)
+    );
+}
+
+/// Deleting an entry removes it from the lane and its Event's marker.
+#[test]
+fn deleting_a_time_entry_removes_it_and_the_marker() {
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED), ("200 OK", "{}")],
+        ]
+        .concat(),
+    );
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+
+    let undone = tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
+    assert_eq!(undone.occurrence_id, Some(standup(f.cal)));
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
+        Value::Null
+    );
+}
+
+/// A DELETE whose answer is lost resyncs by fetching the entry by id:
+/// a 404 there means it is deleted here too (#126 review).
+#[test]
+fn a_lost_delete_answer_resyncs_against_clockodo() {
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![
+                ("200 OK", CREATED),
+                ("503 Service Unavailable", "{}"),
+                (
+                    "404 Not Found",
+                    r#"{"error":{"message":"entry not found"}}"#,
+                ),
+            ],
+        ]
+        .concat(),
+    );
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    let undone = tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
+    assert_eq!(undone.occurrence_id, Some(standup(f.cal)));
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    assert_eq!(
+        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
+        Value::Null
+    );
+}
+
+const ME_ROLLING: &str =
+    r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org","edit_lock_dyn":1}}"#;
+
+/// A rolling lock of one day makes yesterday's entry read-only today,
+/// recomputed from the stored setting rather than frozen at connect.
+#[test]
+fn a_rolling_edit_lock_refuses_yesterdays_entry() {
+    let f = fixture_me(vec![], ME_ROLLING);
+    let day = |days_ago: i64| {
+        (Timestamp::now() - jiff::Span::new().hours(24 * days_ago))
+            .strftime("%Y-%m-%dT08:00:00Z")
+            .to_string()
+    };
+    seed_entry(&f, 900, &day(1), &day(1).replace("T08:00", "T08:15"));
+    let (kind, message) =
+        error_of(tracking::update_time_entry(&f.tracker, &f.store, &standup_edit()).unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+    assert!(message.contains("edit lock"), "{message}");
+}
+
+/// A pre-existing multi-day entry is refused core-side, edit and delete.
+#[test]
+fn a_multi_day_entry_cannot_be_edited_or_deleted() {
+    let f = fixture(vec![]);
+    seed_entry(&f, 901, "2026-12-14T08:00:00Z", "2026-12-15T09:00:00Z");
+    let edit = EntryEdit {
+        entry_id: 901,
+        ..standup_edit()
+    };
+    let (kind, message) =
+        error_of(tracking::update_time_entry(&f.tracker, &f.store, &edit).unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+    assert!(message.contains("multi-day"), "{message}");
+    let (kind, _) =
+        error_of(tracking::delete_time_entry(&f.tracker, &f.store, 901, "UTC").unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+}
+
+const ME_LOCKED: &str = r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org","edit_lock":"2026-12-15"}}"#;
+
+/// An entry before the edit lock is refused core-side, edit and delete.
+#[test]
+fn an_entry_before_the_edit_lock_cannot_be_edited_or_deleted() {
+    let f = fixture_me(vec![], ME_LOCKED);
+    seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+    let (kind, message) =
+        error_of(tracking::update_time_entry(&f.tracker, &f.store, &standup_edit()).unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+    assert!(message.contains("edit lock"), "{message}");
+    let (kind, _) =
+        error_of(tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+}
+
+/// A PUT whose answer is lost resyncs: the entry as listed back is the
+/// edit, so the update reports that instead of retrying (#126).
+#[test]
+fn an_uncertain_update_resyncs_instead_of_retrying() {
+    let picker_lists: Vec<(&str, &str)> = PICKERS[..4].to_vec();
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED)],
+            picker_lists,
+            vec![("503 Service Unavailable", "{}"), ("200 OK", ONE_ENTRY)],
+        ]
+        .concat(),
+    );
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    let edited = tracking::update_time_entry(&f.tracker, &f.store, &standup_edit()).unwrap();
+    assert_eq!(edited.entry.text.as_deref(), Some("Standup notes"));
+    assert!(!edited.entry.billable);
 }
 
 /// The JSON of the error a failed call returns.
@@ -495,6 +735,7 @@ fn a_booking_becomes_the_mapping_suggested_by_series_first_then_by_title() {
             start: "2026-12-15T10:00:00Z".into(),
             end: "2026-12-15T11:00:00Z".into(),
             text: "Weekly".into(),
+            zone: "UTC".into(),
         },
     )
     .unwrap();

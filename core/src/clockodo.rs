@@ -43,9 +43,12 @@ pub enum TrackerError {
     RateLimited,
     /// No Time tracker, or one whose key is refused or gone.
     NeedsLogin,
-    /// Clockodo refused the request (400, 403, 404, 409) and said why;
+    /// Clockodo refused the request (400, 403, 409) and said why;
     /// nothing changed.
     Refused(String),
+    /// Clockodo has no such resource (404): kept distinct from a
+    /// refusal, because only a 404 proves a deleted entry is gone.
+    NotFound(String),
     /// The request never got an answer (connect failure, timeout, a body
     /// cut short): Clockodo may or may not have acted on it.
     Unreachable(String),
@@ -70,7 +73,7 @@ impl fmt::Display for TrackerError {
             Self::WrongLogin => f.write_str("Clockodo refused this email address and API key"),
             Self::RateLimited => f.write_str("Clockodo asked tca to slow down; try again later"),
             Self::NeedsLogin => f.write_str("connect Clockodo again in Settings"),
-            Self::Refused(message) => f.write_str(message),
+            Self::Refused(message) | Self::NotFound(message) => f.write_str(message),
             Self::Unreachable(what) => write!(f, "could not reach Clockodo: {what}"),
             Self::Uncertain(what) => write!(
                 f,
@@ -85,6 +88,15 @@ impl fmt::Display for TrackerError {
 }
 
 impl std::error::Error for TrackerError {}
+
+/// Clockodo's refusal message for a non-success body, or a generic one.
+fn refusal_message(body: &str, status: reqwest::StatusCode) -> String {
+    serde_json::from_str::<ErrorReply>(body)
+        .ok()
+        .and_then(|reply| reply.error.message)
+        .filter(|message| !message.trim().is_empty())
+        .unwrap_or_else(|| format!("Clockodo refused it ({status})"))
+}
 
 impl From<StoreError> for TrackerError {
     fn from(err: StoreError) -> Self {
@@ -133,7 +145,19 @@ struct MeReply {
 struct Me {
     id: i64,
     name: String,
+    /// Fixed edit lock (`YYYY-MM-DD`): entries starting before it are
+    /// locked. Absent when the API version in use omits it.
+    #[serde(default)]
+    edit_lock: Option<String>,
+    /// Rolling edit lock in days: that many days back from today stay
+    /// editable, everything earlier is locked.
+    #[serde(default)]
+    edit_lock_dyn: Option<i64>,
 }
+
+// The two raw settings are stored as read; combining them into the
+// first editable day happens on every read in the store, so a rolling
+// boundary moves with the current day (#126 review).
 
 impl Api {
     fn new(base: Url, app_id: &str) -> Self {
@@ -188,16 +212,10 @@ impl Api {
                 .map_err(|err| TrackerError::Server(format!("{path} sent {err}"))),
             StatusCode::UNAUTHORIZED => Err(TrackerError::WrongLogin),
             StatusCode::TOO_MANY_REQUESTS => Err(TrackerError::RateLimited),
-            StatusCode::BAD_REQUEST
-            | StatusCode::FORBIDDEN
-            | StatusCode::NOT_FOUND
-            | StatusCode::CONFLICT => Err(TrackerError::Refused(
-                serde_json::from_str::<ErrorReply>(&body)
-                    .ok()
-                    .and_then(|reply| reply.error.message)
-                    .filter(|message| !message.trim().is_empty())
-                    .unwrap_or_else(|| format!("Clockodo refused it ({status})")),
-            )),
+            StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::CONFLICT => {
+                Err(TrackerError::Refused(refusal_message(&body, status)))
+            }
+            StatusCode::NOT_FOUND => Err(TrackerError::NotFound(refusal_message(&body, status))),
             status => Err(TrackerError::Server(format!("{path} answered {status}"))),
         }
     }
@@ -257,6 +275,39 @@ impl Api {
             billable: reply.entry.billable.is_some_and(|billable| billable >= 1),
             stopped_clock: reply.stopped.is_some_and(|stopped| !stopped.is_null()),
         })
+    }
+
+    /// `PUT /v2/entries/{id}`: replaces the entry's fields wholesale.
+    fn update(
+        &self,
+        login: Login<'_>,
+        id: i64,
+        entry: &NewEntry<'_>,
+    ) -> Result<Created, TrackerError> {
+        let path = format!("v2/entries/{id}");
+        let body =
+            serde_json::to_vec(entry).map_err(|err| TrackerError::Server(err.to_string()))?;
+        let request = self
+            .client
+            .put(self.url(&path)?)
+            .header("Content-Type", "application/json")
+            .body(body);
+        let reply: CreateReply = self.send(request, &path, login)?;
+        Ok(Created {
+            id: reply.entry.id,
+            billable: reply.entry.billable.is_some_and(|billable| billable >= 1),
+            stopped_clock: false,
+        })
+    }
+
+    /// Whether `GET /v2/entries/{id}` still finds an entry.
+    fn entry_exists(&self, login: Login<'_>, id: i64) -> Result<bool, TrackerError> {
+        let path = format!("v2/entries/{id}");
+        match self.send::<serde_json::Value>(self.client.get(self.url(&path)?), &path, login) {
+            Ok(_) => Ok(true),
+            Err(TrackerError::NotFound(_)) => Ok(false),
+            Err(err) => Err(err),
+        }
     }
 
     /// `DELETE /v2/entries/{id}`.
@@ -460,6 +511,10 @@ struct RawEntry {
     services_name: Option<String>,
     text: Option<String>,
     billable: Option<i64>,
+    customers_id: Option<i64>,
+    projects_id: Option<i64>,
+    subprojects_id: Option<i64>,
+    services_id: Option<i64>,
 }
 
 impl RawEntry {
@@ -487,6 +542,10 @@ impl RawEntry {
             text: self.text.filter(|text| !text.trim().is_empty()),
             // 1 Billable, 2 Billed; 0 not billable, -1 not available.
             billable: self.billable.is_some_and(|billable| billable >= 1),
+            customer_id: self.customers_id,
+            project_id: self.projects_id,
+            subproject_id: self.subprojects_id,
+            service_id: self.services_id,
         }))
     }
 }
@@ -580,8 +639,10 @@ impl TimeTracker {
         let connected = StoredTimeTracker {
             email: email.to_owned(),
             user_id: me.id,
-            user_name: me.name,
+            user_name: me.name.clone(),
             needs_login: false,
+            edit_lock: me.edit_lock,
+            edit_lock_dyn: me.edit_lock_dyn,
         };
         // Built before anything is stored, so its failure changes nothing.
         let key_entry = entry(keyring, &self.app_id, email)?;
@@ -841,6 +902,65 @@ impl TimeTracker {
         }
     }
 
+    /// Replaces Time entry `id`'s fields once (#126). A PUT whose answer
+    /// is lost is never blindly resent: the span is read back and the
+    /// entry there, if it now matches what was sent, is the edit;
+    /// unconfirmed either way, [`TrackerError::Uncertain`].
+    pub fn update(
+        &self,
+        store: &Mutex<Store>,
+        id: i64,
+        entry: &NewEntry<'_>,
+    ) -> Result<(Created, i64), TrackerError> {
+        let span = |text: &str| {
+            text.parse::<Timestamp>()
+                .map_err(|err| TrackerError::Server(format!("{text:?}: {err}")))
+        };
+        let (since, until) = (span(entry.time_since)?, span(entry.time_until)?);
+        let (from, to) = (
+            since.saturating_sub(WIDEN).unwrap_or(since),
+            until.saturating_add(WIDEN).unwrap_or(until),
+        );
+        self.with_login(store, |login, tracker| {
+            let lost = match self.api.update(login, id, entry) {
+                Ok(created) => return Ok((created, tracker.user_id)),
+                Err(TrackerError::Unreachable(what) | TrackerError::Server(what)) => what,
+                Err(err) => return Err(err),
+            };
+            let found = self
+                .api
+                .entries(login, tracker.user_id, from, to)
+                .map_err(|_| TrackerError::Uncertain(lost.clone()))?;
+            found
+                .into_iter()
+                .find(|edited| {
+                    // Every field that was sent must read back: matching
+                    // only the span would pass the pre-edit entry when
+                    // the PUT never landed.
+                    edited.id == id
+                        && edited.since == since.as_second()
+                        && edited.until == until.as_second()
+                        && edited.text.as_deref() == entry.text
+                        && edited.customer_id == Some(entry.customers_id)
+                        && edited.project_id == entry.projects_id
+                        && edited.subproject_id == entry.subprojects_id
+                        && edited.service_id == Some(entry.services_id)
+                        && edited.billable == (entry.billable >= 1)
+                })
+                .map(|edited| {
+                    (
+                        Created {
+                            id: edited.id,
+                            billable: edited.billable,
+                            stopped_clock: false,
+                        },
+                        tracker.user_id,
+                    )
+                })
+                .ok_or(TrackerError::Uncertain(lost))
+        })
+    }
+
     /// Re-reads `from..to` from Clockodo into the cache: the reconcile
     /// a created-but-unrecorded entry takes instead of a second POST.
     pub fn adopt(
@@ -855,10 +975,35 @@ impl TimeTracker {
             Ok(())
         })
     }
+    /// Whether entry `id` still exists in Clockodo, fetched by id
+    /// under the login that sent the DELETE (#126 review): a span
+    /// listing could miss an entry another client moved.
+    pub fn entry_exists(&self, store: &Mutex<Store>, id: i64) -> Result<bool, TrackerError> {
+        self.with_login(store, |login, _| self.api.entry_exists(login, id))
+    }
 
-    /// Deletes the Time entry `id` in Clockodo.
-    pub fn delete(&self, store: &Mutex<Store>, id: i64) -> Result<(), TrackerError> {
-        self.with_login(store, |login, _| self.api.delete(login, id))
+    /// Deletes the Time entry `id` in Clockodo, answering with the user
+    /// whose login sent the DELETE (the reconnect check's baseline) —
+    /// or, when the answer was lost, that same user with `deleted` as
+    /// [`TrackerError::Uncertain`](TrackerError::Uncertain)'s payload
+    /// already reconciled: the entry is gone, verified by id under the
+    /// DELETE's own login (#126 review).
+    pub fn delete(&self, store: &Mutex<Store>, id: i64) -> Result<(bool, i64), TrackerError> {
+        self.with_login(store, |login, tracker| {
+            match self.api.delete(login, id) {
+                Ok(()) => Ok((true, tracker.user_id)),
+                Err(TrackerError::Unreachable(what) | TrackerError::Server(what)) => {
+                    // Lost answer: the DELETE may have landed. Verify by
+                    // id under this same login before reporting either way.
+                    match self.api.entry_exists(login, id) {
+                        Ok(false) => Ok((true, tracker.user_id)),
+                        Ok(true) => Err(TrackerError::Unreachable(what)),
+                        Err(_) => Err(TrackerError::Uncertain(what)),
+                    }
+                }
+                Err(err) => Err(err),
+            }
+        })
     }
 
     /// Forgets the Time tracker and its API key. The key goes first, so a
