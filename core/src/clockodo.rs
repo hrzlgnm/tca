@@ -300,7 +300,6 @@ impl Api {
         Ok(Created {
             id: reply.entry.id,
             billable: reply.entry.billable.is_some_and(|billable| billable >= 1),
-            stopped_clock: reply.stopped.is_some_and(|stopped| !stopped.is_null()),
         })
     }
 
@@ -323,7 +322,6 @@ impl Api {
         Ok(Created {
             id: reply.entry.id,
             billable: reply.entry.billable.is_some_and(|billable| billable >= 1),
-            stopped_clock: false,
         })
     }
 
@@ -534,8 +532,6 @@ pub struct NewEntry<'a> {
 #[derive(Deserialize)]
 struct CreateReply {
     entry: CreatedEntry,
-    #[serde(default)]
-    stopped: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -550,8 +546,6 @@ pub struct Created {
     pub id: i64,
     /// As Clockodo stored it, which may differ from what was asked.
     pub billable: bool,
-    /// Whether booking stopped the user's running clock.
-    pub stopped_clock: bool,
 }
 
 /// One `EntryV2`, of any type: only the fields the lane reads.
@@ -979,7 +973,6 @@ impl TimeTracker {
                 .map(|made| Created {
                     id: made.id,
                     billable: made.billable,
-                    stopped_clock: false,
                 })
                 .ok_or(TrackerError::Unreachable(lost))
         }
@@ -1060,7 +1053,6 @@ impl TimeTracker {
                         Created {
                             id: edited.id,
                             billable: edited.billable,
-                            stopped_clock: false,
                         },
                         tracker.user_id,
                     )

@@ -169,8 +169,6 @@ export interface Booking {
 export interface Booked {
   entry: TimeEntryView
   occurrenceId: OccurrenceId | null
-  /** Booking it stopped the user's running clock. */
-  stoppedClock: boolean
 }
 
 /** These reject with an ApiError. */
