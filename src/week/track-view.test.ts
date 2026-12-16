@@ -85,10 +85,13 @@ interface Served {
   bookError?: unknown
   updateError?: unknown
   undoError?: unknown
+  /** Holds `update_time_entry` answers until resolved (#126 review). */
+  updateGate?: Promise<unknown>
 }
 
 function serve(served: Served) {
   const calls: [string, Args][] = []
+  const live = (served.entries ?? []).map((one) => ({ ...one }))
   mockIPC(
     (cmd, args) => {
       calls.push([cmd, args as Args])
@@ -96,7 +99,7 @@ function serve(served: Served) {
         case 'list_calendars':
           return calendars
         case 'get_range':
-          return { occurrences: served.occurrences ?? [], timeEntries: served.entries ?? [] }
+          return { occurrences: served.occurrences ?? [], timeEntries: live }
         case 'sync_activity':
           return false
         case 'get_clockodo_status':
@@ -124,9 +127,18 @@ function serve(served: Served) {
           return served.suggestion ?? null
         case 'get_last_used_choice':
           return served.lastUsed ?? null
-        case 'update_time_entry':
+        case 'update_time_entry': {
           if (served.updateError) throw served.updateError
-          return { ...booked, occurrenceId: null }
+          const edit = (
+            args as { edit: { entryId: number; start: string; end: string; text: string } }
+          ).edit
+          const apply = () => {
+            const target = live.find((one) => one.id === edit.entryId)
+            if (target) Object.assign(target, { start: edit.start, end: edit.end, text: edit.text })
+            return { ...booked, occurrenceId: null }
+          }
+          return served.updateGate ? served.updateGate.then(apply) : apply()
+        }
         case 'delete_time_entry':
           return { occurrenceId: { calendarId: 1, uid: 'mockups@tca', recurrenceId: null } }
         case 'get_clockodo_pickers':
@@ -828,6 +840,30 @@ test('dragging a second-pass fold entry keeps its pass (#126 review)', async () 
     start: '2026-10-25T01:25:00Z',
     end: '2026-10-25T01:55:00Z',
   })
+})
+
+test('opening the editor during a pending drop shows the settled fields (#126 review)', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers, updateGate: gate })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(10)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+  // The drop is still in flight; the trailing click is suppressed, and
+  // the next click must wait for the drop to settle before opening.
+  await fireEvent.click(run)
+  await fireEvent.click(run)
+  expect(screen.queryByRole('dialog', { name: 'Edit a Time entry in Clockodo' })).toBeNull()
+
+  release()
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  await waitFor(() => expect(dialog.textContent).toContain('09:30–10:30'))
+  expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry')
 })
 
 test('with several services available the picker still lists them all (#127)', async () => {

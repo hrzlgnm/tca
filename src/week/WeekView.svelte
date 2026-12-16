@@ -979,13 +979,14 @@
     prior: TimeEntryView = entry,
   ) {
     // A preceding drop applies first, so this opens on settled fields;
-    // a pending placement passed in keeps its fields (#126 review).
-    const queuedBefore = dropsQueued
+    // a pending placement passed in (prior !== entry) keeps its fields
+    // (#126 review).
+    const placedByDrag = prior !== entry
     await entryDrops
-    if (queuedBefore !== dropsQueued) {
+    if (!placedByDrag) {
       const settled = entryById(entry.id) ?? entry
       entry = apply === 'update' ? settled : entry
-      if (prior === undefined) prior = settled
+      prior = settled
     }
     tracking = {
       target: { kind: 'entry', entry, prior, apply, reason: entryReason(entry) },
@@ -1514,7 +1515,6 @@
    * drop's prior fields are captured only after the first settles, so
    * Undo of the latest restores the intermediate state (#126 review). */
   let entryDrops: Promise<unknown> = Promise.resolve()
-  let dropsQueued = 0
   /** Entries with a drop still applying: a fresh press on one waits
    * for the editor path instead of capturing stale fields. */
   const dropping = new Set<number>()
@@ -1523,7 +1523,6 @@
     const pending = entryDrag!
     entryDrag = null
     suppressLaneClick = true
-    dropsQueued++
     dropping.add(pending.entry.id)
     entryDrops = entryDrops
       .then(() => applyDrop(event, pending))
@@ -1600,6 +1599,7 @@
           text: entry.text ?? '',
           zone,
         })
+        timeEntries = [...timeEntries, result.entry]
         finish(bookedText(result) + (overlapNote() ? ` · ${overlapNote()}` : ''), {
           label: 'Copy a Time entry',
           changeId: null,
@@ -1607,6 +1607,9 @@
         })
       } else {
         const result = await updateTimeEntry({ ...prior, start: span.start, end: span.end })
+        // Patch the lane from the returned entry at once: the reload
+        // below may lag, and a queued drop re-reads from here (#126 review).
+        timeEntries = timeEntries.map((one) => (one.id === result.entry.id ? result.entry : one))
         const note = overlapNote(entry.id)
         finish(bookedText(result) + (note ? ` · ${note}` : ''), {
           label: `Move “${result.entry.text ?? 'Time entry'}”`,
