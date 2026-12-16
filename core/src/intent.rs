@@ -9,7 +9,7 @@
 
 use serde_json::{Value, json};
 
-use crate::ical::{Changes, Edit, EditError, EventResource, SplitError};
+use crate::ical::{Changes, Edit, EditError, EventResource, Kind, SplitError};
 
 /// Why an intent could not be replayed over a copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,8 +53,7 @@ pub enum SplitPhase {
     Confirmed,
 }
 
-/// One queued change, as the user made it. The store's `kind` text and the
-/// versioned `v1` JSON payload spell the same thing.
+/// One queued change, as the user made it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     /// A locally created Event: its row's bytes, waiting for their first
@@ -125,19 +124,17 @@ pub enum Intent {
 
 impl Intent {
     /// Reads the store's spelling of an intent: `kind` names the shape,
-    /// the JSON carries the `v1` payload. Unreadable means the change can
+    /// the JSON carries the versioned payload. Unreadable means the change can
     /// never apply, so it becomes the user's to discard.
     pub fn from_stored(kind: &str, intent: &Value) -> Option<Self> {
-        if intent.get("v").and_then(Value::as_i64) != Some(1) {
+        let version = intent.get("v").and_then(Value::as_i64);
+        // v2 only ever marks Changes (see `with_changes`).
+        if version != Some(1)
+            && !(version == Some(2) && matches!(kind, "edit" | "override" | "move" | "split"))
+        {
             return None;
         }
         let text = |name: &str| intent.get(name).and_then(Value::as_str).map(str::to_owned);
-        let reminders = || {
-            intent
-                .get("reminders")
-                .and_then(Value::as_array)
-                .map(|values| values.iter().filter_map(Value::as_i64).collect::<Vec<_>>())
-        };
         Some(match kind {
             "create" => Self::Create {
                 uid: text("uid").unwrap_or_default(),
@@ -147,15 +144,7 @@ impl Intent {
                     .unwrap_or(false),
             },
             "retitle" => Self::Edit(Edit::SetSummary(text("summary")?)),
-            "edit" => {
-                let instant = |name: &str| intent.get(name).and_then(Value::as_i64);
-                Self::Edit(Edit::Update(Changes {
-                    summary: text("summary"),
-                    location: text("location"),
-                    times: instant("start").zip(instant("end")),
-                    reminders: reminders(),
-                }))
-            }
+            "edit" => Self::Edit(Edit::Update(changes_in(intent))),
             "reply" => Self::Edit(Edit::SetPartstat {
                 attendee: text("attendee")?,
                 partstat: text("partstat")?,
@@ -174,15 +163,7 @@ impl Intent {
             },
             "override" => Self::Edit(Edit::Occurrence {
                 recurrence_id: text("recurrence_id")?,
-                changes: {
-                    let instant = |name: &str| intent.get(name).and_then(Value::as_i64);
-                    Changes {
-                        summary: text("summary"),
-                        location: text("location"),
-                        times: instant("start").zip(instant("end")),
-                        reminders: reminders(),
-                    }
-                },
+                changes: changes_in(intent),
             }),
             "exclude" => Self::Exclude {
                 recurrence_id: text("recurrence_id")?,
@@ -193,18 +174,8 @@ impl Intent {
                 href: text("href")?,
                 uid: text("uid")?,
                 changes: {
-                    let instant = |name: &str| intent.get(name).and_then(Value::as_i64);
-                    let changes = Changes {
-                        summary: text("summary"),
-                        location: text("location"),
-                        times: instant("start").zip(instant("end")),
-                        reminders: reminders(),
-                    };
-                    (changes.summary.is_some()
-                        || changes.location.is_some()
-                        || changes.times.is_some()
-                        || changes.reminders.is_some())
-                    .then_some(changes)
+                    let changes = changes_in(intent);
+                    (changes != Changes::default()).then_some(changes)
                 },
                 phase: match intent.get("phase").and_then(Value::as_str) {
                     Some("attempted") => SplitPhase::Attempted,
@@ -222,18 +193,8 @@ impl Intent {
                 uid: text("uid")?,
                 href: text("href")?,
                 changes: {
-                    let instant = |name: &str| intent.get(name).and_then(Value::as_i64);
-                    let changes = Changes {
-                        summary: text("summary"),
-                        location: text("location"),
-                        times: instant("start").zip(instant("end")),
-                        reminders: reminders(),
-                    };
-                    (changes.summary.is_some()
-                        || changes.location.is_some()
-                        || changes.times.is_some()
-                        || changes.reminders.is_some())
-                    .then_some(changes)
+                    let changes = changes_in(intent);
+                    (changes != Changes::default()).then_some(changes)
                 },
                 phase: match intent.get("phase").and_then(Value::as_str) {
                     Some("attempted") => SplitPhase::Attempted,
@@ -255,7 +216,7 @@ impl Intent {
     }
 
     /// Writes the store's spelling of an intent: the `kind` text and the
-    /// versioned `v1` JSON payload. The one place both are spelled, so
+    /// versioned JSON payload. The one place both are spelled, so
     /// queueing and replaying can never drift apart.
     pub fn to_stored(&self) -> (&'static str, Value) {
         match self {
@@ -270,19 +231,9 @@ impl Intent {
                 changes,
             }) => (
                 "override",
-                json!({"v": 1, "recurrence_id": recurrence_id, "summary": changes.summary,
-                "location": changes.location,
-                "start": changes.times.map(|(start, _)| start),
-                "end": changes.times.map(|(_, end)| end),
-                "reminders": changes.reminders}),
+                with_changes(json!({"recurrence_id": recurrence_id}), Some(changes)),
             ),
-            Self::Edit(Edit::Update(changes)) => (
-                "edit",
-                json!({"v": 1, "summary": changes.summary, "location": changes.location,
-                "start": changes.times.map(|(start, _)| start),
-                "end": changes.times.map(|(_, end)| end),
-                "reminders": changes.reminders}),
-            ),
+            Self::Edit(Edit::Update(changes)) => ("edit", with_changes(json!({}), Some(changes))),
             Self::Edit(Edit::SetPartstat {
                 attendee,
                 partstat,
@@ -311,61 +262,37 @@ impl Intent {
                 base_etag,
                 await_create,
                 changes,
-            } => ("move", {
-                let mut payload = json!({"v": 1, "calendar_id": calendar_id, "href": href, "uid": uid,
-                "etag": base_etag, "await_create": await_create,
-                "phase": match phase {
-                    SplitPhase::None => "none",
-                    SplitPhase::Attempted => "attempted",
-                    SplitPhase::Confirmed => "confirmed",
-                }});
-                if let Some(changes) = changes {
-                    if let Some(summary) = &changes.summary {
-                        payload["summary"] = json!(summary);
-                    }
-                    if let Some(location) = &changes.location {
-                        payload["location"] = json!(location);
-                    }
-                    if let Some((start, end)) = changes.times {
-                        payload["start"] = json!(start);
-                        payload["end"] = json!(end);
-                    }
-                    if let Some(reminders) = &changes.reminders {
-                        payload["reminders"] = json!(reminders);
-                    }
-                    if let Some(reminders) = &changes.reminders {
-                        payload["reminders"] = json!(reminders);
-                    }
-                }
-                payload
-            }),
+            } => (
+                "move",
+                with_changes(
+                    json!({"calendar_id": calendar_id, "href": href, "uid": uid,
+                    "etag": base_etag, "await_create": await_create,
+                    "phase": match phase {
+                        SplitPhase::None => "none",
+                        SplitPhase::Attempted => "attempted",
+                        SplitPhase::Confirmed => "confirmed",
+                    }}),
+                    changes.as_ref(),
+                ),
+            ),
             Self::Split {
                 at,
                 uid,
                 href,
                 phase,
                 changes,
-            } => ("split", {
-                let mut payload = json!({"v": 1, "at": at, "uid": uid, "href": href,
-                "phase": match phase {
-                    SplitPhase::None => "none",
-                    SplitPhase::Attempted => "attempted",
-                    SplitPhase::Confirmed => "confirmed",
-                }});
-                if let Some(changes) = changes {
-                    if let Some(summary) = &changes.summary {
-                        payload["summary"] = json!(summary);
-                    }
-                    if let Some(location) = &changes.location {
-                        payload["location"] = json!(location);
-                    }
-                    if let Some((start, end)) = changes.times {
-                        payload["start"] = json!(start);
-                        payload["end"] = json!(end);
-                    }
-                }
-                payload
-            }),
+            } => (
+                "split",
+                with_changes(
+                    json!({"at": at, "uid": uid, "href": href,
+                    "phase": match phase {
+                        SplitPhase::None => "none",
+                        SplitPhase::Attempted => "attempted",
+                        SplitPhase::Confirmed => "confirmed",
+                    }}),
+                    changes.as_ref(),
+                ),
+            ),
         }
     }
 
@@ -407,7 +334,14 @@ impl Intent {
                         .is_none_or(|location| event.location("").unwrap_or_default() == *location)
                     && changes
                         .times
-                        .is_none_or(|times| event.times() == Some(times))
+                        .is_none_or(|times| {
+                            event.is_all_day() == changes.all_day && event.times() == Some(times)
+                        })
+                    && changes.reminders.as_ref().is_none_or(|reminders| {
+                        let mut expected = reminders.clone();
+                        expected.sort_unstable();
+                        event.reminder_offsets("") == expected
+                    })
                     // A Primary already showing the new times proves
                     // nothing about its components: every EXDATE/RDATE/
                     // Override identity must still be generated by the
@@ -476,4 +410,70 @@ impl Intent {
             }
         }
     }
+}
+
+/// Reads the [`Changes`] fields of a stored payload; absent ones stay `None`.
+fn changes_in(intent: &Value) -> Changes {
+    let instant = |name: &str| intent.get(name).and_then(Value::as_i64);
+    Changes {
+        summary: intent
+            .get("summary")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        location: intent
+            .get("location")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        times: instant("start").zip(instant("end")),
+        reminders: intent
+            .get("reminders")
+            .and_then(Value::as_array)
+            .map(|values| values.iter().filter_map(Value::as_i64).collect()),
+        all_day: intent
+            .get("all_day")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        kind: match intent.get("kind").and_then(Value::as_str) {
+            Some("all_day") => Some(Kind::AllDay),
+            Some(zone) => zone
+                .strip_prefix("timed:")
+                .map(|zone| Kind::Timed(zone.to_owned())),
+            None => None,
+        },
+    }
+}
+
+/// Adds `changes` and the payload version to `payload`. Version 2 marks
+/// Changes an older reader would misapply: All-day endpoints given as
+/// instants, or a switch of kind.
+fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
+    let mut version = 1;
+    if let Some(changes) = changes {
+        if let Some(summary) = &changes.summary {
+            payload["summary"] = json!(summary);
+        }
+        if let Some(location) = &changes.location {
+            payload["location"] = json!(location);
+        }
+        if let Some((start, end)) = changes.times {
+            payload["start"] = json!(start);
+            payload["end"] = json!(end);
+            if changes.all_day {
+                payload["all_day"] = json!(true);
+                version = 2;
+            }
+        }
+        if let Some(reminders) = &changes.reminders {
+            payload["reminders"] = json!(reminders);
+        }
+        if let Some(kind) = &changes.kind {
+            payload["kind"] = json!(match kind {
+                Kind::AllDay => "all_day".to_owned(),
+                Kind::Timed(zone) => format!("timed:{zone}"),
+            });
+            version = 2;
+        }
+    }
+    payload["v"] = json!(version);
+    payload
 }

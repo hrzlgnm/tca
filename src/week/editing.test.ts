@@ -141,6 +141,29 @@ afterEach(async () => {
   clearMocks()
 })
 
+test.each([
+  { title: 'Two-day trip', end: '2026-12-17', readOnly: false, dates: 'Tue 15 Dec – Wed 16 Dec' },
+  { title: 'Read-only trip', end: '2026-12-17', readOnly: true, dates: 'Tue 15 Dec – Wed 16 Dec' },
+  { title: 'Long trip', end: '2026-12-19', readOnly: false, dates: 'Tue 15 Dec – Fri 18 Dec' },
+  { title: 'One-day trip', end: '2026-12-16', readOnly: false, dates: 'Tue 15 Dec' },
+])(
+  'an all-day popover shows the inclusive dates for $title',
+  async ({ title, end, readOnly, dates }) => {
+    const occurrence = timed(title, '2026-12-15T00:00:00Z', `${end}T00:00:00Z`, {
+      allDay: true,
+      start: '2026-12-15',
+      end,
+      readOnly,
+    })
+    serve([occurrence])
+    render(WeekView, { zone: 'UTC' })
+
+    await fireEvent.click(await screen.findByRole('article', { name: `${title}, all day` }))
+    const popover = await screen.findByRole('dialog', { name: title })
+    expect(popover.textContent).toContain(dates)
+  },
+)
+
 test('a click opens the popover, Enter saves what changed, and the toast undoes it', async () => {
   const sent = serve([standup()], {
     get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
@@ -544,6 +567,203 @@ test('a custom reminder edit survives a late Event detail', async () => {
   expect(within(popover).getByRole('button', { name: '7 min' }).getAttribute('aria-pressed')).toBe(
     'true',
   )
+})
+test('a new all-day Event accepts an inclusive end date', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Trip' } })
+  await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+  await fireEvent.click(within(popover).getByRole('button', { name: '15 min' }))
+  const end = within(popover).getByLabelText('End date') as HTMLInputElement
+  expect(end.value).toBe('2026-12-17')
+  await fireEvent.input(end, { target: { value: '2026-12-18' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent[0]).toEqual([
+      'create_event',
+      {
+        event: {
+          calendarId: 1,
+          title: 'Trip',
+          start: '2026-12-17',
+          end: '2026-12-19',
+          allDay: true,
+          reminders: [15],
+        },
+        displayZone: 'UTC',
+      },
+    ]),
+  )
+})
+
+test.each([
+  { name: 'same day', endColumn: 2, endHour: 23, expected: '2026-12-16', exclusive: '2026-12-17' },
+  {
+    name: 'at midnight',
+    endColumn: 3,
+    endHour: 0,
+    expected: '2026-12-16',
+    exclusive: '2026-12-17',
+  },
+  {
+    name: 'after midnight',
+    endColumn: 3,
+    endHour: 1,
+    expected: '2026-12-17',
+    exclusive: '2026-12-18',
+  },
+  {
+    name: 'multiple days later',
+    endColumn: 4,
+    endHour: 1,
+    expected: '2026-12-18',
+    exclusive: '2026-12-19',
+  },
+  {
+    name: 'with an edited end time',
+    endColumn: 2,
+    endHour: 23,
+    editEnd: '01:00',
+    expected: '2026-12-17',
+    exclusive: '2026-12-18',
+  },
+])(
+  'an all-day draft includes its final occupied date $name',
+  async ({ endColumn, endHour, editEnd, expected, exclusive }) => {
+    const sent = serve([])
+    render(WeekView, { zone: 'UTC' })
+    await screen.findByRole('button', { name: /W51/ })
+    const grid = sizeGrid()
+    await drag(grid, point(2, 22), point(endColumn, endHour))
+    const popover = await screen.findByRole('dialog', { name: 'New Event' })
+    const title = within(popover).getByRole('textbox', { name: 'Title' })
+    await fireEvent.input(title, { target: { value: 'Trip' } })
+    if (editEnd) {
+      await fireEvent.input(within(popover).getByLabelText('End'), { target: { value: editEnd } })
+    }
+    await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+    expect((within(popover).getByLabelText('End date') as HTMLInputElement).value).toBe(expected)
+    await fireEvent.keyDown(title, { key: 'Enter' })
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0][1].event).toMatchObject({
+      start: '2026-12-16',
+      end: exclusive,
+      allDay: true,
+    })
+  },
+)
+
+test('an existing all-day Event can change its inclusive end date', async () => {
+  const occurrence = timed('Trip', '2026-12-15T00:00:00Z', '2026-12-17T00:00:00Z', {
+    allDay: true,
+    start: '2026-12-15',
+    end: '2026-12-17',
+  })
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('article', { name: 'Trip, all day' }))
+  const popover = await screen.findByRole('dialog', { name: 'Trip' })
+  const end = within(popover).getByLabelText('End date') as HTMLInputElement
+  expect(end.value).toBe('2026-12-16')
+  await fireEvent.input(end, { target: { value: '2026-12-18' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent[0]).toEqual([
+      'update_event',
+      {
+        id: occurrence.id,
+        fields: { start: '2026-12-15', end: '2026-12-19' },
+        scope: 'all',
+        displayZone: 'UTC',
+      },
+    ]),
+  )
+})
+
+test('an existing timed Event switches to all-day', async () => {
+  const occurrence = standup()
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent[0]).toEqual([
+      'update_event',
+      {
+        id: occurrence.id,
+        fields: { start: '2026-12-16', end: '2026-12-17', allDay: true },
+        scope: 'all',
+        displayZone: 'UTC',
+      },
+    ]),
+  )
+})
+
+test('an existing all-day Event switches to timed at 09:00–10:00', async () => {
+  const occurrence = timed('Trip', '2026-12-15T00:00:00Z', '2026-12-17T00:00:00Z', {
+    allDay: true,
+    start: '2026-12-15',
+    end: '2026-12-17',
+  })
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('article', { name: 'Trip, all day' }))
+  const popover = await screen.findByRole('dialog', { name: 'Trip' })
+  await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+  expect((within(popover).getByLabelText('Start') as HTMLInputElement).value).toBe('09:00')
+  expect((within(popover).getByLabelText('End') as HTMLInputElement).value).toBe('10:00')
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent[0]).toEqual([
+      'update_event',
+      {
+        id: occurrence.id,
+        fields: { start: '2026-12-15T09:00', end: '2026-12-15T10:00', allDay: false },
+        scope: 'all',
+        displayZone: 'UTC',
+      },
+    ]),
+  )
+})
+
+test('a Series Occurrence offers no switch between timed and all-day', async () => {
+  serve([
+    standup({
+      isSeries: true,
+      id: { calendarId: 1, uid: 'Standup', recurrenceId: '20261216T090000Z' },
+    }),
+  ])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  expect(within(popover).queryByRole('checkbox', { name: 'All day' })).toBeNull()
+})
+
+test('an all-day end date before the start is not saved with Enter', async () => {
+  const occurrence = timed('Trip', '2026-12-15T00:00:00Z', '2026-12-17T00:00:00Z', {
+    allDay: true,
+    start: '2026-12-15',
+    end: '2026-12-17',
+  })
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('article', { name: 'Trip, all day' }))
+  const popover = await screen.findByRole('dialog', { name: 'Trip' })
+  await fireEvent.input(within(popover).getByLabelText('End date'), {
+    target: { value: '2026-12-14' },
+  })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  expect(within(popover).getByRole('alert').textContent).toBe(
+    'The end date must be on or after the start date',
+  )
+  expect(sent).toEqual([])
 })
 
 test('dragging a card moves it, and dragging its bottom edge resizes it', async () => {
@@ -1304,6 +1524,226 @@ test('renaming an Event that ends in the repeated fall-back hour leaves its time
   expect(sent[0][1].fields).toEqual({ title: 'Night shift' })
 })
 
+test.each([
+  {
+    name: 'Start pass',
+    start: '2026-10-25T00:15:00Z',
+    end: '2026-10-25T02:30:00Z',
+    changed: 'start',
+    local: '2026-10-25T02:15:00',
+    instant: '2026-10-25T01:15:00Z',
+  },
+  {
+    name: 'End pass',
+    start: '2026-10-24T23:30:00Z',
+    end: '2026-10-25T00:15:00Z',
+    changed: 'end',
+    local: '2026-10-25T02:15:00',
+    instant: '2026-10-25T01:15:00Z',
+  },
+])(
+  'saving only $name changes the selected instant',
+  async ({ name, start, end, changed, local, instant }) => {
+    vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+    const occurrence = timed('Fold', start, end)
+    const sent = serve([occurrence])
+    render(WeekView, { zone: 'Europe/Berlin' })
+    await screen.findByRole('article', { name: /Fold/ })
+    const popover = await openFirst('Fold')
+    const pass = within(popover).getByLabelText(name) as HTMLSelectElement
+    await waitFor(() => expect(pass.value).toBe('0'))
+    await fireEvent.change(pass, { target: { value: '1' } })
+    await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), {
+      key: 'Enter',
+    })
+    await waitFor(() => expect(sent).toHaveLength(1))
+    const fields = sent[0][1].fields as Record<string, unknown>
+    expect(fields[changed]).toEqual({ local, zoneId: 'Europe/Berlin', instantUtc: instant })
+    expect(fields[changed === 'start' ? 'end' : 'start']).toEqual(
+      occurrence[changed === 'start' ? 'end' : 'start'],
+    )
+  },
+)
+
+test('an overnight Event offers the end date’s repeated-hour passes', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const occurrence = timed('Overnight', '2026-10-24T21:30:00Z', '2026-10-25T01:15:00Z')
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findAllByRole('article', { name: /Overnight/ })
+  const popover = await openFirst('Overnight')
+  const pass = within(popover).getByLabelText('End pass') as HTMLSelectElement
+  await waitFor(() => expect(pass.value).toBe('1'))
+  await fireEvent.change(pass, { target: { value: '0' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({
+    start: occurrence.start,
+    end: {
+      local: '2026-10-25T02:15:00',
+      zoneId: 'Europe/Berlin',
+      instantUtc: '2026-10-25T00:15:00Z',
+    },
+  })
+})
+
+test('an end time rolled into the next day offers that day’s repeated-hour passes', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const sent = serve([timed('Late', '2026-10-24T20:00:00Z', '2026-10-24T21:00:00Z')])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Late/ })
+  const popover = await openFirst('Late')
+  await fireEvent.input(within(popover).getByLabelText('End'), { target: { value: '02:15' } })
+  const pass = within(popover).getByLabelText('End pass') as HTMLSelectElement
+  await fireEvent.change(pass, { target: { value: '1' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect((sent[0][1].fields as Record<string, unknown>).end).toEqual({
+    local: '2026-10-25T02:15:00',
+    zoneId: 'Europe/Berlin',
+    instantUtc: '2026-10-25T01:15:00Z',
+  })
+})
+
+test('moving an Event to the day before a fold offers passes for its computed end', async () => {
+  vi.setSystemTime(new Date('2026-10-24T10:00:00Z'))
+  const sent = serve([timed('Late', '2026-10-23T21:30:00Z', '2026-10-24T00:15:00Z')])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findAllByRole('article', { name: /Late/ })
+  const popover = await openFirst('Late')
+  await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '2026-10-24' } })
+  await fireEvent.change(within(popover).getByLabelText('End pass'), { target: { value: '1' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect((sent[0][1].fields as Record<string, unknown>).end).toEqual({
+    local: '2026-10-25T02:15:00',
+    zoneId: 'Europe/Berlin',
+    instantUtc: '2026-10-25T01:15:00Z',
+  })
+})
+
+test('changing a pass back to its original value does not submit', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const sent = serve([timed('Fold', '2026-10-25T00:15:00Z', '2026-10-25T02:30:00Z')])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Fold/ })
+  const popover = await openFirst('Fold')
+  const pass = within(popover).getByLabelText('Start pass')
+  await fireEvent.change(pass, { target: { value: '1' } })
+  await fireEvent.change(pass, { target: { value: '0' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Fold' })).toBeNull())
+  expect(sent).toEqual([])
+})
+
+test('a pass-only edit that ends before the start is refused, not moved to tomorrow', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const occurrence = timed('Fold', '2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Fold/ })
+  const popover = await openFirst('Fold')
+  // First 02:15 (00:15Z) is before the second 02:30 start (00:30Z).
+  await fireEvent.change(within(popover).getByLabelText('End pass'), { target: { value: '0' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  expect(await within(popover).findByText('The end must be after the start')).toBeTruthy()
+  expect(sent).toEqual([])
+  expect(screen.getByRole('dialog', { name: 'Fold' })).toBeTruthy()
+})
+
+test('a Series pass-only edit is carried through the chosen scope', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const occurrence = timed('Series', '2026-10-25T00:15:00Z', '2026-10-25T02:30:00Z', {
+    id: { calendarId: 1, uid: 'Series', recurrenceId: '20261025T001500Z' },
+    isSeries: true,
+  })
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Series/ })
+  const popover = await openFirst('Series')
+  await fireEvent.change(within(popover).getByLabelText('Start pass'), { target: { value: '1' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  const scope = await screen.findByRole('listbox', { name: /Save changes/ })
+  await fireEvent.keyDown(scope, { key: '3' })
+  await fireEvent.keyDown(scope, { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].scope).toBe('all')
+  expect((sent[0][1].fields as Record<string, unknown>).start).toEqual({
+    local: '2026-10-25T02:15:00',
+    zoneId: 'Europe/Berlin',
+    instantUtc: '2026-10-25T01:15:00Z',
+  })
+})
+
+test('a pass selection survives a delayed Event detail response', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const occurrence = timed('Fold', '2026-10-25T00:15:00Z', '2026-10-25T02:30:00Z')
+  let answer: (detail: OccurrenceDetail) => void = () => {}
+  const sent = serve([occurrence], {
+    get_occurrence: () => new Promise<OccurrenceDetail>((resolve) => (answer = resolve)),
+  })
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Fold/ })
+  const popover = await openFirst('Fold')
+  const pass = within(popover).getByLabelText('Start pass') as HTMLSelectElement
+  await fireEvent.change(pass, { target: { value: '1' } })
+  answer(detailOf(occurrence, { location: 'Room' }))
+  await waitFor(() =>
+    expect((within(popover).getByLabelText('Location') as HTMLInputElement).value).toBe('Room'),
+  )
+  expect(pass.value).toBe('1')
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect((sent[0][1].fields as Record<string, unknown>).start).toEqual({
+    local: '2026-10-25T02:15:00',
+    zoneId: 'Europe/Berlin',
+    instantUtc: '2026-10-25T01:15:00Z',
+  })
+})
+
+test('a floating Event does not offer instant pass selection', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const occurrence = timed('Floating', '2026-10-25T00:15:00Z', '2026-10-25T00:45:00Z')
+  if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string')
+    throw new Error('Expected timed Event')
+  occurrence.start.zoneId = null
+  occurrence.end.zoneId = null
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Floating/ })
+  const popover = await openFirst('Floating')
+  expect(within(popover).queryByLabelText('Start pass')).toBeNull()
+  expect(within(popover).queryByLabelText('End pass')).toBeNull()
+  await fireEvent.input(within(popover).getByLabelText('End'), { target: { value: '03:15' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({ start: '2026-10-25T02:15', end: '2026-10-25T03:15' })
+})
+
+test('a new Event can choose the second end pass before rollover', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const sent = serve([])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('button', { name: /W43/ })
+  const grid = sizeGrid()
+  const column = columns(weekDays('2026-10-25'), '2026-10-25')[6]
+  const x = ((column.left + column.width / 2) / 100) * WIDTH
+  await drag(grid, { clientX: x, clientY: 2.5 * HOUR }, { clientX: x, clientY: 3.5 * HOUR })
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Fold' },
+  })
+  await fireEvent.input(within(popover).getByLabelText('End'), { target: { value: '02:15' } })
+  await fireEvent.change(within(popover).getByLabelText('End pass'), { target: { value: '1' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect((sent[0][1].event as Record<string, unknown>).end).toEqual({
+    local: '2026-10-25T02:15:00',
+    zoneId: 'Europe/Berlin',
+    instantUtc: '2026-10-25T01:15:00Z',
+  })
+})
+
 test('saving with an emptied day says what is missing', async () => {
   const sent = serve([standup()])
   render(WeekView, { zone: 'UTC' })
@@ -1793,6 +2233,48 @@ test('a Calendar move with a time change selects the occurrence at the new time'
   await waitFor(() => {
     const current = screen.getByRole('article', { current: true })
     expect(current.getAttribute('aria-label')).toContain('11:00')
+  })
+})
+
+test('a Series edit in a different Display zone keeps the moved Occurrence selected', async () => {
+  const daily = (recurrenceId: string, start: string, end: string) =>
+    timed('Daily', start, end, {
+      id: { calendarId: 1, uid: 'Daily', recurrenceId },
+      isSeries: true,
+    })
+  const first = daily('first', '2026-12-15T09:00:00Z', '2026-12-15T10:00:00Z')
+  const second = daily('second', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z')
+  const movedFirst = daily('moved-first', '2026-12-15T10:00:00Z', '2026-12-15T11:00:00Z')
+  const movedSecond = daily('moved-second', '2026-12-16T10:00:00Z', '2026-12-16T11:00:00Z')
+  let saved = false
+  serve([first, second], {
+    get_range: () => ({ occurrences: saved ? [movedFirst, movedSecond] : [first, second] }),
+    update_event: () => {
+      saved = true
+      return {
+        changeId: 7,
+        upserted: [movedFirst, movedSecond],
+        removed: [{ calendarId: 1, uid: 'Daily', recurrenceId: null }],
+      }
+    },
+  })
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findAllByRole('article', { name: /Daily/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Daily' })
+  await fireEvent.input(within(popover).getByLabelText('Start'), { target: { value: '11:00' } })
+  await fireEvent.input(within(popover).getByLabelText('End'), { target: { value: '12:00' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  const scope = await screen.findByRole('listbox', { name: /Save changes/ })
+  await fireEvent.keyDown(scope, { key: '3' })
+  await fireEvent.keyDown(scope, { key: 'Enter' })
+  await findToast()
+  await waitFor(() => {
+    const current = screen.getByRole('article', { current: true })
+    expect(current.getAttribute('aria-label')).toContain('11:00')
+    expect(current.getAttribute('data-key')).toContain('moved-second')
   })
 })
 

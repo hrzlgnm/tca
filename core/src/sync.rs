@@ -1024,6 +1024,8 @@ impl Sync {
                         }
                         EditError::NotTimed
                         | EditError::NotSeries
+                        | EditError::UnrepresentableSeriesStart
+                        | EditError::SeriesKindChange
                         | EditError::UnsupportedRuleShift => pending::EDIT_NO_LONGER_APPLIES.into(),
                     },
                 };
@@ -1302,6 +1304,12 @@ impl Sync {
                                     .try_apply(&crate::ical::Edit::Update(changes.clone()))
                                     .is_err()
                             {
+                                if phase == SplitPhase::Attempted && bypass_cached {
+                                    match release(store, outcome_rev.get())? {
+                                        Some(rev) => outcome_rev.set(rev),
+                                        None => return Ok(Outcome::Discarded),
+                                    }
+                                }
                                 return Ok(Outcome::Conflict(
                                     pending::EDIT_NO_LONGER_APPLIES.into(),
                                 ));

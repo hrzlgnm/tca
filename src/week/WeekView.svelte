@@ -987,7 +987,8 @@
         ? sameUid.filter(
             (view) =>
               typeof view.start === 'object' &&
-              (view.start.local === selectStart || view.start.instantUtc.startsWith(selectStart)),
+              (wallAt(view.start.instantUtc, zone) === selectStart ||
+                view.start.instantUtc.startsWith(selectStart)),
           )
         : []
       // The requested start wins over the identity match when the
@@ -1440,6 +1441,7 @@
         start,
         end,
         ...(reminders ? { reminders } : {}),
+        ...(saved.allDay ? { allDay: true } : {}),
         ...(location ? { location } : {}),
       }
       const result = await create(`Created “${title}”`, event)
@@ -1451,7 +1453,9 @@
     await change(
       `Saved “${title}”`,
       () => updateEvent(id, saved.fields, saved.scope, zone),
-      saved.fields.start,
+      typeof saved.fields.start === 'string'
+        ? saved.fields.start
+        : saved.fields.start?.local.slice(0, 16),
     )
   }
 
@@ -3119,6 +3123,7 @@
         occurrence={editing.occurrence}
         detail={editing.detail}
         draft={editing.draft}
+        {zone}
         calendars={writableCalendars}
         onsave={saveEdit}
         ondelete={() => editing?.occurrence && remove(editing.occurrence)}

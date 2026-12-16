@@ -1120,3 +1120,20 @@ fn a_reverted_split_is_not_promoted_when_its_head_create_is_cancelled() {
     let tail = store.server_copy(cal, tail_href).unwrap().unwrap();
     assert!(tail.deleted, "the reverted tail stays stood down");
 }
+
+#[test]
+fn a_switch_of_kind_is_stored_as_v2_and_read_back() {
+    use tca_core::ical::{Changes, Edit, Kind};
+    use tca_core::intent::Intent;
+    for kind in [Kind::AllDay, Kind::Timed("Europe/Berlin".into())] {
+        let intent = Intent::Edit(Edit::Update(Changes {
+            times: Some((1_797_465_600, 1_797_552_000)),
+            all_day: kind == Kind::AllDay,
+            kind: Some(kind),
+            ..Changes::default()
+        }));
+        let (name, payload) = intent.to_stored();
+        assert_eq!(payload["v"], 2, "{payload}");
+        assert_eq!(Intent::from_stored(name, &payload), Some(intent));
+    }
+}

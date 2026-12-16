@@ -1551,7 +1551,7 @@ fn an_all_day_event_refuses_new_times_and_stays_as_it_was() {
 }
 
 #[test]
-fn a_composed_event_is_written_in_utc_with_its_text_escaped() {
+fn a_composed_event_is_written_in_the_display_zone_with_its_text_escaped() {
     let raw = EventResource::compose(
         "new@tca",
         ts("2026-12-14T08:00Z").as_second(),
@@ -1562,16 +1562,17 @@ fn a_composed_event_is_written_in_utc_with_its_text_escaped() {
                 ts("2026-12-18T12:00Z").as_second(),
                 ts("2026-12-18T13:00Z").as_second(),
             )),
-            reminders: None,
+            ..Changes::default()
         },
+        "Europe/Berlin",
     )
     .unwrap();
     let text = String::from_utf8(raw.clone()).unwrap();
     for line in [
         "UID:new@tca\r\n",
         "DTSTAMP:20261214T080000Z\r\n",
-        "DTSTART:20261218T120000Z\r\n",
-        "DTEND:20261218T130000Z\r\n",
+        "DTSTART;TZID=Europe/Berlin:20261218T130000\r\n",
+        "DTEND;TZID=Europe/Berlin:20261218T140000\r\n",
         "SUMMARY:Lunch\\, with Ana\r\n",
         "LOCATION:Café Lotte\r\n",
     ] {
@@ -1802,6 +1803,39 @@ fn a_split_edit_at_an_rdate_moves_the_tail_by_delta_not_onto_the_rdate() {
     let window = ts("2026-12-14T00:00Z")..ts("2027-01-06T00:00Z");
     let week = tail.occurrences(window, &zone("UTC"));
     assert_eq!(week.len(), 3, "{text}");
+}
+
+#[test]
+fn a_split_resize_writes_day_durations_on_moved_all_day_overrides() {
+    for duration in ["DURATION:P1D\r\n", ""] {
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n\
+             BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART;VALUE=DATE:20261217\r\nDURATION:P1D\r\n\
+             RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Offsite\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             RECURRENCE-ID;VALUE=DATE:20261224\r\nDTSTART;VALUE=DATE:20261225\r\n\
+             {duration}SUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let series = EventResource::parse(raw).unwrap();
+        let tail = series.split_tail("20261224", "tail@tca").unwrap();
+        let mut tail = EventResource::parse(&tail).unwrap();
+        let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+        series
+            .retime_tail(
+                &mut tail,
+                "20261224",
+                &Changes {
+                    times: Some((at("2026-12-25T00:00:00Z"), at("2026-12-27T00:00:00Z"))),
+                    all_day: true,
+                    ..Changes::default()
+                },
+            )
+            .unwrap();
+        let text = String::from_utf8(tail.to_bytes()).unwrap();
+        assert_eq!(text.matches("DURATION:P2D").count(), 2, "{text}");
+        assert!(!text.contains("PT172800S"), "{text}");
+    }
 }
 
 #[test]

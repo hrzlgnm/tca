@@ -19,6 +19,7 @@ import {
   weekDays,
   weekRuleOf,
   weekStartChoice,
+  zonedInstants,
   zonedInstant,
 } from './layout'
 
@@ -426,6 +427,14 @@ test('across the repeated hour, an Occurrence is drawn as long as it lasts, labe
     Earlier: [2.5, 3.25, 2.25],
     Point: [11, 11, 11],
   })
+})
+
+test('a repeated hour returns both exact instants', () => {
+  expect(zonedInstants('2026-10-25T02:30', 'Europe/Berlin')).toEqual([
+    '2026-10-25T00:30:00Z',
+    '2026-10-25T01:30:00Z',
+  ])
+  expect(zonedInstants('2026-10-25T03:30', 'Europe/Berlin')).toEqual(['2026-10-25T02:30:00Z'])
 })
 
 test('wall times count on across midnight and back to instants in a zone', () => {

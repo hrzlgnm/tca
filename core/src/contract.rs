@@ -19,7 +19,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ical::{Changes, Edit, EventResource, Party, Placed, When},
+    ical::{Changes, Edit, EditError, EventResource, Kind, Party, Placed, When},
     pending::{self, PendingError},
     store::{
         CALENDAR_COLORS, CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError,
@@ -160,7 +160,7 @@ pub enum Moment {
 
 /// A timed value: the wall clock it was written on, that clock's zone
 /// (`null` for Floating time) and the instant.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZonedTime {
     /// `YYYY-MM-DDTHH:MM:SS` on the Event's own clock.
@@ -168,6 +168,26 @@ pub struct ZonedTime {
     pub zone_id: Option<String>,
     /// RFC 3339 in UTC.
     pub instant_utc: String,
+}
+
+/// A timed endpoint edit: a wall-clock string, or an exact zoned instant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TimeEdit {
+    Wall(String),
+    Zoned(ZonedTime),
+}
+
+impl From<&str> for TimeEdit {
+    fn from(value: &str) -> Self {
+        Self::Wall(value.to_owned())
+    }
+}
+
+impl From<String> for TimeEdit {
+    fn from(value: String) -> Self {
+        Self::Wall(value)
+    }
 }
 
 /// One Occurrence as the week view shows it.
@@ -973,7 +993,8 @@ pub fn get_occurrence(
 }
 
 /// The fields the popover (or a move) sets. Times are wall clock in the
-/// Display zone, `YYYY-MM-DDTHH:MM`; `null` leaves a field as it is.
+/// Display zone, `YYYY-MM-DDTHH:MM`, or exact zoned endpoint objects;
+/// `null` leaves a field as it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventFields {
@@ -983,10 +1004,15 @@ pub struct EventFields {
     pub title: Option<String>,
     /// Empty removes the location.
     pub location: Option<String>,
-    pub start: Option<String>,
-    pub end: Option<String>,
+    pub start: Option<TimeEdit>,
+    pub end: Option<TimeEdit>,
     #[serde(default)]
     pub reminders: Option<Vec<i64>>,
+    /// Switches a single Event between timed and All-day; needs both
+    /// `start` and `end` in the new kind. A timed Event gets the Display
+    /// zone, as a new one does.
+    #[serde(default)]
+    pub all_day: Option<bool>,
 }
 
 /// [`create_event`]'s question: a timed Event in one Calendar.
@@ -997,9 +1023,11 @@ pub struct NewEvent {
     pub title: String,
     #[serde(default)]
     pub location: Option<String>,
-    /// Wall clock in the Display zone, `YYYY-MM-DDTHH:MM`.
-    pub start: String,
-    pub end: String,
+    #[serde(default)]
+    pub all_day: bool,
+    /// Wall clock `YYYY-MM-DDTHH:MM`, or DATE `YYYY-MM-DD` when all_day.
+    pub start: TimeEdit,
+    pub end: TimeEdit,
     /// The UID to create it under: only to redo a create that was undone,
     /// so later changes made to it still find it. A fresh one otherwise.
     #[serde(default)]
@@ -1015,17 +1043,61 @@ pub fn create_event(
     display_zone: &str,
 ) -> Result<MutationResult, ApiError> {
     let display = self::display_zone(display_zone)?;
-    let changes = changes_of(
-        &EventFields {
-            calendar_id: None,
-            title: Some(new.title.clone()),
+    if new.title.trim().is_empty() {
+        return Err(ApiError::validation("a title can't be empty"));
+    }
+    let changes = if new.all_day {
+        let start_text = match &new.start {
+            TimeEdit::Wall(text) => text,
+            TimeEdit::Zoned(_) => {
+                return Err(ApiError::validation(
+                    "an All-day Event needs DATE endpoints",
+                ));
+            }
+        };
+        let end_text = match &new.end {
+            TimeEdit::Wall(text) => text,
+            TimeEdit::Zoned(_) => {
+                return Err(ApiError::validation(
+                    "an All-day Event needs DATE endpoints",
+                ));
+            }
+        };
+        let parse_date = |text: &str| {
+            text.parse::<Date>()
+                .ok()
+                .filter(|date| date.to_string() == text)
+                .ok_or_else(|| ApiError::validation(format!("{text:?} is not a YYYY-MM-DD date")))
+        };
+        let start = parse_date(start_text)?;
+        let end = parse_date(end_text)?;
+        if end <= start {
+            return Err(ApiError::validation(
+                "an All-day Event's end must be after its start",
+            ));
+        }
+        Changes {
+            summary: Some(new.title.trim().to_owned()),
             location: new.location.clone(),
-            start: Some(new.start.clone()),
-            end: Some(new.end.clone()),
+            times: None,
             reminders: new.reminders.clone(),
-        },
-        &display,
-    )?;
+            ..Changes::default()
+        }
+    } else {
+        changes_of(
+            &EventFields {
+                calendar_id: None,
+                title: Some(new.title.clone()),
+                location: new.location.clone(),
+                start: Some(new.start.clone()),
+                end: Some(new.end.clone()),
+                reminders: new.reminders.clone(),
+                all_day: None,
+            },
+            &display,
+            false,
+        )?
+    };
     let calendar = store
         .all_calendars()?
         .into_iter()
@@ -1052,8 +1124,20 @@ pub fn create_event(
     };
     let uid = format!("{name}@tca");
     let href = format!("{}/{name}.ics", calendar.href.trim_end_matches('/'));
-    let raw = EventResource::compose(&uid, Timestamp::now().as_second(), &changes)
-        .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?;
+    let raw = if new.all_day {
+        let start = match &new.start {
+            TimeEdit::Wall(text) => text.as_str(),
+            TimeEdit::Zoned(_) => unreachable!("all-day endpoints validated above"),
+        };
+        let end = match &new.end {
+            TimeEdit::Wall(text) => text.as_str(),
+            TimeEdit::Zoned(_) => unreachable!("all-day endpoints validated above"),
+        };
+        EventResource::compose_all_day(&uid, Timestamp::now().as_second(), &changes, start, end)
+    } else {
+        EventResource::compose(&uid, Timestamp::now().as_second(), &changes, display_zone)
+    }
+    .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?;
     let context = Context::of(store)?;
     let change = pending::queue_create(store, calendar.id, &href, &raw).map_err(pending_error)?;
     let id = OccurrenceId {
@@ -1094,6 +1178,7 @@ pub fn update_event(
         && fields.start.is_none()
         && fields.end.is_none()
         && fields.reminders.is_none()
+        && fields.all_day.is_none()
         && moving_to.is_none()
     {
         return Err(ApiError::validation("the edit changes nothing"));
@@ -1103,17 +1188,43 @@ pub fn update_event(
         && fields.start.is_none()
         && fields.end.is_none()
         && fields.calendar_id.is_none()
+        && fields.all_day.is_none()
         && fields.reminders.is_some();
     let local = editable(store, id, scope, reminder_only)?;
+    let was_all_day = local.event.is_all_day();
+    let all_day = fields.all_day.unwrap_or(was_all_day);
+    let switching = all_day != was_all_day;
+    if switching {
+        if local.event.is_series() {
+            return Err(ApiError::validation(
+                EditError::SeriesKindChange.to_string(),
+            ));
+        }
+        if fields.start.is_none() || fields.end.is_none() {
+            return Err(ApiError::validation(
+                "switching between timed and All-day needs a new start and end",
+            ));
+        }
+    }
     // Floating time belongs to no zone: the wall clock told is the one
     // written, whichever zone the user is in (the seam reads a floating
-    // value as that wall clock on UTC).
-    let clock = if local.event.is_floating() {
+    // value as that wall clock on UTC). An Event switched to timed gets
+    // the Display zone, as a new one does.
+    let clock = if all_day || (!switching && local.event.is_floating()) {
         TimeZone::UTC
     } else {
         display.clone()
     };
-    let mut changes = changes_of(fields, &clock)?;
+    let mut changes = changes_of(fields, &clock, all_day)?;
+    if switching {
+        changes.kind = Some(if all_day {
+            Kind::AllDay
+        } else {
+            Kind::Timed(display.iana_name().map(str::to_owned).ok_or_else(|| {
+                ApiError::validation("the Display zone has no IANA name to write")
+            })?)
+        });
+    }
     if moving_to.is_none() && changes == Changes::default() {
         return Err(ApiError::validation("the edit changes nothing"));
     }
@@ -1126,9 +1237,21 @@ pub fn update_event(
     let occurrence_times =
         find_placed(&local, id, &clock).and_then(|placed| match placed.occurrence.when {
             When::Timed { start, end } => Some((start.as_second(), end.as_second())),
-            When::AllDay { .. } => None,
+            When::AllDay { start, end } => Some((
+                start
+                    .to_zoned_datetime(TimeZone::UTC)
+                    .ok()?
+                    .timestamp()
+                    .as_second(),
+                end.to_zoned_datetime(TimeZone::UTC)
+                    .ok()?
+                    .timestamp()
+                    .as_second(),
+            )),
         });
-    if let Some((start, end)) = changes.times {
+    // A switch of kind writes the told times as they are: the old ones
+    // are of the other kind, so there is no instant to keep.
+    if let Some((start, end)) = changes.times.filter(|_| !switching) {
         match scope {
             Scope::All if local.event.is_series() && id.recurrence_id.is_some() => {
                 let was = occurrence_times.ok_or_else(|| {
@@ -1352,14 +1475,22 @@ fn upserted_window(
 }
 
 /// Whether `told` is the wall clock `was` shows on `clock`.
-fn shown_as(told: &Option<String>, was: i64, clock: &TimeZone) -> bool {
-    let shown = Timestamp::from_second(was).ok().map(|at| {
-        at.to_zoned_datetime(clock.clone())
-            .strftime("%Y-%m-%dT%H:%M")
-            .to_string()
-    });
-    told.as_deref()
-        .is_some_and(|told| Some(told) == shown.as_deref())
+fn shown_as(told: &Option<TimeEdit>, was: i64, clock: &TimeZone) -> bool {
+    match told {
+        Some(TimeEdit::Zoned(exact)) => exact
+            .instant_utc
+            .parse::<Timestamp>()
+            .is_ok_and(|at| at.as_second() == was),
+        Some(TimeEdit::Wall(text)) => {
+            let shown = Timestamp::from_second(was).ok().map(|at| {
+                at.to_zoned_datetime(clock.clone())
+                    .strftime("%Y-%m-%dT%H:%M")
+                    .to_string()
+            });
+            Some(text.as_str()) == shown.as_deref()
+        }
+        None => false,
+    }
 }
 
 /// The href a fresh Series tail gets in `local`'s Calendar: the Event's
@@ -1465,19 +1596,46 @@ fn move_event(
 
 /// Reads [`EventFields`] into the seam's [`Changes`], validating them;
 /// wall times are read on `clock`.
-fn changes_of(fields: &EventFields, clock: &TimeZone) -> Result<Changes, ApiError> {
+fn changes_of(fields: &EventFields, clock: &TimeZone, all_day: bool) -> Result<Changes, ApiError> {
     let summary = match fields.title.as_deref().map(str::trim) {
         Some("") => return Err(ApiError::validation("a title can't be empty")),
         title => title.map(str::to_owned),
     };
-    let instant = |text: &str| {
-        text.parse::<jiff::civil::DateTime>()
-            .ok()
-            .and_then(|civil| civil.to_zoned_datetime(clock.clone()).ok())
-            .map(|zoned| zoned.timestamp().as_second())
-            .ok_or_else(|| ApiError::validation(format!("{text:?} is not a YYYY-MM-DDTHH:MM time")))
+    let instant = |edit: &TimeEdit| {
+        if all_day {
+            return match edit {
+                TimeEdit::Wall(text) => text
+                    .parse::<Date>()
+                    .ok()
+                    .filter(|date| date.to_string() == *text)
+                    .and_then(|date| date.to_zoned_datetime(TimeZone::UTC).ok())
+                    .map(|zoned| zoned.timestamp().as_second()),
+                TimeEdit::Zoned(_) => None,
+            }
+            .ok_or_else(|| ApiError::validation("an All-day Event needs DATE endpoints"));
+        }
+        match edit {
+            TimeEdit::Zoned(exact) => exact
+                .instant_utc
+                .parse::<Timestamp>()
+                .map(|at| at.as_second())
+                .map_err(|_| {
+                    ApiError::validation(format!(
+                        "{:?} is not an RFC 3339 instant",
+                        exact.instant_utc
+                    ))
+                }),
+            TimeEdit::Wall(text) => text
+                .parse::<jiff::civil::DateTime>()
+                .ok()
+                .and_then(|civil| civil.to_zoned_datetime(clock.clone()).ok())
+                .map(|zoned| zoned.timestamp().as_second())
+                .ok_or_else(|| {
+                    ApiError::validation(format!("{text:?} is not a YYYY-MM-DDTHH:MM time"))
+                }),
+        }
     };
-    let times = match (fields.start.as_deref(), fields.end.as_deref()) {
+    let times = match (fields.start.as_ref(), fields.end.as_ref()) {
         (None, None) => None,
         (Some(start), Some(end)) => {
             let (start, end) = (instant(start)?, instant(end)?);
@@ -1500,6 +1658,8 @@ fn changes_of(fields: &EventFields, clock: &TimeZone) -> Result<Changes, ApiErro
             .map(|location| location.trim().to_owned()),
         times,
         reminders: fields.reminders.clone(),
+        all_day: all_day && times.is_some(),
+        kind: None,
     })
 }
 

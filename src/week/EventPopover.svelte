@@ -6,7 +6,14 @@
      Series Occurrence the scope is asked here after. Invitations and
      other read-only Events show their details, without the form. -->
 <script lang="ts" module>
-  import type { CalendarView, EventFields, OccurrenceDetail, OccurrenceView, Scope } from '../api'
+  import type {
+    CalendarView,
+    EventFields,
+    OccurrenceDetail,
+    OccurrenceView,
+    Scope,
+    ZonedTime,
+  } from '../api'
   import type { WallTime } from './layout'
 
   /** The fields as the popover starts from them. */
@@ -27,12 +34,13 @@
     fields: EventFields
     calendarId: number
     scope: Scope
+    allDay: boolean
   }
 </script>
 
 <script lang="ts">
   import { untrack } from 'svelte'
-  import { addDays, shiftWall, splitWall } from './layout'
+  import { addDays, shiftWall, splitWall, zonedInstants } from './layout'
   import Popover from './Popover.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
 
@@ -41,6 +49,7 @@
     occurrence,
     detail,
     draft,
+    zone,
     calendars,
     onsave,
     ondelete,
@@ -52,6 +61,7 @@
     occurrence: OccurrenceView | null
     detail: OccurrenceDetail | null
     draft: Draft
+    zone: string
     calendars: CalendarView[]
     onsave: (saved: Saved) => void
     ondelete: () => void
@@ -61,9 +71,13 @@
   } = $props()
 
   const time = (wall: WallTime) => wall.slice(11, 16)
+  let allDay = $state(false)
   // How many midnights the Event runs past, kept when its day changes.
+  // An All-day Event switched to timed starts over on one day.
   const extraDays = $derived(
-    (Date.parse(draft.end.slice(0, 10)) - Date.parse(draft.start.slice(0, 10))) / 86_400_000,
+    occurrence?.allDay && !allDay
+      ? 0
+      : (Date.parse(draft.end.slice(0, 10)) - Date.parse(draft.start.slice(0, 10))) / 86_400_000,
   )
 
   // The form starts from the draft; a new draft (the location arriving)
@@ -71,14 +85,21 @@
   let title = $state('')
   let location = $state('')
   let day = $state('')
+  let endDay = $state('')
   let from = $state('')
   let to = $state('')
+  let startPass = $state(0)
+  let endPass = $state(0)
   let calendarId = $state(-1)
   let reminderOffsets = $state<number[]>([])
   let customReminder = $state('')
   const reminderChoices = $derived(
     [...new Set([0, 5, 10, 15, 30, 60, 1440, ...reminderOffsets])].sort((a, b) => a - b),
   )
+  const originalPass = (wall: WallTime, original: ZonedTime | string | undefined) =>
+    typeof original === 'object'
+      ? Math.max(0, zonedInstants(wall, zone).indexOf(original.instantUtc))
+      : 0
   let filled: Draft | null = null
   $effect.pre(() => {
     const next = draft
@@ -88,8 +109,24 @@
       title = keep(title, filled?.title, next.title)
       location = keep(location, filled?.location, next.location)
       day = keep(day, filled ? splitWall(filled.start).day : undefined, splitWall(next.start).day)
+      const lastDay = (value: Draft) => {
+        const start = value.start.slice(0, 10)
+        const days = (Date.parse(value.end.slice(0, 10)) - Date.parse(start)) / 86_400_000
+        return addDays(start, Math.max(days - 1, 0))
+      }
+      endDay = keep(endDay, filled ? lastDay(filled) : undefined, lastDay(next))
       from = keep(from, filled ? time(filled.start) : undefined, time(next.start))
       to = keep(to, filled ? time(filled.end) : undefined, time(next.end))
+      startPass = keep(
+        startPass,
+        filled ? originalPass(filled.start, occurrence?.start) : undefined,
+        originalPass(next.start, occurrence?.start),
+      )
+      endPass = keep(
+        endPass,
+        filled ? originalPass(filled.end, occurrence?.end) : undefined,
+        originalPass(next.end, occurrence?.end),
+      )
       calendarId = keep(calendarId, filled?.calendarId, next.calendarId)
       if (!filled || reminderOffsets.join(',') === (filled.reminders ?? []).join(',')) {
         reminderOffsets = next.reminders ?? []
@@ -123,7 +160,16 @@
       calendarId = choices[0]?.id ?? -1
     }
   })
-  const allDay = $derived(occurrence?.allDay ?? false)
+  const wasAllDay = $derived(occurrence?.allDay ?? false)
+  $effect.pre(() => {
+    // Follows the Event's own kind only when that changes, so a
+    // reload of the same Event keeps a switch the user made.
+    if (!isNew) allDay = wasAllDay
+  })
+  /** A single Event switches between timed and All-day; a Series'
+   * Occurrence ids and exclusions would have to switch with it. */
+  const canSwitchKind = $derived(isNew || !occurrence?.isSeries)
+  const switchingKind = $derived(!isNew && allDay !== wasAllDay)
   /** The five-minute grid applies while both times sit on it; an
    * untouched off-grid time must not block the submit (native step
    * validation runs before `onsubmit`) for a title-only change. */
@@ -133,6 +179,45 @@
       return value === '' || (Number.isFinite(minutes) && minutes % 5 === 0)
     }
     return onGrid(from) && onGrid(to) ? 300 : 'any'
+  })
+  const startInstants = $derived(day && from ? zonedInstants(`${day}T${from}`, zone) : [])
+  const endWall = $derived.by(() => {
+    if (!day || !from || !to) return ''
+    const start = `${day}T${from}`
+    let end = `${addDays(day, extraDays)}T${to}`
+    const clockKept = from === time(draft.start) && to === time(draft.end)
+    if (clockKept && day !== splitWall(draft.start).day && draft.length !== undefined) {
+      return shiftWall(start, draft.length)
+    }
+    // A pass-only edit must leave the original wall endpoints intact, even
+    // if the selected instants need validation or their wall order reverses.
+    if (!isNew && clockKept && day === splitWall(draft.start).day) return end
+    if (end <= start) {
+      const startOptions = zonedInstants(start, zone)
+      const endOptions = zonedInstants(end, zone)
+      const startInstant = startOptions[startPass] ?? startOptions[0]
+      const endInstant = endOptions[endPass] ?? endOptions[0]
+      const foldValid =
+        startOptions.length === 2 &&
+        endOptions.length === 2 &&
+        startInstant &&
+        endInstant &&
+        Date.parse(endInstant) > Date.parse(startInstant)
+      if (!foldValid) end = shiftWall(end, 24 * 60)
+    }
+    return end
+  })
+  const endInstants = $derived.by(() => {
+    if (!endWall) return []
+    const intended = `${addDays(day, extraDays)}T${to}`
+    const options = zonedInstants(intended, zone)
+    const start = startInstants[startPass] ?? startInstants[0]
+    return intended < endWall &&
+      startInstants.length === 2 &&
+      options.length === 2 &&
+      options.some((instant) => Date.parse(instant) > Date.parse(start))
+      ? options
+      : zonedInstants(endWall, zone)
   })
 
   function toggleReminder(minutes: number) {
@@ -158,6 +243,10 @@
       error = 'Give it a title'
       return null
     }
+    if (allDay && (!day || !endDay || endDay < day)) {
+      error = 'The end date must be on or after the start date'
+      return null
+    }
     // Enter saves without the form's own checks: an emptied field is
     // caught here, before it is read as a date.
     if (!allDay && (!day || !from || !to)) {
@@ -165,27 +254,73 @@
       return null
     }
     const start = `${day}T${from}`
-    let end = `${addDays(day, extraDays)}T${to}`
-    if (end <= start) end = shiftWall(end, 24 * 60)
-    // Only the day moved: it keeps its real length, not the one its
-    // shown times would make.
-    const clockKept = from === draft.start.slice(11, 16) && to === draft.end.slice(11, 16)
-    if (clockKept && draft.length !== undefined) end = shiftWall(start, draft.length)
     // Times go only when one was touched: across a fall-back the shown
     // end can read before the start, and must not be "fixed" a day on.
     const timesTouched =
       day !== splitWall(draft.start).day ||
       from !== draft.start.slice(11, 16) ||
-      to !== draft.end.slice(11, 16)
+      to !== draft.end.slice(11, 16) ||
+      (typeof occurrence?.start === 'object' &&
+        occurrence.start.zoneId !== null &&
+        startInstants.length === 2 &&
+        startPass !== originalPass(draft.start, occurrence.start)) ||
+      (typeof occurrence?.end === 'object' &&
+        occurrence.end.zoneId !== null &&
+        endInstants.length === 2 &&
+        endPass !== originalPass(draft.end, occurrence.end))
+    const endpoint = (
+      wall: string,
+      draftWall: string,
+      original: ZonedTime | undefined,
+      pass: number,
+    ): string | ZonedTime => {
+      if (original?.zoneId === null) return wall
+      const instants = zonedInstants(wall, zone)
+      if (wall === draftWall && original) {
+        if (instants.length !== 2 || instants[pass] === original.instantUtc) return original
+      }
+      if (instants.length !== 2) return wall
+      return {
+        local: `${wall}:00`,
+        zoneId: zone,
+        instantUtc: instants[pass] ?? instants[0],
+      }
+    }
     const changed: EventFields = {}
     if (isNew || title.trim() !== draft.title) changed.title = title.trim()
     if (isNew ? location.trim() : location.trim() !== draft.location) {
       changed.location = location.trim()
     }
-    if (!allDay && (isNew || timesTouched)) {
-      changed.start = start
-      changed.end = end
+    if (!allDay && (isNew || timesTouched || switchingKind)) {
+      changed.start = endpoint(
+        start,
+        draft.start,
+        typeof occurrence?.start === 'object' ? occurrence.start : undefined,
+        startPass,
+      )
+      changed.end = endpoint(
+        endWall,
+        draft.end,
+        typeof occurrence?.end === 'object' ? occurrence.end : undefined,
+        endPass,
+      )
+      // Passes chosen in a repeated hour can put the end before the
+      // start even though the wall times read in order.
+      const told = changed
+      if (
+        typeof told.start === 'object' &&
+        typeof told.end === 'object' &&
+        Date.parse(told.end.instantUtc) <= Date.parse(told.start.instantUtc)
+      ) {
+        error = 'The end must be after the start'
+        return null
+      }
     }
+    if (allDay && (isNew || switchingKind || endDay !== addDays(draft.end.slice(0, 10), -1))) {
+      changed.start = day
+      changed.end = addDays(endDay, 1)
+    }
+    if (switchingKind) changed.allDay = allDay
     if (
       (isNew && reminderOffsets.length > 0) ||
       (!isNew && reminderOffsets.join(',') !== (draft.reminders ?? []).join(','))
@@ -195,7 +330,7 @@
     if (!isNew && occurrence && calendarId !== occurrence.id.calendarId) {
       changed.calendarId = calendarId
     }
-    return { fields: changed, calendarId, scope: 'all' }
+    return { fields: changed, calendarId, scope: 'all', allDay }
   }
 
   function save() {
@@ -249,6 +384,9 @@
       day: 'numeric',
       month: 'short',
     })
+  const allDayDates = $derived(
+    endDay && endDay > day ? `${dayText(day)} – ${dayText(endDay)}` : dayText(day || draft.start),
+  )
   const PARTSTAT: Record<string, string> = {
     accepted: 'accepted',
     declined: 'declined',
@@ -281,7 +419,11 @@
     <div class="details" role="document" tabindex="-1" {onkeydown} {@attach focus}>
       <h2>{occurrence?.title}</h2>
       <p>
-        {dayText(draft.start)}{#if !allDay}, {time(draft.start)}–{time(draft.end)}{/if}
+        {#if allDay}
+          {allDayDates}
+        {:else}
+          {dayText(draft.start)}, {time(draft.start)}–{time(draft.end)}
+        {/if}
       </p>
       {#if detail?.location}<p>{detail.location}</p>{/if}
       <p class="muted">{calendarName}</p>
@@ -345,6 +487,7 @@
                 fields: { reminders: reminderOffsets },
                 calendarId,
                 scope: 'all',
+                allDay,
               })}
           >
             Save reminders
@@ -372,8 +515,35 @@
         oninput={() => (error = null)}
         {@attach focusTitle}
       />
+      {#if canSwitchKind}
+        <label class="all-day">
+          <input
+            type="checkbox"
+            bind:checked={allDay}
+            onchange={(event) => {
+              if (!event.currentTarget.checked && wasAllDay && from === time(draft.start)) {
+                // An All-day Event has no times of its own to restore.
+                from = '09:00'
+                to = '10:00'
+              }
+              if (event.currentTarget.checked) {
+                const end = endWall ? splitWall(endWall) : null
+                endDay =
+                  end && end.minutes === 0 && end.day > day
+                    ? addDays(end.day, -1)
+                    : (end?.day ?? day)
+              }
+            }}
+          />
+          All day
+        </label>
+      {/if}
       {#if allDay}
-        <p class="muted">All day, {dayText(draft.start)}</p>
+        <p class="muted">All day, {allDayDates}</p>
+        <label class="end-date">
+          End date
+          <input type="date" bind:value={endDay} min={day} required />
+        </label>
       {:else}
         <div class="when">
           <input type="date" aria-label="Day" bind:value={day} required />
@@ -381,6 +551,24 @@
           <span aria-hidden="true">–</span>
           <input type="time" aria-label="End" bind:value={to} step={gridStep} required />
         </div>
+        {#if startInstants.length === 2 && !(typeof occurrence?.start === 'object' && occurrence.start.zoneId === null)}
+          <label class="pass">
+            Start pass
+            <select aria-label="Start pass" bind:value={startPass}>
+              <option value={0}>First</option>
+              <option value={1}>Second</option>
+            </select>
+          </label>
+        {/if}
+        {#if endInstants.length === 2 && !(typeof occurrence?.end === 'object' && occurrence.end.zoneId === null)}
+          <label class="pass">
+            End pass
+            <select aria-label="End pass" bind:value={endPass}>
+              <option value={0}>First</option>
+              <option value={1}>Second</option>
+            </select>
+          </label>
+        {/if}
         {#if occurrence?.foreignZone && detail?.originalZone}
           <p class="muted">Written in {detail.originalZone}</p>
         {/if}
@@ -472,6 +660,23 @@
   input.title {
     font-size: 15px;
     font-weight: 600;
+  }
+  .all-day {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .all-day input {
+    width: auto;
+    margin: 0;
+    padding: 0;
+  }
+  .end-date {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    white-space: nowrap;
   }
   .when {
     display: flex;

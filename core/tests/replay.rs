@@ -287,6 +287,46 @@ fn a_retitle_pushes_and_stores_what_the_server_answers() {
 }
 
 #[test]
+fn an_all_day_end_edit_replays_over_a_concurrent_server_edit() {
+    let (_dir, store) = rig();
+    let account = account(&store);
+    let scratch = scratch(&store, account, "all-day-end");
+    let raw = String::from_utf8(event("all-day@tca"))
+        .unwrap()
+        .replace("DTSTART:20261214T090000Z", "DTSTART;VALUE=DATE:20261214")
+        .replace("DTEND:20261214T091500Z", "DTEND;VALUE=DATE:20261215");
+    let href = seeded(&store, account, &scratch.href, "a.ics", raw.as_bytes());
+    contract::update_event(
+        &mut lock(&store),
+        &contract::OccurrenceId {
+            calendar_id: scratch.cal.raw(),
+            uid: "all-day@tca".into(),
+            recurrence_id: None,
+        },
+        &contract::EventFields {
+            start: Some("2026-12-14".into()),
+            end: Some("2026-12-17".into()),
+            ..Default::default()
+        },
+        contract::Scope::All,
+        "America/New_York",
+    )
+    .unwrap();
+    rig_edit(&format!("{}{href}", rig_url()), |body| {
+        body.replace("END:VEVENT", "DESCRIPTION:Theirs\r\nEND:VEVENT")
+    });
+
+    let report = Sync::new()
+        .push_pending(&store, &creds(account), now())
+        .unwrap();
+    assert_eq!(report.pushed, 1);
+    assert_eq!(report.conflicts, 0);
+    let raw = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(raw.contains("DTEND;VALUE=DATE:20261217"), "{raw}");
+    assert!(raw.contains("DESCRIPTION:Theirs"), "{raw}");
+}
+
+#[test]
 fn an_edit_replays_its_new_times_onto_a_concurrent_server_edit() {
     let (_dir, store) = rig();
     let id = account(&store);
@@ -298,7 +338,7 @@ fn an_edit_replays_its_new_times_onto_a_concurrent_server_edit() {
         summary: Some("Moved".into()),
         location: Some("Room 2".into()),
         times: Some((at("2026-12-15T10:00:00Z"), at("2026-12-15T10:45:00Z"))),
-        reminders: None,
+        ..Changes::default()
     };
     pending::queue_edit(&lock(&store), &target, changes).unwrap();
     rig_edit(&format!("{}{href}", rig_url()), |body| {
@@ -5316,6 +5356,117 @@ fn a_move_attempted_retry_recreates_a_destination_removed_with_a_stale_cached_ro
         "destination must be recreated, not adopted stale"
     );
     assert!(rig_get(&format!("{}{href}", rig_url())).is_none());
+}
+
+#[test]
+fn a_move_with_a_missing_destination_releases_its_claim_when_a_date_edit_no_longer_applies() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let source = scratch(&store, id, "kind-source");
+    let target_cal = scratch(&store, id, "kind-target");
+    let raw = String::from_utf8(event("a@tca"))
+        .unwrap()
+        .replace("DTSTART:20261214T090000Z", "DTSTART;VALUE=DATE:20261214")
+        .replace("DTEND:20261214T091500Z", "DTEND;VALUE=DATE:20261215");
+    let href = seeded(&store, id, &source.href, "a.ics", raw.as_bytes());
+    let target_href = format!("{}a.ics", target_cal.href);
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    let changes = Changes {
+        times: Some((at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"))),
+        all_day: true,
+        ..Changes::default()
+    };
+    let change = pending::queue_move(
+        &mut lock(&store),
+        &target(source.cal, &href),
+        target_cal.cal,
+        &target_href,
+        raw.as_bytes(),
+        raw.as_bytes(),
+        Some(changes.clone()),
+    )
+    .unwrap();
+    let attempted = tca_core::intent::Intent::Move {
+        calendar_id: target_cal.cal.raw(),
+        href: target_href.clone(),
+        uid: "a@tca".into(),
+        phase: tca_core::intent::SplitPhase::Attempted,
+        base_etag: None,
+        await_create: false,
+        changes: Some(changes),
+    };
+    assert!(
+        lock(&store)
+            .set_intent_checked(change, &attempted.to_stored().1)
+            .unwrap()
+    );
+    let source_url = format!("{}{href}", rig_url());
+    rig_edit(&source_url, |body| {
+        body.replace("DTSTART;VALUE=DATE:20261214", "DTSTART:20261214T090000Z")
+            .replace("DTEND;VALUE=DATE:20261215", "DTEND:20261214T091500Z")
+    });
+    let theirs = rig_get(&source_url).unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    assert_eq!(rig_get(&source_url).unwrap(), theirs);
+    assert!(rig_get(&format!("{}{target_href}", rig_url())).is_none());
+    pending::discard_change(&mut lock(&store), change).unwrap();
+}
+
+#[test]
+fn a_move_with_a_landed_destination_keeps_its_claim_when_a_date_edit_no_longer_applies() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let source = scratch(&store, id, "landed-kind-source");
+    let target_cal = scratch(&store, id, "landed-kind-target");
+    let raw = String::from_utf8(event("a@tca"))
+        .unwrap()
+        .replace("DTSTART:20261214T090000Z", "DTSTART;VALUE=DATE:20261214")
+        .replace("DTEND:20261214T091500Z", "DTEND;VALUE=DATE:20261215");
+    let href = seeded(&store, id, &source.href, "a.ics", raw.as_bytes());
+    let target_href = format!("{}a.ics", target_cal.href);
+    let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+    let changes = Changes {
+        times: Some((at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"))),
+        all_day: true,
+        ..Changes::default()
+    };
+    let change = pending::queue_move(
+        &mut lock(&store),
+        &target(source.cal, &href),
+        target_cal.cal,
+        &target_href,
+        raw.as_bytes(),
+        raw.as_bytes(),
+        Some(changes.clone()),
+    )
+    .unwrap();
+    let attempted = tca_core::intent::Intent::Move {
+        calendar_id: target_cal.cal.raw(),
+        href: target_href.clone(),
+        uid: "a@tca".into(),
+        phase: tca_core::intent::SplitPhase::Attempted,
+        base_etag: None,
+        await_create: false,
+        changes: Some(changes),
+    };
+    assert!(
+        lock(&store)
+            .set_intent_checked(change, &attempted.to_stored().1)
+            .unwrap()
+    );
+    let destination = format!("{}{target_href}", rig_url());
+    rig_put(&destination, raw.as_bytes());
+    let source_url = format!("{}{href}", rig_url());
+    rig_edit(&source_url, |body| {
+        body.replace("DTSTART;VALUE=DATE:20261214", "DTSTART:20261214T090000Z")
+            .replace("DTEND;VALUE=DATE:20261215", "DTEND:20261214T091500Z")
+    });
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    assert!(pending::discard_change(&mut lock(&store), change).is_err());
+    assert!(rig_get(&source_url).is_some());
+    assert!(rig_get(&destination).is_some());
 }
 
 #[test]
