@@ -45,6 +45,7 @@ pub mod events {
     pub const CLOCKODO_CHANGED: &str = "clockodoChanged";
     pub const REMINDER_FIRED: &str = "reminderFired";
     pub const OPEN_OCCURRENCE: &str = "openOccurrence";
+    pub const OPEN_PALETTE: &str = "openPalette";
     pub const DISPLAY_ZONE_CHANGED: &str = "displayZoneChanged";
 }
 
@@ -212,6 +213,8 @@ pub struct ReminderView {
     pub title: String,
     pub location: Option<String>,
     pub meeting_url: Option<String>,
+    pub start_at: Option<String>,
+    pub end_at: Option<String>,
 }
 
 /// [`get_range`]'s question. Dates are in the Display zone; both ends are
@@ -462,6 +465,33 @@ pub fn range_window(
     Ok(midnight(from)?..midnight(after)?)
 }
 
+fn meeting_url(raw: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(raw);
+    for line in text.lines() {
+        let upper = line.to_ascii_uppercase();
+        if !upper.starts_with("CONFERENCE:")
+            && !upper.starts_with("URL:")
+            && !upper.starts_with("LOCATION:")
+            && !upper.starts_with("DESCRIPTION:")
+        {
+            continue;
+        }
+        for part in line.split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';')) {
+            let candidate = part.trim_end_matches([')', ']', '>', '.', '\"', '\'']);
+            let lower = candidate.to_ascii_lowercase();
+            if lower.starts_with("https://")
+                && (lower.contains("meet.jitsi")
+                    || lower.contains("jitsi")
+                    || lower.contains("teams.microsoft.com")
+                    || lower.contains("teams.live.com"))
+            {
+                return Some(candidate.to_owned());
+            }
+        }
+    }
+    None
+}
+
 /// Desktop Reminders due in `[from_instant, to_instant)`, planned from
 /// the local view so Pending edits are included.
 pub fn get_due_reminders(
@@ -525,6 +555,16 @@ pub fn get_due_reminders(
                 title: local.event.summary().unwrap_or(action.uid.clone()),
                 location: local.event.location(action.recurrence_id.as_str()),
                 meeting_url: None,
+                start_at: local
+                    .event
+                    .times()
+                    .and_then(|(start, _)| Timestamp::from_second(start).ok())
+                    .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                end_at: local
+                    .event
+                    .times()
+                    .and_then(|(_, end)| Timestamp::from_second(end).ok())
+                    .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
             });
         }
     }
@@ -580,11 +620,21 @@ pub fn get_due_reminders(
             found.push(ReminderView {
                 calendar_id: local.calendar.raw(),
                 uid: local.event.uid().to_owned(),
-                recurrence_id: None,
+                recurrence_id: reminder.recurrence_id.clone(),
                 trigger_at: reminder.at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
                 title: reminder.summary,
                 location: local.event.location(""),
-                meeting_url: None,
+                meeting_url: meeting_url(&local.event.to_bytes()),
+                start_at: local
+                    .event
+                    .times()
+                    .and_then(|(start, _)| Timestamp::from_second(start).ok())
+                    .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                end_at: local
+                    .event
+                    .times()
+                    .and_then(|(_, end)| Timestamp::from_second(end).ok())
+                    .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
             });
         }
     }

@@ -510,6 +510,8 @@ export interface ReminderView {
   title: string
   location: string | null
   meetingUrl: string | null
+  startAt: string | null
+  endAt: string | null
 }
 
 export const getDueReminders = (fromInstant: string, toInstant: string, zoneName: string) =>
@@ -555,6 +557,9 @@ export const CoreEvent = {
   clockodoChanged: 'clockodoChanged',
   reminderFired: 'reminderFired',
   openOccurrence: 'openOccurrence',
+  openPalette: 'openPalette',
+  joinMeeting: 'joinMeeting',
+  copyMeeting: 'copyMeeting',
   displayZoneChanged: 'displayZoneChanged',
 } as const
 

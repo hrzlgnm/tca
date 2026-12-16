@@ -109,6 +109,10 @@ pub struct Reminder {
     pub at: Timestamp,
     /// The summary of the Occurrence it is for.
     pub summary: String,
+    /// The occurrence identity on the Series clock.
+    pub recurrence_id: Option<String>,
+    /// Dismissed acknowledgement instant, if recorded by the alarm.
+    pub acknowledged: Option<Timestamp>,
 }
 
 /// A change to an Event. Applied to a Series it changes the Series' own
@@ -467,9 +471,40 @@ impl EventResource {
             )
             .into_iter()
             .filter_map(|firing| {
+                if firing.repeat != 0 {
+                    return None;
+                }
+                if firing.action.as_deref().is_some_and(|action| {
+                    !action.eq_ignore_ascii_case("DISPLAY") && !action.eq_ignore_ascii_case("AUDIO")
+                }) {
+                    return None;
+                }
+                if firing.acknowledged.is_some_and(|ack| ack >= firing.instant) {
+                    return None;
+                }
+                let recurrence_id = firing.occurrence.map(|occurrence| {
+                    if occurrence.hour == 0 && occurrence.minute == 0 && occurrence.second == 0 {
+                        format!(
+                            "{:04}{:02}{:02}",
+                            occurrence.year, occurrence.month, occurrence.day
+                        )
+                    } else {
+                        format!(
+                            "{:04}{:02}{:02}T{:02}{:02}{:02}",
+                            occurrence.year,
+                            occurrence.month,
+                            occurrence.day,
+                            occurrence.hour,
+                            occurrence.minute,
+                            occurrence.second
+                        )
+                    }
+                });
                 Some(Reminder {
                     at: timestamp(firing.instant)?,
                     summary: summaries.summary(firing.over),
+                    recurrence_id,
+                    acknowledged: firing.acknowledged.and_then(timestamp),
                 })
             })
             .collect()

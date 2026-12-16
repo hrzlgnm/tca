@@ -4,7 +4,7 @@
 //! The tray-resident wall-clock Reminder planner (#40).
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -12,7 +12,7 @@ use std::{
 use jiff::Timestamp;
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_notification::{Action, ActionPerformed, ActionType, NotificationExt};
-use tca_core::contract::{self, OccurrenceId, ReminderView};
+use tca_core::contract::{self, ApiError, ErrorKind, OccurrenceId, ReminderView};
 
 use crate::accounts::{Accounts, lock};
 
@@ -22,11 +22,13 @@ struct Identity {
     uid: String,
     recurrence_id: Option<String>,
     trigger_at: String,
+    meeting_url: Option<String>,
 }
 
 pub struct ReminderRuntime {
     next_id: Mutex<i32>,
     identities: Mutex<HashMap<i32, Identity>>,
+    summaries: Mutex<HashSet<i32>>,
     previous: Mutex<Timestamp>,
 }
 
@@ -35,6 +37,7 @@ impl ReminderRuntime {
         Self {
             next_id: Mutex::new(1),
             identities: Mutex::new(HashMap::new()),
+            summaries: Mutex::new(HashSet::new()),
             previous: Mutex::new(Timestamp::now()),
         }
     }
@@ -52,6 +55,14 @@ impl ReminderRuntime {
 
     fn identity(&self, id: i32) -> Option<Identity> {
         lock(&self.identities).get(&id).cloned()
+    }
+
+    fn remember_summary(&self, id: i32) {
+        lock(&self.summaries).insert(id);
+    }
+
+    fn is_summary(&self, id: i32) -> bool {
+        lock(&self.summaries).contains(&id)
     }
 
     fn take_previous(&self, now: Timestamp) -> Timestamp {
@@ -117,6 +128,7 @@ fn plan(
             );
         }
         let id = runtime.id();
+        runtime.remember_summary(id);
         let _ = app
             .notification()
             .builder()
@@ -140,15 +152,29 @@ fn plan(
                 uid: reminder.uid.clone(),
                 recurrence_id: reminder.recurrence_id.clone(),
                 trigger_at: reminder.trigger_at.clone(),
+                meeting_url: reminder.meeting_url.clone(),
             },
         );
-        let body = reminder.location.clone().unwrap_or_default();
+        let mut parts = Vec::new();
+        if let (Some(start), Some(end)) = (&reminder.start_at, &reminder.end_at) {
+            let start_time = start.get(11..16).unwrap_or(start);
+            let end_time = end.get(11..16).unwrap_or(end);
+            parts.push(format!("{start_time}–{end_time}"));
+        }
+        if let Some(location) = &reminder.location {
+            parts.push(location.clone());
+        }
+        let body = parts.join(" · ");
         let mut builder = app
             .notification()
             .builder()
             .id(id)
             .title(reminder.title)
-            .action_type_id("tca-reminder");
+            .action_type_id(if reminder.meeting_url.is_some() {
+                "tca-reminder-meeting"
+            } else {
+                "tca-reminder"
+            });
         if !body.is_empty() {
             builder = builder.body(body);
         }
@@ -175,6 +201,14 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
                     Action::builder("dismiss", "Dismiss").build(),
                 ])
                 .build(),
+            ActionType::builder("tca-reminder-meeting")
+                .actions(vec![
+                    Action::builder("join", "Join").build(),
+                    Action::builder("copy", "Copy").build(),
+                    Action::builder("snooze", "Snooze").build(),
+                    Action::builder("dismiss", "Dismiss").build(),
+                ])
+                .build(),
         ])
         .map_err(|err| err.to_string())?;
 
@@ -186,10 +220,29 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
             let Some(notification) = action.notification() else {
                 return;
             };
+            if action.action_id() == "tap" && action_runtime.is_summary(notification.id()) {
+                if let Some(window) = action_app.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                let _ = action_app.emit("openPalette", ());
+                return;
+            }
             let Some(identity) = action_runtime.identity(notification.id()) else {
                 return;
             };
             match action.action_id() {
+                "join" => {
+                    if let Some(url) = identity.meeting_url.as_deref() {
+                        let _ = action_app.emit("joinMeeting", url);
+                    }
+                }
+                "copy" => {
+                    if let Some(url) = identity.meeting_url.as_deref() {
+                        let _ = action_app.emit("copyMeeting", url);
+                    }
+                }
                 "tap" => {
                     let id = OccurrenceId {
                         calendar_id: identity.calendar_id,
@@ -263,11 +316,12 @@ pub fn get_due_reminders(
     from_instant: String,
     to_instant: String,
     zone_name: String,
-) -> Result<Vec<ReminderView>, String> {
-    let store = accounts.store().map_err(|err| err.message)?;
+) -> Result<Vec<ReminderView>, ApiError> {
+    let store = accounts
+        .store()
+        .map_err(|err| ApiError::new(ErrorKind::Internal, err.message))?;
     let store = lock(store);
     contract::get_due_reminders(&store, &from_instant, &to_instant, &zone_name)
-        .map_err(|err| err.message)
 }
 
 #[tauri::command]
@@ -278,8 +332,10 @@ pub fn snooze_reminder(
     recurrence_id: Option<String>,
     trigger_at: String,
     snooze_until: String,
-) -> Result<(), String> {
-    let store = accounts.store().map_err(|err| err.message)?;
+) -> Result<(), ApiError> {
+    let store = accounts
+        .store()
+        .map_err(|err| ApiError::new(ErrorKind::Internal, err.message))?;
     let store = lock(store);
     contract::snooze_reminder(
         &store,
@@ -289,7 +345,6 @@ pub fn snooze_reminder(
         &trigger_at,
         &snooze_until,
     )
-    .map_err(|err| err.message)
 }
 
 #[tauri::command]
@@ -299,8 +354,10 @@ pub fn dismiss_reminder(
     uid: String,
     recurrence_id: Option<String>,
     trigger_at: String,
-) -> Result<(), String> {
-    let store = accounts.store().map_err(|err| err.message)?;
+) -> Result<(), ApiError> {
+    let store = accounts
+        .store()
+        .map_err(|err| ApiError::new(ErrorKind::Internal, err.message))?;
     let store = lock(store);
     contract::dismiss_reminder(
         &store,
@@ -309,5 +366,4 @@ pub fn dismiss_reminder(
         recurrence_id.as_deref(),
         &trigger_at,
     )
-    .map_err(|err| err.message)
 }

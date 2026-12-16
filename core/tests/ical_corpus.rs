@@ -206,6 +206,17 @@ fn reminder(at: &str, summary: &str) -> Reminder {
     Reminder {
         at: ts(at),
         summary: summary.into(),
+        recurrence_id: None,
+        acknowledged: None,
+    }
+}
+
+fn recurring_reminder(at: &str, summary: &str, recurrence_id: &str) -> Reminder {
+    Reminder {
+        at: ts(at),
+        summary: summary.into(),
+        recurrence_id: Some(recurrence_id.into()),
+        acknowledged: None,
     }
 }
 
@@ -218,9 +229,9 @@ fn reminders_fire_before_each_occurrence_and_follow_overrides() {
     assert_eq!(
         series.reminders(window, &zone("America/New_York")),
         vec![
-            reminder("2027-03-01T07:45Z", "Standup"),
-            reminder("2027-03-08T13:55Z", "Moved standup"),
-            reminder("2027-03-15T07:45Z", "Standup"),
+            recurring_reminder("2027-03-01T07:45Z", "Standup", "20270301T090000"),
+            recurring_reminder("2027-03-08T13:55Z", "Moved standup", "20270308T090000",),
+            recurring_reminder("2027-03-15T07:45Z", "Standup", "20270315T090000"),
         ]
     );
 }
@@ -231,7 +242,11 @@ fn reminders_outside_the_window_are_left_out() {
     let window = ts("2027-03-07T00:00Z")..ts("2027-03-15T07:45Z");
     assert_eq!(
         series.reminders(window, &zone("Europe/Berlin")),
-        vec![reminder("2027-03-08T13:55Z", "Moved standup")]
+        vec![recurring_reminder(
+            "2027-03-08T13:55Z",
+            "Moved standup",
+            "20270308T090000",
+        )]
     );
 }
 
@@ -685,8 +700,15 @@ fn sogo_timed_series_with_utc_exdate_and_override() {
     // The Series and its Override each carry a five-minute VALARM.
     assert_eq!(
         series.reminders(window, &zone("Europe/Berlin")),
-        ["2026-12-14", "2026-12-22", "2027-01-04", "2027-01-11"]
-            .map(|day| reminder(&format!("{day}T07:55Z"), "Weekly"))
+        [
+            ("2026-12-14", "20261214T090000"),
+            ("2026-12-22", "20261221T090000"),
+            ("2027-01-04", "20270104T090000"),
+            ("2027-01-11", "20270111T090000"),
+        ]
+        .map(|(day, recurrence)| {
+            recurring_reminder(&format!("{day}T07:55Z"), "Weekly", recurrence)
+        })
     );
 }
 
