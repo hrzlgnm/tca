@@ -251,17 +251,24 @@
    * allowed overlapping booking keeps its own projection visible. */
   let projectionKnown = $state<Map<number, ReadonlySet<number>>>(new Map())
   let deletingEntries = $state<ReadonlySet<number>>(new Set())
+  /** Entry ids this view has settled by their own booking's answer (#241
+   * review): another operation's landing is not this one's confirmation. */
+  let settledEntryIds = $state<ReadonlySet<number>>(new Set())
   let operationKey = 0
   /** Projections a range read has not already confirmed (#221): Clockodo's
    * range is authoritative, so a booking it already lists is drawn once, as
    * the real entry. A range can only be matched to a projection by its exact
-   * booked span and choice; the answer still settles it by operation key. */
+   * booked span and choice; the answer still settles it by operation key. An
+   * entry another operation landed, or one being deleted, never confirms
+   * this one (#241 review). */
   const pendingProjections = $derived(
     projectedEntries.filter((projection) => {
       const known = projectionKnown.get(projection.id)
       return !timeEntries.some(
         (entry) =>
           !known?.has(entry.id) &&
+          !settledEntryIds.has(entry.id) &&
+          !deletingEntries.has(entry.id) &&
           entry.start === projection.start &&
           entry.end === projection.end &&
           entry.customerId === projection.customerId &&
@@ -275,6 +282,10 @@
     ...timeEntries.filter((entry) => !deletingEntries.has(entry.id)),
     ...pendingProjections,
   ])
+  /** Entries for offers and advisories (#241 review): a deletion still in
+   * flight keeps covering its span, so replacement work is offered only
+   * from confirmed absence. */
+  const advisoryEntries = $derived([...timeEntries, ...pendingProjections])
   const projectedIds = $derived(new Set(pendingProjections.map((one) => one.id)))
   /** The Clockodo Time tracker, `null` when none is connected. */
   let tracker = $state<TimeTrackerStatus | null>(null)
@@ -546,8 +557,8 @@
 
   // English UI, day-month order and 24-hour times, as the prototype had.
   /** An Occurrence's identity as one string, for keyed lists. */
-  const key = ({ id }: { id: OccurrenceId }) =>
-    `${id.calendarId}/${id.uid}/${id.recurrenceId ?? ''}`
+  const keyOf = (id: OccurrenceId) => `${id.calendarId}/${id.uid}/${id.recurrenceId ?? ''}`
+  const key = ({ id }: { id: OccurrenceId }) => keyOf(id)
 
   const date = (day: IsoDate, options: Intl.DateTimeFormatOptions) =>
     new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', ...options })
@@ -612,21 +623,42 @@
   /** Occurrences drawn somewhere other than the core has them: only
    * while a drag is under way. */
   let moved = $state(new Map<string, OccurrenceView>())
-  /** The dashed preview of an Event not created yet: while dragging one out,
-   * and from Create until the core answers (#221). */
+  /** The dashed preview of a draft: while dragging one out, or typed into
+   * the palette. A create in flight holds its own preview, not this one
+   * (#241 review). */
   let ghost = $state<{
     title: string
     start: WallTime
     end: WallTime
     allDay?: boolean
+    /** Explicit instants a saved repeated-hour choice named (#241 review). */
+    instants?: { start: string; end: string }
   } | null>(null)
-  /** A create the core is still applying: its preview stays drawn (#221). */
-  let creating = $state(false)
-  const ghosts = $derived<OccurrenceView[]>(ghost ? [ghostCard(ghost)] : [])
+  /** Event creates the core is still applying (#221): each owns its
+   * preview, so a completing create clears only what it owns (#241 review). */
+  let pendingCreates = $state<{ key: number; card: OccurrenceView }[]>([])
+  const ghosts = $derived<OccurrenceView[]>([
+    ...pendingCreates.map((one) => one.card),
+    ...(ghost ? [ghostCard(ghost)] : []),
+  ])
   /** The preview as a drawable Occurrence: an all-day one takes dates, not
-   * wall times, as its ends. */
+   * wall times, as its ends; a repeated-hour choice keeps the instants it
+   * named, where resolving the wall labels again would collapse the span
+   * onto the first pass (#241 review). */
   function ghostCard(preview: NonNullable<typeof ghost>): OccurrenceView {
     const card = { ...placeholder(preview.start, preview.end), title: preview.title || 'New Event' }
+    if (preview.instants) {
+      const at = (instant: string, wall: WallTime) => ({
+        local: `${wall}:00`,
+        zoneId: zone,
+        instantUtc: instant,
+      })
+      return {
+        ...card,
+        start: at(preview.instants.start, preview.start),
+        end: at(preview.instants.end, preview.end),
+      }
+    }
     if (!preview.allDay) return card
     return {
       ...card,
@@ -637,9 +669,16 @@
   }
   const isGhost = (occurrence: OccurrenceView) => occurrence.id.calendarId === GHOST.calendarId
 
-  /** Occurrences hidden while the core deletes them (#221), by key: a range
-   * pull cannot bring one back mid-flight. */
-  let deletingOccurrences = $state<ReadonlySet<string>>(new Set())
+  /** Event deletes the core is still applying (#221), one entry per
+   * confirmed request: the hidden set is each request's scope over whatever
+   * the range holds — another week's pull is covered too — and a request
+   * retires only its own hide (#241 review). Raw state: the request is
+   * settled by identity, which deep proxies would break. */
+  let deletingScopes = $state.raw<{ id: OccurrenceId; scope: Scope }[]>([])
+  /** Keys hidden by the in-flight deletes above. */
+  const deletingOccurrences = $derived(
+    new Set(deletingScopes.flatMap((request) => coveredBy(request.id, request.scope))),
+  )
 
   /** What the grid draws: the core's Occurrences as moved here, and the
    * ghost. */
@@ -677,7 +716,7 @@
   const notTracked = $derived(
     view !== 'calendar'
       ? clearOfRuns(
-          untracked(shown, shownTimeEntries, visibleDays, zone).filter((span) =>
+          untracked(shown, advisoryEntries, visibleDays, zone).filter((span) =>
             laneDays.has(span.day),
           ),
           runs,
@@ -1004,6 +1043,8 @@
     settle(key)
     tracking = null
     timeEntries = [...timeEntries.filter((entry) => entry.id !== result.entry.id), result.entry]
+    // This answer, and only it, confirms the entry it named (#241 review).
+    settledEntryIds = new Set(settledEntryIds).add(result.entry.id)
     say(bookedText(result.entry))
     // The reload below is newer than any pull begun before this answer, so
     // it reconciles from Clockodo instead of undoing it.
@@ -1227,24 +1268,37 @@
         ...(saved.allDay ? { allDay: true } : {}),
         ...(location ? { location } : {}),
       }
-      // The card is there the moment Create is pressed: the dashed preview
-      // stays until the core answers, then the real Occurrence replaces it
-      // (#221). An all-day preview is drawn from dates, a timed one from
-      // wall times.
+      // The card is there the moment Create is pressed: a preview of its
+      // own, held until the core answers, then the real Occurrence replaces
+      // it (#221, #241 review). An all-day preview is drawn from dates; a
+      // timed one keeps the instants a repeated-hour choice named.
       const wallOf = (moment: typeof start) => {
         const wall = typeof moment === 'string' ? moment : (moment?.local ?? '')
         return saved.allDay || !wall.includes('T')
           ? `${wall.slice(0, 10)}T00:00`
           : wall.slice(0, 16)
       }
-      ghost = { title, start: wallOf(start), end: wallOf(end), allDay: saved.allDay }
-      creating = true
+      const timed = typeof start === 'object' && typeof end === 'object'
+      const mine = --operationKey
+      pendingCreates = [
+        ...pendingCreates,
+        {
+          key: mine,
+          card: ghostCard({
+            title,
+            start: wallOf(start),
+            end: wallOf(end),
+            ...(saved.allDay ? { allDay: true } : {}),
+            ...(timed ? { instants: { start: start.instantUtc, end: end.instantUtc } } : {}),
+          }),
+        },
+      ]
+      ghost = null
       try {
         const result = await create(`Created “${title}”`, event)
         if (result?.upserted[0]) select(result.upserted[0])
       } finally {
-        creating = false
-        ghost = null
+        pendingCreates = pendingCreates.filter((one) => one.key !== mine)
       }
       return
     }
@@ -1361,20 +1415,19 @@
     return sent
   }
 
-  /** The keys of every shown Occurrence a Delete's scope covers: just the
-   * one, or the whole Series — from the chosen Occurrence on, for "this and
-   * following" (#241 review). */
-  function coveredBy(occurrence: OccurrenceView, scope: Scope): string[] {
-    if (scope === 'thisOne') return [key(occurrence)]
-    const series = shown.filter(
-      (one) => one.id.calendarId === occurrence.id.calendarId && one.id.uid === occurrence.id.uid,
+  /** The keys of every Occurrence a Delete's scope covers, over what the
+   * range holds (#241 review): just the one; the whole Series by uid; or,
+   * for "this and following", every Occurrence whose recurrence identity is
+   * at or after the chosen one's — as the core's truncate cuts, wherever a
+   * move took it. */
+  function coveredBy(id: OccurrenceId, scope: Scope): string[] {
+    if (scope === 'thisOne') return [keyOf(id)]
+    const series = occurrences.filter(
+      (one) => one.id.calendarId === id.calendarId && one.id.uid === id.uid,
     )
     if (scope === 'all') return series.map(key)
-    // A Series is one kind throughout, so its starts compare alike.
-    const startsAt = (one: OccurrenceView) =>
-      typeof one.start === 'string' ? one.start : one.start.instantUtc
-    const from = startsAt(occurrence)
-    return series.filter((one) => startsAt(one) >= from).map(key)
+    const cut = id.recurrenceId ?? ''
+    return series.filter((one) => (one.id.recurrenceId ?? '') >= cut).map(key)
   }
 
   function remove(occurrence: OccurrenceView) {
@@ -1386,19 +1439,14 @@
       staged = null
     }
     const run = (scope: Scope) => {
-      // Gone at once, before the core answers (#221): every shown
-      // Occurrence the chosen scope covers, not just the selected one
-      // (#241 review). A pull cannot bring one back while hidden, and a
-      // failure clears the hide so the authoritative range shows them
-      // again.
-      const hidden = coveredBy(occurrence, scope)
-      deletingOccurrences = new Set([...deletingOccurrences, ...hidden])
+      // Gone at once, before the core answers (#221): every Occurrence the
+      // chosen scope covers, and only this request's hide (#241 review).
+      const request = { id: occurrence.id, scope }
+      deletingScopes = [...deletingScopes, request]
       return change(`Deleted “${occurrence.title}”`, () =>
         deleteEvent(occurrence.id, scope, zone),
       ).finally(() => {
-        const next = new Set(deletingOccurrences)
-        for (const one of hidden) next.delete(one)
-        deletingOccurrences = next
+        deletingScopes = deletingScopes.filter((one) => one !== request)
       })
     }
     closePopover()
@@ -1780,7 +1828,7 @@
     }
     const overlapNote = (excludeId?: number) =>
       overlapText(
-        shownTimeEntries.filter((one) => one.id !== excludeId),
+        advisoryEntries.filter((one) => one.id !== excludeId),
         span.start,
         span.end,
       )
@@ -1812,6 +1860,7 @@
         })
         settle(projectedKey)
         timeEntries = [...timeEntries.filter((one) => one.id !== result.entry.id), result.entry]
+        settledEntryIds = new Set(settledEntryIds).add(result.entry.id)
         // The copy is already in the lane: it must not overlap itself.
         const note = overlapNote(result.entry.id)
         say(bookedText(result.entry) + (note ? ` · ${note}` : ''))
@@ -1962,7 +2011,7 @@
   $effect(() => {
     const draft = quick
     untrack(() => {
-      if (editing || creating) return
+      if (editing) return
       ghost = draft ? { title: draft.title, start: draft.start, end: draft.end } : null
       if (draft && !days.includes(draft.start.slice(0, 10))) anchor = draft.start.slice(0, 10)
     })
@@ -1980,13 +2029,21 @@
           return say('Add an Account first')
         }
         const event = { ...draft, calendarId }
-        // The preview stays until the core answers (#221).
-        creating = true
+        // The draft's preview becomes a create's own, held until the core
+        // answers (#221, #241 review).
+        const mine = --operationKey
+        pendingCreates = [
+          ...pendingCreates,
+          {
+            key: mine,
+            card: ghostCard({ title: draft.title, start: draft.start, end: draft.end }),
+          },
+        ]
+        ghost = null
         create(`Created “${draft.title}”`, event)
           .then((result) => result?.upserted[0] && select(result.upserted[0]))
           .finally(() => {
-            creating = false
-            ghost = null
+            pendingCreates = pendingCreates.filter((one) => one.key !== mine)
           })
       },
     }
@@ -2951,7 +3008,7 @@
       <TrackDialog
         anchor={tracking.anchor}
         target={tracking.target}
-        entries={shownTimeEntries}
+        entries={advisoryEntries}
         {zone}
         onpending={project}
         onbooked={booked}

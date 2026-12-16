@@ -83,6 +83,9 @@ interface Served {
   rangeGate?: Promise<void>
   /** Holds `book_tracking` answers until resolved (#221). */
   bookGate?: Promise<void>
+  /** Holds `book_tracking` answers in call order, instead of `bookGate`
+   * (#241 review). */
+  bookGates?: Promise<void>[]
   /** An entry Clockodo created before its answer arrived (#221): a range
    * read lists it while the booking is still in flight. */
   landedBeforeAnswer?: TimeEntryView
@@ -208,7 +211,10 @@ function serve(served: Served) {
             if (entry && !live.some((one) => one.id === entry.id)) live.push(entry)
             return served.booked
           }
-          return served.bookGate ? served.bookGate.then(answer) : answer()
+          const gate =
+            served.bookGates?.[calls.filter(([cmd]) => cmd === 'book_tracking').length - 1] ??
+            served.bookGate
+          return gate ? gate.then(answer) : answer()
         }
       }
       throw new Error(`unexpected command ${cmd}`)
@@ -729,6 +735,58 @@ test('a pre-existing overlapping entry does not swallow the in-flight projection
   expect(screen.getByRole('button', { name: /Earlier work/ })).toBeTruthy()
 })
 
+test("another operation's landing is not this booking's confirmation (#241 review)", async () => {
+  const entry = {
+    ...manualBooked.entry,
+    start: '2026-12-16T10:30:00Z',
+    end: '2026-12-16T11:30:00Z',
+    projectId: null,
+  }
+  let releaseA!: () => void
+  let releaseB!: () => void
+  const served: Served = {
+    tracker: ada,
+    lastUsed,
+    booked: { entry, occurrenceId: null },
+    bookGates: [
+      new Promise<void>((resolve) => (releaseA = resolve)),
+      new Promise<void>((resolve) => (releaseB = resolve)),
+    ],
+  }
+  const calls = serve(served)
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  // Booking A, left in flight with its dialog closed.
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+  await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'book_tracking')).toHaveLength(1))
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  // Booking B over the same span, in flight before A lands.
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+  await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'book_tracking')).toHaveLength(2))
+  const inFlight = await screen.findAllByRole('button', { name: /^Acme, Meetings, 10:30/ })
+  expect(inFlight).toHaveLength(2)
+  expect(inFlight.every((one) => one.getAttribute('aria-busy') === 'true')).toBe(true)
+
+  releaseA()
+  // A's confirmed entry shows; B's projection stays beside it, still in
+  // flight — A's landing is not B's confirmation.
+  expect(
+    await screen.findByRole('button', { name: /^Planning, Acme, Meetings, 10:30/ }),
+  ).toBeTruthy()
+  const after = screen.getAllByRole('button', { name: /^Acme, Meetings, 10:30/ })
+  expect(after).toHaveLength(1)
+  expect(after[0].getAttribute('aria-busy')).toBe('true')
+
+  releaseB()
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: /^Acme, Meetings, 10:30/ })).toBeNull(),
+  )
+  expect(screen.getByRole('button', { name: /^Planning, Acme, Meetings, 10:30/ })).toBeTruthy()
+})
+
 test('a failed booking stops claiming the Time entry and says why (#221)', async () => {
   serve({
     tracker: ada,
@@ -979,6 +1037,39 @@ test('a failed Time entry deletion brings it back from Clockodo (#221)', async (
   releaseDelete()
   expect((await screen.findByRole('alert')).textContent).toContain('Clockodo refused the deletion')
   expect(await screen.findByRole('button', { name: /Mockups/ })).toBeTruthy()
+})
+
+test('a Time entry being deleted still covers its span for new work (#241 review)', async () => {
+  let releaseDelete!: () => void
+  serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+    entries: [
+      // Covers the Event; a sibling keeps Monday's lane drawn while it
+      // is deleted.
+      { ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' },
+      { ...mockups, id: 2, start: '2026-12-14T12:00:00Z', end: '2026-12-14T13:00:00Z' },
+    ],
+    pickers: entryPickers,
+    deleteGate: new Promise<void>((resolve) => (releaseDelete = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(
+    await screen.findByRole('button', { name: /Acme · Website, Design, 10:00/ }),
+  )
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+
+  // The entry is hidden from the lane, but a pending deletion is no
+  // confirmed absence: no "not tracked" span is offered over the Event
+  // while Clockodo still has the entry.
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: /Acme · Website, Design, 10:00/ })).toBeNull(),
+  )
+  expect(screen.queryByRole('button', { name: 'not tracked' })).toBeNull()
+
+  releaseDelete()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'not tracked' })).toBeTruthy())
 })
 
 test('an entry before the edit lock opens read-only, with the reason (#126)', async () => {

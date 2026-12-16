@@ -504,6 +504,69 @@ test('a created Event is drawn at once and settles from the core, and a stale pu
   expect(screen.getAllByRole('article', { name: /Focus/ })).toHaveLength(1)
 })
 
+test('a completing create clears only its own preview (#241 review)', async () => {
+  let releaseCreate!: () => void
+  const createGate = new Promise<void>((resolve) => (releaseCreate = resolve))
+  const created = timed('A', '2026-12-17T13:00:00Z', '2026-12-17T14:30:00Z', { pending: true })
+  serve([], {
+    create_event: () => createGate.then(() => result([created])),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14.5))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'A' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+
+  // A's pending preview stands while a draft B is dragged out beside it.
+  expect(screen.getByRole('article', { name: /A, 13:00–14:30/ })).toBeTruthy()
+  await drag(grid, point(2, 15), point(2, 16))
+  expect(screen.getByRole('article', { name: /New Event, 15:00–16:00/ })).toBeTruthy()
+  expect(screen.getByRole('article', { name: /A, 13:00–14:30/ })).toBeTruthy()
+
+  // A lands: its own preview is replaced by the real Event, and B's draft
+  // is left where the pointer left it.
+  releaseCreate()
+  await waitFor(() => expect(screen.getByRole('article', { name: /A, 13:00–14:30/ })).toBeTruthy())
+  expect(screen.getByRole('article', { name: /New Event, 15:00–16:00/ })).toBeTruthy()
+})
+
+test('a repeated-hour create keeps the passes it chose in its preview (#241 review)', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  let releaseCreate!: () => void
+  const createGate = new Promise<void>((resolve) => (releaseCreate = resolve))
+  // What the core will answer: 02:45 First to 02:15 Second — half an hour.
+  const created = timed('Fold', '2026-10-25T00:45:00Z', '2026-10-25T01:15:00Z', { pending: true })
+  serve([], {
+    create_event: () => createGate.then(() => result([created])),
+  })
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('button', { name: /W43/ })
+  const grid = sizeGrid()
+  const column = columns(weekDays('2026-10-25'), '2026-10-25')[6]
+  const x = ((column.left + column.width / 2) / 100) * WIDTH
+  await drag(grid, { clientX: x, clientY: 2.5 * HOUR }, { clientX: x, clientY: 3.5 * HOUR })
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Fold' } })
+  await fireEvent.input(within(popover).getByLabelText('Start'), { target: { value: '02:45' } })
+  await fireEvent.input(within(popover).getByLabelText('End'), { target: { value: '02:15' } })
+  await fireEvent.change(within(popover).getByLabelText('Start pass'), { target: { value: '0' } })
+  await fireEvent.change(within(popover).getByLabelText('End pass'), { target: { value: '1' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+
+  // The preview keeps the chosen instants: half an hour of real time with
+  // reversed wall labels, not a span collapsed onto the first pass.
+  const preview = screen.getByRole('article', { name: 'Fold, 02:45–02:15' })
+  expect(preview.className).toContain('ghost')
+
+  releaseCreate()
+  await waitFor(() => expect(screen.getAllByRole('article', { name: /Fold/ })).toHaveLength(1))
+})
+
 test('an All-day Event created in the popover previews in the all-day row at once (#241 review)', async () => {
   let releaseCreate!: () => void
   const createGate = new Promise<void>((resolve) => (releaseCreate = resolve))
@@ -1339,6 +1402,42 @@ test('deleting a Series hides every shown Occurrence the scope covers, before th
 
   releaseDelete()
   await waitFor(() => expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull())
+})
+
+test('“this and following” hides by recurrence identity, not moved starts (#241 review)', async () => {
+  let releaseDelete!: () => void
+  const deleteGate = new Promise<void>((resolve) => (releaseDelete = resolve))
+  const series = (recurrenceId: string, startUtc: string, endUtc: string) =>
+    timed('Standup', startUtc, endUtc, {
+      isSeries: true,
+      isFirst: false,
+      id: { calendarId: 1, uid: 'series', recurrenceId },
+    })
+  // Tuesday, the cut; a Wednesday override moved before it; a Monday
+  // override moved after it. The core truncates by recurrence identity.
+  const tuesday = series('20261215', '2026-12-15T09:00:00Z', '2026-12-15T09:15:00Z')
+  const movedEarlier = series('20261216', '2026-12-14T07:00:00Z', '2026-12-14T07:15:00Z')
+  const movedLater = series('20261214', '2026-12-18T10:00:00Z', '2026-12-18T10:15:00Z')
+  serve([tuesday, movedEarlier, movedLater], {
+    delete_event: () =>
+      deleteGate.then(() => ({ upserted: [], removed: [tuesday.id, movedEarlier.id] })),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findAllByRole('article', { name: /Standup/ })
+
+  // Delete from Tuesday, this and following.
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  await fireEvent.click(await screen.findByRole('option', { name: /^This and following/ }))
+
+  // The Tuesday cut and the moved-before Wednesday override hide; the
+  // moved-after Monday override stays, wherever its move took it.
+  const visible = await screen.findAllByRole('article', { name: /Standup/ })
+  expect(visible).toHaveLength(1)
+  expect(visible[0].getAttribute('aria-label')).toContain('10:00–10:15')
+
+  releaseDelete()
+  await waitFor(() => expect(screen.getAllByRole('article', { name: /Standup/ })).toHaveLength(1))
 })
 
 test('a failed Event deletion brings it back from the core (#221)', async () => {
