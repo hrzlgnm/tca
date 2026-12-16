@@ -155,6 +155,19 @@ export function onQuarterHour(value: string): boolean {
   return (hours * 3600 + minutes * 60 + seconds) % 900 === 0
 }
 
+/** The time an arrow key moves a time input to, or null for other keys:
+ * the quarter-hour grid, since the platform's own step is one minute
+ * whatever the input's `step` says. An off-grid time first snaps onto the
+ * grid in the arrow's direction (#207). */
+export function arrowKeyTime(key: string, value: string): string | null {
+  if (value === '' || (key !== 'ArrowUp' && key !== 'ArrowDown')) return null
+  const up = key === 'ArrowUp'
+  const at = Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5))
+  const edge = (up ? Math.ceil(at / 15) : Math.floor(at / 15)) * 15
+  const next = edge === at ? at + (up ? 15 : -15) : edge
+  return wallTime('2000-01-01', next).slice(11, 16)
+}
+
 /** A time input's `step` in seconds: the quarter-hour grid, except for an
  * off-grid time already there, which must stay valid to be saved as is. */
 export const quarterHourStep = (value: string): number | 'any' =>

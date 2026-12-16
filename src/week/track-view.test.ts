@@ -1018,7 +1018,9 @@ test('booking refuses an off-grid change and books on the quarter-hour grid (#20
   await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
   expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
 
-  await fireEvent.input(end, { target: { value: '11:45' } })
+  // An arrow key snaps onto the grid and moves a further quarter.
+  await fireEvent.keyDown(end, { key: 'ArrowUp' })
+  expect((end as HTMLInputElement).value).toBe('11:45')
   await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!

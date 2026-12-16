@@ -1406,6 +1406,29 @@ test('a new Event refuses an off-grid time and creates it on the quarter-hour gr
   })
 })
 
+test('arrow keys in the Event time inputs move by the quarter hour', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const start = within(popover).getByLabelText('Start') as HTMLInputElement
+  await fireEvent.keyDown(start, { key: 'ArrowUp' })
+  expect(start.value).toBe('09:15')
+  await fireEvent.keyDown(start, { key: 'ArrowDown' })
+  expect(start.value).toBe('09:00')
+  // Past midnight and back.
+  await fireEvent.input(start, { target: { value: '00:00' } })
+  await fireEvent.keyDown(start, { key: 'ArrowDown' })
+  expect(start.value).toBe('23:45')
+  await fireEvent.keyDown(start, { key: 'ArrowUp' })
+  expect(start.value).toBe('00:00')
+  // The stepped time is what saves.
+  await fireEvent.input(start, { target: { value: '08:45' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toMatchObject({ start: '2026-12-16T08:45' })
+})
+
 test('the quarter-hour rule holds across midnight in an Event', async () => {
   const late = timed('Late', '2026-12-16T23:30:00Z', '2026-12-16T23:45:00Z')
   const sent = serve([late])

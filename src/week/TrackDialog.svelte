@@ -37,6 +37,7 @@
   import { duration } from './lane'
   import {
     addDays,
+    arrowKeyTime,
     keptOrOnQuarterHour,
     quarterHourStep,
     shiftWall,
@@ -625,6 +626,15 @@
     }
   }
 
+  /** Arrow keys on a time input move it by the quarter hour: the
+   * platform's own step is one minute whatever `step` says (#207). */
+  function timeKey(event: KeyboardEvent, value: string, set: (next: string) => void) {
+    const next = arrowKeyTime(event.key, value)
+    if (next === null) return
+    event.preventDefault()
+    set(next)
+  }
+
   function onkeydown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
       event.preventDefault()
@@ -804,9 +814,21 @@
         {@render descriptionField()}
         <div class="when">
           <input type="date" bind:value={day} aria-label="Day" />
-          <input type="time" bind:value={from} aria-label="Start" step={quarterHourStep(from)} />
+          <input
+            type="time"
+            bind:value={from}
+            aria-label="Start"
+            step={quarterHourStep(from)}
+            onkeydown={(event) => timeKey(event, from, (next) => (from = next))}
+          />
           <span>–</span>
-          <input type="time" bind:value={to} aria-label="End" step={quarterHourStep(to)} />
+          <input
+            type="time"
+            bind:value={to}
+            aria-label="End"
+            step={quarterHourStep(to)}
+            onkeydown={(event) => timeKey(event, to, (next) => (to = next))}
+          />
           <span class="muted">{duration(length)}</span>
         </div>
         <label class="billable">
