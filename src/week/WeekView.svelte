@@ -317,7 +317,7 @@
     const results = await Promise.allSettled(ids.map((id) => setCalendarHidden(id, hidden)))
     const failure = results.find((result) => result.status === 'rejected')
     if (!failure) return
-    say(apiError(failure.reason).message)
+    fail(failure.reason)
     void load()
   }
   const toggleHidden = (calendar: CalendarView) => setHidden([calendar.id], !calendar.hidden)
@@ -340,7 +340,7 @@
       await setCalendarColor(calendar.id, color)
       calendars = calendars.map((c) => (c.id === calendar.id ? { ...c, color } : c))
     } catch (cause) {
-      say(apiError(cause).message)
+      fail(cause)
     } finally {
       const pending = new Set(colorPending)
       pending.delete(calendar.id)
@@ -736,7 +736,12 @@
    * the change is queued, before this timer does, so the margin takes the
    * Undo button away before the hold ends. */
   const TOAST_MS = 9_000
-  let toast = $state<{ message: string; undo: Entry | null; id: number } | null>(null)
+  const ERROR_TOAST_MS = 12_000
+  type ToastContent =
+    | { message: string; undo: Entry | null; kind: 'ordinary' }
+    | { message: string; undo: null; kind: 'error' }
+  type Toast = ToastContent & { id: number }
+  let toast = $state<Toast | null>(null)
   let toastId = 0
   let toastRemaining = $state(TOAST_MS)
   let toastTimer: ReturnType<typeof setTimeout> | undefined
@@ -748,20 +753,25 @@
     toastProgressTimer = undefined
     toast = null
   }
-  function say(message: string, undo: Entry | null = null) {
+  function showToast(content: ToastContent) {
     dismissToast()
     const startedAt = Date.now()
-    toastRemaining = TOAST_MS
-    toast = { message, undo, id: ++toastId }
-    if (undo) {
+    const duration = content.kind === 'error' ? ERROR_TOAST_MS : TOAST_MS
+    toastRemaining = duration
+    const nextToast = { ...content, id: ++toastId }
+    toast = nextToast
+    if (nextToast.kind === 'ordinary' && nextToast.undo) {
       toastProgressTimer = setInterval(
-        () => (toastRemaining = Math.max(0, TOAST_MS - (Date.now() - startedAt))),
+        () => (toastRemaining = Math.max(0, duration - (Date.now() - startedAt))),
         motion(250) || 1_000,
       )
     }
-    toastTimer = setTimeout(dismissToast, TOAST_MS)
+    toastTimer = setTimeout(dismissToast, duration)
   }
-  const fail = (err: unknown) => say(apiError(err).message)
+  const say = (message: string, undo: Entry | null = null) =>
+    showToast({ message, kind: 'ordinary', undo })
+  const fail = (err: unknown) =>
+    showToast({ message: apiError(err).message, kind: 'error', undo: null })
 
   /** One change in the history: how to make it again, and what Undo
    * takes back while it is pending. */
@@ -2117,7 +2127,7 @@
           try {
             await removeCalendar(calendar.id)
           } catch (cause) {
-            say(apiError(cause).message)
+            fail(cause)
           }
         },
       })),
@@ -2829,11 +2839,16 @@
   {#if toast}
     <div
       class="toast"
-      role="status"
+      class:toast-error={toast.kind === 'error'}
+      role={toast.kind === 'error' ? 'alert' : 'status'}
       data-testid="toast"
       transition:fly={{ y: 12, duration: motion(180) }}
     >
+      {#if toast.kind === 'error'}<strong class="toast-error-cue">Error</strong>{/if}
       <span>{toast.message}</span>
+      {#if toast.kind === 'error'}
+        <button onclick={dismissToast}>Dismiss</button>
+      {/if}
       {#if toast.undo}
         {@const entry = toast.undo}
         <button onclick={() => undo(entry)}>Undo <kbd>Ctrl Z</kbd></button>
@@ -3424,6 +3439,17 @@
     background: var(--fg);
     color: var(--bg);
     font-size: 12.5px;
+  }
+  .toast.toast-error {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    background: var(--surface);
+    color: var(--fg);
+    border: 1px solid var(--danger);
+    border-left-width: 4px;
+  }
+  .toast-error-cue {
+    color: var(--danger);
+    font-weight: 700;
   }
   .toast-progress {
     grid-column: 1 / -1;

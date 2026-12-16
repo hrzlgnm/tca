@@ -167,9 +167,35 @@ test('a click opens the popover, Enter saves what changed, and the toast undoes 
   )
   expect(screen.queryByRole('dialog')).toBeNull()
   const toast = await findToast()
+  expect(toast.getAttribute('role')).toBe('status')
   expect(toast.textContent).toContain('Saved “Daily”')
+  expect(within(toast).queryByText('Error')).toBeNull()
   await fireEvent.click(within(toast).getByRole('button', { name: /Undo/ }))
   await waitFor(() => expect(sent.at(-1)).toEqual(['undo_change', { changeId: 7 }]))
+})
+
+test('a failed save is an assertive, dismissible error toast', async () => {
+  const sent = serve([standup()], {
+    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+    update_event: () => {
+      throw { kind: 'network', message: 'offline' }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Daily' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+
+  await waitFor(() => expect(sent.map(([cmd]) => cmd)).toEqual(['update_event']))
+  const toast = await screen.findByRole('alert')
+  expect(toast.textContent).toContain('offline')
+  expect(within(toast).getByText('Error')).toBeTruthy()
+  expect(within(toast).getByRole('button', { name: 'Dismiss' })).toBeTruthy()
+  expect(within(toast).queryByRole('button', { name: /Undo/ })).toBeNull()
+  await fireEvent.click(within(toast).getByRole('button', { name: 'Dismiss' }))
+  expect(screen.queryByTestId('toast')).toBeNull()
 })
 
 test('Tab selects in time order, and Alt+arrows move a one-off on each nudge', async () => {
@@ -652,7 +678,10 @@ test('without a Calendar, creating on the grid says to add an Account', async ()
   await screen.findByRole('button', { name: /W51/ })
   const grid = sizeGrid()
   await drag(grid, point(3, 13), point(3, 14))
-  expect((await findToast()).textContent).toContain('Add an Account first')
+  const toast = await findToast()
+  expect(toast.getAttribute('role')).toBe('status')
+  expect(toast.textContent).toContain('Add an Account first')
+  expect(within(toast).queryByText('Error')).toBeNull()
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(screen.queryByRole('article', { name: /New Event/ })).toBeNull()
   expect(sent).toEqual([])
@@ -751,6 +780,8 @@ test('an Undo toast exposes its remaining lifetime and expires with Undo', async
   await vi.waitFor(() => expect(sent).toHaveLength(1))
 
   const toast = screen.getByTestId('toast')
+  expect(toast.getAttribute('role')).toBe('status')
+  expect(within(toast).queryByText('Error')).toBeNull()
   const progress = within(toast).getByRole('progressbar', { name: 'Undo time remaining' })
   expect(progress.getAttribute('aria-valuemin')).toBe('0')
   expect(progress.getAttribute('aria-valuemax')).toBe('9000')
@@ -767,6 +798,43 @@ test('an Undo toast exposes its remaining lifetime and expires with Undo', async
   expect(progress.getAttribute('aria-valuetext')).toBe('1 second remaining')
 
   await vi.advanceTimersByTimeAsync(1_000)
+  expect(screen.queryByTestId('toast')).toBeNull()
+})
+
+test('a failed Undo replaces its toast with an error and removes its countdown', async () => {
+  const sent = serve([standup()], {
+    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+    undo_change: () => {
+      throw { kind: 'network', message: 'offline' }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Daily' } })
+
+  vi.useFakeTimers({
+    toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    now: new Date('2026-12-16T10:30:00Z'),
+  })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await vi.waitFor(() => expect(sent).toHaveLength(1))
+
+  const undoToast = screen.getByTestId('toast')
+  expect(undoToast.getAttribute('role')).toBe('status')
+  expect(within(undoToast).getByRole('progressbar', { name: 'Undo time remaining' })).toBeTruthy()
+  await fireEvent.click(within(undoToast).getByRole('button', { name: /Undo/ }))
+  await vi.waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
+
+  const errorToast = screen.getByRole('alert')
+  expect(errorToast.textContent).toContain('offline')
+  expect(within(errorToast).getByText('Error')).toBeTruthy()
+  expect(within(errorToast).queryByRole('progressbar')).toBeNull()
+  expect(within(errorToast).queryByRole('button', { name: /Undo/ })).toBeNull()
+  await vi.advanceTimersByTimeAsync(9_000)
+  expect(screen.getByRole('alert')).toBeTruthy()
+  await vi.advanceTimersByTimeAsync(3_000)
   expect(screen.queryByTestId('toast')).toBeNull()
 })
 

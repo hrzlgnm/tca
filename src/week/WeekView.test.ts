@@ -785,7 +785,7 @@ test('a rejected gone-Calendar removal shows a message', async () => {
   await fireEvent.click(await screen.findByRole('option', { name: 'Remove gone Calendar: Work' }))
 
   const message = await screen.findByText(/Calendar still has Pending changes/)
-  expect(message.closest('[role="status"]')).toBeTruthy()
+  expect(message.closest('[role="alert"]')).toBeTruthy()
 })
 
 test('d switches between light and dark, and the choice is kept', async () => {
