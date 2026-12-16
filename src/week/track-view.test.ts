@@ -796,6 +796,40 @@ test('a multi-day Event keeps its seeded end day when booked (#126 review)', asy
   })
 })
 
+test('dragging a second-pass fold entry keeps its pass (#126 review)', async () => {
+  vi.setSystemTime(new Date('2026-10-21T10:00:00Z'))
+  const fold = {
+    ...mockups,
+    id: 9,
+    start: '2026-10-25T01:10:00Z',
+    end: '2026-10-25T01:40:00Z',
+    text: 'Fold move',
+  }
+  const calls = serve({ tracker: ada, entries: [fold], pickers: entryPickers })
+  render(WeekView, { zone: 'Europe/Berlin' })
+
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const column = columns(weekDays('2026-10-21'), '2026-10-21')[6]
+  const x = ((column.left + column.width * 0.82) / 100) * WIDTH
+  const from = { clientX: x, clientY: 2.4167 * HOUR }
+  const to = { clientX: x, clientY: 2.6667 * HOUR }
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 9,
+    start: '2026-10-25T01:25:00Z',
+    end: '2026-10-25T01:55:00Z',
+  })
+})
+
 test('with several services available the picker still lists them all (#127)', async () => {
   serve({
     tracker: ada,

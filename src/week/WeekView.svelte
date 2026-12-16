@@ -1542,10 +1542,15 @@
     pending = { ...pending, entry: fresh }
     const { entry } = pending
     const startWall = shiftWall(point, -pending.offset)
-    // An unchanged snapped placement keeps the original instant: in a
-    // repeated hour the wall labels cannot tell first from second pass.
-    const start =
-      startWall === wallAt(entry.start, zone) ? entry.start : zonedInstant(startWall, zone)
+    // Move by elapsed delta from the entry's own instant, not by
+    // rebuilding wall labels: in a repeated hour the labels cannot
+    // tell first from second pass, but the grab's pass is the entry's
+    // own (#126 review). An unchanged placement falls out as entry.start.
+    const startMs =
+      Date.parse(entry.start) +
+      (Date.parse(zonedInstant(startWall, zone)) -
+        Date.parse(zonedInstant(wallAt(entry.start, zone), zone)))
+    const start = new Date(startMs).toISOString().replace(/\.000Z$/, 'Z')
     // Elapsed, not wall-clock, duration: across a DST transition the
     // wall labels stretch or fold, the span of work must not (#126 review).
     const elapsed = Date.parse(entry.end) - Date.parse(entry.start)
