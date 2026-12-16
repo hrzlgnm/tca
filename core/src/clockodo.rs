@@ -899,6 +899,10 @@ impl TimeTracker {
         Ok(fetched.1)
     }
 
+    pub(crate) fn connection_generation(&self) -> u64 {
+        *lock(&self.connection_generation)
+    }
+
     /// Drops the cached picker lists and invalidates fetches in flight.
     fn invalidate_picker_cache(&self) {
         *lock(&self.picker_cache) = None;

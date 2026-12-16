@@ -255,6 +255,25 @@ INSERT INTO time_customer_colors_new SELECT * FROM time_customer_colors;
 DROP TABLE time_customer_colors;
 ALTER TABLE time_customer_colors_new RENAME TO time_customer_colors;
 "#,
+    r#"
+-- Local booking preferences, isolated to the connected Clockodo user.
+-- project_default_set distinguishes no default from an explicit No project.
+CREATE TABLE time_customer_booking_preferences (
+    user_id               INTEGER NOT NULL,
+    customer_id           INTEGER NOT NULL,
+    customer              TEXT NOT NULL,
+    project_default_set   INTEGER NOT NULL DEFAULT 0 CHECK (project_default_set IN (0, 1)),
+    project_id            INTEGER,
+    project               TEXT,
+    service_id            INTEGER,
+    service               TEXT,
+    disabled              INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),
+    PRIMARY KEY (user_id, customer_id),
+    CHECK (project_default_set = 1 OR (project_id IS NULL AND project IS NULL)),
+    CHECK (project_id IS NOT NULL OR project IS NULL),
+    CHECK (service_id IS NOT NULL OR service IS NULL)
+) STRICT, WITHOUT ROWID;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -408,6 +427,20 @@ pub struct StoredTimeCustomerColor {
     pub customer: String,
     pub clockodo_color: Option<i64>,
     pub override_color: Option<i64>,
+}
+
+/// Local booking preferences for one Clockodo customer and login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredCustomerBookingPreference {
+    pub user_id: i64,
+    pub customer_id: i64,
+    pub customer: String,
+    pub project_default_set: bool,
+    pub project_id: Option<i64>,
+    pub project: Option<String>,
+    pub service_id: Option<i64>,
+    pub service: Option<String>,
+    pub disabled: bool,
 }
 
 /// The connected Time tracker's row. It holds no secrets: the API key
@@ -874,6 +907,8 @@ impl Store {
                 .map_err(StoreError::from)?;
             tx.execute("DELETE FROM time_customer_colors", [])
                 .map_err(StoreError::from)?;
+            tx.execute("DELETE FROM time_customer_booking_preferences", [])
+                .map_err(StoreError::from)?;
         }
         then()?;
         tx.commit().map_err(StoreError::from)?;
@@ -894,6 +929,7 @@ impl Store {
         tx.execute("DELETE FROM time_tracker", [])?;
         tx.execute("DELETE FROM time_entries", [])?;
         tx.execute("DELETE FROM time_customer_colors", [])?;
+        tx.execute("DELETE FROM time_customer_booking_preferences", [])?;
         tx.commit()?;
         Ok(())
     }
@@ -945,6 +981,154 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         Ok(customers)
+    }
+
+    /// Booking preferences for one Clockodo login, including saved values
+    /// that are no longer available in the current picker lists.
+    pub fn time_customer_booking_preferences(
+        &self,
+        user_id: i64,
+    ) -> Result<Vec<StoredCustomerBookingPreference>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT user_id, customer_id, customer, project_default_set, project_id, project,
+                    service_id, service, disabled
+             FROM time_customer_booking_preferences
+             WHERE user_id = ?1
+             ORDER BY customer COLLATE NOCASE, customer_id",
+        )?;
+        let preferences = stmt
+            .query_map([user_id], |row| {
+                Ok(StoredCustomerBookingPreference {
+                    user_id: row.get(0)?,
+                    customer_id: row.get(1)?,
+                    customer: row.get(2)?,
+                    project_default_set: row.get(3)?,
+                    project_id: row.get(4)?,
+                    project: row.get(5)?,
+                    service_id: row.get(6)?,
+                    service: row.get(7)?,
+                    disabled: row.get(8)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(preferences)
+    }
+
+    pub fn time_customer_booking_preference(
+        &self,
+        user_id: i64,
+        customer_id: i64,
+    ) -> Result<Option<StoredCustomerBookingPreference>, StoreError> {
+        Ok(self
+            .time_customer_booking_preferences(user_id)?
+            .into_iter()
+            .find(|preference| preference.customer_id == customer_id))
+    }
+
+    /// Sets one project's default. `None` is the explicit No project choice.
+    pub fn set_time_customer_project_default(
+        &self,
+        user_id: i64,
+        customer_id: i64,
+        customer: &str,
+        project_id: Option<i64>,
+        project: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO time_customer_booking_preferences
+                 (user_id, customer_id, customer, project_default_set, project_id, project)
+             VALUES (?1, ?2, ?3, 1, ?4, ?5)
+             ON CONFLICT (user_id, customer_id) DO UPDATE SET
+                 customer = excluded.customer,
+                 project_default_set = 1,
+                 project_id = excluded.project_id,
+                 project = excluded.project",
+            params![user_id, customer_id, customer, project_id, project],
+        )?;
+        Ok(())
+    }
+
+    /// Clears the project default, restoring the normal stepper choice.
+    pub fn clear_time_customer_project_default(
+        &self,
+        user_id: i64,
+        customer_id: i64,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE time_customer_booking_preferences
+             SET project_default_set = 0, project_id = NULL, project = NULL
+             WHERE user_id = ?1 AND customer_id = ?2",
+            params![user_id, customer_id],
+        )?;
+        self.prune_time_customer_booking_preference(user_id, customer_id)
+    }
+
+    pub fn set_time_customer_service_default(
+        &self,
+        user_id: i64,
+        customer_id: i64,
+        customer: &str,
+        service_id: i64,
+        service: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO time_customer_booking_preferences
+                 (user_id, customer_id, customer, service_id, service)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (user_id, customer_id) DO UPDATE SET
+                 customer = excluded.customer,
+                 service_id = excluded.service_id,
+                 service = excluded.service",
+            params![user_id, customer_id, customer, service_id, service],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_time_customer_service_default(
+        &self,
+        user_id: i64,
+        customer_id: i64,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE time_customer_booking_preferences
+             SET service_id = NULL, service = NULL
+             WHERE user_id = ?1 AND customer_id = ?2",
+            params![user_id, customer_id],
+        )?;
+        self.prune_time_customer_booking_preference(user_id, customer_id)
+    }
+
+    pub fn set_time_customer_booking_disabled(
+        &self,
+        user_id: i64,
+        customer_id: i64,
+        customer: &str,
+        disabled: bool,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO time_customer_booking_preferences
+                 (user_id, customer_id, customer, disabled)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (user_id, customer_id) DO UPDATE SET
+                 customer = excluded.customer,
+                 disabled = excluded.disabled",
+            params![user_id, customer_id, customer, disabled],
+        )?;
+        self.prune_time_customer_booking_preference(user_id, customer_id)
+    }
+
+    fn prune_time_customer_booking_preference(
+        &self,
+        user_id: i64,
+        customer_id: i64,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM time_customer_booking_preferences
+             WHERE user_id = ?1 AND customer_id = ?2
+               AND project_default_set = 0 AND service_id IS NULL AND disabled = 0",
+            params![user_id, customer_id],
+        )?;
+        Ok(())
     }
 
     /// The effective color for one cached customer: local override first.

@@ -86,6 +86,8 @@ interface Served {
   statusFailures?: number
   /** What `get_clockodo_pickers` answers, instead of the one-service lists. */
   pickers?: unknown
+  preferences?: unknown[]
+  preferencesError?: unknown
   /** What `book_tracking` rejects with, instead of answering. */
   bookError?: unknown
   updateError?: unknown
@@ -136,7 +138,8 @@ function serve(served: Served) {
           return served.suggestion ?? null
         case 'get_last_used_choice':
           return served.lastUsed ?? null
-        case 'update_time_entry': {
+        case 'update_time_entry':
+        case 'restore_time_entry': {
           if (served.updateError) throw served.updateError
           const edit = (
             args as { edit: { entryId: number; start: string; end: string; text: string } }
@@ -151,6 +154,7 @@ function serve(served: Served) {
         case 'delete_time_entry':
           return { occurrenceId: { calendarId: 1, uid: 'mockups@tca', recurrenceId: null } }
         case 'get_clockodo_pickers':
+        case 'get_clockodo_booking_pickers':
           return (
             served.pickers ?? {
               customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
@@ -159,7 +163,11 @@ function serve(served: Served) {
               services: [{ id: 5, name: 'Meetings' }],
             }
           )
+        case 'get_customer_booking_preferences':
+          if (served.preferencesError) throw served.preferencesError
+          return served.preferences ?? []
         case 'book_tracking':
+        case 'restore_deleted_time_entry':
           if (served.bookError) throw served.bookError
           return served.booked
         case 'undo_tracking':
@@ -257,6 +265,212 @@ const lastUsed = {
 }
 
 const manualBooked = { ...booked, occurrenceId: null }
+
+test('selecting a Customer applies its saved Project and Service defaults before confirmation', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  const calls = serve({
+    tracker: ada,
+    occurrences: [planning],
+    booked,
+    pickers: {
+      customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+      projects: [
+        {
+          id: 10,
+          customerId: 1,
+          name: 'tca',
+          billableDefault: true,
+          serviceAssignments: [],
+        },
+      ],
+      subprojects: [],
+      services: [
+        { id: 5, name: 'Meetings' },
+        { id: 6, name: 'Development' },
+      ],
+    },
+    preferences: [
+      {
+        customerId: 1,
+        customer: 'Acme',
+        projectDefaultSet: true,
+        projectId: 10,
+        project: 'tca',
+        serviceId: 6,
+        service: 'Development',
+        disabled: false,
+      },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+
+  expect(await screen.findByRole('button', { name: /^Book/ })).toBeTruthy()
+  expect(screen.getByText('Acme')).toBeTruthy()
+  expect(screen.getByText('tca')).toBeTruthy()
+  expect(screen.getByText('Development')).toBeTruthy()
+  await fireEvent.keyDown(screen.getByRole('button', { name: /^Book/ }).closest('.track')!, {
+    key: 'Backspace',
+  })
+  expect(screen.queryByRole('button', { name: /^Book/ })).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Meetings' }))
+  expect(await screen.findByRole('button', { name: /^Book/ })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    choice: { customerId: 1, projectId: 10, serviceId: 5 },
+  })
+})
+
+test('a disabled Customer in an Event mapping is explained and not preselected', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  serve({
+    tracker: ada,
+    occurrences: [planning],
+    suggestion: {
+      choice: lastUsed,
+      customer: 'Acme',
+      project: null,
+      subproject: null,
+      service: 'Meetings',
+      via: 'title',
+    },
+    preferences: [
+      {
+        customerId: 1,
+        customer: 'Acme',
+        projectDefaultSet: false,
+        projectId: null,
+        project: null,
+        serviceId: null,
+        service: null,
+        disabled: true,
+      },
+    ],
+    pickers: {
+      customers: [{ id: 2, name: 'Globex', billableDefault: true, serviceAssignments: [] }],
+      projects: [],
+      subprojects: [],
+      services: [{ id: 5, name: 'Meetings' }],
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+
+  expect(await screen.findByText(/remembered Customer Acme is disabled/)).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Globex' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Acme' })).toBeNull()
+  expect(screen.queryByRole('button', { name: /^Book/ })).toBeNull()
+})
+
+test('an unavailable Service default is explained even when a singleton can be selected', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  serve({
+    tracker: ada,
+    occurrences: [planning],
+    preferences: [
+      {
+        customerId: 1,
+        customer: 'Acme',
+        projectDefaultSet: false,
+        projectId: null,
+        project: null,
+        serviceId: 99,
+        service: 'Archived',
+        disabled: false,
+      },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+
+  expect(await screen.findByRole('button', { name: /^Book/ })).toBeTruthy()
+  expect(screen.getByText(/Saved Service Archived is unavailable/)).toBeTruthy()
+  expect(screen.getByText('Meetings')).toBeTruthy()
+})
+
+test('a seeded Customer does not apply its Service default after choosing a replacement Project', async () => {
+  const calls = serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+    suggestion: {
+      choice: {
+        customerId: 1,
+        projectId: 99,
+        subprojectId: null,
+        serviceId: 5,
+        billable: true,
+      },
+      customer: 'Acme',
+      project: 'Archived project',
+      subproject: null,
+      service: 'Meetings',
+      via: 'title',
+    },
+    preferences: [
+      {
+        customerId: 1,
+        customer: 'Acme',
+        projectDefaultSet: false,
+        projectId: null,
+        project: null,
+        serviceId: 6,
+        service: 'Development',
+        disabled: false,
+      },
+    ],
+    pickers: {
+      customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+      projects: [
+        {
+          id: 10,
+          customerId: 1,
+          name: 'tca',
+          billableDefault: true,
+          serviceAssignments: [],
+        },
+      ],
+      subprojects: [],
+      services: [
+        { id: 5, name: 'Meetings' },
+        { id: 6, name: 'Development' },
+      ],
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(await screen.findByRole('button', { name: 'tca' })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'tca' }))
+
+  expect(await screen.findByRole('button', { name: 'Meetings' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Development' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /^Book/ })).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Meetings' }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const args = calls.find(([cmd]) => cmd === 'book_tracking')?.[1] as {
+    booking: { choice: { projectId: number; serviceId: number } }
+  }
+  expect(args.booking.choice).toMatchObject({ projectId: 10, serviceId: 5 })
+})
 
 /** Lists containing the lane entries' booked ids, so an editor pre-fills. */
 const entryPickers = {
@@ -429,11 +643,32 @@ test('clicking a lane entry edits it, and Undo writes the old fields back (#126)
   })
 
   await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
-  await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'update_time_entry')).toHaveLength(2))
-  const edits = calls
-    .filter(([cmd]) => cmd === 'update_time_entry')
-    .map(([, args]) => (args as { edit: { expected: unknown } }).edit)
-  expect(edits[1]?.expected).toEqual(timeEntrySnapshot(booked.entry))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('restore_time_entry'))
+  const restored = calls.find(([cmd]) => cmd === 'restore_time_entry')?.[1] as {
+    edit: { expected: unknown }
+  }
+  expect(restored.edit.expected).toEqual(timeEntrySnapshot(booked.entry))
+})
+
+test('an entry can still be edited when saved preference loading fails', async () => {
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    pickers: entryPickers,
+    preferencesError: { kind: 'internal', message: 'local preference read failed' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  expect(await screen.findByRole('button', { name: /^Save/ })).toBeTruthy()
+  expect(
+    await screen.findByText(
+      'Customer booking preferences could not be loaded: local preference read failed',
+    ),
+  ).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
 })
 
 test('deleting from the editor removes the entry, and Undo re-books it (#126)', async () => {
@@ -447,8 +682,8 @@ test('deleting from the editor removes the entry, and Undo re-books it (#126)', 
   )
 
   await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
-  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
-  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('restore_deleted_time_entry'))
+  const [, args] = calls.find(([cmd]) => cmd === 'restore_deleted_time_entry')!
   // Undo re-books the deletion's fields under the Occurrence it returned,
   // so the tracked marker comes back with the entry (#126 review).
   expect(args.booking).toMatchObject({
@@ -471,11 +706,13 @@ test('an uncertain recreation is not POSTed again by Ctrl-Z after toast Undo (#1
   await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
   await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
-  await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'book_tracking')).toHaveLength(1))
+  await waitFor(() =>
+    expect(calls.filter(([cmd]) => cmd === 'restore_deleted_time_entry')).toHaveLength(1),
+  )
 
   await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('refresh_time_entries'))
-  expect(calls.filter(([cmd]) => cmd === 'book_tracking')).toHaveLength(1)
+  expect(calls.filter(([cmd]) => cmd === 'restore_deleted_time_entry')).toHaveLength(1)
 })
 
 test('an entry before the edit lock opens read-only, with the reason (#126)', async () => {

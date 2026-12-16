@@ -1,0 +1,273 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
+import { afterEach, expect, test } from 'vitest'
+import TimeCustomerSettings from './TimeCustomerSettings.svelte'
+
+const acmeColor = {
+  customerId: 1,
+  customer: 'Acme',
+  clockodoColor: 3,
+  overrideColor: null,
+  colorCode: 3,
+}
+
+const colorProps = {
+  customerColors: [acmeColor],
+  colorsLoading: false,
+  savingColor: false,
+  colorBusy: false,
+  colorStatusError: '',
+  onChooseCustomerColor: async () => {},
+}
+
+afterEach(async () => {
+  cleanup()
+  await new Promise((resolve) => setTimeout(resolve))
+  clearMocks()
+})
+
+test('settings show current names, stale saved values and an accessible disabled control', async () => {
+  const calls: [string, Record<string, unknown>][] = []
+  let disabledState = true
+  mockIPC(
+    (cmd, args) => {
+      calls.push([cmd, args as Record<string, unknown>])
+      switch (cmd) {
+        case 'get_customer_booking_preferences':
+          return [
+            {
+              customerId: 1,
+              customer: 'Old Acme name',
+              projectDefaultSet: true,
+              projectId: 10,
+              project: 'Old project name',
+              serviceId: 99,
+              service: 'Archived service',
+              disabled: disabledState,
+            },
+          ]
+        case 'get_clockodo_pickers':
+          return {
+            customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+            projects: [
+              {
+                id: 10,
+                customerId: 1,
+                name: 'Website',
+                billableDefault: true,
+                serviceAssignments: [],
+              },
+            ],
+            subprojects: [],
+            services: [{ id: 5, name: 'Meetings' }],
+          }
+        case 'set_customer_booking_disabled':
+          disabledState = (args as { disabled: boolean }).disabled
+          return null
+      }
+      throw new Error(`unexpected command ${cmd}`)
+    },
+    { shouldMockEvents: true },
+  )
+
+  render(TimeCustomerSettings, colorProps)
+  expect(await screen.findByText('Acme')).toBeTruthy()
+  const disabled = screen.getByRole('checkbox', { name: 'Hide Acme from booking choices' })
+  await waitFor(() => expect((disabled as HTMLInputElement).checked).toBe(true))
+  const choices = screen.getByText('Show color and booking choices').closest('details')
+  expect(choices?.open).toBe(false)
+  await fireEvent.click(disabled)
+  await waitFor(() => expect(choices?.open).toBe(true))
+
+  const project = await screen.findByRole('combobox', { name: 'Default Project for Acme' })
+  expect(project.closest('details')).toBe(choices)
+  expect(choices?.querySelector('[aria-label="Magenta for Acme"]')).toBeTruthy()
+  expect((project as HTMLSelectElement).value).toBe('project:10')
+  expect(screen.getByRole('option', { name: 'Website' })).toBeTruthy()
+  const service = screen.getByRole('combobox', { name: 'Default Service for Acme' })
+  expect((service as HTMLSelectElement).value).toBe('service:99')
+  expect(screen.getByRole('option', { name: 'Unavailable: Archived service' })).toBeTruthy()
+
+  await waitFor(() => {
+    expect(calls).toContainEqual([
+      'set_customer_booking_disabled',
+      { customerId: 1, disabled: false },
+    ])
+  })
+})
+
+test('stale defaults can be cleared when current Clockodo picker data is unavailable', async () => {
+  const calls: string[] = []
+  let projectDefaultSet = true
+  mockIPC(
+    (cmd) => {
+      calls.push(cmd)
+      switch (cmd) {
+        case 'get_customer_booking_preferences':
+          return [
+            {
+              customerId: 7,
+              customer: 'Former customer',
+              projectDefaultSet,
+              projectId: projectDefaultSet ? 88 : null,
+              project: projectDefaultSet ? 'Archived project' : null,
+              serviceId: null,
+              service: null,
+              disabled: false,
+            },
+          ]
+        case 'get_clockodo_pickers':
+          throw { kind: 'network', message: 'Clockodo is offline' }
+        case 'clear_customer_booking_project_default':
+          projectDefaultSet = false
+          return null
+      }
+      throw new Error(`unexpected command ${cmd}`)
+    },
+    { shouldMockEvents: true },
+  )
+
+  render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
+  expect(await screen.findByText(/Clockodo is offline/)).toBeTruthy()
+  expect(screen.getByText('Unavailable: Archived project')).toBeTruthy()
+  const clear = screen.getByRole('button', {
+    name: 'Clear Project default for Former customer',
+  }) as HTMLButtonElement
+  await waitFor(() => expect(clear.disabled).toBe(false))
+  await fireEvent.click(clear)
+
+  await waitFor(() => expect(calls).toContain('clear_customer_booking_project_default'))
+})
+
+test('customers missing from the current bookable list are not customizable', async () => {
+  mockIPC(
+    (cmd) => {
+      switch (cmd) {
+        case 'get_customer_booking_preferences':
+          return [
+            {
+              customerId: 7,
+              customer: 'Former customer',
+              projectDefaultSet: true,
+              projectId: 88,
+              project: 'Old project',
+              serviceId: null,
+              service: null,
+              disabled: false,
+            },
+          ]
+        case 'get_clockodo_pickers':
+          return {
+            customers: [
+              { id: 8, name: 'Current customer', billableDefault: true, serviceAssignments: [] },
+            ],
+            projects: [],
+            subprojects: [],
+            services: [],
+          }
+      }
+      throw new Error(`unexpected command ${cmd}`)
+    },
+    { shouldMockEvents: true },
+  )
+
+  render(TimeCustomerSettings, {
+    ...colorProps,
+    customerColors: [
+      {
+        customerId: 7,
+        customer: 'Former customer',
+        clockodoColor: 3,
+        overrideColor: null,
+        colorCode: 3,
+      },
+    ],
+  })
+
+  expect(await screen.findByText('Current customer')).toBeTruthy()
+  await waitFor(() => {
+    expect(screen.queryByText('Former customer')).toBeNull()
+    expect(
+      screen.queryByRole('checkbox', { name: 'Hide Former customer from booking choices' }),
+    ).toBeNull()
+  })
+})
+
+test('rejected preference changes restore their controls', async () => {
+  mockIPC(
+    (cmd) => {
+      switch (cmd) {
+        case 'get_customer_booking_preferences':
+          return [
+            {
+              customerId: 1,
+              customer: 'Acme',
+              projectDefaultSet: true,
+              projectId: 10,
+              project: 'Website',
+              serviceId: 5,
+              service: 'Meetings',
+              disabled: false,
+            },
+          ]
+        case 'get_clockodo_pickers':
+          return {
+            customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+            projects: [
+              {
+                id: 10,
+                customerId: 1,
+                name: 'Website',
+                billableDefault: true,
+                serviceAssignments: [],
+              },
+              {
+                id: 11,
+                customerId: 1,
+                name: 'Support',
+                billableDefault: true,
+                serviceAssignments: [],
+              },
+            ],
+            subprojects: [],
+            services: [
+              { id: 5, name: 'Meetings' },
+              { id: 6, name: 'Development' },
+            ],
+          }
+        case 'set_customer_booking_project_default':
+        case 'set_customer_booking_service_default':
+        case 'set_customer_booking_disabled':
+          throw { kind: 'validation', message: 'Preference rejected' }
+      }
+      throw new Error(`unexpected command ${cmd}`)
+    },
+    { shouldMockEvents: true },
+  )
+
+  render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
+
+  const project = (await screen.findByRole('combobox', {
+    name: 'Default Project for Acme',
+  })) as HTMLSelectElement
+  await fireEvent.change(project, { target: { value: 'project:11' } })
+  await screen.findByText('Preference rejected')
+  await waitFor(() => expect(project.value).toBe('project:10'))
+
+  const service = screen.getByRole('combobox', {
+    name: 'Default Service for Acme',
+  }) as HTMLSelectElement
+  await fireEvent.change(service, { target: { value: 'service:6' } })
+  await screen.findByText('Preference rejected')
+  await waitFor(() => expect(service.value).toBe('service:5'))
+
+  const disabled = screen.getByRole('checkbox', {
+    name: 'Hide Acme from booking choices',
+  }) as HTMLInputElement
+  await fireEvent.click(disabled)
+  await screen.findByText('Preference rejected')
+  await waitFor(() => expect(disabled.checked).toBe(false))
+})

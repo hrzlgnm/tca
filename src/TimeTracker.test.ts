@@ -12,10 +12,19 @@ type Args = Record<string, unknown>
 
 function serve(handlers: Record<string, (args: Args) => unknown>) {
   const calls: [string, Args][] = []
+  const defaults: Record<string, (args: Args) => unknown> = {
+    get_customer_booking_preferences: () => [],
+    get_clockodo_pickers: () => ({
+      customers: [],
+      projects: [],
+      subprojects: [],
+      services: [],
+    }),
+  }
   mockIPC(
     (cmd, args) => {
       calls.push([cmd, args as Args])
-      const handler = handlers[cmd]
+      const handler = handlers[cmd] ?? defaults[cmd]
       if (!handler) throw new Error(`unexpected command ${cmd}`)
       return handler(args as Args)
     },
@@ -32,6 +41,12 @@ afterEach(async () => {
 
 const field = (name: RegExp) => screen.getByLabelText(name) as HTMLInputElement
 const ada = { email: 'ada@example.org', userName: 'Ada Lovelace', needsLogin: false }
+const pickerFor = (id: number, name: string) => ({
+  customers: [{ id, name, billableDefault: true, serviceAssignments: [] }],
+  projects: [],
+  subprojects: [],
+  services: [],
+})
 
 test('connecting sends the email and API key, then shows who is connected and clears the key', async () => {
   let connected: typeof ada | null = null
@@ -166,6 +181,7 @@ test('a login change drops old customer controls even if the new color read fail
   let fail = true
   serve({
     get_clockodo_status: () => current,
+    get_clockodo_pickers: () => pickerFor(1, current === ada ? 'Acme' : 'Bob customer'),
     get_time_customer_colors: () =>
       current === ada
         ? [{ customerId: 1, customer: 'Acme', clockodoColor: 3, overrideColor: null, colorCode: 3 }]
@@ -203,6 +219,7 @@ test('customer controls stay disabled when the connected login cannot be verifie
   let fail = false
   serve({
     get_clockodo_status: () => (fail ? pending : ada),
+    get_clockodo_pickers: () => pickerFor(1, 'Acme'),
     get_time_customer_colors: () => [
       { customerId: 1, customer: 'Acme', clockodoColor: 3, overrideColor: null, colorCode: 3 },
     ],
@@ -227,6 +244,7 @@ test('reconnecting clears old customer controls before reading colors again', as
   let fail = false
   serve({
     get_clockodo_status: () => current,
+    get_clockodo_pickers: () => pickerFor(1, 'Acme'),
     get_time_customer_colors: () => {
       if (fail) throw { kind: 'internal', message: 'Color read failed' }
       return [
@@ -253,11 +271,14 @@ test('customer colors show a loading indication until the first read finishes', 
   const pending = new Promise<TimeCustomerColorView[]>((resolve) => (resolveColors = resolve))
   serve({
     get_clockodo_status: () => ada,
+    get_clockodo_pickers: () => pickerFor(1, 'Acme'),
     get_time_customer_colors: () => pending,
   })
   render(TimeTracker)
 
-  expect((await screen.findByRole('status')).textContent).toContain('Loading customer colors')
+  const loading = await screen.findByRole('status')
+  expect(loading.textContent).toContain('Loading customer colors')
+  expect(loading.querySelector('.spinner')).toBeTruthy()
   expect(screen.queryByText(/appear after the first Time-entry refresh/)).toBeNull()
   resolveColors([])
   expect(await screen.findByText(/appear after the first Time-entry refresh/)).toBeTruthy()
@@ -269,6 +290,7 @@ test('saving a customer color shows progress and clears it on failure', async ()
   const pending = new Promise<null>((_, reject) => (rejectSave = reject))
   serve({
     get_clockodo_status: () => ada,
+    get_clockodo_pickers: () => pickerFor(1, 'Acme'),
     get_time_customer_colors: () => [
       { customerId: 1, customer: 'Acme', clockodoColor: 3, overrideColor: null, colorCode: 3 },
     ],
@@ -300,6 +322,7 @@ test('saving remains visible until updated customer colors are read', async () =
   let reads = 0
   serve({
     get_clockodo_status: () => ada,
+    get_clockodo_pickers: () => pickerFor(1, 'Acme'),
     get_time_customer_colors: () => (++reads === 1 ? [original] : pendingColors),
     set_time_customer_color: () => pendingSave,
   })
@@ -326,6 +349,7 @@ test('the customer color control shows the active source and applies a local ove
   ]
   const calls = serve({
     get_clockodo_status: () => ada,
+    get_clockodo_pickers: () => pickerFor(1, 'Acme'),
     get_time_customer_colors: () => colors,
     set_time_customer_color: ({ customerId, colorCode }) => {
       const overrideColor = typeof colorCode === 'number' ? colorCode : null
@@ -373,6 +397,7 @@ test('a Time-entry refresh updates the customer colors in open settings', async 
   let color = 3
   serve({
     get_clockodo_status: () => ada,
+    get_clockodo_pickers: () => pickerFor(1, 'Acme'),
     get_time_customer_colors: () => [
       {
         customerId: 1,

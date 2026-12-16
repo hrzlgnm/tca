@@ -107,6 +107,9 @@ function serve(served: Served) {
             replyState: null,
           }
         }
+        case 'get_customer_booking_preferences':
+          return []
+        case 'get_clockodo_booking_pickers':
         case 'get_clockodo_pickers':
           return {
             customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [5] }],

@@ -15,7 +15,9 @@ use tca_core::{
     clockodo::{Pickers, Refresh, TrackerError},
     contract::{self, ApiError, ErrorKind, OccurrenceId, TimeCustomerColorView, events},
     store::StoredTimeTracker,
-    tracking::{self, Booked, Booking, Choice, EntryEdit, Suggestion, Undone},
+    tracking::{
+        self, Booked, Booking, Choice, CustomerBookingPreference, EntryEdit, Suggestion, Undone,
+    },
 };
 
 use crate::accounts::{Accounts, Failure};
@@ -192,6 +194,93 @@ pub async fn get_clockodo_pickers(
     .await
 }
 
+/// Picker lists for new bookings, excluding Customers disabled locally.
+#[tauri::command]
+pub async fn get_clockodo_booking_pickers(
+    app: AppHandle,
+    accounts: Shared<'_>,
+) -> Result<Pickers, ApiError> {
+    tracking(&app, &accounts, |a| {
+        tracking::booking_pickers(&a.tracker, store_of(a)?)
+    })
+    .await
+}
+
+/// Saved local booking preferences for the connected Clockodo login.
+#[tauri::command]
+pub async fn get_customer_booking_preferences(
+    app: AppHandle,
+    accounts: Shared<'_>,
+) -> Result<Vec<CustomerBookingPreference>, ApiError> {
+    tracking(&app, &accounts, |a| {
+        tracking::customer_booking_preferences(store_of(a)?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_customer_booking_project_default(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    customer_id: i64,
+    project_id: Option<i64>,
+) -> Result<(), ApiError> {
+    tracking(&app, &accounts, move |a| {
+        tracking::set_customer_project_default(&a.tracker, store_of(a)?, customer_id, project_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn clear_customer_booking_project_default(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    customer_id: i64,
+) -> Result<(), ApiError> {
+    tracking(&app, &accounts, move |a| {
+        tracking::clear_customer_project_default(store_of(a)?, customer_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_customer_booking_service_default(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    customer_id: i64,
+    service_id: i64,
+) -> Result<(), ApiError> {
+    tracking(&app, &accounts, move |a| {
+        tracking::set_customer_service_default(&a.tracker, store_of(a)?, customer_id, service_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn clear_customer_booking_service_default(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    customer_id: i64,
+) -> Result<(), ApiError> {
+    tracking(&app, &accounts, move |a| {
+        tracking::clear_customer_service_default(store_of(a)?, customer_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_customer_booking_disabled(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    customer_id: i64,
+    disabled: bool,
+) -> Result<(), ApiError> {
+    tracking(&app, &accounts, move |a| {
+        tracking::set_customer_booking_disabled(&a.tracker, store_of(a)?, customer_id, disabled)
+    })
+    .await
+}
+
 /// Customers whose Clockodo colors are cached for the connected login.
 #[tauri::command]
 pub async fn get_time_customer_colors(
@@ -279,6 +368,26 @@ pub async fn book_tracking(
     Ok(booked)
 }
 
+/// Recreates a deleted Time entry on Undo, including a Customer disabled
+/// since the original booking.
+#[tauri::command]
+pub async fn restore_deleted_time_entry(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    booking: Booking,
+) -> Result<Booked, ApiError> {
+    let restored = tracking(&app, &accounts, move |a| {
+        tracking::restore_deleted_time_entry(&a.tracker, store_of(a)?, &booking)
+    })
+    .await;
+    if matches!(&restored, Err(err) if err.kind == ErrorKind::BookingUncertain) {
+        let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    }
+    let restored = restored?;
+    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    Ok(restored)
+}
+
 /// Replaces a Time entry's fields (#126 editing): awaited, with the
 /// same lost-answer resync as booking. No Occurrence link, Tracking
 /// mapping or last-used choice is written.
@@ -295,6 +404,22 @@ pub async fn update_time_entry(
     // A stale refusal may reconcile the cache before returning an error.
     let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
     edited
+}
+
+/// Restores a Time entry edit on Undo, including a Customer disabled
+/// since the original booking.
+#[tauri::command]
+pub async fn restore_time_entry(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    edit: EntryEdit,
+) -> Result<Booked, ApiError> {
+    let restored = tracking(&app, &accounts, move |a| {
+        tracking::restore_time_entry(&a.tracker, store_of(a)?, &edit)
+    })
+    .await;
+    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    restored
 }
 
 /// Deletes a Time entry the user is editing (#126), as opposed to

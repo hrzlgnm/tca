@@ -1,0 +1,594 @@
+<!-- Copyright 2026 hrzlgnm -->
+<!-- SPDX-License-Identifier: MIT -->
+
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import {
+    clearCustomerBookingProjectDefault,
+    clearCustomerBookingServiceDefault,
+    CoreEvent,
+    failure,
+    getClockodoPickers,
+    getCustomerBookingPreferences,
+    onCoreEvent,
+    setCustomerBookingDisabled,
+    setCustomerBookingProjectDefault,
+    setCustomerBookingServiceDefault,
+    type CustomerBookingPreference,
+    type Pickers,
+    type TimeCustomerColorView,
+  } from './api'
+  import {
+    customTimeCustomerColorCode,
+    TIME_CUSTOMER_COLORS,
+    timeCustomerColorHex,
+    timeCustomerColorName,
+  } from './week/layout'
+
+  interface CustomerRow extends CustomerBookingPreference {
+    available: boolean
+    configured: boolean
+    color: TimeCustomerColorView | null
+  }
+
+  let {
+    customerColors,
+    colorsLoading,
+    savingColor,
+    colorBusy,
+    colorStatusError,
+    onChooseCustomerColor,
+  }: {
+    customerColors: TimeCustomerColorView[]
+    colorsLoading: boolean
+    savingColor: boolean
+    colorBusy: boolean
+    colorStatusError: string
+    onChooseCustomerColor: (customerId: number, code: number | null) => Promise<void>
+  } = $props()
+
+  let preferences = $state<CustomerBookingPreference[]>([])
+  let pickers = $state<Pickers | null>(null)
+  let loading = $state(true)
+  let preferencesLoaded = $state(false)
+  let savingCustomer = $state<number | null>(null)
+  let error = $state('')
+  let pickerError = $state('')
+  let reads = 0
+
+  const rows = $derived.by(() => {
+    const all = new Map<number, CustomerRow>()
+    const colors = new Map(customerColors.map((one) => [one.customerId, one]))
+    for (const customer of pickers?.customers ?? []) {
+      const saved = preferences.find((one) => one.customerId === customer.id)
+      all.set(customer.id, {
+        customerId: customer.id,
+        customer: customer.name,
+        projectDefaultSet: saved?.projectDefaultSet ?? false,
+        projectId: saved?.projectId ?? null,
+        project: saved?.project ?? null,
+        serviceId: saved?.serviceId ?? null,
+        service: saved?.service ?? null,
+        disabled: saved?.disabled ?? false,
+        available: true,
+        configured: !!saved,
+        color: colors.get(customer.id) ?? null,
+      })
+    }
+    if (pickerError) {
+      for (const saved of preferences) {
+        if (!all.has(saved.customerId)) {
+          all.set(saved.customerId, {
+            ...saved,
+            available: false,
+            configured: true,
+            color: colors.get(saved.customerId) ?? null,
+          })
+        }
+      }
+      for (const color of customerColors) {
+        if (!all.has(color.customerId)) {
+          all.set(color.customerId, {
+            customerId: color.customerId,
+            customer: color.customer,
+            projectDefaultSet: false,
+            projectId: null,
+            project: null,
+            serviceId: null,
+            service: null,
+            disabled: false,
+            available: false,
+            configured: false,
+            color,
+          })
+        }
+      }
+    }
+    return [...all.values()].sort((a, b) => a.customer.localeCompare(b.customer))
+  })
+
+  async function refresh() {
+    const current = ++reads
+    loading = true
+    preferencesLoaded = false
+    try {
+      const saved = await getCustomerBookingPreferences()
+      if (current === reads) {
+        preferences = saved
+        preferencesLoaded = true
+        error = ''
+      }
+    } catch (err) {
+      if (current === reads) {
+        preferencesLoaded = false
+        error = failure(err).message
+      }
+    }
+    try {
+      const currentPickers = await getClockodoPickers()
+      if (current === reads) {
+        pickers = currentPickers
+        pickerError = ''
+      }
+    } catch (err) {
+      if (current === reads) {
+        pickers = null
+        pickerError = failure(err).message
+      }
+    } finally {
+      if (current === reads) loading = false
+    }
+  }
+
+  onMount(() => {
+    void refresh()
+    const stop = onCoreEvent(CoreEvent.clockodoChanged, () => void refresh())
+    return () => void stop.then((unlisten) => unlisten())
+  })
+
+  async function save(
+    customerId: number,
+    update: () => Promise<unknown>,
+    rollback: () => void = () => {},
+  ) {
+    if (savingCustomer !== null) return
+    savingCustomer = customerId
+    error = ''
+    try {
+      await update()
+      await refresh()
+    } catch (err) {
+      rollback()
+      error = failure(err).message
+    } finally {
+      savingCustomer = null
+    }
+  }
+
+  const projectValue = (row: CustomerRow) =>
+    !row.projectDefaultSet
+      ? 'unset'
+      : row.projectId === null
+        ? 'no-project'
+        : `project:${row.projectId}`
+  const serviceValue = (row: CustomerRow) =>
+    row.serviceId === null ? 'unset' : `service:${row.serviceId}`
+
+  function changeProject(row: CustomerRow, value: string, select: HTMLSelectElement) {
+    if (value === 'unset') {
+      void save(
+        row.customerId,
+        () => clearCustomerBookingProjectDefault(row.customerId),
+        () => {
+          select.value = projectValue(row)
+        },
+      )
+    } else {
+      const projectId = value === 'no-project' ? null : Number(value.slice('project:'.length))
+      void save(
+        row.customerId,
+        () => setCustomerBookingProjectDefault(row.customerId, projectId),
+        () => {
+          select.value = projectValue(row)
+        },
+      )
+    }
+  }
+
+  function changeService(row: CustomerRow, value: string, select: HTMLSelectElement) {
+    if (value === 'unset') {
+      void save(
+        row.customerId,
+        () => clearCustomerBookingServiceDefault(row.customerId),
+        () => {
+          select.value = serviceValue(row)
+        },
+      )
+    } else {
+      const serviceId = Number(value.slice('service:'.length))
+      void save(
+        row.customerId,
+        () => setCustomerBookingServiceDefault(row.customerId, serviceId),
+        () => {
+          select.value = serviceValue(row)
+        },
+      )
+    }
+  }
+
+  const hasProject = (row: CustomerRow) =>
+    !!pickers?.projects.some(
+      (project) => project.id === row.projectId && project.customerId === row.customerId,
+    )
+  const hasService = (row: CustomerRow) =>
+    !!pickers?.services.some((service) => service.id === row.serviceId)
+  const colorName = (code: number | null) => timeCustomerColorName(code) ?? 'No color'
+</script>
+
+<section class="customer-settings" aria-labelledby="customer-settings-title">
+  <h3 id="customer-settings-title">Customers</h3>
+  <p class="hint">
+    Colors and booking choices are stored on this device for this Clockodo login. Project and
+    Service assignments are checked again when booking.
+  </p>
+  {#if loading || colorsLoading || savingColor}
+    <p class="loading" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      {savingColor
+        ? 'Saving customer color…'
+        : colorsLoading
+          ? 'Loading customer colors…'
+          : 'Loading customer choices…'}
+    </p>
+  {/if}
+  {#if !customerColors.length && !colorsLoading && !colorStatusError}
+    <p class="hint">Customer color choices appear after the first Time-entry refresh.</p>
+  {/if}
+  {#if pickerError}
+    <p class="error" role="alert">
+      Could not load current Clockodo choices: {pickerError}. Existing defaults can still be
+      cleared.
+    </p>
+    <button type="button" class="retry" onclick={() => void refresh()}>Retry picker choices</button>
+  {/if}
+  {#if error}
+    <p class="error" role="alert">{error}</p>
+    {#if !preferencesLoaded}
+      <button type="button" class="retry" onclick={() => void refresh()}>Retry settings</button>
+    {/if}
+  {/if}
+  {#if savingCustomer !== null}
+    <p class="hint" role="status">Saving customer booking preference…</p>
+  {/if}
+
+  {#if rows.length}
+    <div class="customers">
+      {#each rows as row (row.customerId)}
+        <fieldset class="customer">
+          <legend>{row.customer}</legend>
+          {#if !row.available}
+            <p class="hint">This Customer is no longer in Clockodo’s bookable list.</p>
+          {/if}
+          <label class="disabled">
+            <input
+              type="checkbox"
+              aria-label="Hide {row.customer} from booking choices"
+              checked={row.disabled}
+              disabled={!preferencesLoaded ||
+                (!row.available && !row.configured) ||
+                savingCustomer !== null ||
+                loading}
+              onchange={(event) => {
+                const checkbox = event.currentTarget
+                void save(
+                  row.customerId,
+                  () => setCustomerBookingDisabled(row.customerId, checkbox.checked),
+                  () => {
+                    checkbox.checked = row.disabled
+                  },
+                )
+              }}
+            />
+            Hide from booking choices
+          </label>
+          <details class="customer-choices" open={!row.disabled}>
+            <summary>
+              {row.disabled ? 'Show color and booking choices' : 'Color and booking choices'}
+            </summary>
+            {#if row.color}
+              <div class="customer-color">
+                <span
+                  class="swatch"
+                  aria-hidden="true"
+                  style:background={timeCustomerColorHex(row.color.colorCode) ?? 'var(--muted)'}
+                ></span>
+                <span class="customer-name">
+                  <span>Customer color</span>
+                  <small>
+                    Current: {row.color.overrideColor !== null
+                      ? `tca override · ${colorName(row.color.overrideColor)}`
+                      : row.color.clockodoColor !== null
+                        ? `Clockodo · ${colorName(row.color.clockodoColor)}`
+                        : 'No Clockodo color'}
+                  </small>
+                </span>
+                <div class="color-options" role="group" aria-label="Colors for {row.customer}">
+                  {#each TIME_CUSTOMER_COLORS as color (color.code)}
+                    <button
+                      type="button"
+                      class="color-option"
+                      style="--color: {color.hex}"
+                      aria-label="{color.name} for {row.customer}"
+                      aria-pressed={row.color.overrideColor === color.code}
+                      title={color.name}
+                      disabled={colorBusy || colorsLoading || !!colorStatusError}
+                      onclick={() => void onChooseCustomerColor(row.customerId, color.code)}
+                    ></button>
+                  {/each}
+                  <input
+                    type="color"
+                    aria-label="Custom color for {row.customer}"
+                    title="Custom color"
+                    value={timeCustomerColorHex(row.color.colorCode) ?? '#808080'}
+                    disabled={colorBusy || colorsLoading || !!colorStatusError}
+                    onchange={(event) =>
+                      void onChooseCustomerColor(
+                        row.customerId,
+                        customTimeCustomerColorCode(event.currentTarget.value),
+                      )}
+                  />
+                  <button
+                    type="button"
+                    class="reset-color"
+                    aria-label="Use Clockodo's color for {row.customer}"
+                    disabled={colorBusy ||
+                      colorsLoading ||
+                      !!colorStatusError ||
+                      row.color.overrideColor === null}
+                    onclick={() => void onChooseCustomerColor(row.customerId, null)}
+                  >
+                    Use Clockodo's color
+                  </button>
+                </div>
+              </div>
+            {/if}
+
+            <div class="booking-defaults">
+              <label>
+                Default Project
+                <select
+                  aria-label="Default Project for {row.customer}"
+                  value={projectValue(row)}
+                  disabled={!preferencesLoaded ||
+                    !row.available ||
+                    !pickers ||
+                    savingCustomer !== null ||
+                    loading}
+                  onchange={(event) =>
+                    changeProject(row, event.currentTarget.value, event.currentTarget)}
+                >
+                  <option value="unset">No default</option>
+                  <option value="no-project">No project</option>
+                  {#if row.projectDefaultSet && row.projectId !== null && !hasProject(row)}
+                    <option value="project:{row.projectId}">
+                      Unavailable: {row.project ?? 'saved Project'}
+                    </option>
+                  {/if}
+                  {#each (pickers?.projects ?? []).filter((project) => project.customerId === row.customerId) as project (project.id)}
+                    <option value="project:{project.id}">{project.name}</option>
+                  {/each}
+                </select>
+              </label>
+              {#if preferencesLoaded && row.projectDefaultSet && (!row.available || !pickers)}
+                <button
+                  type="button"
+                  class="clear"
+                  aria-label="Clear Project default for {row.customer}"
+                  disabled={savingCustomer !== null || loading}
+                  onclick={() =>
+                    save(row.customerId, () => clearCustomerBookingProjectDefault(row.customerId))}
+                >
+                  Clear Project default
+                </button>
+              {/if}
+
+              <label>
+                Default Service
+                <select
+                  aria-label="Default Service for {row.customer}"
+                  value={serviceValue(row)}
+                  disabled={!preferencesLoaded ||
+                    !row.available ||
+                    !pickers ||
+                    savingCustomer !== null ||
+                    loading}
+                  onchange={(event) =>
+                    changeService(row, event.currentTarget.value, event.currentTarget)}
+                >
+                  <option value="unset">No default</option>
+                  {#if row.serviceId !== null && !hasService(row)}
+                    <option value="service:{row.serviceId}">
+                      Unavailable: {row.service ?? 'saved Service'}
+                    </option>
+                  {/if}
+                  {#each pickers?.services ?? [] as service (service.id)}
+                    <option value="service:{service.id}">{service.name}</option>
+                  {/each}
+                </select>
+              </label>
+              {#if preferencesLoaded && row.serviceId !== null && (!row.available || !pickers)}
+                <button
+                  type="button"
+                  class="clear"
+                  aria-label="Clear Service default for {row.customer}"
+                  disabled={savingCustomer !== null || loading}
+                  onclick={() =>
+                    save(row.customerId, () => clearCustomerBookingServiceDefault(row.customerId))}
+                >
+                  Clear Service default
+                </button>
+              {/if}
+            </div>
+          </details>
+        </fieldset>
+      {/each}
+    </div>
+  {:else if !loading && !pickerError}
+    <p class="hint">No bookable Customers are available.</p>
+  {/if}
+</section>
+
+<style>
+  .customer-settings {
+    margin: 1.25rem 0;
+  }
+  h3 {
+    margin: 0 0 0.4rem;
+  }
+  .hint,
+  .error {
+    color: var(--muted);
+    font-size: 0.9em;
+  }
+  .error {
+    color: var(--danger);
+  }
+  .loading {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--muted);
+    font-size: 0.9em;
+  }
+  .spinner {
+    width: 0.9rem;
+    height: 0.9rem;
+    flex: none;
+    box-sizing: border-box;
+    border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spinner {
+      animation: none;
+    }
+  }
+  .customers {
+    display: grid;
+    gap: 0.6rem;
+  }
+  .customer {
+    display: grid;
+    gap: 0.65rem;
+    border: 1px solid var(--line);
+    border-radius: 0.5rem;
+    padding: 0.75rem;
+  }
+  .customer legend {
+    padding: 0 0.25rem;
+    font-weight: 600;
+  }
+  .customer-color {
+    display: grid;
+    grid-template-columns: 0.8rem minmax(0, 1fr);
+    gap: 0.3rem 0.6rem;
+    align-items: center;
+  }
+  .swatch {
+    width: 0.8rem;
+    height: 0.8rem;
+    border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+    border-radius: 50%;
+  }
+  .customer-name {
+    display: grid;
+  }
+  .customer-name small {
+    color: var(--muted);
+    font-size: 0.8em;
+  }
+  .color-options {
+    grid-column: 2;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.125rem;
+    align-items: center;
+  }
+  .color-option {
+    flex: 0 0 24px;
+    width: 24px;
+    height: 32px;
+    box-sizing: border-box;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .color-option::before {
+    content: '';
+    display: block;
+    width: 16px;
+    height: 16px;
+    box-sizing: border-box;
+    margin: auto;
+    border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+    border-radius: 50%;
+    background: var(--color);
+  }
+  .color-option[aria-pressed='true']::before {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .color-option:focus-visible,
+  .color-options input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .color-options input[type='color'] {
+    width: 2rem;
+    height: 1.7rem;
+    padding: 0;
+    cursor: pointer;
+  }
+  .reset-color {
+    font-size: 0.8em;
+  }
+  .booking-defaults {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+  label {
+    display: grid;
+    gap: 0.25rem;
+    font-size: 0.9em;
+  }
+  select {
+    min-width: 0;
+    padding: 0.4rem;
+    border: 1px solid var(--line2);
+    border-radius: 0.4rem;
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+  }
+  .disabled {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .clear {
+    justify-self: start;
+  }
+  @media (max-width: 32rem) {
+    .booking-defaults {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
