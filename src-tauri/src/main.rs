@@ -72,10 +72,11 @@ fn main() {
             // Background sync (issue #104): a full reconcile on start, then
             // every five minutes; commands queue runs as changes land.
             let background = sync::BackgroundSync::new(app.handle().clone(), accounts);
-            background.start();
-            app.manage(background);
-            // Last, so the page finds everything its commands need.
+            app.manage(Arc::clone(&background));
+            // Once everything the page's commands need is in place, and
+            // before the first sync, whose outcome nobody hears without it.
             navigation::open_main_window(app, identity::is_dev_build().then_some("tca (dev)"))?;
+            background.start();
             Ok(())
         })
         // ADR 0004: also sync when the window regains focus.
