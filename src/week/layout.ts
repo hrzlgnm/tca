@@ -485,3 +485,6 @@ export const TIME_CUSTOMER_COLORS = [
 
 export const timeCustomerColorHex = (code: number | null | undefined) =>
   TIME_CUSTOMER_COLORS.find((color) => color.code === code)?.hex
+
+export const timeCustomerColorName = (code: number | null | undefined) =>
+  TIME_CUSTOMER_COLORS.find((color) => color.code === code)?.name

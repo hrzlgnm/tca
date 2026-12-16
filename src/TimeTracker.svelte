@@ -19,7 +19,7 @@
     type TimeTrackerStatus,
     type TimeCustomerColorView,
   } from './api'
-  import { TIME_CUSTOMER_COLORS, timeCustomerColorHex } from './week/layout'
+  import { TIME_CUSTOMER_COLORS, timeCustomerColorHex, timeCustomerColorName } from './week/layout'
 
   let tracker = $state<TimeTrackerStatus | null>(null)
   let customerColors = $state<TimeCustomerColorView[]>([])
@@ -95,8 +95,7 @@
       apiKey = ''
     })
 
-  const colorName = (code: number | null) =>
-    TIME_CUSTOMER_COLORS.find((color) => color.code === code)?.name ?? 'No color'
+  const colorName = (code: number | null) => timeCustomerColorName(code) ?? 'No color'
 
   const chooseCustomerColor = (customerId: number, value: string) =>
     run(async () => {

@@ -41,6 +41,7 @@
     splitWall,
     TIME_CUSTOMER_COLORS,
     timeCustomerColorHex,
+    timeCustomerColorName,
     wallAt,
     wallMinutes,
     zonedInstant,
@@ -612,7 +613,7 @@
   }
   const clock = (instant: string) => wallAt(instant, zone).slice(11, 16)
   const colorName = (code: number | null | undefined) =>
-    TIME_CUSTOMER_COLORS.find((color) => color.code === code)?.name ?? 'No color known'
+    timeCustomerColorName(code) ?? 'No color known'
 </script>
 
 {#snippet deleteEntryButton()}
