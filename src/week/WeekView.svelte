@@ -913,6 +913,10 @@
     return entryId
   }
 
+  function clearPendingTimeEntryUndo(entryId: number | null) {
+    if (entryId !== null && pendingTimeEntryUndoId === entryId) pendingTimeEntryUndoId = null
+  }
+
   function rollbackUndo(projection: UndoProjection) {
     if (projection.from !== days[0] || projection.to !== days[6]) return
     const source = projection.latestRange ?? projection.before
@@ -1058,9 +1062,7 @@
       } else if (entry.bookedEntryId !== undefined) await undoTracking(entry.bookedEntryId)
       else await undoChange(entry.changeId!)
       if (pendingUndoProjection === optimistic) pendingUndoProjection = null
-      if (optimisticTimeEntryId !== null && pendingTimeEntryUndoId === optimisticTimeEntryId) {
-        pendingTimeEntryUndoId = null
-      }
+      clearPendingTimeEntryUndo(optimisticTimeEntryId)
       done = done.filter((other) => other !== entry)
       if (entry.apply) undone = [...undone, entry]
       if (!dismissingUndoToast) say(`Undone: ${entry.label}`)
@@ -1084,8 +1086,8 @@
         entry.recreate !== undefined
       ) {
         await resync()
-        if (optimisticTimeEntryId !== null && pendingTimeEntryUndoId === optimisticTimeEntryId) {
-          pendingTimeEntryUndoId = null
+        if (optimisticTimeEntryId !== null) {
+          clearPendingTimeEntryUndo(optimisticTimeEntryId)
           await load()
         }
       } else if (entry.restoreOccurrences !== undefined || entry.removeOccurrences !== undefined) {
