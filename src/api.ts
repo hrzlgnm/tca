@@ -348,6 +348,8 @@ export interface OccurrenceDetail {
   organizer: PersonView | null
   attendees: AttendeeView[]
   replyState: ReplyState | null
+  reminders?: number[]
+  meetingUrl?: string | null
 }
 
 export interface MutationResult {

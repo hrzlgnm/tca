@@ -351,6 +351,8 @@ pub struct OccurrenceDetail {
     pub attendees: Vec<AttendeeView>,
     /// `null` until the user has replied.
     pub reply_state: Option<ReplyState>,
+    pub reminders: Vec<i64>,
+    pub meeting_url: Option<String>,
 }
 
 /// What a core-applied mutation did. The change is queued; the push
@@ -465,6 +467,45 @@ pub fn range_window(
     Ok(midnight(from)?..midnight(after)?)
 }
 
+fn reminder_span(
+    local: &LocalEvent,
+    recurrence_id: &str,
+    display: &TimeZone,
+    _from: Timestamp,
+    to: Timestamp,
+) -> Option<(Timestamp, Timestamp)> {
+    if recurrence_id.is_empty() {
+        let (start, end) = local.event.times()?;
+        return Some((
+            Timestamp::from_second(start).ok()?,
+            Timestamp::from_second(end).ok()?,
+        ));
+    }
+    let before = to - jiff::SignedDuration::from_secs(366 * 24 * 60 * 60);
+    let after = to + jiff::SignedDuration::from_secs(366 * 24 * 60 * 60);
+    local
+        .event
+        .placed(before..after, display)
+        .into_iter()
+        .find_map(|placed| {
+            let found = placed.recurrence_id.as_deref().unwrap_or_default();
+            if found.trim_end_matches('Z') != recurrence_id.trim_end_matches('Z') {
+                return None;
+            }
+            match placed.occurrence.when {
+                When::Timed { start, end } => Some((start, end)),
+                When::AllDay { start, end } => {
+                    let midnight = |date: jiff::civil::Date| {
+                        date.to_zoned_datetime(display.clone())
+                            .ok()
+                            .map(|zoned| zoned.timestamp())
+                    };
+                    Some((midnight(start)?, midnight(end)?))
+                }
+            }
+        })
+}
+
 fn meeting_url(raw: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(raw);
     for line in text.lines() {
@@ -537,6 +578,36 @@ pub fn get_due_reminders(
         }) else {
             continue;
         };
+        let recurrence_id = action.recurrence_id.as_str();
+        if local.event.occurrence_cancelled(recurrence_id) {
+            continue;
+        }
+        if let Some(me) = calendars.get(&local.calendar).cloned().flatten() {
+            let people = local.event.people(recurrence_id);
+            if people.attendees.iter().any(|attendee| {
+                attendee
+                    .address
+                    .eq_ignore_ascii_case(&format!("mailto:{me}"))
+                    && attendee
+                        .partstat
+                        .as_deref()
+                        .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
+            }) {
+                continue;
+            }
+        }
+        if let Some(span) = reminder_span(&local, recurrence_id, &display, from, to) {
+            if span.1 <= to {
+                continue;
+            }
+        } else if local
+            .event
+            .times()
+            .and_then(|(_, end)| Timestamp::from_second(end).ok())
+            .is_some_and(|end| end <= to)
+        {
+            continue;
+        }
         let key = (
             action.uid.clone(),
             (!action.recurrence_id.is_empty()).then(|| action.recurrence_id.clone()),
@@ -555,16 +626,20 @@ pub fn get_due_reminders(
                 title: local.event.summary().unwrap_or(action.uid.clone()),
                 location: local.event.location(action.recurrence_id.as_str()),
                 meeting_url: None,
-                start_at: local
-                    .event
-                    .times()
-                    .and_then(|(start, _)| Timestamp::from_second(start).ok())
-                    .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
-                end_at: local
-                    .event
-                    .times()
-                    .and_then(|(_, end)| Timestamp::from_second(end).ok())
-                    .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                start_at: reminder_span(&local, recurrence_id, &display, from, to).and_then(
+                    |(start, _)| {
+                        Timestamp::from_second(start.as_second())
+                            .ok()
+                            .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+                    },
+                ),
+                end_at: reminder_span(&local, recurrence_id, &display, from, to).and_then(
+                    |(_, end)| {
+                        Timestamp::from_second(end.as_second())
+                            .ok()
+                            .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+                    },
+                ),
             });
         }
     }
@@ -572,26 +647,28 @@ pub fn get_due_reminders(
         let Some(me) = calendars.get(&local.calendar).cloned().flatten() else {
             continue;
         };
-        let bytes = local.event.to_bytes();
-        let raw = String::from_utf8_lossy(&bytes);
-        if raw.contains("STATUS:CANCELLED") {
-            continue;
-        }
-        let people = local.event.people("");
-        let declined = people.attendees.iter().any(|attendee| {
-            attendee
-                .address
-                .eq_ignore_ascii_case(&format!("mailto:{me}"))
-                && attendee
-                    .partstat
-                    .as_deref()
-                    .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
-        });
-        if declined {
-            continue;
-        }
         for reminder in local.event.reminders(from..to, &display) {
             let recurrence_id = reminder.recurrence_id.as_deref().unwrap_or("");
+            if local.event.occurrence_cancelled(recurrence_id) {
+                continue;
+            }
+            let people = local.event.people(recurrence_id);
+            if people.attendees.iter().any(|attendee| {
+                attendee
+                    .address
+                    .eq_ignore_ascii_case(&format!("mailto:{me}"))
+                    && attendee
+                        .partstat
+                        .as_deref()
+                        .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
+            }) {
+                continue;
+            }
+            if let Some((_, end)) = reminder_span(&local, recurrence_id, &display, from, to)
+                && end <= to
+            {
+                continue;
+            }
             if let Some(action) = actions.iter().find(|action| {
                 action.uid == local.event.uid()
                     && action.recurrence_id == recurrence_id
@@ -623,18 +700,12 @@ pub fn get_due_reminders(
                 recurrence_id: reminder.recurrence_id.clone(),
                 trigger_at: reminder.at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
                 title: reminder.summary,
-                location: local.event.location(""),
+                location: local.event.location(recurrence_id),
                 meeting_url: meeting_url(&local.event.to_bytes()),
-                start_at: local
-                    .event
-                    .times()
-                    .and_then(|(start, _)| Timestamp::from_second(start).ok())
-                    .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
-                end_at: local
-                    .event
-                    .times()
-                    .and_then(|(_, end)| Timestamp::from_second(end).ok())
-                    .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                start_at: reminder_span(&local, recurrence_id, &display, from, to)
+                    .map(|(start, _)| start.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                end_at: reminder_span(&local, recurrence_id, &display, from, to)
+                    .map(|(_, end)| end.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
             });
         }
     }
@@ -896,6 +967,8 @@ pub fn get_occurrence(
             })
             .collect(),
         reply_state,
+        reminders: local.event.reminder_offsets(&written),
+        meeting_url: meeting_url(&local.event.to_bytes()),
     })
 }
 
@@ -1015,6 +1088,39 @@ pub fn update_event(
         return Err(ApiError::validation(
             "moving to another Calendar moves the whole Event, all its Occurrences",
         ));
+    }
+    if fields.title.is_none()
+        && fields.location.is_none()
+        && fields.start.is_none()
+        && fields.end.is_none()
+        && fields.calendar_id.is_none()
+        && let Some(reminders) = fields.reminders.clone()
+    {
+        let local = find_event(store, id)?;
+        let target = whole(&local);
+        let changes = Changes {
+            reminders: Some(reminders),
+            ..Changes::default()
+        };
+        let change = match scope {
+            Scope::All => pending::queue_edit(store, &target, changes),
+            Scope::ThisOne => {
+                let recurrence_id = id.recurrence_id.clone().ok_or_else(|| {
+                    ApiError::validation(
+                        "this Occurrence of a one-off Event has no recurrence identity",
+                    )
+                })?;
+                pending::queue_override(store, &target, &recurrence_id, changes)
+            }
+            Scope::ThisAndFollowing => pending::queue_edit(store, &target, changes),
+        };
+        let change = change.map_err(pending_error)?;
+        let context = Context::of(store)?;
+        return Ok(MutationResult {
+            change_id: Some(change.raw()),
+            upserted: upserted(store, &context, id, &display),
+            removed: vec![],
+        });
     }
     if fields.title.is_none()
         && fields.location.is_none()

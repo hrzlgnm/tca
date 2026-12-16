@@ -115,6 +115,66 @@ pub struct Reminder {
     pub acknowledged: Option<Timestamp>,
 }
 
+impl EventResource {
+    /// Relative Reminder offsets in minutes for the named occurrence.
+    pub fn reminder_offsets(&self, recurrence_id: &str) -> Vec<i64> {
+        let mut offsets = Vec::new();
+        let component = self.vevents().find(|event| {
+            let written = prop_line(event, "RECURRENCE-ID")
+                .map(|line| line.raw_value_str().trim_end_matches('Z').to_owned());
+            match written {
+                None => recurrence_id.is_empty(),
+                Some(written) => written == recurrence_id.trim_end_matches('Z'),
+            }
+        });
+        let Some(component) = component else {
+            return offsets;
+        };
+        for item in &component.items {
+            let IcalItem::Component(alarm) = item else {
+                continue;
+            };
+            if !alarm
+                .begin
+                .as_ref()
+                .is_some_and(|begin| begin.raw_value_str().eq_ignore_ascii_case("VALARM"))
+            {
+                continue;
+            }
+            if let Some(action) = prop_line(alarm, "ACTION") {
+                let value = action.raw_value_str();
+                if !value.eq_ignore_ascii_case("DISPLAY") && !value.eq_ignore_ascii_case("AUDIO") {
+                    continue;
+                }
+            }
+            let Some(trigger) = prop_line(alarm, "TRIGGER") else {
+                continue;
+            };
+            let text = trigger.raw_value_str();
+            if let Some(offset) = parse_relative_trigger(&text) {
+                offsets.push(offset);
+            }
+        }
+        offsets.sort_unstable();
+        offsets
+    }
+
+    /// Whether the named Occurrence has STATUS:CANCELLED.
+    pub fn occurrence_cancelled(&self, recurrence_id: &str) -> bool {
+        self.vevents().any(|event| {
+            let written = prop_line(event, "RECURRENCE-ID")
+                .map(|line| line.raw_value_str().trim_end_matches('Z').to_owned());
+            let is_target = match written {
+                None => recurrence_id.is_empty(),
+                Some(written) => written == recurrence_id.trim_end_matches('Z'),
+            };
+            is_target
+                && prop_line(event, "STATUS")
+                    .is_some_and(|line| line.raw_value_str().eq_ignore_ascii_case("CANCELLED"))
+        })
+    }
+}
+
 /// A change to an Event. Applied to a Series it changes the Series' own
 /// properties: its Overrides keep theirs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2761,6 +2821,31 @@ fn when_of(instant: &IcalRecurInstant, display: &TimeZone) -> Option<When> {
 }
 
 /// The crate reaches the year 10000, one past jiff's range.
+fn parse_relative_trigger(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let sign = if text.starts_with('-') { -1 } else { 1 };
+    let body = text.trim_start_matches(['-', '+']);
+    let body = body.strip_prefix("PT").or_else(|| body.strip_prefix("P"))?;
+    let mut minutes = 0i64;
+    let mut number = String::new();
+    for ch in body.chars() {
+        if ch.is_ascii_digit() {
+            number.push(ch);
+            continue;
+        }
+        let value = number.parse::<i64>().ok()?;
+        number.clear();
+        match ch {
+            'D' => minutes += value * 1440,
+            'H' => minutes += value * 60,
+            'M' => minutes += value,
+            'S' => minutes += value / 60,
+            _ => return None,
+        }
+    }
+    Some(sign * minutes)
+}
+
 fn timestamp(seconds: i64) -> Option<Timestamp> {
     Timestamp::from_second(seconds).ok()
 }

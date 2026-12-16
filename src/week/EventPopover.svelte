@@ -75,6 +75,7 @@
   let to = $state('')
   let calendarId = $state(-1)
   let reminderOffsets = $state<number[]>([])
+  let customReminder = $state('')
   let filled: Draft | null = null
   $effect.pre(() => {
     const next = draft
@@ -128,6 +129,13 @@
     reminderOffsets = reminderOffsets.includes(minutes)
       ? reminderOffsets.filter((offset) => offset !== minutes)
       : [...reminderOffsets, minutes].sort((a, b) => b - a)
+  }
+
+  function addCustomReminder() {
+    const minutes = Number(customReminder)
+    if (!Number.isInteger(minutes) || minutes < 0) return
+    reminderOffsets = [...new Set([...reminderOffsets, minutes])].sort((a, b) => b - a)
+    customReminder = ''
   }
 
   function fields(): Saved | null {
@@ -286,6 +294,50 @@
             ? 'Its Calendar is read-only.'
             : 'Only a Reply can change it.'}
       </p>
+      {#if detail?.meetingUrl}
+        <div class="actions">
+          <button
+            type="button"
+            onclick={() => window.open(detail.meetingUrl!, '_blank', 'noopener,noreferrer')}
+          >
+            Join
+          </button>
+          <button type="button" onclick={() => navigator.clipboard?.writeText(detail.meetingUrl!)}>
+            Copy
+          </button>
+        </div>
+      {/if}
+      <div class="reminders" aria-label="Reminders">
+        {#each [0, 5, 10, 15, 30, 60, 1440] as minutes}
+          <button
+            type="button"
+            class:chosen={reminderOffsets.includes(minutes)}
+            aria-pressed={reminderOffsets.includes(minutes)}
+            onclick={() => toggleReminder(minutes)}
+          >
+            {minutes === 0
+              ? 'At start'
+              : minutes < 60
+                ? `${minutes} min`
+                : minutes === 60
+                  ? '1 h'
+                  : '1 day'}
+          </button>
+        {/each}
+      </div>
+      <div class="actions">
+        <button
+          type="button"
+          onclick={() =>
+            onsave({
+              fields: { reminders: reminderOffsets },
+              calendarId,
+              scope: 'all',
+            })}
+        >
+          Save reminders
+        </button>
+      </div>
       {#if ontrack}
         <div class="actions">{@render trackButton(ontrack)}</div>
       {/if}
@@ -338,6 +390,20 @@
                   : '1 day'}
           </button>
         {/each}
+        <input
+          class="custom-reminder"
+          type="number"
+          min="0"
+          aria-label="Custom reminder minutes"
+          bind:value={customReminder}
+          onkeydown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              addCustomReminder()
+            }
+          }}
+        />
+        <button type="button" onclick={addCustomReminder}>Add custom</button>
       </div>
       <select aria-label="Calendar" bind:value={calendarId}>
         {#each isNew ? choices : moveChoices as calendar (calendar.id)}
@@ -424,6 +490,9 @@
   .reminders button.chosen {
     border-color: var(--accent);
     color: var(--fg);
+  }
+  .custom-reminder {
+    width: 5rem;
   }
   .error {
     color: var(--danger);

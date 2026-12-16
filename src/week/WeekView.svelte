@@ -1337,7 +1337,11 @@
       editing = {
         occurrence: editing?.occurrence ?? occurrence,
         detail,
-        draft: { ...draft, location: detail.location ?? '' },
+        draft: {
+          ...draft,
+          location: detail.location ?? '',
+          reminders: detail.reminders,
+        },
       }
     } catch (err) {
       // An older request failing must not close a newer popover.
