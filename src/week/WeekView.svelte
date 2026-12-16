@@ -387,7 +387,7 @@
         shownOccurrences = projectedUndoOccurrences(range.occurrences, projection, week)
       }
       occurrences = shownOccurrences
-      timeEntries = range.timeEntries ?? []
+      timeEntries = (range.timeEntries ?? []).filter((entry) => entry.id !== pendingTimeEntryUndoId)
       refreshOpen(shownOccurrences)
       error = null
     } catch (err) {
@@ -840,6 +840,7 @@
     latestRange: OccurrenceView[] | null
   }
   let pendingUndoProjection: UndoProjection | null = null
+  let pendingTimeEntryUndoId: number | null = null
   const undoable = (entry: Entry | undefined) =>
     !!entry &&
     (entry.changeId !== null ||
@@ -902,6 +903,14 @@
       occurrences = next
     }
     return projection
+  }
+
+  function optimisticUndoTimeEntry(entry: Entry) {
+    const entryId = entry.bookedEntryId
+    if (entryId === undefined) return null
+    pendingTimeEntryUndoId = entryId
+    timeEntries = timeEntries.filter((timeEntry) => timeEntry.id !== entryId)
+    return entryId
   }
 
   function rollbackUndo(projection: UndoProjection) {
@@ -1029,6 +1038,7 @@
     const dismissingUndoToast = fromShortcut && Boolean(toast?.undo)
     if (toast?.undo) dismissToast()
     const optimistic = optimisticUndo(entry)
+    const optimisticTimeEntryId = optimisticUndoTimeEntry(entry)
     stepping = true
     try {
       if (entry.restoreEdit !== undefined) await restoreTimeEntry(entry.restoreEdit)
@@ -1048,6 +1058,9 @@
       } else if (entry.bookedEntryId !== undefined) await undoTracking(entry.bookedEntryId)
       else await undoChange(entry.changeId!)
       if (pendingUndoProjection === optimistic) pendingUndoProjection = null
+      if (optimisticTimeEntryId !== null && pendingTimeEntryUndoId === optimisticTimeEntryId) {
+        pendingTimeEntryUndoId = null
+      }
       done = done.filter((other) => other !== entry)
       if (entry.apply) undone = [...undone, entry]
       if (!dismissingUndoToast) say(`Undone: ${entry.label}`)
@@ -1069,9 +1082,13 @@
         entry.bookedEntryId !== undefined ||
         entry.restoreEdit !== undefined ||
         entry.recreate !== undefined
-      )
+      ) {
         await resync()
-      else if (entry.restoreOccurrences !== undefined || entry.removeOccurrences !== undefined) {
+        if (optimisticTimeEntryId !== null && pendingTimeEntryUndoId === optimisticTimeEntryId) {
+          pendingTimeEntryUndoId = null
+          await load()
+        }
+      } else if (entry.restoreOccurrences !== undefined || entry.removeOccurrences !== undefined) {
         if (optimistic && pendingUndoProjection === optimistic) {
           rollbackUndo(optimistic)
           pendingUndoProjection = null
@@ -1196,6 +1213,7 @@
 
   function booked(result: Booked) {
     tracking = null
+    timeEntries = [...timeEntries.filter((entry) => entry.id !== result.entry.id), result.entry]
     const label = result.occurrenceId
       ? `Track “${result.entry.text ?? 'Event'}”`
       : 'Book a Time entry'
