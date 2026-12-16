@@ -63,6 +63,51 @@ fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
     store.lock().unwrap()
 }
 
+/// Secrets are filed under the effective app identifier: a key stored for
+/// the development identifier is invisible to the release identifier.
+#[test]
+fn api_keys_are_read_only_from_the_trackers_own_app_identifier() {
+    const DEV_ID: &str = "com.github.hrzlgnm.tca.dev";
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    keyring
+        .build(DEV_ID, "clockodo:ada@example.org", None)
+        .unwrap()
+        .set_password("dev-key")
+        .unwrap();
+    let base = Url::parse("http://127.0.0.1:9/api/").unwrap();
+
+    let dev = TimeTracker::new(Some(Arc::clone(&keyring)), base.clone(), DEV_ID);
+    assert_eq!(
+        dev.api_key("ada@example.org").unwrap().as_deref(),
+        Some("dev-key")
+    );
+
+    let release = TimeTracker::new(Some(Arc::clone(&keyring)), base, APP_ID);
+    assert_eq!(release.api_key("ada@example.org").unwrap(), None);
+}
+
+/// A tracker configured with the development identifier sends it, not the
+/// release identifier, in the Clockodo identification header.
+#[test]
+fn the_development_identifier_is_sent_to_clockodo_verbatim() {
+    const DEV_ID: &str = "com.github.hrzlgnm.tca.dev";
+    let (base, requests) = fake_clockodo(vec![("200 OK", ME)]);
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
+    let tracker = TimeTracker::new(Some(keyring), base, DEV_ID);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+
+    let request = requests.recv().unwrap().to_lowercase();
+    assert!(
+        request.contains(
+            "x-clockodo-external-application: com.github.hrzlgnm.tca.dev;ada@example.org"
+        )
+    );
+}
+
 #[test]
 fn connecting_checks_the_key_with_clockodo_and_keeps_it_in_the_keyring_only() {
     let (base, requests) = fake_clockodo(vec![("200 OK", ME)]);
@@ -130,7 +175,7 @@ fn a_tracker_needs_login_once_marked_or_once_its_key_is_gone_until_connected_aga
     );
 
     keyring
-        .build("tca", "clockodo:ada@example.org", None)
+        .build(APP_ID, "clockodo:ada@example.org", None)
         .unwrap()
         .delete_credential()
         .unwrap();

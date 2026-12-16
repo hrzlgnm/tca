@@ -6,6 +6,7 @@
 
 mod accounts;
 mod calendar;
+mod identity;
 mod sync;
 mod time_tracker;
 
@@ -15,10 +16,13 @@ use tauri::Manager;
 use tca_core::{account::AccountSetup, clockodo::TimeTracker, store::Store};
 
 fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
-    let dir = app
+    // The effective identifier, not the configured one: dev and manually
+    // built binaries must never open the release Store (issue #168).
+    let data_dir = app
         .path()
-        .app_data_dir()
+        .data_dir()
         .map_err(|err| format!("tca has no folder for its data: {err}"))?;
+    let dir = identity::data_dir_for(&data_dir, identity::effective_identifier());
     std::fs::create_dir_all(&dir)
         .map_err(|err| format!("the folder {} can't be created: {err}", dir.display()))?;
     let path = dir.join("tca.db");
@@ -33,14 +37,26 @@ fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
 fn main() {
     tauri::Builder::default()
         // Must be registered first: a second launch focuses the running instance and exits.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-        }))
+        .plugin(
+            tauri_plugin_single_instance::Builder::new()
+                .callback(|app, _args, _cwd| {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                })
+                // The effective identifier (Linux D-Bus name), so a dev
+                // build and the release app can run side by side.
+                .dbus_id(identity::effective_identifier().to_string())
+                .build(),
+        )
         .setup(|app| {
+            if identity::is_dev_build()
+                && let Some(window) = app.get_webview_window("main")
+            {
+                let _ = window.set_title("tca (dev)");
+            }
             // A store that can't be opened (no data folder, corrupt, or from
             // a newer tca) is reported in the window rather than aborting.
             let store = open_store(app);
@@ -50,9 +66,10 @@ fn main() {
                 eprintln!("tca: no keyring available: {err}");
             }
             let accounts = Arc::new(accounts::Accounts {
-                setup: AccountSetup::with_default_keyring(),
-                // Names tca to Clockodo by its configured identifier.
-                tracker: TimeTracker::with_default_keyring(&app.config().identifier),
+                setup: AccountSetup::with_default_keyring(identity::effective_identifier()),
+                // Names tca to Clockodo by the effective identifier:
+                // development builds send the `.dev` identifier.
+                tracker: TimeTracker::with_default_keyring(identity::effective_identifier()),
                 store,
             });
             app.manage(Arc::clone(&accounts));

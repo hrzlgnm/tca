@@ -31,9 +31,6 @@ use crate::store::{Store, StoreError, StoredTimeEntry, StoredTimeTracker};
 /// Clockodo's API root; versions sit below it (`v2/entries`, `v4/users/me`).
 pub const API_BASE: &str = "https://my.clockodo.com/api/";
 
-/// The keyring service every tca secret is filed under.
-const KEYRING_SERVICE: &str = "tca";
-
 #[derive(Debug)]
 pub enum TrackerError {
     /// No keyring (Secret Service) to keep the API key in; nothing is saved.
@@ -515,6 +512,10 @@ const WIDEN: SignedDuration = SignedDuration::from_hours(24);
 /// key in the keyring and only there.
 pub struct TimeTracker {
     keyring: Option<Arc<CredentialStore>>,
+    /// The effective app identifier: sent with every request, and the
+    /// keyring service API keys are filed under — so development builds
+    /// never store a key where the release app reads.
+    app_id: String,
     pub(crate) api: Api,
     /// Held for a whole refresh, request and write: refreshes run one at a
     /// time, so the one written last also read Clockodo last.
@@ -543,6 +544,7 @@ impl TimeTracker {
     pub fn new(keyring: Option<Arc<CredentialStore>>, base: Url, app_id: &str) -> Self {
         Self {
             keyring,
+            app_id: app_id.to_owned(),
             api: Api::new(base, app_id),
             refreshing: Mutex::new(()),
             picker_cache: Mutex::new(None),
@@ -582,7 +584,7 @@ impl TimeTracker {
             needs_login: false,
         };
         // Built before anything is stored, so its failure changes nothing.
-        let key_entry = entry(keyring, email)?;
+        let key_entry = entry(keyring, &self.app_id, email)?;
         let mut store = lock(store);
         let before = store.time_tracker()?;
         // Another Clockodo user's cached Time entries aren't this one's.
@@ -597,7 +599,7 @@ impl TimeTracker {
         if let Some(before) = before.filter(|before| before.email != email) {
             // Best effort: the old key is unreachable from tca either way,
             // and the connection has already succeeded.
-            if let Ok(old) = entry(keyring, &before.email) {
+            if let Ok(old) = entry(keyring, &self.app_id, &before.email) {
                 let _ = old.delete_credential();
             }
         }
@@ -618,7 +620,7 @@ impl TimeTracker {
 
     /// The API key for `email`, if the keyring still has it.
     pub fn api_key(&self, email: &str) -> Result<Option<String>, TrackerError> {
-        match entry(self.keyring()?, email)?.get_password() {
+        match entry(self.keyring()?, &self.app_id, email)?.get_password() {
             Ok(key) => Ok(Some(key)),
             Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(err) => Err(err.into()),
@@ -851,7 +853,7 @@ impl TimeTracker {
         let Some(tracker) = store.time_tracker()? else {
             return Ok(());
         };
-        match entry(self.keyring()?, &tracker.email)?.delete_credential() {
+        match entry(self.keyring()?, &self.app_id, &tracker.email)?.delete_credential() {
             Ok(()) | Err(keyring_core::Error::NoEntry) => {}
             Err(err) => return Err(err.into()),
         }
@@ -872,6 +874,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The API key's keyring entry; `clockodo:` keeps it apart from Accounts.
-fn entry(keyring: &Arc<CredentialStore>, email: &str) -> Result<Entry, TrackerError> {
-    Ok(keyring.build(KEYRING_SERVICE, &format!("clockodo:{email}"), None)?)
+fn entry(keyring: &Arc<CredentialStore>, app_id: &str, email: &str) -> Result<Entry, TrackerError> {
+    Ok(keyring.build(app_id, &format!("clockodo:{email}"), None)?)
 }
