@@ -7,7 +7,8 @@
 use tauri::{Url, WebviewWindowBuilder, webview::NewWindowResponse};
 
 /// Whether the webview may navigate to `target`, given the URL tca is
-/// served from. Only that origin passes; what can't be parsed doesn't.
+/// served from. Only that origin passes; what can't be parsed doesn't,
+/// though Tauri's runtime lets such a URL through without asking (ADR 0012).
 pub fn may_navigate(app: &Url, target: &str) -> bool {
     // Compared by parts: `Url::origin` is opaque, so never equal, for the
     // `tauri` scheme.
@@ -22,13 +23,13 @@ pub fn may_navigate(app: &Url, target: &str) -> bool {
 }
 
 /// The URL tca is served from, as Tauri picks it: the dev server in
-/// development builds that have one, the bundled assets otherwise.
+/// development builds that have one, the bundled assets otherwise. Assumes
+/// what `tauri.conf.json` leaves unset: `useHttpsScheme`, and a URL as
+/// `frontendDist`. Setting either needs a change here, or tca can't load.
 fn app_url(dev_url: Option<&Url>) -> Url {
     match dev_url {
         Some(url) if cfg!(dev) => url.clone(),
-        _ if cfg!(any(windows, target_os = "android")) => {
-            Url::parse("http://tauri.localhost/").expect("a valid URL")
-        }
+        _ if cfg!(windows) => Url::parse("http://tauri.localhost/").expect("a valid URL"),
         _ => Url::parse("tauri://localhost/").expect("a valid URL"),
     }
 }

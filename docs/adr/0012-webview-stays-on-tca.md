@@ -4,7 +4,7 @@ The webview may only ever display tca itself. WebKitGTK can answer a link droppe
 
 ## The layers
 
-1. **Navigation policy (Rust, authoritative).** `may_navigate` in `src-tauri/src/navigation.rs` is the one answer to "where may the webview be": the origin tca is served from (`tauri://localhost`, `http://tauri.localhost` on Windows, the dev server in development builds), with no userinfo. Everything else, and anything that can't be parsed, is denied. The main window is created in code (`create: false` in `tauri.conf.json`) because only code can attach the handler.
+1. **Navigation policy (Rust, authoritative).** `may_navigate` in `src-tauri/src/navigation.rs` is the one answer to "where may the webview be": the origin tca is served from (`tauri://localhost`, `http://tauri.localhost` on Windows, the dev server in development builds), with no userinfo. Everything else is denied, with one gap for URLs that can't be parsed (last row below). The main window is created in code (`create: false` in `tauri.conf.json`) because only code can attach the handler.
 2. **No new windows (Rust).** Every `window.open` and `target="_blank"` is denied.
 3. **Drag guard (frontend).** `src/drag-guard.ts`, installed before the app mounts, cancels external drags over everything but editable text fields, and files everywhere. It can't act before it loads, hence layer 1.
 4. **Window drag-and-drop off.** `dragDropEnabled: false`: tca consumes no file drops. On Linux this only stops Tauri from listening for them. It does not stop the engine from taking drops, and it also removes Tauri's own swallowing of dropped URIs, so it protects nothing by itself there. It is what lets a link be dropped into a text field.
@@ -30,6 +30,13 @@ The webview may only ever display tca itself. WebKitGTK can answer a link droppe
 - **Reopening this is deliberate.** An "open in browser" link goes through a reviewed opener mechanism, never webview navigation. File import by drop, deep links or a second window each need this ADR revisited; layer 1 stays in every case.
 - **Capabilities stay at `core:default`.** No opener, fs, http or shell permission.
 - **The week view's own drags are unaffected.** They use pointer events, which the guard never sees.
-- **Observed engine behaviour** (WebKitGTK 2.52.6, X11, bundled build, December 2026). Links, text and files dropped from a GTK application onto the page, including during startup, did not navigate even without these layers, so this version does not show the quirk that prompted the decision. Navigation by `location`, link, form and meta refresh did replace tca before this change and no longer does. A dropped file is listed as `text/uri-list` with its value withheld rather than under `Files`, which is how the guard tells it from a link. Wayland and other WebKitGTK versions were not covered by this check.
+- **Observed engine behaviour** (WebKitGTK 2.52.6, X11, bundled build, December 2026). Links, text and files dropped from a GTK application onto the page, including during startup, did not navigate even without these layers, so this version does not show the quirk that prompted the decision. Navigation by `location`, link, form and meta refresh did replace tca before this change and no longer does. A dropped file is listed as `text/uri-list` with its value withheld rather than under `Files`, which is how the guard tells it from a link. Dropping text or a link into a text field inserts it; a file does nothing there either. Not covered by this check: Wayland, other WebKitGTK versions, and drags from a real browser or file manager.
+
+## Non-goals
+
+- Importing files by dropping them, and opening external links: both need their own design.
+- Fixing WebKitGTK. We defend against the engine rather than depend on a fix.
+- Verifying drops on macOS and Windows, beyond not breaking the build or the app's own gestures.
+- Native dialogs and other windows of the system.
 
 Spec: [Block external drag-and-drop and navigation away from tca](https://github.com/hrzlgnm/tca/issues/167).

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Keeps what is dragged in from other applications from doing anything to
-// the window (ADR 0012). Only the first layer: the Rust shell denies the
+// the window (ADR 0012). Never the only layer: the Rust shell denies the
 // navigation itself, also before this has loaded. The week view drags
 // Events with pointer events, which are none of this guard's business.
 
