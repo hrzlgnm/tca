@@ -19,6 +19,7 @@
     modal = false,
     initialFocus = false,
     onkeydown,
+    className = '',
     children,
   }: {
     anchor: Element | null
@@ -29,6 +30,7 @@
     modal?: boolean
     initialFocus?: boolean
     onkeydown?: (event: KeyboardEvent) => void
+    className?: string
     children: Snippet
   } = $props()
 
@@ -84,7 +86,7 @@
 <svelte:document onscrollcapture={follow} />
 
 <div
-  class="pop"
+  class="pop {className}"
   role="dialog"
   aria-label={label}
   aria-modal={modal ? 'true' : undefined}
@@ -111,5 +113,8 @@
     box-shadow: 0 24px 60px rgb(0 0 0 / 0.28);
     max-height: calc(100vh - 24px);
     overflow-y: auto;
+  }
+  .pop.config-popover {
+    padding: 18px 20px 20px;
   }
 </style>

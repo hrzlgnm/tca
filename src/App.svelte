@@ -82,7 +82,7 @@
 
 <main>
   {#if screen === 'setup'}
-    <Accounts bind:working={accountsWorking} />
+    <Accounts bind:working={accountsWorking} compact={true} />
     <p class="next">
       <button onclick={decide} disabled={accountsWorking}>Open the calendar</button>
     </p>
@@ -107,12 +107,13 @@
         modal={true}
         initialFocus={true}
         onkeydown={dialogKeys}
+        className="config-popover"
       >
         <button class="back" onclick={closeAccounts} disabled={accountsWorking || trackerWorking}>
           Back to the calendar
         </button>
-        <Accounts bind:working={accountsWorking} />
-        <TimeTracker bind:working={trackerWorking} />
+        <Accounts bind:working={accountsWorking} compact={true} />
+        <TimeTracker bind:working={trackerWorking} compact={true} />
       </Popover>
     {/if}
   {/if}
@@ -129,7 +130,10 @@
   }
   .back {
     position: absolute;
-    top: 18px;
-    left: 24px;
+    z-index: 1;
+    top: 14px;
+    right: 16px;
+    padding: 6px 9px;
+    font-size: 12px;
   }
 </style>

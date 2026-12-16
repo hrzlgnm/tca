@@ -20,7 +20,8 @@
 
   /** Whether a lookup, add, login or removal is still running: whoever
    * shows this screen keeps it open until they settle. */
-  let { working = $bindable(false) }: { working?: boolean } = $props()
+  let { working = $bindable(false), compact = false }: { working?: boolean; compact?: boolean } =
+    $props()
 
   let accounts = $state<Account[]>([])
   let calendars = $state<CalendarView[]>([])
@@ -214,7 +215,7 @@
     })
 </script>
 
-<section class="accounts" aria-labelledby="accounts-title">
+<section class="accounts" class:compact aria-labelledby="accounts-title">
   <h1 id="accounts-title">Accounts</h1>
 
   {#if listError}
@@ -379,6 +380,15 @@
     margin: 2rem auto;
     padding: 0 1rem;
   }
+  .accounts.compact {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+  }
+  .accounts.compact h1 {
+    margin: 0 0 12px;
+    font-size: 24px;
+  }
   ul {
     list-style: none;
     padding: 0;
@@ -417,6 +427,39 @@
   .badge {
     color: var(--accent);
     font-weight: 600;
+  }
+
+  .accounts.compact > ul > li {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 12px;
+    margin-bottom: 10px;
+  }
+  .accounts.compact li li {
+    border-bottom: 0;
+  }
+  .accounts.compact .calendars {
+    margin-top: 8px;
+  }
+  .accounts.compact .calendar {
+    border-top: 1px solid var(--line);
+    padding: 9px 0 4px;
+  }
+  .accounts.compact .calendar:first-child {
+    border-top: 0;
+  }
+  .accounts.compact .calendar .row {
+    flex-wrap: nowrap;
+  }
+  .accounts.compact .calendar form.row {
+    flex: 1;
+  }
+  .accounts.compact .calendar form.row input {
+    min-width: 0;
+    flex: 1;
+  }
+  .accounts.compact .setup {
+    margin-top: 14px;
   }
   .error {
     color: var(--accent);

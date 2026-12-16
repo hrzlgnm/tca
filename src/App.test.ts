@@ -65,6 +65,7 @@ test('with Accounts, the week view shows; Accounts open from the palette', async
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
   await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Time tracker' })).toBeTruthy()
   // Focus moves in, and the calendar behind can't be reached.
   expect(screen.getByRole('dialog', { name: 'Accounts' }).contains(document.activeElement)).toBe(
     true,
