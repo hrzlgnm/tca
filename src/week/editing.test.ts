@@ -1336,7 +1336,7 @@ test('renaming an Event that ends in the repeated fall-back hour leaves its time
   expect(sent[0][1].fields).toEqual({ title: 'Night shift' })
 })
 
-test('a changed Event time an off-grid time survives an unrelated edit', async () => {
+test('an Event with off-grid times survives an unrelated edit', async () => {
   // 09:07–09:22: not on the quarter-hour grid.
   const odd = timed('Standup', '2026-12-16T09:07:00Z', '2026-12-16T09:22:00Z')
   const sent = serve([odd])
@@ -1396,6 +1396,39 @@ test('an Event end picked after midnight lands on the next day', async () => {
   await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
   await waitFor(() => expect(sent).toHaveLength(1))
   expect(sent[0][1].fields).toMatchObject({ end: '2026-12-17T00:15' })
+})
+
+test('a start picked at the last quarter hour carries the end past midnight (#207)', async () => {
+  const late = timed('Late', '2026-12-16T23:30:00Z', '2026-12-16T23:45:00Z')
+  const sent = serve([late])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Late/ })
+  const popover = await openFirst('Late')
+
+  await setTime(popover, 'Start', '23:45')
+  expect(within(popover).getByRole('button', { name: /^End/ }).textContent).toContain('00:00')
+  expect((within(popover).getByLabelText('End date') as HTMLInputElement).value).toBe('2026-12-17')
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toMatchObject({ end: '2026-12-17T00:00' })
+})
+
+test('Escape in a time menu closes the menu, not the form (#207)', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const end = within(popover).getByRole('button', { name: /^End/ })
+  await fireEvent.click(end)
+  const menu = await within(popover).findByRole('dialog', { name: 'End time' })
+  await fireEvent.keyDown(menu, { key: 'Escape' })
+  await waitFor(() =>
+    expect(within(popover).queryByRole('dialog', { name: 'End time' })).toBeNull(),
+  )
+  // The form stays open, the trigger took focus back, and nothing saved.
+  expect(screen.getByRole('dialog', { name: 'Standup' })).toBeTruthy()
+  expect(document.activeElement).toBe(end)
+  expect(sent).toEqual([])
 })
 
 test('moving the Day moves the End date with it (#207)', async () => {

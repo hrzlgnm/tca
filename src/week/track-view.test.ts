@@ -1174,25 +1174,22 @@ test('a manual booking’s end picked before its start moves past it (#207)', as
   })
 })
 
-test('an entry’s End date can be moved onto another day by hand (#207)', async () => {
-  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+test('a cleared Day field disables booking instead of breaking the dialog', async () => {
+  serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+  })
   render(WeekView, { zone: 'UTC' })
 
-  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
-  await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
-  await fireEvent.click(await screen.findByRole('button', { name: 'tca' }))
-  await fireEvent.input(await screen.findByLabelText('End date'), {
-    target: { value: '2026-12-15' },
-  })
-  await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
-  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
-  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
-  expect(edit.edit).toMatchObject({
-    entryId: 1,
-    start: '2026-12-14T08:00:00Z',
-    end: '2026-12-15T09:00:00Z',
-  })
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  // The only service is preselected (#127): already at confirm.
+  await screen.findByRole('button', { name: /^Book/ })
+  await fireEvent.input(await screen.findByLabelText('Day'), { target: { value: '' } })
+  expect(screen.getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', true)
 })
 
 test('editing a 23:30 manual span times stays on the same day (#126 review)', async () => {

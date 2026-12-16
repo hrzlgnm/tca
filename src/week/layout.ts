@@ -147,12 +147,25 @@ export function splitWall(wall: WallTime): { day: IsoDate; minutes: number } {
 export const wallMinutes = (from: WallTime, to: WallTime) =>
   (Date.parse(`${to}:00Z`) - Date.parse(`${from}:00Z`)) / 60_000
 
-/** Whether a time input's `HH:MM[:SS]` value sits on the quarter-hour
- * grid (#207). */
+/** Whole days from `from` to `to` on the wall calendar; 0 when either
+ * is not a day (#207). */
+export function dayShift(from: string, to: string): number {
+  const day = /^\d{4}-\d{2}-\d{2}$/
+  if (!day.test(from) || !day.test(to)) return 0
+  return (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000
+}
+
+/** The first quarter-hour strictly after a clock time, wrapping past
+ * midnight (#207). */
+export function quarterHourAfter(clock: string): string {
+  const at = Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5))
+  return wallTime('2000-01-01', (Math.floor(at / 15) + 1) * 15).slice(11, 16)
+}
+
+/** Whether a time input's `HH:MM` value sits on the quarter-hour grid (#207). */
 export function onQuarterHour(value: string): boolean {
   if (value === '') return false
-  const [hours, minutes, seconds = 0] = value.split(':').map(Number)
-  return (hours * 3600 + minutes * 60 + seconds) % 900 === 0
+  return (Number(value.slice(0, 2)) * 3600 + Number(value.slice(3, 5)) * 60) % 900 === 0
 }
 
 /** Whether a time input may be committed: a value kept from `seeded` is

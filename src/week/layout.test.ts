@@ -444,7 +444,6 @@ test('a time sits on the quarter-hour grid unless its minutes are off it', () =>
   expect(onQuarterHour('23:45')).toBe(true)
   expect(onQuarterHour('00:00')).toBe(true)
   expect(onQuarterHour('09:07')).toBe(false)
-  expect(onQuarterHour('09:15:30')).toBe(false)
   expect(onQuarterHour('')).toBe(false)
 })
 

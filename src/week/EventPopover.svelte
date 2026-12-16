@@ -43,11 +43,12 @@
   import CalendarPicker from './CalendarPicker.svelte'
   import {
     addDays,
+    dayShift,
     keptOrOnQuarterHour,
+    quarterHourAfter,
     shiftWall,
     splitWall,
     wallMinutes,
-    wallTime,
     zonedInstants,
   } from './layout'
   import Popover from './Popover.svelte'
@@ -210,10 +211,7 @@
   /** Moving the Day moves the End day with it, so an Event keeps its
    * span across midnight (#207). */
   function setDay(next: string) {
-    const shift =
-      day && toDay && next && /^\d{4}-\d{2}-\d{2}$/.test(day) && /^\d{4}-\d{2}-\d{2}$/.test(next)
-        ? (Date.parse(`${next}T00:00:00Z`) - Date.parse(`${day}T00:00:00Z`)) / 86_400_000
-        : 0
+    const shift = dayShift(day, next)
     if (shift) toDay = addDays(toDay, shift)
     day = next
   }
@@ -269,8 +267,10 @@
     if (span > 0) return
     if (zonedInstants(end, zone).length === 2) return
     if (which === 'start' || span === 0) {
-      const at = Number(from.slice(0, 2)) * 60 + Number(from.slice(3, 5))
-      to = wallTime('2000-01-01', (Math.floor(at / 15) + 1) * 15).slice(11, 16)
+      const next = quarterHourAfter(from)
+      // A clamp past midnight carries the End date with it (#207).
+      if (next <= from) toDay = addDays(day, 1)
+      to = next
       return
     }
     toDay = addDays(day, 1)

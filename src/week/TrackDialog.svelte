@@ -37,13 +37,14 @@
   import { duration } from './lane'
   import {
     addDays,
+    dayShift,
     keptOrOnQuarterHour,
+    quarterHourAfter,
     shiftWall,
     splitWall,
     wallAt,
     wallMinutes,
     zonedInstant,
-    wallTime,
     type WallTime,
   } from './layout'
   import Popover from './Popover.svelte'
@@ -152,8 +153,9 @@
    * onto another day (#126); seeded from the span or entry. */
   let day = $state(startWall.slice(0, 10))
   /** The day the End time sits on: seeded from the span or entry, moved
-   * along with the Day, and written by a rolled-over End pick (#207). A
-   * manual span is single-day, so it has none. */
+   * along with the Day, and written by a rolled-over End pick (#207).
+   * Only an Event shows it: entries are single-day (ADR 0007), so theirs
+   * just follows the Day. */
   let toDay = $state(endWall.slice(0, 10))
   let from = $state(startWall.slice(11, 16))
   let to = $state(endWall.slice(11, 16))
@@ -162,10 +164,7 @@
   /** Moving the Day moves the End day with it, so a span keeps its
    * length across midnight (#207). */
   function setDay(next: string) {
-    const shift =
-      day && toDay && next && /^\d{4}-\d{2}-\d{2}$/.test(day) && /^\d{4}-\d{2}-\d{2}$/.test(next)
-        ? (Date.parse(`${next}T00:00:00Z`) - Date.parse(`${day}T00:00:00Z`)) / 86_400_000
-        : 0
+    const shift = dayShift(day, next)
     if (shift && target.kind !== 'manual') toDay = addDays(toDay, shift)
     day = next
   }
@@ -268,8 +267,11 @@
         return
       }
     }
-    const at = Number(from.slice(0, 2)) * 60 + Number(from.slice(3, 5))
-    to = wallTime('2000-01-01', (Math.floor(at / 15) + 1) * 15).slice(11, 16)
+    const clamped = quarterHourAfter(from)
+    // A clamp past midnight carries the End date with it; a manual span
+    // has none, midnight alone still means the coming one (#207).
+    if (clamped <= from && target.kind !== 'manual') toDay = addDays(day, 1)
+    to = clamped
   }
 
   void (async () => {
@@ -841,7 +843,7 @@
             oninput={(event) => setDay(event.currentTarget.value)}
           />
           <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
-          {#if target.kind !== 'manual'}
+          {#if occurrence}
             <input type="date" aria-label="End date" bind:value={toDay} min={day} />
           {/if}
           <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
