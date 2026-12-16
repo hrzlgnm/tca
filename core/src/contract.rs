@@ -240,6 +240,25 @@ pub struct TimeEntryView {
     pub service_id: Option<i64>,
 }
 
+/// An un-clipped snapshot the UI opened before editing a Time entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeEntrySnapshot {
+    pub id: i64,
+    /// RFC 3339 in UTC.
+    pub start: String,
+    pub end: String,
+    pub customer: String,
+    pub project: Option<String>,
+    pub service: String,
+    pub text: Option<String>,
+    pub billable: bool,
+    pub customer_id: Option<i64>,
+    pub project_id: Option<i64>,
+    pub subproject_id: Option<i64>,
+    pub service_id: Option<i64>,
+}
+
 /// [`get_range`]'s answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -7,7 +7,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
@@ -15,7 +15,7 @@ use keyring_core::{CredentialStore, mock};
 use serde_json::{Value, json};
 use tca_core::{
     clockodo::TimeTracker,
-    contract::{self, ErrorKind, OccurrenceId, RangeQuery},
+    contract::{self, ErrorKind, OccurrenceId, RangeQuery, TimeEntrySnapshot},
     store::{CalendarId, NewAccount, Store, StoredTimeEntry},
     tracking::{self, Booking, Choice, EntryEdit},
 };
@@ -34,8 +34,9 @@ const SERVICES: &str = r#"{"paging":{"items_per_page":5000,"current_page":1,"cou
 
 /// The entry Clockodo made from the Standup booking, billable as the
 /// server decided (not as asked).
-const CREATED: &str = r#"{"entry":{"id":900,"customers_id":1,"projects_id":10,"services_id":5,
-"billable":0,"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z",
+const CREATED: &str = r#"{"entry":{"id":900,"customers_name":"Acme","projects_name":"tca","services_name":"Meetings",
+"customers_id":1,"projects_id":10,"services_id":5,"billable":0,
+"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z",
 "duration":900,"text":"Standup","time_insert":"2026-12-14T08:20:00Z"}}"#;
 
 /// The four picker lists, in the order the core asks for them, then the
@@ -68,16 +69,23 @@ SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
 /// Answers each request in turn with `(status, body)`, handing each raw
 /// request (headers and body) back.
-fn fake_clockodo(replies: Vec<(&'static str, &'static str)>) -> (Url, Receiver<String>) {
+fn fake_clockodo_gated(
+    replies: Vec<(&'static str, &'static str)>,
+    pause_at: Option<usize>,
+) -> (Url, Receiver<String>, Option<Sender<()>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
     let (sent, received) = channel();
+    let (release, wait) = channel();
     std::thread::spawn(move || {
-        for (status, body) in replies {
+        for (index, (status, body)) in replies.into_iter().enumerate() {
             let Ok((mut conn, _)) = listener.accept() else {
                 return;
             };
             let _ = sent.send(read_request(&mut conn));
+            if pause_at == Some(index) {
+                let _ = wait.recv();
+            }
             // A request that never gets an answer: the connection drops.
             if status == "DROP" {
                 continue;
@@ -90,7 +98,7 @@ fn fake_clockodo(replies: Vec<(&'static str, &'static str)>) -> (Url, Receiver<S
             );
         }
     });
-    (base, received)
+    (base, received, pause_at.map(|_| release))
 }
 
 /// One whole request: its headers, then as much body as they announce.
@@ -142,6 +150,7 @@ struct Fixture {
     tracker: TimeTracker,
     cal: CalendarId,
     requests: Receiver<String>,
+    release: Option<Sender<()>>,
 }
 
 /// A store holding the Standup, the weekly Series and a second Standup,
@@ -151,6 +160,18 @@ fn fixture(replies: Vec<(&'static str, &'static str)>) -> Fixture {
 }
 
 fn fixture_me(replies: Vec<(&'static str, &'static str)>, me: &'static str) -> Fixture {
+    fixture_me_gated(replies, me, None)
+}
+
+fn fixture_gated(replies: Vec<(&'static str, &'static str)>, pause_at: usize) -> Fixture {
+    fixture_me_gated(replies, ME, Some(pause_at))
+}
+
+fn fixture_me_gated(
+    replies: Vec<(&'static str, &'static str)>,
+    me: &'static str,
+    pause_at: Option<usize>,
+) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
     let account = store
@@ -172,7 +193,8 @@ fn fixture_me(replies: Vec<(&'static str, &'static str)>, me: &'static str) -> F
             .record_server_copy(cal, href, Some("\"1\""), raw.as_bytes())
             .unwrap();
     }
-    let (base, requests) = fake_clockodo([vec![("200 OK", me)], replies].concat());
+    let (base, requests, release) =
+        fake_clockodo_gated([vec![("200 OK", me)], replies].concat(), pause_at);
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     let tracker = TimeTracker::new(Some(keyring), base, APP_ID);
     let store = Mutex::new(store);
@@ -186,6 +208,7 @@ fn fixture_me(replies: Vec<(&'static str, &'static str)>, me: &'static str) -> F
         tracker,
         cal,
         requests,
+        release,
     }
 }
 
@@ -433,10 +456,36 @@ const ONE_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"co
 "time_since":"2026-12-14T09:00:00Z","time_until":"2026-12-14T09:45:00Z","duration":2700,
 "text":"Standup notes","time_insert":"2026-12-14T08:20:00Z"}]}"#;
 
+const CURRENT_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
+"entries":[{"id":900,"customers_name":"Acme","projects_name":"tca","services_name":"Meetings",
+"customers_id":1,"projects_id":10,"services_id":5,"billable":0,
+"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z","duration":900,
+"text":"Standup","time_insert":"2026-12-14T08:20:00Z"}]}"#;
+
+const CHANGED_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
+"entries":[{"id":900,"customers_name":"Acme","projects_name":"tca","services_name":"Meetings",
+"customers_id":1,"projects_id":10,"services_id":5,"billable":1,
+"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z","duration":900,
+"text":"Changed in Clockodo","time_insert":"2026-12-14T08:20:00Z"}]}"#;
+
 /// Editing the Standup's entry: new time, text and billable, same ids.
 fn standup_edit() -> EntryEdit {
     EntryEdit {
         entry_id: 900,
+        expected: TimeEntrySnapshot {
+            id: 900,
+            start: "2026-12-14T08:00:00Z".into(),
+            end: "2026-12-14T08:15:00Z".into(),
+            customer: "Acme".into(),
+            project: Some("tca".into()),
+            service: "Meetings".into(),
+            text: Some("Standup".into()),
+            billable: false,
+            customer_id: Some(1),
+            project_id: Some(10),
+            subproject_id: None,
+            service_id: Some(5),
+        },
         choice: Choice {
             customer_id: 1,
             project_id: Some(10),
@@ -452,7 +501,7 @@ fn standup_edit() -> EntryEdit {
 }
 
 /// Caches one entry directly, as a refresh would have.
-fn seed_entry(f: &Fixture, id: i64, since: &str, until: &str) {
+fn seed_entry(f: &Fixture, id: i64, since: &str, until: &str) -> TimeEntrySnapshot {
     let entry = StoredTimeEntry {
         id,
         since: since.parse::<Timestamp>().unwrap().as_second(),
@@ -460,8 +509,8 @@ fn seed_entry(f: &Fixture, id: i64, since: &str, until: &str) {
         customer: "Acme".into(),
         project: Some("tca".into()),
         service: "Meetings".into(),
-        text: Some("Seeded".into()),
-        billable: true,
+        text: Some("Standup".into()),
+        billable: false,
         customer_id: Some(1),
         project_id: Some(10),
         subproject_id: None,
@@ -470,8 +519,32 @@ fn seed_entry(f: &Fixture, id: i64, since: &str, until: &str) {
     f.store
         .lock()
         .unwrap()
-        .replace_time_entries(i64::MIN..i64::MAX, &[entry])
+        .replace_time_entries(i64::MIN..i64::MAX, std::slice::from_ref(&entry))
         .unwrap();
+    snapshot(&entry)
+}
+
+fn snapshot(entry: &StoredTimeEntry) -> TimeEntrySnapshot {
+    let utc = |seconds: i64| {
+        Timestamp::from_second(seconds)
+            .unwrap()
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
+            .to_string()
+    };
+    TimeEntrySnapshot {
+        id: entry.id,
+        start: utc(entry.since),
+        end: utc(entry.until),
+        customer: entry.customer.clone(),
+        project: entry.project.clone(),
+        service: entry.service.clone(),
+        text: entry.text.clone(),
+        billable: entry.billable,
+        customer_id: entry.customer_id,
+        project_id: entry.project_id,
+        subproject_id: entry.subproject_id,
+        service_id: entry.service_id,
+    }
 }
 
 /// Editing an entry writes only its fields: the Event keeps its marker
@@ -485,7 +558,7 @@ fn editing_a_time_entry_updates_only_its_fields() {
             PICKERS.to_vec(),
             vec![("200 OK", CREATED)],
             picker_lists,
-            vec![("200 OK", UPDATED)],
+            vec![("200 OK", CURRENT_ENTRY), ("200 OK", UPDATED)],
         ]
         .concat(),
     );
@@ -493,7 +566,13 @@ fn editing_a_time_entry_updates_only_its_fields() {
     while f.requests.try_recv().is_ok() {}
 
     let edited = tracking::update_time_entry(&f.tracker, &f.store, &standup_edit()).unwrap();
-    let put = f.requests.try_iter().find(|r| r.contains("PUT")).unwrap();
+    let requests = f.requests.try_iter().collect::<Vec<_>>();
+    let entry_check = requests
+        .iter()
+        .find(|request| request.starts_with("GET /api/v2/entries?"))
+        .unwrap();
+    assert!(entry_check.contains("enhanced_list=1"), "{entry_check}");
+    let put = requests.into_iter().find(|r| r.contains("PUT")).unwrap();
     assert!(put.starts_with("PUT /api/v2/entries/900"), "{put}");
     assert_eq!(edited.entry.text.as_deref(), Some("Standup notes"));
     assert!(!edited.entry.billable);
@@ -525,6 +604,133 @@ fn editing_a_time_entry_updates_only_its_fields() {
         tracking::last_used_choice(&f.store.lock().unwrap()).unwrap(),
         Some(standup_booking(f.cal).choice)
     );
+}
+
+/// Clockodo wins if the entry changed after the lane loaded it: tca
+/// rejects the write, refreshes this entry in the cache, and sends no PUT.
+#[test]
+fn an_entry_changed_after_loading_is_not_overwritten() {
+    let f = fixture([PICKERS[..4].to_vec(), vec![("200 OK", CHANGED_ENTRY)]].concat());
+    let expected = seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+    let edit = EntryEdit {
+        expected,
+        ..standup_edit()
+    };
+
+    let (kind, message) =
+        error_of(tracking::update_time_entry(&f.tracker, &f.store, &edit).unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+    assert!(message.contains("changed in Clockodo"), "{message}");
+
+    assert!(
+        f.requests
+            .try_iter()
+            .all(|request| !request.starts_with("PUT "))
+    );
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    let entry = &range["timeEntries"][0];
+    assert_eq!(entry["text"], "Changed in Clockodo");
+    assert_eq!(entry["billable"], true);
+    assert_eq!(entry["customer"], "Acme");
+    assert_eq!(entry["project"], "tca");
+    assert_eq!(entry["service"], "Meetings");
+}
+
+#[test]
+fn an_old_edit_snapshot_cannot_overwrite_a_refreshed_entry() {
+    let f = fixture(vec![]);
+    let expected = seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+    let refreshed = StoredTimeEntry {
+        id: 900,
+        since: "2026-12-14T08:00:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second(),
+        until: "2026-12-14T08:15:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second(),
+        customer: "Acme".into(),
+        project: Some("tca".into()),
+        service: "Meetings".into(),
+        text: Some("Changed by refresh".into()),
+        billable: true,
+        customer_id: Some(1),
+        project_id: Some(10),
+        subproject_id: None,
+        service_id: Some(5),
+    };
+    f.store
+        .lock()
+        .unwrap()
+        .replace_time_entries(i64::MIN..i64::MAX, std::slice::from_ref(&refreshed))
+        .unwrap();
+    let edit = EntryEdit {
+        expected,
+        ..standup_edit()
+    };
+
+    let (kind, message) =
+        error_of(tracking::update_time_entry(&f.tracker, &f.store, &edit).unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+    assert!(message.contains("changed since it was loaded"), "{message}");
+    assert!(f.requests.try_recv().is_err());
+    assert_eq!(
+        f.store
+            .lock()
+            .unwrap()
+            .time_entries_overlapping(i64::MIN, i64::MAX)
+            .unwrap()[0]
+            .text
+            .as_deref(),
+        Some("Changed by refresh")
+    );
+}
+
+#[test]
+fn a_stale_read_does_not_reconcile_into_a_reconnected_users_cache() {
+    let mut f = fixture_gated(
+        [PICKERS[..4].to_vec(), vec![("200 OK", CHANGED_ENTRY)]].concat(),
+        5,
+    );
+    let expected = seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+    let edit = EntryEdit {
+        expected,
+        ..standup_edit()
+    };
+
+    std::thread::scope(|scope| {
+        let update = scope.spawn(|| tracking::update_time_entry(&f.tracker, &f.store, &edit));
+        loop {
+            let request = f.requests.recv().unwrap();
+            if request.starts_with("GET /api/v2/entries") {
+                break;
+            }
+        }
+
+        let mut next = f.store.lock().unwrap().time_tracker().unwrap().unwrap();
+        next.user_id = 43;
+        next.user_name = "Grace Hopper".into();
+        f.store
+            .lock()
+            .unwrap()
+            .set_time_tracker_then(&next, false, || Ok::<(), tca_core::store::StoreError>(()))
+            .unwrap();
+        f.release.take().unwrap().send(()).unwrap();
+
+        let (kind, message) = error_of(update.join().unwrap().unwrap_err());
+        assert_eq!(kind, ErrorKind::Validation);
+        assert!(message.contains("changed in Clockodo"), "{message}");
+    });
+
+    let cached = f
+        .store
+        .lock()
+        .unwrap()
+        .time_entries_overlapping(i64::MIN, i64::MAX)
+        .unwrap();
+    assert_eq!(cached[0].text.as_deref(), Some("Standup"));
+    assert!(!cached[0].billable);
 }
 
 /// Deleting an entry removes it from the lane and its Event's marker.
@@ -641,7 +847,11 @@ fn an_uncertain_update_resyncs_instead_of_retrying() {
             PICKERS.to_vec(),
             vec![("200 OK", CREATED)],
             picker_lists,
-            vec![("503 Service Unavailable", "{}"), ("200 OK", ONE_ENTRY)],
+            vec![
+                ("200 OK", CURRENT_ENTRY),
+                ("503 Service Unavailable", "{}"),
+                ("200 OK", ONE_ENTRY),
+            ],
         ]
         .concat(),
     );

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     clockodo::{NewEntry, Pickers, TimeTracker, TrackerError},
-    contract::{self, ApiError, ErrorKind, OccurrenceId, TimeEntryView},
+    contract::{self, ApiError, ErrorKind, OccurrenceId, TimeEntrySnapshot, TimeEntryView},
     store::{CalendarId, MappingKey, Store, StoredMapping, StoredTimeEntry, TrackedOccurrence},
 };
 
@@ -61,6 +61,8 @@ fn utc_zone() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct EntryEdit {
     pub entry_id: i64,
+    /// The exact entry snapshot the user opened or the previous Undo step wrote.
+    pub expected: TimeEntrySnapshot,
     pub choice: Choice,
     /// RFC 3339 instants on one day.
     pub start: String,
@@ -116,9 +118,10 @@ impl From<TrackerError> for ApiError {
             TrackerError::NeedsLogin | TrackerError::WrongLogin | TrackerError::NoKeyring => {
                 ErrorKind::NeedsLogin
             }
-            TrackerError::Refused(_) | TrackerError::NotFound(_) | TrackerError::InvalidEmail => {
-                ErrorKind::Validation
-            }
+            TrackerError::Refused(_)
+            | TrackerError::NotFound(_)
+            | TrackerError::Stale(_)
+            | TrackerError::InvalidEmail => ErrorKind::Validation,
             TrackerError::Uncertain(_) => ErrorKind::BookingUncertain,
             TrackerError::RateLimited | TrackerError::Unreachable(_) | TrackerError::Server(_) => {
                 ErrorKind::Network
@@ -460,6 +463,11 @@ pub fn update_time_entry(
     let edit_lock = lock(store).edit_lock()?;
     editable(&current, edit_lock.as_deref(), &edit.zone)?;
     locked_out(store, since, &edit.zone)?;
+    if !matches_snapshot(&current, &edit.expected)? {
+        return Err(ApiError::validation(
+            "this Time entry changed since it was loaded; refresh and try again",
+        ));
+    }
     // The entry and its user are one snapshot: a reconnect during the
     // picker fetch must not send the old user's ids under the new
     // login (#126 review).
@@ -526,6 +534,7 @@ pub fn update_time_entry(
             time_until: &time_until,
             text,
         },
+        &current,
     )?;
     let entry = StoredTimeEntry {
         id: edit.entry_id,
@@ -557,6 +566,25 @@ pub fn update_time_entry(
         occurrence_id,
         stopped_clock: false,
     })
+}
+
+fn matches_snapshot(
+    current: &StoredTimeEntry,
+    expected: &TimeEntrySnapshot,
+) -> Result<bool, ApiError> {
+    let (since, until) = span_of(&expected.start, &expected.end)?;
+    Ok(current.id == expected.id
+        && current.since == since.as_second()
+        && current.until == until.as_second()
+        && current.customer == expected.customer
+        && current.project == expected.project
+        && current.service == expected.service
+        && current.text == expected.text
+        && current.billable == expected.billable
+        && current.customer_id == expected.customer_id
+        && current.project_id == expected.project_id
+        && current.subproject_id == expected.subproject_id
+        && current.service_id == expected.service_id)
 }
 
 /// Deletes Time entry `entry_id` from the Time tracker and the lane

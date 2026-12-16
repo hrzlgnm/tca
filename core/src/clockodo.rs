@@ -49,6 +49,9 @@ pub enum TrackerError {
     /// Clockodo has no such resource (404): kept distinct from a
     /// refusal, because only a 404 proves a deleted entry is gone.
     NotFound(String),
+    /// The entry changed after tca loaded it. The cache is reconciled
+    /// when the same Time tracker is still connected, and no PUT is sent.
+    Stale(String),
     /// The request never got an answer (connect failure, timeout, a body
     /// cut short): Clockodo may or may not have acted on it.
     Unreachable(String),
@@ -73,7 +76,9 @@ impl fmt::Display for TrackerError {
             Self::WrongLogin => f.write_str("Clockodo refused this email address and API key"),
             Self::RateLimited => f.write_str("Clockodo asked tca to slow down; try again later"),
             Self::NeedsLogin => f.write_str("connect Clockodo again in Settings"),
-            Self::Refused(message) | Self::NotFound(message) => f.write_str(message),
+            Self::Refused(message) | Self::NotFound(message) | Self::Stale(message) => {
+                f.write_str(message)
+            }
             Self::Unreachable(what) => write!(f, "could not reach Clockodo: {what}"),
             Self::Uncertain(what) => write!(
                 f,
@@ -298,6 +303,27 @@ impl Api {
             billable: reply.entry.billable.is_some_and(|billable| billable >= 1),
             stopped_clock: false,
         })
+    }
+
+    /// Reads the current entry from the enhanced list, which includes
+    /// its names and text.
+    fn entry(
+        &self,
+        login: Login<'_>,
+        user_id: i64,
+        before: &StoredTimeEntry,
+    ) -> Result<Option<StoredTimeEntry>, TrackerError> {
+        let timestamp = |seconds| {
+            Timestamp::from_second(seconds).map_err(|err| TrackerError::Server(err.to_string()))
+        };
+        let since = timestamp(before.since)?;
+        let until = timestamp(before.until)?;
+        let from = since.saturating_sub(WIDEN).unwrap_or(since);
+        let to = until.saturating_add(WIDEN).unwrap_or(until);
+        Ok(self
+            .entries(login, user_id, from, to)?
+            .into_iter()
+            .find(|entry| entry.id == before.id))
     }
 
     /// Whether `GET /v2/entries/{id}` still finds an entry.
@@ -911,6 +937,7 @@ impl TimeTracker {
         store: &Mutex<Store>,
         id: i64,
         entry: &NewEntry<'_>,
+        before: &StoredTimeEntry,
     ) -> Result<(Created, i64), TrackerError> {
         let span = |text: &str| {
             text.parse::<Timestamp>()
@@ -922,6 +949,30 @@ impl TimeTracker {
             until.saturating_add(WIDEN).unwrap_or(until),
         );
         self.with_login(store, |login, tracker| {
+            match self.api.entry(login, tracker.user_id, before) {
+                Ok(Some(live)) if live != *before => {
+                    reconcile_if_same_user(store, tracker.user_id, id, Some(&live))?;
+                    return Err(TrackerError::Stale(
+                        "this Time entry changed in Clockodo since it was loaded; refresh and try again"
+                            .into(),
+                    ))
+                }
+                Ok(None) => {
+                    reconcile_if_same_user(store, tracker.user_id, id, None)?;
+                    return Err(TrackerError::Stale(
+                        "this Time entry changed in Clockodo since it was loaded; refresh and try again"
+                            .into(),
+                    ))
+                }
+                Ok(Some(_)) => {}
+                Err(TrackerError::NotFound(message)) => {
+                    reconcile_if_same_user(store, tracker.user_id, id, None)?;
+                    return Err(TrackerError::Stale(format!(
+                        "this Time entry changed in Clockodo since it was loaded: {message}"
+                    )));
+                }
+                Err(err) => return Err(err),
+            }
             let lost = match self.api.update(login, id, entry) {
                 Ok(created) => return Ok((created, tracker.user_id)),
                 Err(TrackerError::Unreachable(what) | TrackerError::Server(what)) => what,
@@ -1031,6 +1082,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn reconcile_if_same_user(
+    store: &Mutex<Store>,
+    user_id: i64,
+    entry_id: i64,
+    live: Option<&StoredTimeEntry>,
+) -> Result<(), TrackerError> {
+    let mut store = lock(store);
+    if store.time_tracker()?.map(|tracker| tracker.user_id) == Some(user_id) {
+        if let Some(live) = live {
+            store.record_update(live)?;
+        } else {
+            store.remove_time_entry(entry_id)?;
+        }
+    }
+    Ok(())
 }
 
 /// The API key's keyring entry; `clockodo:` keeps it apart from Accounts.

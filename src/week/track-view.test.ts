@@ -7,7 +7,12 @@ import { emit } from '@tauri-apps/api/event'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../api'
+import {
+  timeEntrySnapshot,
+  type OccurrenceView,
+  type TimeEntryView,
+  type TimeTrackerStatus,
+} from '../api'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
 
@@ -416,6 +421,7 @@ test('clicking a lane entry edits it, and Undo writes the old fields back (#126)
   const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
   expect(edit.edit).toMatchObject({
     entryId: 1,
+    expected: timeEntrySnapshot(mockups),
     choice: { customerId: 1, projectId: 10, serviceId: 5, billable: true },
     start: '2026-12-14T08:00:00Z',
     end: '2026-12-14T09:00:00Z',
@@ -424,6 +430,10 @@ test('clicking a lane entry edits it, and Undo writes the old fields back (#126)
 
   await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
   await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'update_time_entry')).toHaveLength(2))
+  const edits = calls
+    .filter(([cmd]) => cmd === 'update_time_entry')
+    .map(([, args]) => (args as { edit: { expected: unknown } }).edit)
+  expect(edits[1]?.expected).toEqual(timeEntrySnapshot(booked.entry))
 })
 
 test('deleting from the editor removes the entry, and Undo re-books it (#126)', async () => {
@@ -508,6 +518,7 @@ test('dragging a lane entry moves it on drop, keeping its span (#126)', async ()
   const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
   expect(edit.edit).toMatchObject({
     entryId: 1,
+    expected: timeEntrySnapshot(mockups),
     start: '2026-12-14T09:30:00Z',
     end: '2026-12-14T10:30:00Z',
   })

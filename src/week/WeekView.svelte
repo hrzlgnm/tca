@@ -35,6 +35,7 @@
     setCalendarColor,
     setCalendarHidden,
     syncNow,
+    timeEntrySnapshot,
     undoChange,
     undoTracking,
     updateTimeEntry,
@@ -1075,7 +1076,7 @@
     const entry: Entry = {
       label: `Edit “${result.entry.text ?? 'Time entry'}”`,
       changeId: null,
-      ...(prior ? { restoreEdit: prior } : {}),
+      ...(prior ? { restoreEdit: { ...prior, expected: timeEntrySnapshot(result.entry) } } : {}),
     }
     done = [...done, entry]
     undone = []
@@ -1717,6 +1718,7 @@
     }
     const prior: EntryEdit = {
       entryId: entry.id,
+      expected: timeEntrySnapshot(entry),
       choice,
       start: entry.start,
       end: entry.end,
@@ -1759,7 +1761,7 @@
         finish(bookedText(result) + (note ? ` · ${note}` : ''), {
           label: `Move “${result.entry.text ?? 'Time entry'}”`,
           changeId: null,
-          restoreEdit: prior,
+          restoreEdit: { ...prior, expected: timeEntrySnapshot(result.entry) },
         })
       }
     } catch (err) {
