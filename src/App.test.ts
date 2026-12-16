@@ -49,6 +49,33 @@ afterEach(async () => {
   clearMocks()
 })
 
+test.each([
+  { destination: 'first-run setup', accounts: [] },
+  { destination: 'the calendar', accounts: [account] },
+])('startup shows loading before opening $destination', async ({ accounts }) => {
+  let first = true
+  let reply: ((value: unknown) => void) | undefined
+  serve(accounts, {
+    list_accounts: () => {
+      if (first) {
+        first = false
+        return new Promise((resolve) => (reply = resolve))
+      }
+      return accounts
+    },
+  })
+  render(App)
+  expect(screen.getByRole('status').textContent).toBe('Loading accounts…')
+  await vi.waitFor(() => expect(reply).toBeDefined())
+  reply?.(accounts)
+  if (accounts.length) {
+    expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
+  } else {
+    expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
+  }
+  await vi.waitFor(() => expect(screen.queryByText('Loading accounts…')).toBeNull())
+})
+
 test('with no Account yet, Account setup is the first screen', async () => {
   serve([])
   render(App)

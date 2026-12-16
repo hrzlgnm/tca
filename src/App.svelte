@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import Accounts from './Accounts.svelte'
+  import AccountsLoading from './AccountsLoading.svelte'
   import TimeTracker from './TimeTracker.svelte'
   import { displayZone, listAccounts } from './api'
   import Popover from './week/Popover.svelte'
@@ -81,7 +82,11 @@
 <svelte:window onfocus={checkZone} />
 
 <main>
-  {#if screen === 'setup'}
+  {#if screen === 'loading'}
+    <div class="startup">
+      <AccountsLoading />
+    </div>
+  {:else if screen === 'setup'}
     <Accounts bind:working={accountsWorking} />
     <p class="next">
       <button onclick={decide} disabled={accountsWorking}>Open the calendar</button>
@@ -123,10 +128,14 @@
   main {
     height: 100vh;
   }
-  .next {
+  .next,
+  .startup {
     max-width: 36rem;
     margin: 0 auto;
     padding: 0 1rem;
+  }
+  .startup {
+    margin-top: 2rem;
   }
   :global(.config-popover button) {
     min-height: 32px;
