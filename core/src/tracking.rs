@@ -222,6 +222,7 @@ pub fn set_customer_project_default(
     customer_id: i64,
     project_id: Option<i64>,
 ) -> Result<(), ApiError> {
+    let generation = tracker.connection_generation();
     let (snapshot, pickers) = fresh_preference_pickers(tracker, store)?;
     let customer = pickers
         .customers
@@ -240,7 +241,7 @@ pub fn set_customer_project_default(
         })
         .transpose()?;
     let store = lock(store);
-    ensure_same_tracker(&store, &snapshot)?;
+    ensure_same_tracker_generation(&store, &snapshot, tracker, generation)?;
     store.set_time_customer_project_default(
         snapshot.user_id,
         customer_id,
@@ -272,6 +273,7 @@ pub fn set_customer_service_default(
     customer_id: i64,
     service_id: i64,
 ) -> Result<(), ApiError> {
+    let generation = tracker.connection_generation();
     let (snapshot, pickers) = fresh_preference_pickers(tracker, store)?;
     let customer = pickers
         .customers
@@ -284,7 +286,7 @@ pub fn set_customer_service_default(
         .find(|service| service.id == service_id)
         .ok_or_else(|| ApiError::validation("that Service is not currently bookable"))?;
     let store = lock(store);
-    ensure_same_tracker(&store, &snapshot)?;
+    ensure_same_tracker_generation(&store, &snapshot, tracker, generation)?;
     store.set_time_customer_service_default(
         snapshot.user_id,
         customer_id,
@@ -314,6 +316,7 @@ pub fn set_customer_booking_disabled(
     customer_id: i64,
     disabled: bool,
 ) -> Result<(), ApiError> {
+    let generation = tracker.connection_generation();
     let (snapshot, existing) = {
         let store = lock(store);
         let snapshot = store
@@ -324,7 +327,7 @@ pub fn set_customer_booking_disabled(
     };
     if let Some(existing) = existing {
         let store = lock(store);
-        ensure_same_tracker(&store, &snapshot)?;
+        ensure_same_tracker_generation(&store, &snapshot, tracker, generation)?;
         store.set_time_customer_booking_disabled(
             snapshot.user_id,
             customer_id,
@@ -334,14 +337,14 @@ pub fn set_customer_booking_disabled(
         return Ok(());
     }
 
-    let (snapshot, pickers) = fresh_preference_pickers(tracker, store)?;
+    let pickers = tracker.fresh_pickers(store)?;
     let customer = pickers
         .customers
         .iter()
         .find(|customer| customer.id == customer_id)
         .ok_or_else(|| ApiError::validation("that Customer is not currently bookable"))?;
     let store = lock(store);
-    ensure_same_tracker(&store, &snapshot)?;
+    ensure_same_tracker_generation(&store, &snapshot, tracker, generation)?;
     store.set_time_customer_booking_disabled(
         snapshot.user_id,
         customer_id,
@@ -360,6 +363,22 @@ fn fresh_preference_pickers(
         .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
     let pickers = tracker.fresh_pickers(store)?;
     Ok((snapshot, pickers))
+}
+
+fn ensure_same_tracker_generation(
+    store: &Store,
+    snapshot: &crate::store::StoredTimeTracker,
+    tracker: &TimeTracker,
+    generation: u64,
+) -> Result<(), ApiError> {
+    ensure_same_tracker(store, snapshot)?;
+    if tracker.connection_generation() != generation {
+        return Err(ApiError::new(
+            ErrorKind::Validation,
+            "Clockodo was reconnected while saving; reload the settings and try again",
+        ));
+    }
+    Ok(())
 }
 
 fn ensure_same_tracker(
@@ -436,6 +455,25 @@ pub fn book(
     store: &Mutex<Store>,
     booking: &Booking,
 ) -> Result<Booked, ApiError> {
+    book_with_disabled_customer(tracker, store, booking, false)
+}
+
+/// Recreates an entry the user deleted. Undo may restore a Customer that
+/// was disabled after the original entry was booked.
+pub fn restore_deleted_time_entry(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    booking: &Booking,
+) -> Result<Booked, ApiError> {
+    book_with_disabled_customer(tracker, store, booking, true)
+}
+
+fn book_with_disabled_customer(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    booking: &Booking,
+    allow_disabled_customer: bool,
+) -> Result<Booked, ApiError> {
     let _one_at_a_time = lock(&tracker.refreshing);
     // An Event holds the booking together: its link, the double-booking
     // guard and the Tracking mapping keys. Without one (#126) none of
@@ -500,7 +538,7 @@ pub fn book(
         .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
     let pickers = tracker.fresh_pickers(store)?;
     ensure_same_tracker(&lock(store), &picker_tracker)?;
-    ensure_customer_enabled(store, booking.choice.customer_id, false)?;
+    ensure_customer_enabled(store, booking.choice.customer_id, allow_disabled_customer)?;
     let mapping = named(&booking.choice, &pickers)?;
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (time_since, time_until) = (utc(since), utc(until));
@@ -703,6 +741,25 @@ pub fn update_time_entry(
     store: &Mutex<Store>,
     edit: &EntryEdit,
 ) -> Result<Booked, ApiError> {
+    update_time_entry_with_disabled_customer(tracker, store, edit, false)
+}
+
+/// Restores an edit through Undo, which may return to a Customer disabled
+/// after the entry was originally booked.
+pub fn restore_time_entry(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    edit: &EntryEdit,
+) -> Result<Booked, ApiError> {
+    update_time_entry_with_disabled_customer(tracker, store, edit, true)
+}
+
+fn update_time_entry_with_disabled_customer(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    edit: &EntryEdit,
+    allow_disabled_customer: bool,
+) -> Result<Booked, ApiError> {
     let _one_at_a_time = lock(&tracker.refreshing);
     let (since, until) = span_of(&edit.start, &edit.end)?;
     // The single-day invariant binds the new span, not only the entry
@@ -735,7 +792,7 @@ pub fn update_time_entry(
     ensure_customer_enabled(
         store,
         edit.choice.customer_id,
-        current.customer_id == Some(edit.choice.customer_id),
+        allow_disabled_customer || current.customer_id == Some(edit.choice.customer_id),
     )?;
     let mapping = match named(&edit.choice, &pickers) {
         Ok(mapping) => mapping,

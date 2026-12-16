@@ -114,6 +114,7 @@
   let disabledRememberedCustomer = $state(false)
   let disabledRememberedName = $state('')
   let preferenceNotices = $state<string[]>([])
+  let customerPickedExplicitly = $state(false)
 
   // The choice so far; `undefined` is not chosen yet.
   let customerId = $state<number | undefined>()
@@ -300,6 +301,7 @@
    * preselected instead), then the dialog opens at the first missing step —
    * or, when nothing is missing, as the one-line confirm. */
   function seedFrom(remembered: Choice) {
+    customerPickedExplicitly = false
     const usable = pickers ? usableChoice(pickers, remembered) : {}
     const disabledPreference =
       entryTarget?.apply === 'update'
@@ -441,6 +443,7 @@
     if (step === 'customer') {
       customerId = id!
       projectId = subprojectId = serviceId = undefined
+      customerPickedExplicitly = true
       disabledRememberedCustomer = false
       disabledRememberedName = ''
       preferenceNotices = []
@@ -489,6 +492,7 @@
       entryTarget?.apply === 'update' ||
       !pickers ||
       customerId === undefined ||
+      !customerPickedExplicitly ||
       projectId === undefined
     ) {
       return

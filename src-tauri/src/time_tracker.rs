@@ -368,6 +368,26 @@ pub async fn book_tracking(
     Ok(booked)
 }
 
+/// Recreates a deleted Time entry on Undo, including a Customer disabled
+/// since the original booking.
+#[tauri::command]
+pub async fn restore_deleted_time_entry(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    booking: Booking,
+) -> Result<Booked, ApiError> {
+    let restored = tracking(&app, &accounts, move |a| {
+        tracking::restore_deleted_time_entry(&a.tracker, store_of(a)?, &booking)
+    })
+    .await;
+    if matches!(&restored, Err(err) if err.kind == ErrorKind::BookingUncertain) {
+        let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    }
+    let restored = restored?;
+    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    Ok(restored)
+}
+
 /// Replaces a Time entry's fields (#126 editing): awaited, with the
 /// same lost-answer resync as booking. No Occurrence link, Tracking
 /// mapping or last-used choice is written.
@@ -384,6 +404,22 @@ pub async fn update_time_entry(
     // A stale refusal may reconcile the cache before returning an error.
     let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
     edited
+}
+
+/// Restores a Time entry edit on Undo, including a Customer disabled
+/// since the original booking.
+#[tauri::command]
+pub async fn restore_time_entry(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    edit: EntryEdit,
+) -> Result<Booked, ApiError> {
+    let restored = tracking(&app, &accounts, move |a| {
+        tracking::restore_time_entry(&a.tracker, store_of(a)?, &edit)
+    })
+    .await;
+    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    restored
 }
 
 /// Deletes a Time entry the user is editing (#126), as opposed to

@@ -130,8 +130,10 @@ fn main() {
             time_tracker::get_tracking_suggestion,
             time_tracker::get_last_used_choice,
             time_tracker::book_tracking,
+            time_tracker::restore_deleted_time_entry,
             time_tracker::undo_tracking,
             time_tracker::update_time_entry,
+            time_tracker::restore_time_entry,
             time_tracker::delete_time_entry,
         ])
         .run(tauri::generate_context!())

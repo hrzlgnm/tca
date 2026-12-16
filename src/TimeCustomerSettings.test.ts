@@ -195,3 +195,79 @@ test('customers missing from the current bookable list are not customizable', as
     ).toBeNull()
   })
 })
+
+test('rejected preference changes restore their controls', async () => {
+  mockIPC(
+    (cmd) => {
+      switch (cmd) {
+        case 'get_customer_booking_preferences':
+          return [
+            {
+              customerId: 1,
+              customer: 'Acme',
+              projectDefaultSet: true,
+              projectId: 10,
+              project: 'Website',
+              serviceId: 5,
+              service: 'Meetings',
+              disabled: false,
+            },
+          ]
+        case 'get_clockodo_pickers':
+          return {
+            customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+            projects: [
+              {
+                id: 10,
+                customerId: 1,
+                name: 'Website',
+                billableDefault: true,
+                serviceAssignments: [],
+              },
+              {
+                id: 11,
+                customerId: 1,
+                name: 'Support',
+                billableDefault: true,
+                serviceAssignments: [],
+              },
+            ],
+            subprojects: [],
+            services: [
+              { id: 5, name: 'Meetings' },
+              { id: 6, name: 'Development' },
+            ],
+          }
+        case 'set_customer_booking_project_default':
+        case 'set_customer_booking_service_default':
+        case 'set_customer_booking_disabled':
+          throw { kind: 'validation', message: 'Preference rejected' }
+      }
+      throw new Error(`unexpected command ${cmd}`)
+    },
+    { shouldMockEvents: true },
+  )
+
+  render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
+
+  const project = (await screen.findByRole('combobox', {
+    name: 'Default Project for Acme',
+  })) as HTMLSelectElement
+  await fireEvent.change(project, { target: { value: 'project:11' } })
+  await screen.findByText('Preference rejected')
+  await waitFor(() => expect(project.value).toBe('project:10'))
+
+  const service = screen.getByRole('combobox', {
+    name: 'Default Service for Acme',
+  }) as HTMLSelectElement
+  await fireEvent.change(service, { target: { value: 'service:6' } })
+  await screen.findByText('Preference rejected')
+  await waitFor(() => expect(service.value).toBe('service:5'))
+
+  const disabled = screen.getByRole('checkbox', {
+    name: 'Hide Acme from booking choices',
+  }) as HTMLInputElement
+  await fireEvent.click(disabled)
+  await screen.findByText('Preference rejected')
+  await waitFor(() => expect(disabled.checked).toBe(false))
+})

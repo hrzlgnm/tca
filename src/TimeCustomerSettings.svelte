@@ -146,7 +146,11 @@
     return () => void stop.then((unlisten) => unlisten())
   })
 
-  async function save(customerId: number, update: () => Promise<unknown>) {
+  async function save(
+    customerId: number,
+    update: () => Promise<unknown>,
+    rollback: () => void = () => {},
+  ) {
     if (savingCustomer !== null) return
     savingCustomer = customerId
     error = ''
@@ -154,6 +158,7 @@
       await update()
       await refresh()
     } catch (err) {
+      rollback()
       error = failure(err).message
     } finally {
       savingCustomer = null
@@ -169,21 +174,45 @@
   const serviceValue = (row: CustomerRow) =>
     row.serviceId === null ? 'unset' : `service:${row.serviceId}`
 
-  function changeProject(row: CustomerRow, value: string) {
+  function changeProject(row: CustomerRow, value: string, select: HTMLSelectElement) {
     if (value === 'unset') {
-      void save(row.customerId, () => clearCustomerBookingProjectDefault(row.customerId))
+      void save(
+        row.customerId,
+        () => clearCustomerBookingProjectDefault(row.customerId),
+        () => {
+          select.value = projectValue(row)
+        },
+      )
     } else {
       const projectId = value === 'no-project' ? null : Number(value.slice('project:'.length))
-      void save(row.customerId, () => setCustomerBookingProjectDefault(row.customerId, projectId))
+      void save(
+        row.customerId,
+        () => setCustomerBookingProjectDefault(row.customerId, projectId),
+        () => {
+          select.value = projectValue(row)
+        },
+      )
     }
   }
 
-  function changeService(row: CustomerRow, value: string) {
+  function changeService(row: CustomerRow, value: string, select: HTMLSelectElement) {
     if (value === 'unset') {
-      void save(row.customerId, () => clearCustomerBookingServiceDefault(row.customerId))
+      void save(
+        row.customerId,
+        () => clearCustomerBookingServiceDefault(row.customerId),
+        () => {
+          select.value = serviceValue(row)
+        },
+      )
     } else {
       const serviceId = Number(value.slice('service:'.length))
-      void save(row.customerId, () => setCustomerBookingServiceDefault(row.customerId, serviceId))
+      void save(
+        row.customerId,
+        () => setCustomerBookingServiceDefault(row.customerId, serviceId),
+        () => {
+          select.value = serviceValue(row)
+        },
+      )
     }
   }
 
@@ -249,10 +278,16 @@
                 (!row.available && !row.configured) ||
                 savingCustomer !== null ||
                 loading}
-              onchange={(event) =>
-                save(row.customerId, () =>
-                  setCustomerBookingDisabled(row.customerId, event.currentTarget.checked),
-                )}
+              onchange={(event) => {
+                const checkbox = event.currentTarget
+                void save(
+                  row.customerId,
+                  () => setCustomerBookingDisabled(row.customerId, checkbox.checked),
+                  () => {
+                    checkbox.checked = row.disabled
+                  },
+                )
+              }}
             />
             Hide from booking choices
           </label>
@@ -329,7 +364,8 @@
                     !pickers ||
                     savingCustomer !== null ||
                     loading}
-                  onchange={(event) => changeProject(row, event.currentTarget.value)}
+                  onchange={(event) =>
+                    changeProject(row, event.currentTarget.value, event.currentTarget)}
                 >
                   <option value="unset">No default</option>
                   <option value="no-project">No project</option>
@@ -366,7 +402,8 @@
                     !pickers ||
                     savingCustomer !== null ||
                     loading}
-                  onchange={(event) => changeService(row, event.currentTarget.value)}
+                  onchange={(event) =>
+                    changeService(row, event.currentTarget.value, event.currentTarget)}
                 >
                   <option value="unset">No default</option>
                   {#if row.serviceId !== null && !hasService(row)}

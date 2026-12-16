@@ -137,7 +137,8 @@ function serve(served: Served) {
           return served.suggestion ?? null
         case 'get_last_used_choice':
           return served.lastUsed ?? null
-        case 'update_time_entry': {
+        case 'update_time_entry':
+        case 'restore_time_entry': {
           if (served.updateError) throw served.updateError
           const edit = (
             args as { edit: { entryId: number; start: string; end: string; text: string } }
@@ -164,6 +165,7 @@ function serve(served: Served) {
         case 'get_customer_booking_preferences':
           return served.preferences ?? []
         case 'book_tracking':
+        case 'restore_deleted_time_entry':
           if (served.bookError) throw served.bookError
           return served.booked
         case 'undo_tracking':
@@ -399,6 +401,75 @@ test('an unavailable Service default is explained even when a singleton can be s
   expect(screen.getByText('Meetings')).toBeTruthy()
 })
 
+test('a seeded Customer does not apply its Service default after choosing a replacement Project', async () => {
+  const calls = serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+    suggestion: {
+      choice: {
+        customerId: 1,
+        projectId: 99,
+        subprojectId: null,
+        serviceId: 5,
+        billable: true,
+      },
+      customer: 'Acme',
+      project: 'Archived project',
+      subproject: null,
+      service: 'Meetings',
+      via: 'title',
+    },
+    preferences: [
+      {
+        customerId: 1,
+        customer: 'Acme',
+        projectDefaultSet: false,
+        projectId: null,
+        project: null,
+        serviceId: 6,
+        service: 'Development',
+        disabled: false,
+      },
+    ],
+    pickers: {
+      customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+      projects: [
+        {
+          id: 10,
+          customerId: 1,
+          name: 'tca',
+          billableDefault: true,
+          serviceAssignments: [],
+        },
+      ],
+      subprojects: [],
+      services: [
+        { id: 5, name: 'Meetings' },
+        { id: 6, name: 'Development' },
+      ],
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(await screen.findByRole('button', { name: 'tca' })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'tca' }))
+
+  expect(await screen.findByRole('button', { name: 'Meetings' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Development' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /^Book/ })).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Meetings' }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const args = calls.find(([cmd]) => cmd === 'book_tracking')?.[1] as {
+    booking: { choice: { projectId: number; serviceId: number } }
+  }
+  expect(args.booking.choice).toMatchObject({ projectId: 10, serviceId: 5 })
+})
+
 /** Lists containing the lane entries' booked ids, so an editor pre-fills. */
 const entryPickers = {
   customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
@@ -570,11 +641,11 @@ test('clicking a lane entry edits it, and Undo writes the old fields back (#126)
   })
 
   await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
-  await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'update_time_entry')).toHaveLength(2))
-  const edits = calls
-    .filter(([cmd]) => cmd === 'update_time_entry')
-    .map(([, args]) => (args as { edit: { expected: unknown } }).edit)
-  expect(edits[1]?.expected).toEqual(timeEntrySnapshot(booked.entry))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('restore_time_entry'))
+  const restored = calls.find(([cmd]) => cmd === 'restore_time_entry')?.[1] as {
+    edit: { expected: unknown }
+  }
+  expect(restored.edit.expected).toEqual(timeEntrySnapshot(booked.entry))
 })
 
 test('deleting from the editor removes the entry, and Undo re-books it (#126)', async () => {
@@ -588,8 +659,8 @@ test('deleting from the editor removes the entry, and Undo re-books it (#126)', 
   )
 
   await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
-  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
-  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('restore_deleted_time_entry'))
+  const [, args] = calls.find(([cmd]) => cmd === 'restore_deleted_time_entry')!
   // Undo re-books the deletion's fields under the Occurrence it returned,
   // so the tracked marker comes back with the entry (#126 review).
   expect(args.booking).toMatchObject({
@@ -612,11 +683,13 @@ test('an uncertain recreation is not POSTed again by Ctrl-Z after toast Undo (#1
   await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
   await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
-  await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'book_tracking')).toHaveLength(1))
+  await waitFor(() =>
+    expect(calls.filter(([cmd]) => cmd === 'restore_deleted_time_entry')).toHaveLength(1),
+  )
 
   await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('refresh_time_entries'))
-  expect(calls.filter(([cmd]) => cmd === 'book_tracking')).toHaveLength(1)
+  expect(calls.filter(([cmd]) => cmd === 'restore_deleted_time_entry')).toHaveLength(1)
 })
 
 test('an entry before the edit lock opens read-only, with the reason (#126)', async () => {

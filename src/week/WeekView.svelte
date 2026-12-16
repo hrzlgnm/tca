@@ -22,6 +22,8 @@
     CoreEvent,
     createEvent,
     deleteEvent,
+    restoreDeletedTimeEntry,
+    restoreTimeEntry,
     getOccurrence,
     getClockodoStatus,
     acknowledgeSyncOutcome,
@@ -1029,9 +1031,9 @@
     const optimistic = optimisticUndo(entry)
     stepping = true
     try {
-      if (entry.restoreEdit !== undefined) await updateTimeEntry(entry.restoreEdit)
+      if (entry.restoreEdit !== undefined) await restoreTimeEntry(entry.restoreEdit)
       else if (entry.recreate !== undefined) {
-        const recreated = await bookTracking(entry.recreate)
+        const recreated = await restoreDeletedTimeEntry(entry.recreate)
         // The recreation has a new id: older history steps that edited
         // or booked the deleted entry must aim at it (#126 review).
         if (entry.entryId !== undefined && recreated.entry.id !== entry.entryId) {

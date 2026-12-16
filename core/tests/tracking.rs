@@ -435,6 +435,149 @@ fn booking_a_disabled_customer_is_refused_with_an_actionable_error() {
 }
 
 #[test]
+fn undo_can_recreate_an_entry_for_a_customer_disabled_after_booking() {
+    let picker_round = PICKERS[..4].to_vec();
+    let f = fixture(
+        [
+            picker_round.clone(),
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED)],
+        ]
+        .concat(),
+    );
+    tracking::set_customer_booking_disabled(&f.tracker, &f.store, 1, true).unwrap();
+
+    let mut booking = standup_booking(f.cal);
+    booking.occurrence_id = None;
+    let restored = tracking::restore_deleted_time_entry(&f.tracker, &f.store, &booking).unwrap();
+
+    assert_eq!(restored.entry.customer_id, Some(1));
+    assert_eq!(restored.entry.id, 900);
+}
+
+#[test]
+fn undo_can_restore_an_edit_to_a_customer_disabled_after_booking() {
+    let picker_round = PICKERS[..4].to_vec();
+    let f = fixture(
+        [
+            picker_round.clone(),
+            picker_round.clone(),
+            picker_round,
+            vec![("200 OK", CURRENT_GLOBEX_ENTRY), ("200 OK", UPDATED)],
+        ]
+        .concat(),
+    );
+    tracking::set_customer_booking_disabled(&f.tracker, &f.store, 1, true).unwrap();
+
+    let current = StoredTimeEntry {
+        id: 900,
+        since: "2026-12-14T08:00:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second(),
+        until: "2026-12-14T08:15:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second(),
+        customer: "Globex".into(),
+        project: None,
+        service: "Meetings".into(),
+        text: Some("Standup".into()),
+        billable: false,
+        customer_id: Some(2),
+        project_id: None,
+        subproject_id: None,
+        service_id: Some(5),
+    };
+    let expected = snapshot(&current);
+    f.store
+        .lock()
+        .unwrap()
+        .replace_time_entries(i64::MIN..i64::MAX, std::slice::from_ref(&current))
+        .unwrap();
+    let edit = EntryEdit {
+        expected,
+        ..standup_edit()
+    };
+
+    let ordinary_edit = tracking::update_time_entry(&f.tracker, &f.store, &edit).unwrap_err();
+    assert_eq!(ordinary_edit.kind, ErrorKind::StaleMapping);
+
+    let restored = tracking::restore_time_entry(&f.tracker, &f.store, &edit).unwrap();
+    assert_eq!(restored.entry.customer_id, Some(1));
+    assert_eq!(restored.entry.text.as_deref(), Some("Standup notes"));
+}
+
+#[test]
+fn a_preference_save_cannot_commit_after_reconnecting_as_the_same_login() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
+    let (customer_started, wait_for_customer) = channel();
+    let (release_customer, wait_to_release) = channel();
+    let server = std::thread::spawn(move || {
+        let reply = |conn: &mut std::net::TcpStream, body: &str| {
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        };
+        let (mut initial_login, _) = listener.accept().unwrap();
+        let _ = read_request(&mut initial_login);
+        reply(&mut initial_login, ME);
+
+        let (mut customers, _) = listener.accept().unwrap();
+        let _ = read_request(&mut customers);
+        customer_started.send(()).unwrap();
+        let customer_response = std::thread::spawn(move || {
+            wait_to_release.recv().unwrap();
+            reply(&mut customers, CUSTOMERS);
+        });
+
+        let (mut reconnected_login, _) = listener.accept().unwrap();
+        let _ = read_request(&mut reconnected_login);
+        reply(&mut reconnected_login, ME);
+
+        for body in [PROJECTS, SUBPROJECTS, SERVICES] {
+            let (mut picker, _) = listener.accept().unwrap();
+            let _ = read_request(&mut picker);
+            reply(&mut picker, body);
+        }
+        customer_response.join().unwrap();
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    let tracker = TimeTracker::new(Some(keyring), base, APP_ID);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+
+    std::thread::scope(|scope| {
+        let saving =
+            scope.spawn(|| tracking::set_customer_project_default(&tracker, &store, 1, Some(10)));
+        wait_for_customer.recv().unwrap();
+        tracker.disconnect(&store).unwrap();
+        tracker
+            .connect(&store, "ada@example.org", "secret-key")
+            .unwrap();
+        release_customer.send(()).unwrap();
+        let error = saving.join().unwrap().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Validation);
+        assert!(error.message.contains("reconnected"));
+    });
+    server.join().unwrap();
+    assert!(
+        tracking::customer_booking_preferences(&store)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn booking_an_event_posts_one_entry_and_marks_the_occurrence_tracked() {
     let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
 
@@ -626,6 +769,12 @@ const ONE_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"co
 const CURRENT_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
 "entries":[{"id":900,"customers_name":"Acme","projects_name":"tca","services_name":"Meetings",
 "customers_id":1,"projects_id":10,"services_id":5,"billable":0,
+"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z","duration":900,
+"text":"Standup","time_insert":"2026-12-14T08:20:00Z"}]}"#;
+
+const CURRENT_GLOBEX_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
+"entries":[{"id":900,"customers_name":"Globex","services_name":"Meetings",
+"customers_id":2,"services_id":5,"billable":0,
 "time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z","duration":900,
 "text":"Standup","time_insert":"2026-12-14T08:20:00Z"}]}"#;
 
