@@ -393,6 +393,7 @@ fn the_last_used_choice_does_not_cross_clockodo_accounts() {
         start: "2026-12-14T08:00:00Z".into(),
         end: "2026-12-14T08:15:00Z".into(),
         text: String::new(),
+        zone: "UTC".into(),
     };
     tracking::book(&f.tracker, &f.store, &manual).unwrap();
     assert_eq!(
