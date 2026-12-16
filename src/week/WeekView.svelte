@@ -3388,6 +3388,7 @@
     border-radius: 9px;
   }
   .viewswitch button {
+    min-height: 24px;
     padding: 4px 10px;
     border-radius: 7px;
     color: var(--muted);
