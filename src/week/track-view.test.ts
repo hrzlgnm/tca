@@ -157,8 +157,12 @@ function serve(served: Served) {
           }
           return served.updateGate ? served.updateGate.then(apply) : apply()
         }
-        case 'delete_time_entry':
+        case 'delete_time_entry': {
+          const { entryId } = args as { entryId: number }
+          const index = live.findIndex((one) => one.id === entryId)
+          if (index >= 0) live.splice(index, 1)
           return null
+        }
         case 'get_clockodo_pickers':
         case 'get_clockodo_booking_pickers':
           return (
@@ -700,6 +704,7 @@ test('deleting from the editor removes the entry without offering Undo (#126)', 
     expect(calls).toContainEqual(['delete_time_entry', { entryId: 1, zone: 'UTC' }]),
   )
 
+  await waitFor(() => expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull())
   expect(screen.queryByRole('button', { name: /Undo|Redo/ })).toBeNull()
 })
 
@@ -775,7 +780,12 @@ test('a failed drop resyncs from Clockodo before reloading (#126 review)', async
 })
 
 test('Ctrl+dragging a lane entry copies it on drop, unlinked (#126)', async () => {
-  const calls = serve({ tracker: ada, entries: [mockups], booked: manualBooked })
+  const copy = { ...mockups, id: 2, start: '2026-12-14T11:30:00Z', end: '2026-12-14T12:30:00Z' }
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    booked: { ...manualBooked, entry: copy },
+  })
   render(WeekView, { zone: 'UTC' })
 
   const run = await screen.findByRole('button', { name: /Acme · Website/ })
@@ -793,6 +803,9 @@ test('Ctrl+dragging a lane entry copies it on drop, unlinked (#126)', async () =
     end: '2026-12-14T12:30:00Z',
     text: 'Mockups',
   })
+  // The copy is in the lane by then, but must not overlap itself.
+  expect(await screen.findByText(/^Booked 1h/)).toBeTruthy()
+  expect(screen.queryByText(/Overlaps/)).toBeNull()
 })
 
 test('Ctrl+Shift+drop lets you edit a copied Time entry description before booking', async () => {

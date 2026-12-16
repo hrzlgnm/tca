@@ -1643,7 +1643,9 @@
           zone,
         })
         timeEntries = [...timeEntries, result.entry]
-        say(bookedText(result) + (overlapNote() ? ` · ${overlapNote()}` : ''))
+        // The copy is already in the lane: it must not overlap itself.
+        const note = overlapNote(result.entry.id)
+        say(bookedText(result) + (note ? ` · ${note}` : ''))
       } else {
         const result = await updateTimeEntry({ ...prior, start: span.start, end: span.end })
         // Patch the lane from the returned entry at once: the reload
