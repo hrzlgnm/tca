@@ -24,9 +24,12 @@
     <rect x="164" y="356" width="30" height="30" rx="6"/>
     <rect x="212" y="356" width="30" height="30" rx="6"/>
   </g>
-  <circle cx="346" cy="348" r="96" fill="#F8F7FF" stroke="#211A35" stroke-width="18"/>
-  <path d="M346 348V292" fill="none" stroke="#211A35" stroke-linecap="round" stroke-width="20"/>
-  <path d="M346 348l50 30" fill="none" stroke="#211A35" stroke-linecap="round" stroke-width="20"/>
-  <circle cx="346" cy="348" r="16" fill="#7C3AED" stroke="#211A35" stroke-width="10"/>
-  <path d="M346 268v16M442 348h-16M346 428v-16M250 348h16" fill="none" stroke="#A78BFA" stroke-linecap="round" stroke-width="11"/>
+  <g transform="translate(34 34)">
+    <circle cx="346" cy="348" r="112" fill="#F8F7FF"/>
+    <circle cx="346" cy="348" r="96" fill="#F8F7FF" stroke="#211A35" stroke-width="14"/>
+    <path d="M346 348V292" fill="none" stroke="#211A35" stroke-linecap="round" stroke-width="20"/>
+    <path d="M346 348l50 30" fill="none" stroke="#211A35" stroke-linecap="round" stroke-width="20"/>
+    <circle cx="346" cy="348" r="16" fill="#7C3AED" stroke="#211A35" stroke-width="10"/>
+    <path d="M346 268v12M426 348h-12M346 428v-12M266 348h12" fill="none" stroke="#A78BFA" stroke-linecap="round" stroke-width="11"/>
+  </g>
 </svg>
