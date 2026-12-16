@@ -796,16 +796,16 @@
           </button>
         {/each}
       </div>
+      {#if disabledRememberedCustomer}
+        <p class="warn" role="note">
+          The remembered Customer {disabledRememberedName} is disabled in tca. Choose an enabled Customer
+          or re-enable it in Time tracker settings.
+        </p>
+      {/if}
+      {#each preferenceNotices as notice (notice)}
+        <p class="warn" role="note">{notice}</p>
+      {/each}
       {#if step !== 'confirm'}
-        {#if disabledRememberedCustomer}
-          <p class="warn" role="note">
-            The remembered Customer {disabledRememberedName} is disabled in tca. Choose an enabled Customer
-            or re-enable it in Time tracker settings.
-          </p>
-        {/if}
-        {#each preferenceNotices as notice (notice)}
-          <p class="warn" role="note">{notice}</p>
-        {/each}
         <input
           bind:value={query}
           placeholder="Search {step}…"
@@ -831,15 +831,6 @@
           {/each}
         </ul>
       {:else}
-        {#if disabledRememberedCustomer}
-          <p class="warn" role="note">
-            The remembered Customer {disabledRememberedName} is disabled in tca. Choose an enabled Customer
-            or re-enable it in Time tracker settings.
-          </p>
-        {/if}
-        {#each preferenceNotices as notice (notice)}
-          <p class="warn" role="note">{notice}</p>
-        {/each}
         <div class="when">
           <input type="date" bind:value={day} aria-label="Day" />
           <input type="time" bind:value={from} aria-label="Start" {@attach focus} />
