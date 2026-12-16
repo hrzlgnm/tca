@@ -744,6 +744,7 @@
   let toast = $state<Toast | null>(null)
   let toastId = 0
   let toastRemaining = $state(TOAST_MS)
+  let toastExpiresAt = 0
   let toastTimer: ReturnType<typeof setTimeout> | undefined
   let toastProgressTimer: ReturnType<typeof setInterval> | undefined
   function dismissToast() {
@@ -751,13 +752,38 @@
     clearInterval(toastProgressTimer)
     toastTimer = undefined
     toastProgressTimer = undefined
+    toastExpiresAt = 0
     toast = null
+  }
+  function pauseErrorToast() {
+    if (toast?.kind !== 'error' || toastTimer === undefined) return
+    toastRemaining = Math.max(0, toastExpiresAt - Date.now())
+    clearTimeout(toastTimer)
+    toastTimer = undefined
+  }
+  function resumeErrorToast() {
+    if (toast?.kind !== 'error' || toastTimer !== undefined) return
+    const remaining = toastRemaining
+    if (remaining <= 0) {
+      dismissToast()
+      return
+    }
+    toastExpiresAt = Date.now() + remaining
+    toastTimer = setTimeout(dismissToast, remaining)
+  }
+  function onToastFocusOut(event: FocusEvent) {
+    const container = event.currentTarget
+    const next = event.relatedTarget
+    if (!(container instanceof Element) || !(next instanceof Node) || !container.contains(next)) {
+      resumeErrorToast()
+    }
   }
   function showToast(content: ToastContent) {
     dismissToast()
     const startedAt = Date.now()
     const duration = content.kind === 'error' ? ERROR_TOAST_MS : TOAST_MS
     toastRemaining = duration
+    toastExpiresAt = startedAt + duration
     const nextToast = { ...content, id: ++toastId }
     toast = nextToast
     if (nextToast.kind === 'ordinary' && nextToast.undo) {
@@ -770,8 +796,8 @@
   }
   const say = (message: string, undo: Entry | null = null) =>
     showToast({ message, kind: 'ordinary', undo })
-  const fail = (err: unknown) =>
-    showToast({ message: apiError(err).message, kind: 'error', undo: null })
+  const sayError = (message: string) => showToast({ message, kind: 'error', undo: null })
+  const fail = (err: unknown) => sayError(apiError(err).message)
 
   /** One change in the history: how to make it again, and what Undo
    * takes back while it is pending. */
@@ -2360,8 +2386,14 @@
         parts.push(`${failed.length} Calendar${failed.length === 1 ? '' : 's'} could not sync`)
       }
       if (!parts.length) return
-      outcomeStatus = parts.join('; ')
       clearTimeout(outcomeTimer)
+      if (failed.length) {
+        outcomeStatus = null
+        outcomeTimer = undefined
+        sayError(parts.join('; '))
+        return
+      }
+      outcomeStatus = parts.join('; ')
       outcomeTimer = outcomeStatus
         ? setTimeout(() => {
             outcomeStatus = null
@@ -2842,6 +2874,8 @@
       class:toast-error={toast.kind === 'error'}
       role={toast.kind === 'error' ? 'alert' : 'status'}
       data-testid="toast"
+      onfocusin={pauseErrorToast}
+      onfocusout={onToastFocusOut}
       transition:fly={{ y: 12, duration: motion(180) }}
     >
       {#if toast.kind === 'error'}<strong class="toast-error-cue">Error</strong>{/if}

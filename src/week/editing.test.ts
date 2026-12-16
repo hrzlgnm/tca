@@ -79,8 +79,9 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
       if (cmd === 'get_range') return more.get_range?.(args as Args) ?? { occurrences }
       // The syncing note's mount-time activity ask is not a mutation.
       if (cmd === 'sync_activity') return false
-      if (cmd === 'sync_outcomes') return []
-      if (cmd === 'acknowledge_sync_outcome') return true
+      if (cmd === 'sync_outcomes') return more.sync_outcomes?.(args as Args) ?? []
+      if (cmd === 'acknowledge_sync_outcome')
+        return more.acknowledge_sync_outcome?.(args as Args) ?? true
       // No Time tracker: these tests are about Events.
       if (cmd === 'get_clockodo_status') return null
       if (cmd === 'get_occurrence') {
@@ -196,6 +197,61 @@ test('a failed save is an assertive, dismissible error toast', async () => {
   expect(within(toast).queryByRole('button', { name: /Undo/ })).toBeNull()
   await fireEvent.click(within(toast).getByRole('button', { name: 'Dismiss' }))
   expect(screen.queryByTestId('toast')).toBeNull()
+})
+
+test('an error toast pauses its timeout while focused and resumes on blur', async () => {
+  const sent = serve([standup()], {
+    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+    update_event: () => {
+      throw { kind: 'network', message: 'offline' }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Daily' } })
+
+  vi.useFakeTimers({
+    toFake: ['Date', 'setTimeout', 'clearTimeout'],
+    now: new Date('2026-12-16T10:30:00Z'),
+  })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await vi.waitFor(() => expect(sent).toHaveLength(1))
+
+  const toast = screen.getByRole('alert')
+  const dismiss = within(toast).getByRole('button', { name: 'Dismiss' })
+  await vi.advanceTimersByTimeAsync(4_000)
+  await fireEvent.focusIn(dismiss)
+  await vi.advanceTimersByTimeAsync(12_000)
+  expect(screen.getByRole('alert')).toBe(toast)
+
+  await fireEvent.focusOut(toast, { relatedTarget: document.body })
+  await vi.advanceTimersByTimeAsync(6_000)
+  expect(screen.getByRole('alert')).toBe(toast)
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(screen.queryByTestId('toast')).toBeNull()
+})
+
+test('a failed Calendar sync outcome uses an error toast', async () => {
+  serve([], {
+    sync_outcomes: () => [
+      {
+        accounts: [
+          {
+            account: 1,
+            calendars: [{ calendarId: 1, name: 'Work', change: 'failed', message: 'offline' }],
+          },
+        ],
+      },
+    ],
+    acknowledge_sync_outcome: () => true,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const toast = await screen.findByRole('alert')
+  expect(toast.textContent).toContain('1 Calendar could not sync')
+  expect(within(toast).getByText('Error')).toBeTruthy()
 })
 
 test('Tab selects in time order, and Alt+arrows move a one-off on each nudge', async () => {
