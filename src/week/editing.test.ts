@@ -456,6 +456,54 @@ test('dragging on empty grid opens a new Event popover, and Enter creates it', a
   )
 })
 
+test('a created Event is drawn at once and settles from the core, and a stale pull leaves it (#221)', async () => {
+  let releaseRange!: () => void
+  const rangeGate = new Promise<void>((resolve) => (releaseRange = resolve))
+  let releaseCreate!: () => void
+  const createGate = new Promise<void>((resolve) => (releaseCreate = resolve))
+  let reads = 0
+  const created = timed('Focus', '2026-12-17T13:00:00Z', '2026-12-17T14:30:00Z', {
+    pending: true,
+  })
+  serve([], {
+    get_range: () => {
+      reads++
+      // The pull begun before the create answers stale; the one after it
+      // answers from the core, which already holds the Event.
+      if (reads === 1) return { occurrences: [] }
+      if (reads === 2) return rangeGate.then(() => ({ occurrences: [] }))
+      return { occurrences: [created] }
+    },
+    create_event: () => createGate.then(() => ({ upserted: [created], removed: [] })),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14.5))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Focus' } })
+  // A pull that began before the create: its stale answer must not undo it.
+  await emit('calendarChanged', { calendarIds: [1] })
+  await waitFor(() => expect(reads).toBe(2))
+  await fireEvent.keyDown(title, { key: 'Enter' })
+
+  // There already, before the core has answered: the preview stands in,
+  // with the typed title, and is not doubled.
+  expect(screen.getAllByRole('article', { name: /Focus/ })).toHaveLength(1)
+  releaseCreate()
+
+  const card = await screen.findByRole('article', { name: /Focus/ })
+  // Locally applied, still a Pending change: shown as such without waiting.
+  expect(card.getAttribute('title')).toBe('Not synced yet')
+  expect(screen.getAllByRole('article', { name: /Focus/ })).toHaveLength(1)
+
+  releaseRange()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(screen.getAllByRole('article', { name: /Focus/ })).toHaveLength(1)
+})
+
 test('empty custom reminder does not select At start, but explicit zero does', async () => {
   serve([])
   render(WeekView, { zone: 'UTC' })
@@ -1146,6 +1194,62 @@ test('Delete on a one-off deletes it without offering Undo', async () => {
   await waitFor(() => expect(sent).toHaveLength(1))
   expect(sent[0]).toEqual(['delete_event', { id: standup().id, scope: 'all', displayZone: 'UTC' }])
   expect(within(await findToast()).queryByRole('button', { name: /Undo|Redo/ })).toBeNull()
+})
+
+test('a deleted Event leaves at once, and a stale range read does not resurrect it (#221)', async () => {
+  let releaseRange!: () => void
+  const rangeGate = new Promise<void>((resolve) => (releaseRange = resolve))
+  let releaseDelete!: () => void
+  const deleteGate = new Promise<void>((resolve) => (releaseDelete = resolve))
+  let reads = 0
+  const sent = serve([standup()], {
+    get_range: () => {
+      reads++
+      // The pull begun before the delete answers stale; the one after it
+      // answers from the core, which no longer holds the Event.
+      if (reads === 1) return { occurrences: [standup()] }
+      if (reads === 2) return rangeGate.then(() => ({ occurrences: [standup()] }))
+      return { occurrences: [] }
+    },
+    delete_event: () => deleteGate.then(() => ({ upserted: [], removed: [standup().id] })),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  // A pull that began before the delete: its stale answer must not bring it back.
+  await emit('calendarChanged', { calendarIds: [1] })
+  await waitFor(() => expect(reads).toBe(2))
+
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  await waitFor(() => expect(sent.map(([cmd]) => cmd)).toContain('delete_event'))
+  // Gone before the core has answered.
+  expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull()
+  releaseDelete()
+  await waitFor(() => expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull())
+
+  releaseRange()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull()
+})
+
+test('a failed Event deletion brings it back from the core (#221)', async () => {
+  let refuse!: () => void
+  serve([standup()], {
+    delete_event: () =>
+      new Promise((_, reject) => {
+        refuse = () => reject({ kind: 'internal', message: 'the store refused' })
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+
+  // Hidden while the core works, restored with the error when it refuses.
+  await waitFor(() => expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull())
+  refuse()
+  expect((await findToast()).textContent).toContain('the store refused')
+  expect(await screen.findByRole('article', { name: /Standup/ })).toBeTruthy()
 })
 
 /** Clicks a card: a press and release on the sized grid without travel. */
