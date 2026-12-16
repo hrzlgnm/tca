@@ -195,7 +195,7 @@ fn standup(cal: CalendarId) -> OccurrenceId {
 /// Booking the Standup as Acme › tca › Meetings, billable, at its own time.
 fn standup_booking(cal: CalendarId) -> Booking {
     Booking {
-        occurrence_id: standup(cal),
+        occurrence_id: Some(standup(cal)),
         choice: Choice {
             customer_id: 1,
             project_id: Some(10),
@@ -313,6 +313,104 @@ fn booking_an_event_posts_one_entry_and_marks_the_occurrence_tracked() {
     );
 }
 
+/// Booking with no Occurrence involved (#126): the entry posts the same
+/// way, lands in the lane, links to nothing and marks no Event — and the
+/// choice becomes the last-used one a manual booking starts from.
+#[test]
+fn booking_without_an_event_posts_an_unlinked_entry_and_remembers_the_choice() {
+    let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
+
+    let manual = Booking {
+        occurrence_id: None,
+        choice: Choice {
+            customer_id: 1,
+            project_id: Some(10),
+            subproject_id: None,
+            service_id: 5,
+            billable: true,
+        },
+        start: "2026-12-14T08:00:00Z".into(),
+        end: "2026-12-14T08:15:00Z".into(),
+        text: String::new(),
+    };
+    let booked = tracking::book(&f.tracker, &f.store, &manual).unwrap();
+    assert_eq!(booked.occurrence_id, None);
+    assert_eq!(booked.entry.id, 900);
+
+    // The entry is in the lane; no Event is marked tracked, and no
+    // Tracking mapping was stored for one.
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    assert_eq!(range["timeEntries"][0]["id"], 900);
+    assert_eq!(
+        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
+        Value::Null
+    );
+    assert_eq!(
+        tracking::suggestion(&f.store.lock().unwrap(), &standup(f.cal)).unwrap(),
+        None
+    );
+    // The choice is remembered for the next manual booking.
+    assert_eq!(
+        tracking::last_used_choice(&f.store.lock().unwrap()).unwrap(),
+        Some(manual.choice.clone())
+    );
+}
+
+const ME_OTHER: &str = r#"{"data":{"id":43,"name":"Bob","email":"bob@example.org"}}"#;
+
+/// The last-used choice belongs to the user who booked it: after
+/// switching Clockodo accounts it reads as none (#126 review).
+#[test]
+fn the_last_used_choice_does_not_cross_clockodo_accounts() {
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED), ("200 OK", ME_OTHER)],
+        ]
+        .concat(),
+    );
+    let manual = Booking {
+        occurrence_id: None,
+        choice: Choice {
+            customer_id: 1,
+            project_id: Some(10),
+            subproject_id: None,
+            service_id: 5,
+            billable: true,
+        },
+        start: "2026-12-14T08:00:00Z".into(),
+        end: "2026-12-14T08:15:00Z".into(),
+        text: String::new(),
+    };
+    tracking::book(&f.tracker, &f.store, &manual).unwrap();
+    assert_eq!(
+        tracking::last_used_choice(&f.store.lock().unwrap()).unwrap(),
+        Some(manual.choice.clone())
+    );
+    f.tracker
+        .connect(&f.store, "bob@example.org", "other-key")
+        .unwrap();
+    assert_eq!(
+        tracking::last_used_choice(&f.store.lock().unwrap()).unwrap(),
+        None
+    );
+}
+
+/// An Event-based booking also becomes the last-used choice, so a manual
+/// booking after it starts where the last booking left off (#126).
+#[test]
+fn an_event_booking_updates_the_last_used_choice() {
+    let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
+    let none_yet = tracking::last_used_choice(&f.store.lock().unwrap()).unwrap();
+    assert_eq!(none_yet, None);
+
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    assert_eq!(
+        tracking::last_used_choice(&f.store.lock().unwrap()).unwrap(),
+        Some(standup_booking(f.cal).choice)
+    );
+}
+
 /// The JSON of the error a failed call returns.
 fn error_of(err: contract::ApiError) -> (ErrorKind, String) {
     (err.kind, err.message)
@@ -386,7 +484,7 @@ fn a_booking_becomes_the_mapping_suggested_by_series_first_then_by_title() {
         &f.tracker,
         &f.store,
         &Booking {
-            occurrence_id: weekly.clone(),
+            occurrence_id: Some(weekly.clone()),
             choice: Choice {
                 customer_id: 2,
                 project_id: None,

@@ -15,7 +15,7 @@ use tca_core::{
     clockodo::{Pickers, Refresh, TrackerError},
     contract::{self, ApiError, ErrorKind, OccurrenceId, events},
     store::StoredTimeTracker,
-    tracking::{self, Booked, Booking, Suggestion, Undone},
+    tracking::{self, Booked, Booking, Choice, Suggestion, Undone},
 };
 
 use crate::accounts::{Accounts, Failure};
@@ -204,8 +204,23 @@ pub async fn get_tracking_suggestion(
     .await
 }
 
+/// The most recent successful booking's Choice (#126), pre-filling
+/// occurrence-free booking only. Local only: it answers with no tracker
+/// connected, and `None` before the first booking.
+#[tauri::command]
+pub async fn get_last_used_choice(
+    app: AppHandle,
+    accounts: Shared<'_>,
+) -> Result<Option<Choice>, ApiError> {
+    tracking(&app, &accounts, |a| {
+        tracking::last_used_choice(&store_of(a)?.lock().unwrap_or_else(|p| p.into_inner()))
+    })
+    .await
+}
+
 /// Books one Time entry from an Occurrence; awaited, never queued, since
-/// Clockodo's POST is not idempotent.
+/// Clockodo's POST is not idempotent. Without an Occurrence it books a
+/// manual Time entry (#126).
 #[tauri::command]
 pub async fn book_tracking(
     app: AppHandle,
@@ -215,7 +230,14 @@ pub async fn book_tracking(
     let booked = tracking(&app, &accounts, move |a| {
         tracking::book(&a.tracker, store_of(a)?, &booking)
     })
-    .await?;
+    .await;
+    // An uncertain outcome may already have adopted the entry into
+    // the cache: the lane must hear about it even though booking did
+    // not succeed (#126 review).
+    if matches!(&booked, Err(err) if err.kind == ErrorKind::BookingUncertain) {
+        let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    }
+    let booked = booked?;
     let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
     Ok(booked)
 }

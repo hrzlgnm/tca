@@ -190,6 +190,29 @@ ALTER TABLE calendars ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE calendars ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE calendars ADD COLUMN display_name_override TEXT;
 "#,
+    r#"
+-- The most recent successful booking's Choice (issue #126), pre-filling
+-- occurrence-free booking only. Always replaced, never keyed: Times and
+-- text are not remembered, and it is not a Tracking mapping.
+CREATE TABLE last_used_choice (
+    singleton     INTEGER PRIMARY KEY CHECK (singleton = 1),
+    customer_id   INTEGER NOT NULL,
+    customer      TEXT NOT NULL,
+    project_id    INTEGER,
+    project       TEXT,
+    subproject_id INTEGER,
+    subproject    TEXT,
+    service_id    INTEGER NOT NULL,
+    service       TEXT NOT NULL,
+    billable      INTEGER NOT NULL
+);
+"#,
+    r#"
+-- The last-used Choice belongs to one Clockodo user (#126 review):
+-- another account's colliding ids must never pre-fill a booking.
+-- Rows written before this column read back as no choice.
+ALTER TABLE last_used_choice ADD COLUMN user_id INTEGER;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -223,6 +246,69 @@ pub struct StoredMapping {
     pub service: String,
     /// What was asked for; Clockodo may have booked otherwise.
     pub billable: bool,
+}
+
+/// The most recent successful booking's Choice (#126): the same ids and
+/// names a Tracking mapping stores, but deliberately a different type —
+/// it is keyed by nothing and is not a Tracking mapping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredChoice {
+    pub customer_id: i64,
+    pub customer: String,
+    pub project_id: Option<i64>,
+    pub project: Option<String>,
+    pub subproject_id: Option<i64>,
+    pub subproject: Option<String>,
+    pub service_id: i64,
+    pub service: String,
+    pub billable: bool,
+}
+
+impl From<&StoredMapping> for StoredChoice {
+    fn from(mapping: &StoredMapping) -> Self {
+        Self {
+            customer_id: mapping.customer_id,
+            customer: mapping.customer.clone(),
+            project_id: mapping.project_id,
+            project: mapping.project.clone(),
+            subproject_id: mapping.subproject_id,
+            subproject: mapping.subproject.clone(),
+            service_id: mapping.service_id,
+            service: mapping.service.clone(),
+            billable: mapping.billable,
+        }
+    }
+}
+
+impl From<StoredChoice> for StoredMapping {
+    fn from(choice: StoredChoice) -> Self {
+        Self {
+            customer_id: choice.customer_id,
+            customer: choice.customer,
+            project_id: choice.project_id,
+            project: choice.project,
+            subproject_id: choice.subproject_id,
+            subproject: choice.subproject,
+            service_id: choice.service_id,
+            service: choice.service,
+            billable: choice.billable,
+        }
+    }
+}
+
+/// The nine shared columns of `tracking_mappings` and `last_used_choice`.
+fn choice_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredChoice> {
+    Ok(StoredChoice {
+        customer_id: row.get(0)?,
+        customer: row.get(1)?,
+        project_id: row.get(2)?,
+        project: row.get(3)?,
+        subproject_id: row.get(4)?,
+        subproject: row.get(5)?,
+        service_id: row.get(6)?,
+        service: row.get(7)?,
+        billable: row.get(8)?,
+    })
 }
 
 /// An Occurrence booked into a Time entry. `recurrence_id` is empty for a
@@ -784,12 +870,14 @@ impl Store {
     }
 
     /// Records a booking in one go: the new Time entry in the cache, the
-    /// Occurrence's link to it, and `mapping` under every key in `keys`,
-    /// replacing what was there (decision #18).
+    /// Occurrence's link to it when the booking came from an Event, and
+    /// `mapping` under every key in `keys`, replacing what was there
+    /// (decision #18). Every successful booking also becomes the
+    /// last-used Choice a manual booking starts from (#126).
     pub fn record_booking(
         &mut self,
         entry: &StoredTimeEntry,
-        occurrence: &TrackedOccurrence,
+        occurrence: Option<&TrackedOccurrence>,
         keys: &[MappingKey],
         mapping: &StoredMapping,
     ) -> Result<(), StoreError> {
@@ -809,14 +897,39 @@ impl Store {
                 entry.billable
             ],
         )?;
+        if let Some(occurrence) = occurrence {
+            tx.execute(
+                "INSERT INTO tracked_occurrences (calendar_id, uid, recurrence_id, entry_id)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    occurrence.calendar.raw(),
+                    occurrence.uid,
+                    occurrence.recurrence_id,
+                    entry.id
+                ],
+            )?;
+        }
+        let user_id: Option<i64> = tx
+            .query_row("SELECT user_id FROM time_tracker WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
         tx.execute(
-            "INSERT INTO tracked_occurrences (calendar_id, uid, recurrence_id, entry_id)
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR REPLACE INTO last_used_choice
+                 (singleton, customer_id, customer, project_id, project,
+                  subproject_id, subproject, service_id, service, billable, user_id)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
-                occurrence.calendar.raw(),
-                occurrence.uid,
-                occurrence.recurrence_id,
-                entry.id
+                mapping.customer_id,
+                mapping.customer,
+                mapping.project_id,
+                mapping.project,
+                mapping.subproject_id,
+                mapping.subproject,
+                mapping.service_id,
+                mapping.service,
+                mapping.billable,
+                user_id
             ],
         )?;
         for key in keys {
@@ -855,21 +968,28 @@ impl Store {
                         service_id, service, billable
                  FROM tracking_mappings WHERE kind = ?1 AND key = ?2",
                 params![kind, key],
-                |row| {
-                    Ok(StoredMapping {
-                        customer_id: row.get(0)?,
-                        customer: row.get(1)?,
-                        project_id: row.get(2)?,
-                        project: row.get(3)?,
-                        subproject_id: row.get(4)?,
-                        subproject: row.get(5)?,
-                        service_id: row.get(6)?,
-                        service: row.get(7)?,
-                        billable: row.get(8)?,
-                    })
-                },
+                choice_row,
             )
-            .optional()?)
+            .optional()?
+            .map(StoredMapping::from))
+    }
+
+    /// The Choice of the most recent successful booking, if any (#126):
+    /// only the connected user's own — another account's ids are
+    /// meaningless here even where they collide numerically.
+    pub fn last_used_choice(&self) -> Result<Option<StoredChoice>, StoreError> {
+        let current = self.time_tracker()?.map(|tracker| tracker.user_id);
+        let stored = self.conn.query_row(
+            "SELECT customer_id, customer, project_id, project, subproject_id, subproject,
+                    service_id, service, billable, user_id
+             FROM last_used_choice WHERE singleton = 1",
+            [],
+            |row| Ok((choice_row(row)?, row.get::<_, Option<i64>>(9)?)),
+        );
+        Ok(match (stored.optional()?, current) {
+            (Some((choice, Some(user))), Some(now)) if user == now => Some(choice),
+            _ => None,
+        })
     }
 
     /// Every Occurrence booked into a Time entry still cached, with that

@@ -30,16 +30,19 @@ pub struct Choice {
     pub billable: bool,
 }
 
-/// One booking from the tracking dialog.
+/// One booking from the tracking dialog. Without an Occurrence (#126)
+/// it is a manual Time entry: same fields, no Event link, no Tracking
+/// mapping read or written.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Booking {
-    pub occurrence_id: OccurrenceId,
+    pub occurrence_id: Option<OccurrenceId>,
     pub choice: Choice,
     /// RFC 3339 instants; the Event's own times unless edited.
     pub start: String,
     pub end: String,
-    /// The entry's description; the Event title unless edited.
+    /// The entry's description; the Event title unless edited, empty
+    /// for a manual booking.
     pub text: String,
 }
 
@@ -48,7 +51,7 @@ pub struct Booking {
 #[serde(rename_all = "camelCase")]
 pub struct Booked {
     pub entry: TimeEntryView,
-    pub occurrence_id: OccurrenceId,
+    pub occurrence_id: Option<OccurrenceId>,
     /// Booking it stopped the user's running clock; Undo won't restart it.
     pub stopped_clock: bool,
 }
@@ -141,43 +144,64 @@ pub fn suggestion(store: &Store, id: &OccurrenceId) -> Result<Option<Suggestion>
     Ok(None)
 }
 
-/// Books one Time entry for an Occurrence, once: a booked Occurrence is
-/// refused (`doubleBooking`), and so is a choice Clockodo no longer offers
-/// (`staleMapping`). On success the entry joins the lane, the Occurrence
-/// is linked to it, and the choice becomes the Event's Tracking mapping.
+/// The Choice of the most recent successful booking — manual or from an
+/// Event — pre-filling occurrence-free booking only (#126). Stale ids
+/// are the caller's to fall back on, as with a Tracking mapping.
+pub fn last_used_choice(store: &Store) -> Result<Option<Choice>, ApiError> {
+    Ok(store.last_used_choice()?.map(|choice| Choice {
+        customer_id: choice.customer_id,
+        project_id: choice.project_id,
+        subproject_id: choice.subproject_id,
+        service_id: choice.service_id,
+        billable: choice.billable,
+    }))
+}
+
+/// Books one Time entry, once: from an Occurrence, or manually without
+/// one (#126). A booked Occurrence is refused (`doubleBooking`), and so
+/// is a choice Clockodo no longer offers (`staleMapping`). On success
+/// the entry joins the lane; from an Event it is linked to the
+/// Occurrence and the choice becomes its Tracking mapping, while a
+/// manual entry links to nothing and writes no mapping. Either way the
+/// choice becomes the last-used Choice.
 pub fn book(
     tracker: &TimeTracker,
     store: &Mutex<Store>,
     booking: &Booking,
 ) -> Result<Booked, ApiError> {
     let _one_at_a_time = lock(&tracker.refreshing);
-    let id = &booking.occurrence_id;
-    let occurrence = TrackedOccurrence {
-        calendar: CalendarId::from_raw(id.calendar_id),
-        uid: id.uid.clone(),
-        recurrence_id: id.recurrence_id.clone().unwrap_or_default(),
-    };
-    let keys = {
-        let store = lock(store);
-        let local = contract::find_event(&store, id)?;
-        if store
-            .tracked_occurrences()?
-            .iter()
-            .any(|(tracked, _)| *tracked == occurrence)
-        {
-            return Err(ApiError::new(
-                ErrorKind::DoubleBooking,
-                "this Event is already tracked",
-            ));
+    // An Event holds the booking together: its link, the double-booking
+    // guard and the Tracking mapping keys. Without one (#126) none of
+    // them apply — the entry simply joins the lane unlinked.
+    let (occurrence, keys) = match &booking.occurrence_id {
+        Some(id) => {
+            let occurrence = TrackedOccurrence {
+                calendar: CalendarId::from_raw(id.calendar_id),
+                uid: id.uid.clone(),
+                recurrence_id: id.recurrence_id.clone().unwrap_or_default(),
+            };
+            let store = lock(store);
+            let local = contract::find_event(&store, id)?;
+            if store
+                .tracked_occurrences()?
+                .iter()
+                .any(|(tracked, _)| *tracked == occurrence)
+            {
+                return Err(ApiError::new(
+                    ErrorKind::DoubleBooking,
+                    "this Event is already tracked",
+                ));
+            }
+            let mut keys = Vec::new();
+            if local.event.is_series() {
+                keys.push(MappingKey::Series(local.event.uid().to_owned()));
+            }
+            if let Some(title) = local.event.summary().filter(|title| !title.is_empty()) {
+                keys.push(MappingKey::Title(title));
+            }
+            (Some(occurrence), keys)
         }
-        let mut keys = Vec::new();
-        if local.event.is_series() {
-            keys.push(MappingKey::Series(local.event.uid().to_owned()));
-        }
-        if let Some(title) = local.event.summary().filter(|title| !title.is_empty()) {
-            keys.push(MappingKey::Title(title));
-        }
-        keys
+        None => (None, Vec::new()),
     };
     let instant = |text: &str| {
         text.parse::<Timestamp>()
@@ -186,6 +210,14 @@ pub fn book(
     let (since, until) = (instant(&booking.start)?, instant(&booking.end)?);
     if until <= since {
         return Err(ApiError::validation("the entry must end after it starts"));
+    }
+    // A manual Time entry is single-day: never created into a span of
+    // a day or more (#126 review). An Event's overnight span books as
+    // it always has.
+    if booking.occurrence_id.is_none() && (until - since).as_secs() >= 86_400 {
+        return Err(ApiError::validation(
+            "a Time entry cannot span more than a day",
+        ));
     }
     // The recheck bypasses the picker cache with a fresh fetch (#127),
     // which also reseeds it with what Clockodo offers now.
@@ -216,19 +248,55 @@ pub fn book(
         text: text.map(str::to_owned),
         billable: created.billable,
     };
-    let mut store = lock(store);
-    // Reconnected as someone else (or disconnected) while Clockodo
-    // answered: the entry is the previous login's, not this cache's.
-    if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
-        return Err(ApiError::validation(
-            "Clockodo was reconnected while booking: the entry went to the previous login; \
-             check its Time entries in Clockodo",
-        ));
+    let recorded = {
+        let mut store = lock(store);
+        // Reconnected as someone else (or disconnected) while Clockodo
+        // answered: the entry is the previous login's, not this cache's.
+        if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+            return Err(ApiError::validation(
+                "Clockodo was reconnected while booking: the entry went to the previous login; \
+                 check its Time entries in Clockodo",
+            ));
+        }
+        store.record_booking(&entry, occurrence.as_ref(), &keys, &mapping)
+    };
+    if recorded.is_err() {
+        // Reconnected meanwhile: adopt and the retry would run under
+        // the new login and cache the old user's entry there — surface
+        // the uncertain outcome instead, naming the created entry.
+        if lock(store).time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+            return Err(ApiError::new(
+                ErrorKind::BookingUncertain,
+                format!(
+                    "Clockodo created entry #{} but the account changed before it could be \
+                     recorded locally; refresh the lane instead of booking again",
+                    created.id
+                ),
+            ));
+        }
+        // Clockodo confirmed the entry but the local write failed:
+        // resync the span into the cache and record once more — never
+        // surface a retryable failure that invites a duplicate POST.
+        let widen = jiff::SignedDuration::from_hours(24);
+        let from = since.checked_sub(widen).unwrap_or(Timestamp::MIN);
+        let to = until.checked_add(widen).unwrap_or(Timestamp::MAX);
+        let _ = tracker.adopt(store, from, to);
+        lock(store)
+            .record_booking(&entry, occurrence.as_ref(), &keys, &mapping)
+            .map_err(|_| {
+                ApiError::new(
+                    ErrorKind::BookingUncertain,
+                    format!(
+                        "Clockodo created entry #{} but it could not be recorded locally; \
+                         refresh the lane instead of booking again",
+                        created.id
+                    ),
+                )
+            })?;
     }
-    store.record_booking(&entry, &occurrence, &keys, &mapping)?;
     Ok(Booked {
         entry: contract::time_entry_view(entry, i64::MIN..i64::MAX)?,
-        occurrence_id: id.clone(),
+        occurrence_id: booking.occurrence_id.clone(),
         stopped_clock: created.stopped_clock,
     })
 }

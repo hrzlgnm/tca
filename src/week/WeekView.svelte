@@ -428,9 +428,9 @@
         }
       }
     }
-    const trackedState = tracking
-    if (trackedState) {
-      const tracked = fresh.find((one) => key(one) === key(trackedState.occurrence))
+    const trackedTarget = tracking?.target
+    if (trackedTarget?.kind === 'event') {
+      const tracked = fresh.find((one) => key(one) === key(trackedTarget.occurrence))
       if (tracked?.calendarDisabled) tracking = null
     }
   }
@@ -792,7 +792,45 @@
   }
 
   // Booking a Time entry from an Event (#44): the dialog at its card.
-  let tracking = $state<{ occurrence: OccurrenceView; anchor: Element | null } | null>(null)
+  /** What the tracking dialog books: an Event's Time entry, or a manual
+   * span with no Event involved (#126). */
+  type TrackTarget =
+    | { kind: 'event'; occurrence: OccurrenceView }
+    | { kind: 'manual'; span: { start: string; end: string } }
+  let tracking = $state<{ target: TrackTarget; anchor: Element | null } | null>(null)
+  /** Books a Time entry with no Event involved (#126). */
+  function bookManual(span: { start: string; end: string }, anchor: Element | null) {
+    if (!tracker || tracker.needsLogin) return
+    tracking = { target: { kind: 'manual', span }, anchor }
+  }
+  /** The palette/shortcut span: the selected day (else today's, else the
+   * first shown) at the current time for one hour (#126). */
+  function bookManualNow() {
+    const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
+    const selectedSpan = selected ? span(selected) : null
+    // An All-day Event's start is its date itself (#126 review).
+    const selectedDay = selected
+      ? typeof selected.start === 'string'
+        ? selected.start.slice(0, 10)
+        : selectedSpan
+          ? splitWall(selectedSpan.start).day
+          : null
+      : null
+    const day = selectedDay ?? (visibleDays.includes(clock.day) ? clock.day : visibleDays[0])
+    if (day === clock.day) {
+      // Preserve the current instant: rebuilding it from wall labels
+      // picks the first of a repeated hour (#126 review).
+      const startMs = Math.floor(now / 60000) * 60000
+      const at = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z')
+      bookManual({ start: at(startMs), end: at(startMs + 3_600_000) }, grid ?? null)
+      return
+    }
+    const start = wallTime(day, clock.minutes)
+    bookManual(
+      { start: zonedInstant(start, zone), end: zonedInstant(shiftWall(start, 60), zone) },
+      grid ?? null,
+    )
+  }
   const trackable = (occurrence: OccurrenceView) =>
     !!tracker && !tracker.needsLogin && !occurrence.allDay && !isGhost(occurrence)
 
@@ -811,12 +849,14 @@
       else say('Tracked in Clockodo')
       return
     }
-    tracking = { occurrence, anchor: cardElement(occurrence) }
+    tracking = { target: { kind: 'event', occurrence }, anchor: cardElement(occurrence) }
   }
 
   function booked(result: Booked) {
     tracking = null
-    const label = `Track “${result.entry.text ?? 'Event'}”`
+    const label = result.occurrenceId
+      ? `Track “${result.entry.text ?? 'Event'}”`
+      : 'Book a Time entry'
     const entry: Entry = { label, changeId: null, bookedEntryId: result.entry.id }
     done = [...done, entry]
     // A new action: what was undone before can't be redone over it.
@@ -1188,6 +1228,16 @@
   // Pointer drags on the grid: create on empty space, move or resize a
   // card. A press that does not travel is a click.
   let grid = $state<HTMLDivElement>()
+  /** A press in a drawn lane's empty strip (#126): click books one hour,
+   * a drag books its span. Entries themselves keep their popover —
+   * editing them is the stacked follow-up. */
+  let laneDrag: {
+    start: WallTime
+    end: WallTime
+    x: number
+    y: number
+    travelled: boolean
+  } | null = null
   let drag: {
     kind: 'create' | 'move' | 'resize'
     occurrence: OccurrenceView | null
@@ -1200,11 +1250,17 @@
   } | null = null
 
   /** The wall time under a point of the grid, snapped. */
+  /** A grid x as a percentage of its width, or null not yet laid out. */
+  function acrossPct(x: number): number | null {
+    const box = grid?.getBoundingClientRect()
+    return box && box.width > 0 ? ((x - box.left) / box.width) * 100 : null
+  }
+
   function pointAt(x: number, y: number): WallTime | null {
     if (!grid) return null
     const box = grid.getBoundingClientRect()
     if (box.width <= 0) return null
-    const across = ((x - box.left) / box.width) * 100
+    const across = acrossPct(x)!
     const column = cols.findIndex(
       (column) => across >= column.left && across < column.left + column.width,
     )
@@ -1220,6 +1276,26 @@
     if (card && !occurrence) return
     const point = pointAt(event.clientX, event.clientY)
     if (!point) return
+    // Empty lane strip on a day whose lane is drawn: a Time entry, not
+    // an Event (#126). The shortest press is a click: one hour from it.
+    if (!occurrence && tracker && !tracker.needsLogin && !tracking) {
+      const column = visibleDays.indexOf(splitWall(point).day)
+      const pct = acrossPct(event.clientX)
+      if (column >= 0 && laneDays.has(column) && pct !== null) {
+        const lane = laneBox(cols[column])
+        if (pct >= lane.left && pct <= lane.left + lane.width) {
+          laneDrag = {
+            start: point,
+            end: point,
+            x: event.clientX,
+            y: event.clientY,
+            travelled: false,
+          }
+          grid?.setPointerCapture?.(event.pointerId)
+          return
+        }
+      }
+    }
     let kind: 'create' | 'move' | 'resize' = 'create'
     let origin = { start: point, end: shiftWall(point, SNAP), length: SNAP }
     if (occurrence) {
@@ -1236,6 +1312,23 @@
   }
 
   function onGridMove(event: PointerEvent) {
+    if (laneDrag) {
+      if (Math.hypot(event.clientX - laneDrag.x, event.clientY - laneDrag.y) >= 4) {
+        laneDrag.travelled = true
+        const point = pointAt(event.clientX, event.clientY)
+        // The lane day's closing midnight is next-day 00:00: accepting
+        // it books up to midnight instead of discarding the drag.
+        if (
+          point &&
+          (splitWall(point).day === splitWall(laneDrag.start).day ||
+            (splitWall(point).minutes === 0 &&
+              splitWall(point).day === addDays(splitWall(laneDrag.start).day, 1)))
+        ) {
+          laneDrag.end = point
+        }
+      }
+      return
+    }
     if (!drag) return
     if (!drag.travelled && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return
     drag.travelled = true
@@ -1258,6 +1351,20 @@
   }
 
   function onGridUp(event: PointerEvent) {
+    if (laneDrag) {
+      const pending = laneDrag
+      laneDrag = null
+      const from = pending.travelled && pending.end < pending.start ? pending.end : pending.start
+      const to = pending.travelled
+        ? pending.end < pending.start
+          ? pending.start
+          : pending.end
+        : shiftWall(pending.start, 60)
+      if (to > from) {
+        bookManual({ start: zonedInstant(from, zone), end: zonedInstant(to, zone) }, grid ?? null)
+      }
+      return
+    }
     const was = drag
     drag = null
     if (!was) return
@@ -1464,6 +1571,9 @@
     },
     ...(tracker
       ? [{ label: laneOn ? 'Hide Time entries' : 'Show Time entries', key: 'w', run: toggleLane }]
+      : []),
+    ...(tracker && !tracker.needsLogin
+      ? [{ label: 'Book a Time entry in Clockodo', key: 'b', run: bookManualNow }]
       : []),
     {
       label: weekendDrawn ? 'Hide weekend' : 'Show weekend',
@@ -1905,6 +2015,7 @@
         onpointermove={onGridMove}
         onpointerup={onGridUp}
         onpointercancel={() => {
+          laneDrag = null
           if (drag?.occurrence) {
             unmove(drag.occurrence)
             restoreStagedPreview(drag.occurrence)
@@ -2105,10 +2216,10 @@
   {/if}
 
   {#if tracking}
-    {#key key(tracking.occurrence)}
+    {#key tracking.target.kind === 'event' ? key(tracking.target.occurrence) : `${tracking.target.span.start}/${tracking.target.span.end}`}
       <TrackDialog
         anchor={tracking.anchor}
-        occurrence={tracking.occurrence}
+        target={tracking.target}
         entries={timeEntries}
         {zone}
         onbooked={booked}

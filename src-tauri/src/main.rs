@@ -117,6 +117,7 @@ fn main() {
             time_tracker::refresh_time_entries,
             time_tracker::get_clockodo_pickers,
             time_tracker::get_tracking_suggestion,
+            time_tracker::get_last_used_choice,
             time_tracker::book_tracking,
             time_tracker::undo_tracking,
         ])
