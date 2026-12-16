@@ -34,8 +34,9 @@ const SERVICES: &str = r#"{"paging":{"items_per_page":5000,"current_page":1,"cou
 
 /// The entry Clockodo made from the Standup booking, billable as the
 /// server decided (not as asked).
-const CREATED: &str = r#"{"entry":{"id":900,"customers_id":1,"projects_id":10,"services_id":5,
-"billable":0,"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z",
+const CREATED: &str = r#"{"entry":{"id":900,"customers_name":"Acme","projects_name":"tca","services_name":"Meetings",
+"customers_id":1,"projects_id":10,"services_id":5,"billable":0,
+"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z",
 "duration":900,"text":"Standup","time_insert":"2026-12-14T08:20:00Z"}}"#;
 
 /// The four picker lists, in the order the core asks for them, then the
@@ -451,6 +452,11 @@ fn standup_edit() -> EntryEdit {
     }
 }
 
+const SERVER_CHANGED_ENTRY: &str = r#"{"entry":{"id":900,"customers_name":"Acme","projects_name":"tca","services_name":"Meetings",
+"customers_id":1,"projects_id":10,"services_id":5,"billable":1,
+"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z",
+"duration":900,"text":"Changed in Clockodo","time_insert":"2026-12-14T08:20:00Z"}}"#;
+
 /// Caches one entry directly, as a refresh would have.
 fn seed_entry(f: &Fixture, id: i64, since: &str, until: &str) {
     let entry = StoredTimeEntry {
@@ -485,7 +491,7 @@ fn editing_a_time_entry_updates_only_its_fields() {
             PICKERS.to_vec(),
             vec![("200 OK", CREATED)],
             picker_lists,
-            vec![("200 OK", UPDATED)],
+            vec![("200 OK", CREATED), ("200 OK", UPDATED)],
         ]
         .concat(),
     );
@@ -525,6 +531,35 @@ fn editing_a_time_entry_updates_only_its_fields() {
         tracking::last_used_choice(&f.store.lock().unwrap()).unwrap(),
         Some(standup_booking(f.cal).choice)
     );
+}
+
+/// Clockodo wins if the entry changed after the lane loaded it: tca
+/// rejects the write, refreshes this entry in the cache, and sends no PUT.
+#[test]
+fn an_entry_changed_after_loading_is_not_overwritten() {
+    let f = fixture(
+        [
+            PICKERS[..4].to_vec(),
+            vec![("200 OK", SERVER_CHANGED_ENTRY)],
+        ]
+        .concat(),
+    );
+    seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+
+    let (kind, message) =
+        error_of(tracking::update_time_entry(&f.tracker, &f.store, &standup_edit()).unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+    assert!(message.contains("changed in Clockodo"), "{message}");
+
+    assert!(
+        f.requests
+            .try_iter()
+            .all(|request| !request.starts_with("PUT /api/v2/entries/900"))
+    );
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    let entry = &range["timeEntries"][0];
+    assert_eq!(entry["text"], "Changed in Clockodo");
+    assert_eq!(entry["billable"], true);
 }
 
 /// Deleting an entry removes it from the lane and its Event's marker.
@@ -641,7 +676,11 @@ fn an_uncertain_update_resyncs_instead_of_retrying() {
             PICKERS.to_vec(),
             vec![("200 OK", CREATED)],
             picker_lists,
-            vec![("503 Service Unavailable", "{}"), ("200 OK", ONE_ENTRY)],
+            vec![
+                ("200 OK", CREATED),
+                ("503 Service Unavailable", "{}"),
+                ("200 OK", ONE_ENTRY),
+            ],
         ]
         .concat(),
     );

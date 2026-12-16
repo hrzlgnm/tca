@@ -116,9 +116,10 @@ impl From<TrackerError> for ApiError {
             TrackerError::NeedsLogin | TrackerError::WrongLogin | TrackerError::NoKeyring => {
                 ErrorKind::NeedsLogin
             }
-            TrackerError::Refused(_) | TrackerError::NotFound(_) | TrackerError::InvalidEmail => {
-                ErrorKind::Validation
-            }
+            TrackerError::Refused(_)
+            | TrackerError::NotFound(_)
+            | TrackerError::Stale(_)
+            | TrackerError::InvalidEmail => ErrorKind::Validation,
             TrackerError::Uncertain(_) => ErrorKind::BookingUncertain,
             TrackerError::RateLimited | TrackerError::Unreachable(_) | TrackerError::Server(_) => {
                 ErrorKind::Network
@@ -526,6 +527,7 @@ pub fn update_time_entry(
             time_until: &time_until,
             text,
         },
+        &current,
     )?;
     let entry = StoredTimeEntry {
         id: edit.entry_id,

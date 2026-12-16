@@ -49,6 +49,9 @@ pub enum TrackerError {
     /// Clockodo has no such resource (404): kept distinct from a
     /// refusal, because only a 404 proves a deleted entry is gone.
     NotFound(String),
+    /// The entry changed after tca loaded it. The cache is reconciled
+    /// before this is returned, and no PUT is sent.
+    Stale(String),
     /// The request never got an answer (connect failure, timeout, a body
     /// cut short): Clockodo may or may not have acted on it.
     Unreachable(String),
@@ -73,7 +76,9 @@ impl fmt::Display for TrackerError {
             Self::WrongLogin => f.write_str("Clockodo refused this email address and API key"),
             Self::RateLimited => f.write_str("Clockodo asked tca to slow down; try again later"),
             Self::NeedsLogin => f.write_str("connect Clockodo again in Settings"),
-            Self::Refused(message) | Self::NotFound(message) => f.write_str(message),
+            Self::Refused(message) | Self::NotFound(message) | Self::Stale(message) => {
+                f.write_str(message)
+            }
             Self::Unreachable(what) => write!(f, "could not reach Clockodo: {what}"),
             Self::Uncertain(what) => write!(
                 f,
@@ -300,6 +305,14 @@ impl Api {
         })
     }
 
+    /// Reads `GET /v2/entries/{id}` so a write can compare Clockodo's
+    /// current fields with the cached snapshot immediately beforehand.
+    fn entry(&self, login: Login<'_>, id: i64) -> Result<Option<StoredTimeEntry>, TrackerError> {
+        let path = format!("v2/entries/{id}");
+        let reply: EntryReply = self.send(self.client.get(self.url(&path)?), &path, login)?;
+        reply.entry.time_entry()
+    }
+
     /// Whether `GET /v2/entries/{id}` still finds an entry.
     fn entry_exists(&self, login: Login<'_>, id: i64) -> Result<bool, TrackerError> {
         let path = format!("v2/entries/{id}");
@@ -480,6 +493,11 @@ struct CreateReply {
     entry: CreatedEntry,
     #[serde(default)]
     stopped: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct EntryReply {
+    entry: RawEntry,
 }
 
 #[derive(Deserialize)]
@@ -911,6 +929,7 @@ impl TimeTracker {
         store: &Mutex<Store>,
         id: i64,
         entry: &NewEntry<'_>,
+        before: &StoredTimeEntry,
     ) -> Result<(Created, i64), TrackerError> {
         let span = |text: &str| {
             text.parse::<Timestamp>()
@@ -922,6 +941,30 @@ impl TimeTracker {
             until.saturating_add(WIDEN).unwrap_or(until),
         );
         self.with_login(store, |login, tracker| {
+            match self.api.entry(login, id) {
+                Ok(Some(live)) if live != *before => {
+                    lock(store).record_update(&live)?;
+                    return Err(TrackerError::Stale(
+                        "this Time entry changed in Clockodo since it was loaded; refresh and try again"
+                            .into(),
+                    ))
+                }
+                Ok(None) => {
+                    lock(store).remove_time_entry(id)?;
+                    return Err(TrackerError::Stale(
+                        "this Time entry changed in Clockodo since it was loaded; refresh and try again"
+                            .into(),
+                    ))
+                }
+                Ok(Some(_)) => {}
+                Err(TrackerError::NotFound(message)) => {
+                    lock(store).remove_time_entry(id)?;
+                    return Err(TrackerError::Stale(format!(
+                        "this Time entry changed in Clockodo since it was loaded: {message}"
+                    )));
+                }
+                Err(err) => return Err(err),
+            }
             let lost = match self.api.update(login, id, entry) {
                 Ok(created) => return Ok((created, tracker.user_id)),
                 Err(TrackerError::Unreachable(what) | TrackerError::Server(what)) => what,
