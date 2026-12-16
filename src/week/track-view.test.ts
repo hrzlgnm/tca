@@ -219,6 +219,10 @@ test('c on a selected Event books it through the stepper, says what Clockodo sto
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
   const book = await screen.findByRole('button', { name: /^Book/ })
+  const description = screen.getByRole('textbox', { name: 'Description' })
+  expect(description).toHaveProperty('value', 'Planning')
+  expect(document.activeElement).toBe(description)
+  await fireEvent.input(description, { target: { value: 'Discussed roadmap' } })
   expect(screen.getByText('Meetings')).toBeTruthy()
   // Backspace back to the service step shows it selected, without bouncing
   // forward again; picking it re-advances to confirm.
@@ -238,7 +242,7 @@ test('c on a selected Event books it through the stepper, says what Clockodo sto
     choice: { customerId: 1, projectId: null, serviceId: 5 },
     start: '2026-12-14T10:00:00Z',
     end: '2026-12-14T11:00:00Z',
-    text: 'Planning',
+    text: 'Discussed roadmap',
   })
   // What Clockodo stored, billable as read back.
   const toast = await screen.findByText(/Booked 1h/)
@@ -283,7 +287,10 @@ test('b books a Time entry without an Event, pre-filled from the last-used choic
   // December 16th, 10:30) for one hour, seeded by the last-used choice.
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
-  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+  const description = await screen.findByRole('textbox', { name: 'Description' })
+  expect(document.activeElement).toBe(description)
+  await fireEvent.input(description, { target: { value: 'Prepared release notes' } })
+  await fireEvent.keyDown(description, { key: 'Enter' })
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -292,7 +299,7 @@ test('b books a Time entry without an Event, pre-filled from the last-used choic
     choice: lastUsed,
     start: '2026-12-16T10:30:00Z',
     end: '2026-12-16T11:30:00Z',
-    text: '',
+    text: 'Prepared release notes',
   })
   // No Event gained a tracked marker: there is no Event card at all, and
   // the toast still reports what Clockodo stored.
