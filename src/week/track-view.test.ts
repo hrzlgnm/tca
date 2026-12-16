@@ -220,7 +220,6 @@ const booked = {
     serviceId: 5,
   },
   occurrenceId: { calendarId: 1, uid: 'Planning', recurrenceId: null },
-  stoppedClock: false,
 }
 
 test('c on a selected Event books it through the stepper and reports what Clockodo stored', async () => {

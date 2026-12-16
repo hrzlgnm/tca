@@ -82,8 +82,6 @@ pub struct EntryEdit {
 pub struct Booked {
     pub entry: TimeEntryView,
     pub occurrence_id: Option<OccurrenceId>,
-    /// Whether booking stopped the user's running clock.
-    pub stopped_clock: bool,
 }
 
 /// Where a suggestion came from.
@@ -603,7 +601,6 @@ pub fn book(
     Ok(Booked {
         entry: contract::time_entry_view(entry, i64::MIN..i64::MAX, color)?,
         occurrence_id: booking.occurrence_id.clone(),
-        stopped_clock: created.stopped_clock,
     })
 }
 
@@ -833,7 +830,6 @@ pub fn update_time_entry(
     Ok(Booked {
         entry: contract::time_entry_view(entry, i64::MIN..i64::MAX, color)?,
         occurrence_id,
-        stopped_clock: false,
     })
 }
 

@@ -5,7 +5,7 @@
 // offers at each step, and how the overlap warning and the booked toast
 // read.
 
-import type { Booked, Choice, OccurrenceView, PickService, Pickers, TimeEntryView } from '../api'
+import type { Choice, OccurrenceView, PickService, Pickers, TimeEntryView } from '../api'
 
 /** What saving the tracking dialog does, by target kind: track an
  * Event, book a manual span, or apply an existing Time entry
@@ -143,16 +143,11 @@ export function overlapText(entries: TimeEntryView[], start: string, end: string
 
 /** The toast after saving a Time entry: what Clockodo actually stored. An
  * update says "Updated", so it never reads as a new booking. */
-export function bookedText(
-  booked: Pick<Booked, 'entry' | 'stoppedClock'>,
-  verb: 'Booked' | 'Updated' = 'Booked',
-): string {
-  const { entry } = booked
+export function bookedText(entry: TimeEntryView, verb: 'Booked' | 'Updated' = 'Booked'): string {
   const ms = Date.parse(entry.end) - Date.parse(entry.start)
   return [
     `${verb} ${duration(ms)}`,
     label(entry),
     entry.billable ? 'billable' : 'not billable',
-    ...(booked.stoppedClock ? ['your running clock was stopped'] : []),
   ].join(' · ')
 }
