@@ -53,6 +53,7 @@ impl From<TrackerError> for Failure {
             TrackerError::RateLimited => "rateLimited",
             TrackerError::NeedsLogin => "needsLogin",
             TrackerError::Refused(_) => "refused",
+            TrackerError::NotFound(_) => "notFound",
             TrackerError::Unreachable(_) | TrackerError::Uncertain(_) | TrackerError::Server(_) => {
                 "server"
             }

@@ -43,9 +43,12 @@ pub enum TrackerError {
     RateLimited,
     /// No Time tracker, or one whose key is refused or gone.
     NeedsLogin,
-    /// Clockodo refused the request (400, 403, 404, 409) and said why;
+    /// Clockodo refused the request (400, 403, 409) and said why;
     /// nothing changed.
     Refused(String),
+    /// Clockodo has no such resource (404): kept distinct from a
+    /// refusal, because only a 404 proves a deleted entry is gone.
+    NotFound(String),
     /// The request never got an answer (connect failure, timeout, a body
     /// cut short): Clockodo may or may not have acted on it.
     Unreachable(String),
@@ -70,7 +73,7 @@ impl fmt::Display for TrackerError {
             Self::WrongLogin => f.write_str("Clockodo refused this email address and API key"),
             Self::RateLimited => f.write_str("Clockodo asked tca to slow down; try again later"),
             Self::NeedsLogin => f.write_str("connect Clockodo again in Settings"),
-            Self::Refused(message) => f.write_str(message),
+            Self::Refused(message) | Self::NotFound(message) => f.write_str(message),
             Self::Unreachable(what) => write!(f, "could not reach Clockodo: {what}"),
             Self::Uncertain(what) => write!(
                 f,
@@ -85,6 +88,15 @@ impl fmt::Display for TrackerError {
 }
 
 impl std::error::Error for TrackerError {}
+
+/// Clockodo's refusal message for a non-success body, or a generic one.
+fn refusal_message(body: &str, status: reqwest::StatusCode) -> String {
+    serde_json::from_str::<ErrorReply>(body)
+        .ok()
+        .and_then(|reply| reply.error.message)
+        .filter(|message| !message.trim().is_empty())
+        .unwrap_or_else(|| format!("Clockodo refused it ({status})"))
+}
 
 impl From<StoreError> for TrackerError {
     fn from(err: StoreError) -> Self {
@@ -200,16 +212,10 @@ impl Api {
                 .map_err(|err| TrackerError::Server(format!("{path} sent {err}"))),
             StatusCode::UNAUTHORIZED => Err(TrackerError::WrongLogin),
             StatusCode::TOO_MANY_REQUESTS => Err(TrackerError::RateLimited),
-            StatusCode::BAD_REQUEST
-            | StatusCode::FORBIDDEN
-            | StatusCode::NOT_FOUND
-            | StatusCode::CONFLICT => Err(TrackerError::Refused(
-                serde_json::from_str::<ErrorReply>(&body)
-                    .ok()
-                    .and_then(|reply| reply.error.message)
-                    .filter(|message| !message.trim().is_empty())
-                    .unwrap_or_else(|| format!("Clockodo refused it ({status})")),
-            )),
+            StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::CONFLICT => {
+                Err(TrackerError::Refused(refusal_message(&body, status)))
+            }
+            StatusCode::NOT_FOUND => Err(TrackerError::NotFound(refusal_message(&body, status))),
             status => Err(TrackerError::Server(format!("{path} answered {status}"))),
         }
     }
@@ -299,7 +305,7 @@ impl Api {
         let path = format!("v2/entries/{id}");
         match self.send::<serde_json::Value>(self.client.get(self.url(&path)?), &path, login) {
             Ok(_) => Ok(true),
-            Err(TrackerError::Refused(_)) => Ok(false),
+            Err(TrackerError::NotFound(_)) => Ok(false),
             Err(err) => Err(err),
         }
     }

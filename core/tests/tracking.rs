@@ -549,8 +549,8 @@ fn deleting_a_time_entry_removes_it_and_the_marker() {
     );
 }
 
-/// A DELETE whose answer is lost resyncs against Clockodo's listing:
-/// absent there, the entry is deleted here too (#126 review).
+/// A DELETE whose answer is lost resyncs by fetching the entry by id:
+/// a 404 there means it is deleted here too (#126 review).
 #[test]
 fn a_lost_delete_answer_resyncs_against_clockodo() {
     let f = fixture(
@@ -559,7 +559,10 @@ fn a_lost_delete_answer_resyncs_against_clockodo() {
             vec![
                 ("200 OK", CREATED),
                 ("503 Service Unavailable", "{}"),
-                ("200 OK", NOTHING),
+                (
+                    "404 Not Found",
+                    r#"{"error":{"message":"entry not found"}}"#,
+                ),
             ],
         ]
         .concat(),
