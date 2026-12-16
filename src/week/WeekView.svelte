@@ -1455,13 +1455,37 @@
   /** A press in a drawn lane's empty strip (#126): click books one hour,
    * a drag books its span. Entries themselves keep their popover —
    * editing them is the stacked follow-up. */
-  let laneDrag: {
+  let laneDrag = $state<{
     start: WallTime
     end: WallTime
     x: number
     y: number
     travelled: boolean
-  } | null = null
+  } | null>(null)
+  /** The span a lane press books: the drag's (either direction) once it
+   * travels, else one hour from the press. Shared by the drop and the
+   * preview drawn while dragging, as a new Event's ghost is (#126). */
+  function laneSpan(pending: NonNullable<typeof laneDrag>) {
+    const backwards = pending.travelled && pending.end < pending.start
+    return {
+      from: backwards ? pending.end : pending.start,
+      to: pending.travelled
+        ? backwards
+          ? pending.start
+          : pending.end
+        : shiftWall(pending.start, 60),
+    }
+  }
+  const lanePreview = $derived.by(() => {
+    if (!laneDrag) return null
+    const { from, to } = laneSpan(laneDrag)
+    const day = splitWall(from).day
+    const column = visibleDays.indexOf(day)
+    if (column < 0) return null
+    const start = splitWall(from).minutes / 60
+    const end = splitWall(to).day === day ? splitWall(to).minutes / 60 : 24
+    return end > start ? { column, start, end } : null
+  })
   let drag: {
     kind: 'create' | 'move' | 'resize'
     occurrence: OccurrenceView | null
@@ -1771,12 +1795,7 @@
     if (laneDrag) {
       const pending = laneDrag
       laneDrag = null
-      const from = pending.travelled && pending.end < pending.start ? pending.end : pending.start
-      const to = pending.travelled
-        ? pending.end < pending.start
-          ? pending.start
-          : pending.end
-        : shiftWall(pending.start, 60)
+      const { from, to } = laneSpan(pending)
       if (to > from) {
         bookManual({ start: zonedInstant(from, zone), end: zonedInstant(to, zone) }, grid ?? null)
       }
@@ -2618,6 +2637,21 @@
             </div>
           {/if}
         {/each}
+        {#if lanePreview}
+          {@const box = laneBox(cols[lanePreview.column], laneShare)}
+          <div
+            class="lane booking"
+            data-testid="lane-preview"
+            style="top:{lanePreview.start * HOUR + 1}px; height:{(lanePreview.end -
+              lanePreview.start) *
+              HOUR -
+              2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
+          >
+            {#if lanePreview.end - lanePreview.start >= 0.5}
+              <span>{clockText(lanePreview.start)} – {clockText(lanePreview.end)}</span>
+            {/if}
+          </div>
+        {/if}
         {#if visibleDays.includes(nowAt.day)}
           {@const column = cols[visibleDays.indexOf(nowAt.day)]}
           <div class="nowall" style="top:{nowAt.hours * HOUR}px"></div>
@@ -3326,6 +3360,20 @@
   .lane.stale {
     opacity: 0.45;
     filter: grayscale(1);
+  }
+  /* The span a lane press will book, drawn while dragging — the lane's
+   * counterpart to a new Event's ghost card (#126). */
+  .lane.booking {
+    z-index: 3;
+    border: 1.5px dashed color-mix(in srgb, var(--accent) 60%, transparent);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    color: var(--muted);
+    font-size: 0.72em;
+    font-variant-numeric: tabular-nums;
+    padding: 2px 5px;
+    overflow: hidden;
+    pointer-events: none;
   }
   .run {
     display: flex;

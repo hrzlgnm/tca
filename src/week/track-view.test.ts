@@ -333,7 +333,12 @@ test('dragging in the empty lane opens a Time entry spanning the drag (#126)', a
   const x = ((column.left + column.width * 0.82) / 100) * WIDTH
   await fireEvent.pointerDown(grid, { clientX: x, clientY: 12 * HOUR, button: 0, pointerId: 1 })
   await fireEvent.pointerMove(grid, { clientX: x, clientY: 14 * HOUR, pointerId: 1 })
+  // While dragging, the span to book previews in the lane, as a new
+  // Event's ghost does in the grid (#126).
+  const preview = await screen.findByTestId('lane-preview')
+  expect(preview.textContent).toContain('12:00 – 14:00')
   await fireEvent.pointerUp(grid, { clientX: x, clientY: 14 * HOUR, pointerId: 1 })
+  await waitFor(() => expect(screen.queryByTestId('lane-preview')).toBeNull())
   await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
