@@ -65,7 +65,8 @@ test('with Accounts, the week view shows; Accounts open from the palette', async
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
   await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
-  expect(screen.getByRole('heading', { name: 'Time tracker' })).toBeTruthy()
+  const configDialog = screen.getByRole('dialog', { name: 'Accounts' })
+  expect(configDialog.querySelector('[aria-labelledby=\"tracker-title\"]')).toBeTruthy()
   // Focus moves in, and the calendar behind can't be reached.
   expect(screen.getByRole('dialog', { name: 'Accounts' }).contains(document.activeElement)).toBe(
     true,
@@ -89,6 +90,12 @@ test('with Accounts, the week view shows; Accounts open from the palette', async
   await fireEvent.pointerDown(document.body)
   expect(screen.getByRole('dialog', { name: 'Accounts' })).toBeTruthy()
   await fireEvent.keyDown(dialog, { key: 'Escape' })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
+  await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+  await screen.findByRole('dialog', { name: 'Accounts' })
+  await fireEvent.click(screen.getByRole('button', { name: 'Back to the calendar' }))
 
   // Closing hands focus back to the calendar, not to the gone palette.
   expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull()
@@ -148,7 +155,10 @@ test('Accounts stay open while an Account is being looked up', async () => {
   // Leaving now would hide what the lookup answers.
   const back = screen.getByRole('button', { name: 'Back to the calendar' }) as HTMLButtonElement
   expect(back.disabled).toBe(true)
-  await fireEvent.keyDown(screen.getByRole('dialog', { name: 'Accounts' }), { key: 'Escape' })
+  const workingDialog = screen.getByRole('dialog', { name: 'Accounts' })
+  await fireEvent.pointerDown(document.body)
+  expect(workingDialog).toBeTruthy()
+  await fireEvent.keyDown(workingDialog, { key: 'Escape' })
   expect(screen.getByRole('heading', { name: 'Accounts' })).toBeTruthy()
 
   answer({ url: 'https://dav.example.org/', via: 'wellKnown' })

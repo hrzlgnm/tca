@@ -82,7 +82,7 @@
 
 <main>
   {#if screen === 'setup'}
-    <Accounts bind:working={accountsWorking} compact={true} />
+    <Accounts bind:working={accountsWorking} />
     <p class="next">
       <button onclick={decide} disabled={accountsWorking}>Open the calendar</button>
     </p>
@@ -128,12 +128,35 @@
     margin: 0 auto;
     padding: 0 1rem;
   }
+  :global(.config-popover button) {
+    min-height: 32px;
+    box-sizing: border-box;
+    border: 1px solid var(--line2);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  :global(.config-popover button:disabled) {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  :global(.config-popover .setup button) {
+    width: 100%;
+  }
+  :global(.config-popover .quiet) {
+    color: var(--muted);
+  }
   .back {
     position: absolute;
     z-index: 1;
     top: 14px;
     right: 16px;
     padding: 6px 9px;
+    min-height: 28px;
     font-size: 12px;
+    background: var(--surface);
   }
 </style>
