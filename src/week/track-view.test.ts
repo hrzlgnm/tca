@@ -198,14 +198,23 @@ function serve(served: Served) {
   return calls
 }
 
-/** Picks a time from a field's hour and minute selects. */
+/** Picks a time from a field's hour and minute menus. */
 async function setTime(label: string, value: string) {
-  await fireEvent.change(await screen.findByLabelText(`${label} hour`), {
-    target: { value: value.slice(0, 2) },
-  })
-  await fireEvent.change(screen.getByLabelText(`${label} minute`), {
-    target: { value: value.slice(3, 5) },
-  })
+  const trigger = screen.getByRole('button', { name: new RegExp(`^${label}`) })
+  await fireEvent.click(trigger)
+  let menu = await screen.findByRole('dialog', { name: `${label} time` })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Hours' })).getByRole('button', {
+      name: value.slice(0, 2),
+    }),
+  )
+  await fireEvent.click(trigger)
+  menu = await screen.findByRole('dialog', { name: `${label} time` })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Minutes' })).getByRole('button', {
+      name: value.slice(3, 5),
+    }),
+  )
 }
 
 beforeEach(() => {
@@ -985,7 +994,7 @@ test('saving an entry with off-grid times unchanged keeps them exact (#207)', as
   })
 })
 
-test('editing a Time entry picks times from the quarter-hour fields (#207)', async () => {
+test('editing a Time entry picks times from the quarter-hour menus (#207)', async () => {
   const calls = serve({ tracker: ada, entries: [odd], pickers: entryPickers })
   render(WeekView, { zone: 'UTC' })
 
@@ -994,14 +1003,27 @@ test('editing a Time entry picks times from the quarter-hour fields (#207)', asy
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'tca' }))
   // The singleton service is preselected, and the entry's own times are seeded.
-  const startHour = await screen.findByLabelText('Start hour')
-  const startMinute = screen.getByLabelText('Start minute')
-  expect((startHour as HTMLSelectElement).value).toBe('08')
-  expect((startMinute as HTMLSelectElement).value).toBe('07')
+  const start = await screen.findByRole('button', { name: /^Start/ })
+  expect(start.textContent).toContain('08:07')
 
-  await fireEvent.change(startHour, { target: { value: '09' } })
-  // The off-grid minute snaps to the nearest quarter with the hour.
-  expect((startMinute as HTMLSelectElement).value).toBe('00')
+  // 09:07 is a changed off-grid time: it cannot be saved.
+  await fireEvent.click(start)
+  let menu = await screen.findByRole('dialog', { name: 'Start time' })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Hours' })).getByRole('button', { name: '09' }),
+  )
+  expect(screen.getByRole('button', { name: /^Save/ })).toHaveProperty('disabled', true)
+  await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+  expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
+
+  // Choosing the quarter minute commits it; the untouched end stays exact.
+  await fireEvent.click(start)
+  menu = await screen.findByRole('dialog', { name: 'Start time' })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Minutes' })).getByRole('button', {
+      name: '00',
+    }),
+  )
   await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
   const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
@@ -1012,7 +1034,7 @@ test('editing a Time entry picks times from the quarter-hour fields (#207)', asy
   })
 })
 
-test('booking picks times from the quarter-hour fields (#207)', async () => {
+test('booking picks times from the quarter-hour menus (#207)', async () => {
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
@@ -1021,12 +1043,16 @@ test('booking picks times from the quarter-hour fields (#207)', async () => {
   await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
-  const endHour = await screen.findByLabelText('End hour')
-  const endMinute = screen.getByLabelText('End minute')
-  expect((endHour as HTMLSelectElement).value).toBe('11')
-  expect((endMinute as HTMLSelectElement).value).toBe('30')
+  const end = await screen.findByRole('button', { name: /^End/ })
+  expect(end.textContent).toContain('11:30')
 
-  await fireEvent.change(endMinute, { target: { value: '45' } })
+  await fireEvent.click(end)
+  const menu = await screen.findByRole('dialog', { name: 'End time' })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Minutes' })).getByRole('button', {
+      name: '45',
+    }),
+  )
   await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!

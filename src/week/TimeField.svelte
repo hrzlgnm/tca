@@ -1,12 +1,12 @@
 <!-- Copyright 2026 hrzlgnm -->
 <!-- SPDX-License-Identifier: MIT -->
 
-<!-- A time field on the quarter-hour grid (#207): hour and minute are
-     picked from selects. The platform's own time input steps whichever
-     segment is focused by one, AM/PM included, so it cannot be made to
-     step quarter hours. A time carried in off the grid keeps its minute
-     until the hour changes. -->
+<!-- A time field on the quarter-hour grid (#207): the value opens a menu of
+     hours and quarter-hour minutes. A time carried in off the grid keeps
+     its minute offered, so opening the form does not rewrite it. -->
 <script lang="ts">
+  import Popover from './Popover.svelte'
+
   let { label, value = $bindable('') }: { label: string; value: string } = $props()
 
   const pad = (n: number) => String(n).padStart(2, '0')
@@ -18,47 +18,153 @@
    * form does not rewrite it. */
   const minutes = $derived(quarters.includes(minute) ? quarters : [...quarters, minute].sort())
 
-  /** A new hour snaps an off-grid minute to the nearest quarter, into the
-   * next hour when it rounds up from :53 or later. */
+  let open = $state(false)
+  let trigger = $state<HTMLButtonElement>()
+
   function pickHour(next: string) {
-    const at = Number(minute) || 0
-    const snapped = Math.round(at / 15) * 15
-    value = snapped === 60 ? `${pad((Number(next) + 1) % 24)}:00` : `${next}:${pad(snapped)}`
+    value = `${next}:${minute}`
+    open = false
+  }
+  function pickMinute(next: string) {
+    value = `${hour}:${next}`
+    open = false
+  }
+  function onMenuKey(event: KeyboardEvent) {
+    // Escape closes the menu, not the whole form around it.
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopPropagation()
+    open = false
+    trigger?.focus()
   }
 </script>
 
 <span class="time-field">
-  <select
-    aria-label={`${label} hour`}
-    value={hour}
-    onchange={(event) => pickHour(event.currentTarget.value)}
+  <button
+    type="button"
+    class="clock"
+    bind:this={trigger}
+    aria-haspopup="dialog"
+    aria-expanded={open}
+    onclick={() => (open = !open)}
   >
-    {#each hours as each (each)}<option value={each}>{each}</option>{/each}
-  </select>
-  <span aria-hidden="true">:</span>
-  <select
-    aria-label={`${label} minute`}
-    value={minute}
-    onchange={(event) => (value = `${hour}:${event.currentTarget.value}`)}
-  >
-    {#each minutes as each (each)}<option value={each}>{each}</option>{/each}
-  </select>
+    <span class="sr-only">{label}</span>
+    <span class="value">{hour}:{minute}</span>
+    <span class="caret" aria-hidden="true"></span>
+  </button>
+  {#if open}
+    <Popover
+      anchor={trigger ?? null}
+      label={`${label} time`}
+      width={188}
+      onclose={() => (open = false)}
+      onkeydown={onMenuKey}
+    >
+      <div class="menu">
+        <div class="grid" role="group" aria-label="Hours">
+          {#each hours as each (each)}
+            <button
+              type="button"
+              class:on={each === hour}
+              aria-pressed={each === hour}
+              onclick={() => pickHour(each)}
+            >
+              {each}
+            </button>
+          {/each}
+        </div>
+        <div class="rule" aria-hidden="true"></div>
+        <div class="grid" role="group" aria-label="Minutes">
+          {#each minutes as each (each)}
+            <button
+              type="button"
+              class:on={each === minute}
+              aria-pressed={each === minute}
+              onclick={() => pickMinute(each)}
+            >
+              {each}
+            </button>
+          {/each}
+        </div>
+      </div>
+    </Popover>
+  {/if}
 </span>
 
 <style>
   .time-field {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
   }
-  .time-field select {
-    box-sizing: border-box;
+  .clock {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     padding: 5px 8px;
     border: 1px solid var(--line2);
     border-radius: 8px;
     background: transparent;
     color: var(--fg);
     font: inherit;
-    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+  .clock:hover {
+    background: var(--line);
+  }
+  .clock[aria-expanded='true'] {
+    border-color: var(--accent);
+  }
+  .caret {
+    width: 5px;
+    height: 5px;
+    border-right: 1.5px solid var(--muted);
+    border-bottom: 1.5px solid var(--muted);
+    transform: translateY(-2px) rotate(45deg);
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .menu {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 2px;
+  }
+  .grid button {
+    padding: 5px 0;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+  .grid button:hover {
+    background: var(--line);
+    color: var(--fg);
+  }
+  .grid button.on {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--fg);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  .rule {
+    height: 1px;
+    background: var(--line2);
   }
 </style>

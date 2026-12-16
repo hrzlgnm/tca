@@ -867,10 +867,8 @@ test('an existing all-day Event switches to timed at 09:00–10:00', async () =>
   await fireEvent.click(await screen.findByRole('article', { name: 'Trip, all day' }))
   const popover = await screen.findByRole('dialog', { name: 'Trip' })
   await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
-  expect((within(popover).getByLabelText('Start hour') as HTMLSelectElement).value).toBe('09')
-  expect((within(popover).getByLabelText('Start minute') as HTMLSelectElement).value).toBe('00')
-  expect((within(popover).getByLabelText('End hour') as HTMLSelectElement).value).toBe('10')
-  expect((within(popover).getByLabelText('End minute') as HTMLSelectElement).value).toBe('00')
+  expect(within(popover).getByRole('button', { name: /^Start/ }).textContent).toContain('09:00')
+  expect(within(popover).getByRole('button', { name: /^End/ }).textContent).toContain('10:00')
   await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
   await waitFor(() =>
     expect(sent[0]).toEqual([
@@ -1638,14 +1636,23 @@ async function openFirst(name: string) {
   return screen.findByRole('dialog', { name })
 }
 
-/** Picks a time from a field's hour and minute selects. */
+/** Picks a time from a field's hour and minute menus. */
 async function setTime(scope: HTMLElement, label: string, value: string) {
-  await fireEvent.change(within(scope).getByLabelText(`${label} hour`), {
-    target: { value: value.slice(0, 2) },
-  })
-  await fireEvent.change(within(scope).getByLabelText(`${label} minute`), {
-    target: { value: value.slice(3, 5) },
-  })
+  const trigger = within(scope).getByRole('button', { name: new RegExp(`^${label}`) })
+  await fireEvent.click(trigger)
+  let menu = await within(scope).findByRole('dialog', { name: `${label} time` })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Hours' })).getByRole('button', {
+      name: value.slice(0, 2),
+    }),
+  )
+  await fireEvent.click(trigger)
+  menu = await within(scope).findByRole('dialog', { name: `${label} time` })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Minutes' })).getByRole('button', {
+      name: value.slice(3, 5),
+    }),
+  )
 }
 
 /** Opens the popover's Calendar picker and picks the named Calendar. */
@@ -1715,8 +1722,11 @@ test('a Series popover lets its day and times be edited', async () => {
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
   const popover = await openFirst('Standup')
-  for (const name of ['Day', 'Start hour', 'Start minute', 'End hour', 'End minute']) {
-    expect((within(popover).getByLabelText(name) as HTMLInputElement).disabled).toBe(false)
+  expect((within(popover).getByLabelText('Day') as HTMLInputElement).disabled).toBe(false)
+  for (const name of [/^Start/, /^End/]) {
+    expect((within(popover).getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(
+      false,
+    )
   }
   expect(
     (within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement).disabled,
@@ -1786,8 +1796,8 @@ test('dragging up on empty grid spans the same as dragging down', async () => {
   const grid = sizeGrid()
   await drag(grid, point(3, 14), point(3, 13))
   const popover = await screen.findByRole('dialog', { name: 'New Event' })
-  expect((within(popover).getByLabelText('Start hour') as HTMLSelectElement).value).toBe('13')
-  expect((within(popover).getByLabelText('End hour') as HTMLSelectElement).value).toBe('14')
+  expect(within(popover).getByRole('button', { name: /^Start/ }).textContent).toContain('13:00')
+  expect(within(popover).getByRole('button', { name: /^End/ }).textContent).toContain('14:00')
 })
 
 test('two quick drops are sent one after the other', async () => {
