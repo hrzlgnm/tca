@@ -705,7 +705,7 @@
         {wallAt(entryTarget.entry.start, zone).slice(0, 10)} · {clock(
           entryTarget.entry.start,
         )}–{clock(entryTarget.entry.end)}{#if entryTarget.entry.billable}
-          · <span class="billable" role="img" aria-label="Billable">€</span>{/if}
+          &nbsp;·&nbsp;<span role="img" aria-label="Billable">💶</span>{/if}
         {entryTarget.entry.text ? ` · ${entryTarget.entry.text}` : ''}
       </p>
       <p class="warn" role="note">{entryTarget.reason}</p>
@@ -723,9 +723,10 @@
         {times ? `${clock(times.start)}–${clock(times.end)}` : ''} · {duration(
           length,
         )}{#if billable}
-          · <span class="billable" role="img" aria-label="Billable">
-            €
-          </span>{/if}{entryTarget?.apply === 'update' ? ` · ${text}` : ''}
+          &nbsp;·&nbsp;<span role="img" aria-label="Billable">💶</span>{/if}{entryTarget?.apply ===
+        'update'
+          ? ` · ${text}`
+          : ''}
       </p>
       {#if entryTarget?.apply !== 'update'}
         {@render descriptionField()}

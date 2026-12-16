@@ -732,7 +732,7 @@ test('the popover marks a billable entry with a symbol and omits it otherwise (#
   const runs = await screen.findAllByRole('button', { name: /Acme · Website/ })
   await fireEvent.click(runs[0])
   const billable = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
-  expect(within(billable).getByRole('img', { name: 'Billable' }).textContent).toBe('€')
+  expect(within(billable).getByRole('img', { name: 'Billable' }).textContent).toBe('💶')
   expect(billable.textContent).not.toContain('not billable')
   await fireEvent.click(within(billable).getByRole('button', { name: 'Close' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -1283,7 +1283,7 @@ test('a tracked Event shows its check and c opens its entry instead of booking t
   await fireEvent.keyDown(window, { key: 'c' })
   const entryPopover = await screen.findByRole('dialog', { name: /Time entry: Acme/ })
   // Billable is a symbol, not a word (#210).
-  expect(within(entryPopover).getByRole('img', { name: 'Billable' }).textContent).toBe('€')
+  expect(within(entryPopover).getByRole('img', { name: 'Billable' }).textContent).toBe('💶')
   expect(calls.map(([cmd]) => cmd)).not.toContain('get_clockodo_pickers')
 })
 

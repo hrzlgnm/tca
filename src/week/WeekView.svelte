@@ -2630,7 +2630,10 @@
                   <span class="t">{heading}</span>
                   {#if partHeight >= 0.5}
                     <span class="m">
-                      {clockText(part.startLabel)} · {duration(part.to - part.from)}
+                      {clockText(part.startLabel)} · {duration(
+                        part.to - part.from,
+                      )}{#if run.billable}
+                        &nbsp;·&nbsp;<span role="img" aria-label="Billable">💶</span>{/if}
                     </span>
                   {/if}
                 </button>
@@ -2737,7 +2740,7 @@
         {/if}
         <p>
           {clockText(run.start)} – {clockText(run.endLabel)} · {duration(run.ms)}{#if run.billable}
-            · <span class="billable" role="img" aria-label="Billable">€</span>{/if}
+            &nbsp;·&nbsp;<span role="img" aria-label="Billable">💶</span>{/if}
         </p>
         {#each run.texts as text, i (i)}<p class="text">{text}</p>{/each}
       </div>

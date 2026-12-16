@@ -207,11 +207,15 @@ test('one customer keeps the same tint and each segment its own details across d
     ),
   ).toEqual(['#9de34a', '#9de34a'])
   // Each day's segment keeps its own start and elapsed length.
-  expect(parts.map((part) => part.querySelector('.m')?.textContent?.trim())).toEqual([
-    '23:00 · 1h',
-    '00:00 · 1h',
-  ])
+  expect(parts.map(timing)).toEqual(['23:00 · 1h', '00:00 · 1h'])
 })
+
+/** A card's start and duration, before any billable marker. */
+const timing = (part: HTMLElement) =>
+  part
+    .querySelector('.m')
+    ?.textContent?.replace(/\s*·\s*💶$/, '')
+    .trim()
 
 /** The two stacked lines of a card: its heading, then its time details. */
 function lines(part: HTMLElement) {
@@ -222,8 +226,17 @@ function lines(part: HTMLElement) {
   // In a column the two are on separate lines; in a row they share one.
   expect(getComputedStyle(part).flexDirection).toBe('column')
   expect(heading!.nextElementSibling).toBe(details)
-  return { heading: heading!.textContent?.trim(), details: details!.textContent?.trim() }
+  return { heading: heading!.textContent?.trim(), details: timing(part) }
 }
+
+test('the card marks a billable entry with a symbol and leaves a non-billable one plain', async () => {
+  serve({ tracker: ada, entries: [mockups, { ...review, billable: false }] })
+  render(WeekView, { zone: 'UTC' })
+
+  const parts = await screen.findAllByRole('button', { name: /Acme · Website/ })
+  expect(parts[0].querySelector('.m')?.textContent).toContain('💶')
+  expect(parts[1].querySelector('.m')?.textContent).not.toContain('💶')
+})
 
 test.each(['combined', 'entries'] as const)(
   'a Time entry card stacks its heading over its start and duration in the %s view',
@@ -274,7 +287,7 @@ test('a fold-crossing Time entry shows its wall start and elapsed duration', asy
   render(WeekView, { zone: 'Europe/Berlin' })
 
   const part = await screen.findByRole('button', { name: /Acme · Website/ })
-  expect(part.querySelector('.m')?.textContent?.trim()).toBe('02:30 · 2h')
+  expect(timing(part)).toBe('02:30 · 2h')
 })
 
 test('adjacent entries keep their own start and duration in the Time entries view', async () => {
@@ -283,10 +296,7 @@ test('adjacent entries keep their own start and duration in the Time entries vie
   render(WeekView, { zone: 'UTC' })
 
   const parts = await screen.findAllByRole('button', { name: /Acme · Website/ })
-  expect(parts.map((part) => part.querySelector('.m')?.textContent?.trim())).toEqual([
-    '08:00 · 1h',
-    '09:00 · 45m',
-  ])
+  expect(parts.map(timing)).toEqual(['08:00 · 1h', '09:00 · 45m'])
 })
 
 test('a short entry beside another keeps its own drawn height', async () => {
