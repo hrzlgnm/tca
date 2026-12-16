@@ -840,6 +840,45 @@ test('an existing all-day Event can change its inclusive end date', async () => 
   )
 })
 
+test('an all-day Event a day longer shows from the core result before the range reload (#221)', async () => {
+  let releaseRange!: () => void
+  const rangeGate = new Promise<void>((resolve) => (releaseRange = resolve))
+  const occurrence = timed('Trip', '2026-12-15T00:00:00Z', '2026-12-17T00:00:00Z', {
+    allDay: true,
+    start: '2026-12-15',
+    end: '2026-12-17',
+  })
+  // The core's answer: the same Event, a day longer.
+  const longer = { ...occurrence, end: '2026-12-19' }
+  let reads = 0
+  serve([occurrence], {
+    get_range: () => {
+      reads++
+      // The reload the edit triggers is held back: what shows must come
+      // from the mutation result alone.
+      if (reads === 1) return { occurrences: [occurrence] }
+      return rangeGate.then(() => ({ occurrences: [longer] }))
+    },
+    update_event: () => result([longer]),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('article', { name: 'Trip, all day' }))
+  const popover = await screen.findByRole('dialog', { name: 'Trip' })
+  const end = within(popover).getByLabelText('End date') as HTMLInputElement
+  await fireEvent.input(end, { target: { value: '2026-12-18' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+
+  // Reopened while the reload is still pending: the bar already carries
+  // the core's longer Event, not the stale range.
+  await fireEvent.click(await screen.findByRole('article', { name: 'Trip, all day' }))
+  const reopened = await screen.findByRole('dialog', { name: 'Trip' })
+  expect(reopened.textContent).toContain('All day, Tue 15 Dec – Fri 18 Dec')
+
+  releaseRange()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(screen.getByRole('article', { name: 'Trip, all day' })).toBeTruthy()
+})
+
 test('an existing timed Event switches to all-day', async () => {
   const occurrence = standup()
   const sent = serve([occurrence])
