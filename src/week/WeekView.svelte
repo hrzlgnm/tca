@@ -240,6 +240,16 @@
   const defaultCalendars = $derived(writableCalendars.filter((calendar) => !calendar.hidden))
   let occurrences = $state<OccurrenceView[]>([])
   let timeEntries = $state<TimeEntryView[]>([])
+  let pendingTimeEntryUndo = $state<{ id: number; entry: TimeEntryView | undefined } | null>(null)
+  const shownTimeEntries = $derived(
+    timeEntries.filter((entry) => entry.id !== pendingTimeEntryUndo?.id),
+  )
+  const overlapEntries = $derived(
+    pendingTimeEntryUndo?.entry &&
+      !timeEntries.some((entry) => entry.id === pendingTimeEntryUndo?.id)
+      ? [...timeEntries, pendingTimeEntryUndo.entry]
+      : timeEntries,
+  )
   /** The Clockodo Time tracker, `null` when none is connected. */
   let tracker = $state<TimeTrackerStatus | null>(null)
   // The week view (`w` cycles it), remembered across starts (#134):
@@ -387,7 +397,7 @@
         shownOccurrences = projectedUndoOccurrences(range.occurrences, projection, week)
       }
       occurrences = shownOccurrences
-      timeEntries = (range.timeEntries ?? []).filter((entry) => entry.id !== pendingTimeEntryUndoId)
+      timeEntries = range.timeEntries ?? []
       refreshOpen(shownOccurrences)
       error = null
     } catch (err) {
@@ -621,7 +631,7 @@
   // The lane: in the combined view only on days with Time entries, which
   // squeeze their Events; in the Time entries view on every day (#134).
   const runs = $derived(
-    tracker && view !== 'calendar' ? placeRuns(timeEntries, visibleDays, zone) : [],
+    tracker && view !== 'calendar' ? placeRuns(shownTimeEntries, visibleDays, zone) : [],
   )
   const laneDays = $derived(
     view === 'entries'
@@ -631,14 +641,16 @@
   const notTracked = $derived(
     view !== 'calendar'
       ? clearOfRuns(
-          untracked(shown, timeEntries, visibleDays, zone).filter((span) => laneDays.has(span.day)),
+          untracked(shown, shownTimeEntries, visibleDays, zone).filter((span) =>
+            laneDays.has(span.day),
+          ),
           runs,
           MIN_CARD_HOURS,
         )
       : [],
   )
   const totals = $derived(
-    view === 'entries' || runs.length ? dayTotals(shown, timeEntries, visibleDays, zone) : [],
+    view === 'entries' || runs.length ? dayTotals(shown, shownTimeEntries, visibleDays, zone) : [],
   )
   const eventColumn = (day: number) =>
     view === 'combined' && laneDays.has(day) ? squeezed(cols[day]) : cols[day]
@@ -840,7 +852,6 @@
     latestRange: OccurrenceView[] | null
   }
   let pendingUndoProjection: UndoProjection | null = null
-  let pendingTimeEntryUndoId: number | null = null
   const undoable = (entry: Entry | undefined) =>
     !!entry &&
     (entry.changeId !== null ||
@@ -908,13 +919,12 @@
   function optimisticUndoTimeEntry(entry: Entry) {
     const entryId = entry.bookedEntryId
     if (entryId === undefined) return null
-    pendingTimeEntryUndoId = entryId
-    timeEntries = timeEntries.filter((timeEntry) => timeEntry.id !== entryId)
+    pendingTimeEntryUndo = { id: entryId, entry: timeEntries.find((one) => one.id === entryId) }
     return entryId
   }
 
   function clearPendingTimeEntryUndo(entryId: number | null) {
-    if (entryId !== null && pendingTimeEntryUndoId === entryId) pendingTimeEntryUndoId = null
+    if (entryId !== null && pendingTimeEntryUndo?.id === entryId) pendingTimeEntryUndo = null
   }
 
   function rollbackUndo(projection: UndoProjection) {
@@ -1062,6 +1072,9 @@
       } else if (entry.bookedEntryId !== undefined) await undoTracking(entry.bookedEntryId)
       else await undoChange(entry.changeId!)
       if (pendingUndoProjection === optimistic) pendingUndoProjection = null
+      if (optimisticTimeEntryId !== null) {
+        timeEntries = timeEntries.filter((one) => one.id !== optimisticTimeEntryId)
+      }
       clearPendingTimeEntryUndo(optimisticTimeEntryId)
       done = done.filter((other) => other !== entry)
       if (entry.apply) undone = [...undone, entry]
@@ -1086,10 +1099,7 @@
         entry.recreate !== undefined
       ) {
         await resync()
-        if (optimisticTimeEntryId !== null) {
-          clearPendingTimeEntryUndo(optimisticTimeEntryId)
-          await load()
-        }
+        clearPendingTimeEntryUndo(optimisticTimeEntryId)
       } else if (entry.restoreOccurrences !== undefined || entry.removeOccurrences !== undefined) {
         if (optimistic && pendingUndoProjection === optimistic) {
           rollbackUndo(optimistic)
@@ -1248,7 +1258,7 @@
     return null
   }
 
-  const entryById = (id: number) => timeEntries.find((one) => one.id === id)
+  const entryById = (id: number) => shownTimeEntries.find((one) => one.id === id)
 
   const entryChoiceOf = choiceOfEntry
 
@@ -1943,7 +1953,7 @@
     }
     const overlapNote = (excludeId?: number) =>
       overlapText(
-        timeEntries.filter((one) => one.id !== excludeId),
+        overlapEntries.filter((one) => one.id !== excludeId),
         span.start,
         span.end,
       )
@@ -3110,7 +3120,7 @@
       <TrackDialog
         anchor={tracking.anchor}
         target={tracking.target}
-        entries={timeEntries}
+        entries={overlapEntries}
         {zone}
         onbooked={booked}
         onedited={edited}
