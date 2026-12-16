@@ -10,6 +10,9 @@ use keyring_core::{CredentialStore, mock};
 use tca_core::account::{AccountSetup, SetupError, SetupForm, Via};
 use tca_core::store::{Store, StoredAccount};
 
+/// Secrets are filed under the app identifier, as in production.
+const KEYRING_SERVICE: &str = "com.github.hrzlgnm.tca";
+
 fn rig_url() -> String {
     std::env::var("TCA_TEST_RADICALE_URL").unwrap_or_else(|_| "http://127.0.0.1:5233".into())
 }
@@ -36,7 +39,11 @@ fn new_store() -> (tempfile::TempDir, Mutex<Store>) {
 fn setup() -> (AccountSetup, tempfile::TempDir, Mutex<Store>) {
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     let (dir, store) = new_store();
-    (AccountSetup::new(Some(keyring)), dir, store)
+    (
+        AccountSetup::new(Some(keyring), KEYRING_SERVICE),
+        dir,
+        store,
+    )
 }
 
 fn listed(setup: &AccountSetup, store: &Mutex<Store>) -> Vec<StoredAccount> {
@@ -82,7 +89,7 @@ fn a_wrong_password_saves_nothing() {
 #[test]
 fn without_a_keyring_setup_stops_and_saves_nothing() {
     let (_dir, store) = new_store();
-    let setup = AccountSetup::new(None);
+    let setup = AccountSetup::new(None, KEYRING_SERVICE);
 
     assert!(matches!(setup.preview(&form()), Err(SetupError::NoKeyring)));
     assert!(matches!(
@@ -172,7 +179,28 @@ fn an_account_whose_password_left_the_keyring_needs_login() {
     setup.add(&store, &form(), &previewed(), "tca").unwrap();
 
     let fresh_keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
-    assert!(listed(&AccountSetup::new(Some(fresh_keyring)), &store)[0].needs_login);
+    assert!(
+        listed(
+            &AccountSetup::new(Some(fresh_keyring), KEYRING_SERVICE),
+            &store
+        )[0]
+        .needs_login
+    );
+}
+
+/// Passwords are filed under the app identifier: one stored for the
+/// development identifier does not count for the release identifier.
+#[test]
+fn passwords_are_read_only_from_the_setups_own_keyring_service() {
+    const DEV_ID: &str = "com.github.hrzlgnm.tca.dev";
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    let dev = AccountSetup::new(Some(Arc::clone(&keyring)), DEV_ID);
+    let (_dir, store) = new_store();
+    dev.add(&store, &form(), &previewed(), "tca").unwrap();
+
+    assert!(!listed(&dev, &store)[0].needs_login);
+    let release = AccountSetup::new(Some(keyring), KEYRING_SERVICE);
+    assert!(listed(&release, &store)[0].needs_login);
 }
 
 #[test]
@@ -180,7 +208,7 @@ fn without_a_keyring_accounts_stay_listed_as_needing_login_and_are_kept_until_it
     let (setup, _dir, store) = setup();
     let id = setup.add(&store, &form(), &previewed(), "tca").unwrap().id;
 
-    let no_keyring = AccountSetup::new(None);
+    let no_keyring = AccountSetup::new(None, KEYRING_SERVICE);
     let accounts = listed(&no_keyring, &store);
     assert_eq!(accounts.len(), 1);
     assert!(accounts[0].needs_login);
@@ -199,11 +227,11 @@ fn without_a_keyring_accounts_stay_listed_as_needing_login_and_are_kept_until_it
 #[test]
 fn a_keyring_failure_on_removal_keeps_the_account_to_retry() {
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
-    let setup = AccountSetup::new(Some(Arc::clone(&keyring)));
+    let setup = AccountSetup::new(Some(Arc::clone(&keyring)), KEYRING_SERVICE);
     let (_dir, store) = new_store();
     let added = setup.add(&store, &form(), &previewed(), "tca").unwrap();
     let entry = keyring
-        .build("tca", &format!("tca@{}", added.url), None)
+        .build(KEYRING_SERVICE, &format!("tca@{}", added.url), None)
         .unwrap();
     let cred: &mock::Cred = entry.as_any().downcast_ref().unwrap();
     cred.set_error(keyring_core::Error::NoStorageAccess("locked".into()));
@@ -273,10 +301,10 @@ fn a_server_without_event_calendars_is_not_added() {
 #[test]
 fn a_keyring_failure_on_add_saves_nothing() {
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
-    let setup = AccountSetup::new(Some(Arc::clone(&keyring)));
+    let setup = AccountSetup::new(Some(Arc::clone(&keyring)), KEYRING_SERVICE);
     let (_dir, store) = new_store();
     let entry = keyring
-        .build("tca", &format!("tca@{}", previewed()), None)
+        .build(KEYRING_SERVICE, &format!("tca@{}", previewed()), None)
         .unwrap();
     let cred: &mock::Cred = entry.as_any().downcast_ref().unwrap();
     cred.set_error(keyring_core::Error::NoStorageAccess("locked".into()));

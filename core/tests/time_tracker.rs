@@ -55,12 +55,35 @@ fn setup(
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
-    let tracker = TimeTracker::new(Some(Arc::clone(&keyring)), base, APP_ID);
+    let tracker = TimeTracker::new(Some(Arc::clone(&keyring)), base, APP_ID, APP_ID);
     (tracker, keyring, dir, Mutex::new(store))
 }
 
 fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
     store.lock().unwrap()
+}
+
+/// Secrets are filed under the effective app identifier: a key stored for
+/// the development identifier is invisible to the release identifier.
+#[test]
+fn api_keys_are_read_only_from_the_trackers_own_keyring_service() {
+    const DEV_ID: &str = "com.github.hrzlgnm.tca.dev";
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    keyring
+        .build(DEV_ID, "clockodo:ada@example.org", None)
+        .unwrap()
+        .set_password("dev-key")
+        .unwrap();
+    let base = Url::parse("http://127.0.0.1:9/api/").unwrap();
+
+    let dev = TimeTracker::new(Some(Arc::clone(&keyring)), base.clone(), DEV_ID, DEV_ID);
+    assert_eq!(
+        dev.api_key("ada@example.org").unwrap().as_deref(),
+        Some("dev-key")
+    );
+
+    let release = TimeTracker::new(Some(Arc::clone(&keyring)), base, APP_ID, APP_ID);
+    assert_eq!(release.api_key("ada@example.org").unwrap(), None);
 }
 
 #[test]
@@ -130,7 +153,7 @@ fn a_tracker_needs_login_once_marked_or_once_its_key_is_gone_until_connected_aga
     );
 
     keyring
-        .build("tca", "clockodo:ada@example.org", None)
+        .build(APP_ID, "clockodo:ada@example.org", None)
         .unwrap()
         .delete_credential()
         .unwrap();
@@ -168,7 +191,12 @@ fn disconnecting_removes_the_tracker_and_its_key() {
 fn without_a_keyring_nothing_connects() {
     let dir = tempfile::tempdir().unwrap();
     let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
-    let tracker = TimeTracker::new(None, Url::parse("http://127.0.0.1:9/api/").unwrap(), APP_ID);
+    let tracker = TimeTracker::new(
+        None,
+        Url::parse("http://127.0.0.1:9/api/").unwrap(),
+        APP_ID,
+        APP_ID,
+    );
     assert!(matches!(
         tracker.connect(&store, "ada@example.org", "key"),
         Err(TrackerError::NoKeyring)
