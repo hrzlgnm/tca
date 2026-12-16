@@ -235,7 +235,7 @@ pub fn book(
     // a day or more (#126). An Event's own overnight span books as it
     // always has.
     if booking.occurrence_id.is_none()
-        && day_in(since.as_second(), &booking.zone) != day_in(until.as_second(), &booking.zone)
+        && spans_days(since.as_second(), until.as_second(), &booking.zone)
     {
         return Err(ApiError::validation(
             "a Time entry cannot span more than a day",
@@ -363,6 +363,13 @@ fn day_in(seconds: i64, zone: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Whether `since..until` touches more than one day in `zone`,
+/// counting an end exactly at midnight as belonging to the day it
+/// closes (#126 review): 23:00–00:00 is single-day, 23:30–00:30 not.
+fn spans_days(since: i64, until: i64, zone: &str) -> bool {
+    day_in(since, zone) != day_in(until.saturating_sub(1), zone)
+}
+
 /// Whether a `YYYY-MM-DD` day falls before the edit lock, when known.
 fn before_lock(day: &str, lock: Option<&str>) -> bool {
     lock.is_some_and(|lock| day < lock)
@@ -386,7 +393,7 @@ fn locked_out(store: &Mutex<Store>, at: Timestamp, zone: &str) -> Result<(), Api
 /// the same reasons read-only, but the invariant must not depend on
 /// the popover.
 fn editable(entry: &StoredTimeEntry, edit_lock: Option<&str>, zone: &str) -> Result<(), ApiError> {
-    if day_in(entry.since, zone) != day_in(entry.until, zone) {
+    if spans_days(entry.since, entry.until, zone) {
         return Err(ApiError::validation(
             "multi-day Time entries cannot be edited or deleted in tca",
         ));
@@ -443,7 +450,7 @@ pub fn update_time_entry(
     let (since, until) = span_of(&edit.start, &edit.end)?;
     // The single-day invariant binds the new span, not only the entry
     // being edited: an edit never creates a multi-day entry (#126).
-    if day_in(since.as_second(), &edit.zone) != day_in(until.as_second(), &edit.zone) {
+    if spans_days(since.as_second(), until.as_second(), &edit.zone) {
         return Err(ApiError::validation(
             "a Time entry cannot span more than a day",
         ));
@@ -453,7 +460,16 @@ pub fn update_time_entry(
     let edit_lock = lock(store).edit_lock()?;
     editable(&current, edit_lock.as_deref(), &edit.zone)?;
     locked_out(store, since, &edit.zone)?;
+    // The entry and its user are one snapshot: a reconnect during the
+    // picker fetch must not send the old user's ids under the new
+    // login (#126 review).
+    let user = lock(store).time_tracker()?.map(|now| now.user_id);
     let pickers = tracker.fresh_pickers(store)?;
+    if lock(store).time_tracker()?.map(|now| now.user_id) != user {
+        return Err(ApiError::validation(
+            "Clockodo was reconnected while saving: pick the entry up again",
+        ));
+    }
     let mapping = match named(&edit.choice, &pickers) {
         Ok(mapping) => mapping,
         // Undoing an edit replays the saved choice: if Clockodo has

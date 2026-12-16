@@ -164,7 +164,7 @@
     // means the coming midnight), so an entered End before Start is
     // refused below, never a near-24h span (#126 review). Event and
     // entry targets keep their seeded end day, shifted with Day.
-    const seededEndDay = splitWall(shiftWall(startWall, span)).day
+    const seededEndDay = endWall.slice(0, 10)
     const dayShift = Math.round(
       (Date.parse(`${day}T00:00:00Z`) - Date.parse(`${startWall.slice(0, 10)}T00:00:00Z`)) /
         86_400_000,

@@ -1443,7 +1443,7 @@
     if (card?.dataset.key?.startsWith(LANE_PREFIX) && tracker && !tracker.needsLogin && !tracking) {
       const entry = entryById(Number(card.dataset.key.slice(LANE_PREFIX.length)))
       const pressPoint = entry ? pointAt(event.clientX, event.clientY) : null
-      if (entry && pressPoint && !entryReason(entry)) {
+      if (entry && pressPoint && !entryReason(entry) && !dropping.has(entry.id)) {
         entryDrag = {
           entry,
           offset: wallMinutes(wallAt(entry.start, zone), pressPoint),
@@ -1505,13 +1505,21 @@
    * Undo of the latest restores the intermediate state (#126 review). */
   let entryDrops: Promise<unknown> = Promise.resolve()
   let dropsQueued = 0
+  /** Entries with a drop still applying: a fresh press on one waits
+   * for the editor path instead of capturing stale fields. */
+  const dropping = new Set<number>()
 
   async function dropEntry(event: PointerEvent) {
     const pending = entryDrag!
     entryDrag = null
     suppressLaneClick = true
     dropsQueued++
-    entryDrops = entryDrops.then(() => applyDrop(event, pending))
+    dropping.add(pending.entry.id)
+    entryDrops = entryDrops
+      .then(() => applyDrop(event, pending))
+      .finally(() => {
+        dropping.delete(pending.entry.id)
+      })
     await entryDrops
   }
 
@@ -1598,7 +1606,9 @@
       await resync()
       return
     }
-    load()
+    // Awaited: a queued second drop re-reads the entry as this one
+    // left it, never the stale pre-move fields (#126 review).
+    await load()
   }
 
   function onGridMove(event: PointerEvent) {
@@ -2426,16 +2436,20 @@
             style="top:{run.start * HOUR + 1}px; height:{Math.max(height, MIN_CARD_HOURS) * HOUR -
               2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
           >
-            {#each run.parts as part (part.id)}
+            {#each run.parts as part, pi (part.id)}
               {@const partHeight = part.end - part.start}
+              {@const nextPart = run.parts[pi + 1]}
+              {@const targetHeight = nextPart
+                ? Math.min(
+                    Math.max(partHeight, MIN_CARD_HOURS),
+                    Math.max(nextPart.start - part.start, partHeight),
+                  )
+                : Math.max(partHeight, MIN_CARD_HOURS)}
               <button
                 class="run part"
                 class:unbillable={!run.billable}
                 data-key="{LANE_PREFIX}{part.id}"
-                style="top:{(part.start - run.start) * HOUR}px; height:{Math.max(
-                  partHeight,
-                  MIN_CARD_HOURS,
-                ) * HOUR}px"
+                style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR}px"
                 aria-label="{label}, {clockText(part.startLabel)}–{clockText(part.endLabel)}"
                 title={tracker?.needsLogin
                   ? 'Clockodo needs login: these Time entries may be out of date'
