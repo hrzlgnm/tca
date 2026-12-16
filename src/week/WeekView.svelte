@@ -926,7 +926,7 @@
   function booked(result: Booked) {
     tracking = null
     timeEntries = [...timeEntries.filter((entry) => entry.id !== result.entry.id), result.entry]
-    say(bookedText(result))
+    say(bookedText(result.entry))
     load()
   }
 
@@ -981,7 +981,7 @@
   /** An edit landed (#126). */
   function edited(result: Booked) {
     tracking = null
-    say(bookedText(result, 'Updated'))
+    say(bookedText(result.entry, 'Updated'))
     load()
   }
 
@@ -1645,14 +1645,14 @@
         timeEntries = [...timeEntries, result.entry]
         // The copy is already in the lane: it must not overlap itself.
         const note = overlapNote(result.entry.id)
-        say(bookedText(result) + (note ? ` · ${note}` : ''))
+        say(bookedText(result.entry) + (note ? ` · ${note}` : ''))
       } else {
         const result = await updateTimeEntry({ ...prior, start: span.start, end: span.end })
         // Patch the lane from the returned entry at once: the reload
         // below may lag, and a queued drop re-reads from here (#126 review).
         timeEntries = timeEntries.map((one) => (one.id === result.entry.id ? result.entry : one))
         const note = overlapNote(entry.id)
-        say(bookedText(result, 'Updated') + (note ? ` · ${note}` : ''))
+        say(bookedText(result.entry, 'Updated') + (note ? ` · ${note}` : ''))
       }
     } catch (err) {
       fail(err)

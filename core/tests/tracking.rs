@@ -564,7 +564,6 @@ fn booking_an_event_posts_one_entry_and_marks_the_occurrence_tracked() {
                 "serviceId": 5,
             },
             "occurrenceId": json_of(standup(f.cal)),
-            "stoppedClock": false,
         })
     );
 
