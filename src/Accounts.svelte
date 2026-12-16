@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import AccountsLoading from './AccountsLoading.svelte'
   import {
     addAccount,
     CoreEvent,
@@ -25,6 +26,7 @@
 
   let accounts = $state<Account[]>([])
   let calendars = $state<CalendarView[]>([])
+  let loading = $state(true)
   // Display name drafts per Calendar, seeded from its stored override the
   // first time the Calendar is listed; a refresh never clobbers typing.
   let displayNames = $state<Record<number, string>>({})
@@ -83,6 +85,7 @@
           ? listedCalendars.reason
           : null
     listError = failed === null ? null : failure(failed)
+    loading = false
   }
 
   // A background sync can mark an Account needs-login (or clear it after
@@ -218,6 +221,10 @@
 <section class="accounts" class:compact aria-labelledby="accounts-title">
   <h1 id="accounts-title">Accounts</h1>
 
+  {#if loading}
+    <AccountsLoading />
+  {/if}
+
   {#if listError}
     <p class="error" role="alert">{listError.message}</p>
   {/if}
@@ -311,7 +318,7 @@
     <!-- Locked while a request runs, so a late reply can't pair with edited fields. -->
     <fieldset disabled={busy}>
       <label>
-        Email or server
+        Add calendar via email or server
         <input
           bind:value={address}
           oninput={onAddress}

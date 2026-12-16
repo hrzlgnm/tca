@@ -39,6 +39,19 @@ afterEach(async () => {
 const field = (name: RegExp) => screen.getByLabelText(name) as HTMLInputElement
 const advancedBox = () => screen.getByRole('checkbox', { name: /^advanced$/i }) as HTMLInputElement
 
+test('a failed initial Account load replaces the loading message with the error', async () => {
+  let reject: ((reason: unknown) => void) | undefined
+  serve({
+    list_accounts: () => new Promise((_, fail) => (reject = fail)),
+  })
+  render(Accounts)
+  expect(screen.getByRole('status').textContent).toBe('Loading accounts…')
+  await vi.waitFor(() => expect(reject).toBeDefined())
+  reject?.({ kind: 'store', message: 'the store is busy', tried: [] })
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'the store is busy')
+  expect(screen.queryByText('Loading accounts…')).toBeNull()
+})
+
 test('a syncStatusChanged event refreshes the list, surfacing a background needs-login', async () => {
   let needsLogin = false
   serve({
@@ -87,7 +100,9 @@ test('an email fills the user name, the URL is shown, then the password adds the
   })
   render(Accounts)
 
-  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@example.org' } })
+  await fireEvent.input(field(/add calendar via email or server/i), {
+    target: { value: 'ada@example.org' },
+  })
   expect(field(/user name/i).value).toBe('ada')
   await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
 
@@ -122,7 +137,9 @@ test('when discovery fails the Advanced URL field opens and says what failed', a
   render(Accounts)
 
   expect(screen.queryByLabelText(/server url/i)).toBeNull()
-  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@posteo.de' } })
+  await fireEvent.input(field(/add calendar via email or server/i), {
+    target: { value: 'ada@posteo.de' },
+  })
   await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
 
   expect(await screen.findByText(/well-known\/caldav: the server answered 404/)).toBeTruthy()
@@ -199,15 +216,23 @@ test('the form is locked while the server is looked up, and a changed address fo
   })
   render(Accounts)
 
-  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@example.org' } })
+  await fireEvent.input(field(/add calendar via email or server/i), {
+    target: { value: 'ada@example.org' },
+  })
   await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
-  await vi.waitFor(() => expect(field(/email or server/i).matches(':disabled')).toBe(true))
+  await vi.waitFor(() =>
+    expect(field(/add calendar via email or server/i).matches(':disabled')).toBe(true),
+  )
   expect(advancedBox().matches(':disabled')).toBe(true)
 
   reply({ url: 'https://dav.example.org/', via: 'wellKnown' })
-  await vi.waitFor(() => expect(field(/email or server/i).matches(':disabled')).toBe(false))
+  await vi.waitFor(() =>
+    expect(field(/add calendar via email or server/i).matches(':disabled')).toBe(false),
+  )
   await fireEvent.input(field(/app password/i), { target: { value: 's3cret' } })
-  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@other.example' } })
+  await fireEvent.input(field(/add calendar via email or server/i), {
+    target: { value: 'ada@other.example' },
+  })
   expect(screen.queryByLabelText(/app password/i)).toBeNull()
 
   await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
@@ -229,7 +254,9 @@ test('when the found server lists no calendars the Advanced URL field opens', as
   })
   render(Accounts)
 
-  await fireEvent.input(field(/email or server/i), { target: { value: 'https://example.org/' } })
+  await fireEvent.input(field(/add calendar via email or server/i), {
+    target: { value: 'https://example.org/' },
+  })
   await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
   await fireEvent.input(await screen.findByLabelText(/app password/i), { target: { value: 'pw' } })
   expect(screen.queryByLabelText(/server url/i)).toBeNull()
@@ -250,7 +277,9 @@ test('an older Account list arriving late does not replace a newer one', async (
   render(Accounts)
   await vi.waitFor(() => expect(replies.length).toBe(1))
 
-  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@example.org' } })
+  await fireEvent.input(field(/add calendar via email or server/i), {
+    target: { value: 'ada@example.org' },
+  })
   await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
   await fireEvent.input(await screen.findByLabelText(/app password/i), { target: { value: 'pw' } })
   await fireEvent.click(screen.getByRole('button', { name: /add account/i }))
@@ -279,7 +308,9 @@ test('a changed user name forgets the typed password', async () => {
   })
   render(Accounts)
 
-  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@example.org' } })
+  await fireEvent.input(field(/add calendar via email or server/i), {
+    target: { value: 'ada@example.org' },
+  })
   await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
   await fireEvent.input(await screen.findByLabelText(/app password/i), {
     target: { value: 's3cret' },
@@ -366,7 +397,9 @@ test('ticking Advanced shows the server URL field and Continue tries only that U
 
   expect(advancedBox().checked).toBe(false)
   expect(screen.queryByLabelText(/server url/i)).toBeNull()
-  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@example.org' } })
+  await fireEvent.input(field(/add calendar via email or server/i), {
+    target: { value: 'ada@example.org' },
+  })
   await fireEvent.click(advancedBox())
   // Ticked but left empty, Advanced still lets discovery run.
   await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
@@ -555,7 +588,9 @@ test('toggling Advanced after a server was found forgets it and the password', a
   })
   render(Accounts)
 
-  await fireEvent.input(field(/email or server/i), { target: { value: 'ada@example.org' } })
+  await fireEvent.input(field(/add calendar via email or server/i), {
+    target: { value: 'ada@example.org' },
+  })
   await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
   await fireEvent.input(await screen.findByLabelText(/app password/i), {
     target: { value: 's3cret' },

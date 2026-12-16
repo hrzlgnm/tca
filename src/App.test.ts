@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import App from './App.svelte'
 
@@ -49,11 +49,88 @@ afterEach(async () => {
   clearMocks()
 })
 
+test.each([
+  { destination: 'first-run setup', accounts: [] },
+  { destination: 'the calendar', accounts: [account] },
+])('startup shows loading before opening $destination', async ({ accounts }) => {
+  let first = true
+  let reply: ((value: unknown) => void) | undefined
+  serve(accounts, {
+    list_accounts: () => {
+      if (first) {
+        first = false
+        return new Promise((resolve) => (reply = resolve))
+      }
+      return accounts
+    },
+  })
+  render(App)
+  expect(screen.getByRole('status').textContent).toBe('Loading accounts…')
+  await vi.waitFor(() => expect(reply).toBeDefined())
+  reply?.(accounts)
+  if (accounts.length) {
+    expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
+  } else {
+    expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
+  }
+  await vi.waitFor(() => expect(screen.queryByText('Loading accounts…')).toBeNull())
+})
+
 test('with no Account yet, Account setup is the first screen', async () => {
   serve([])
   render(App)
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
+  expect(screen.getByRole('textbox', { name: 'Add calendar via email or server' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: /Commands/ })).toBeNull()
+})
+
+test('first-run setup shows loading until the empty Account list arrives', async () => {
+  let first = true
+  let reply: ((value: unknown) => void) | undefined
+  serve([], {
+    list_accounts: () => {
+      if (first) {
+        first = false
+        return []
+      }
+      return new Promise((resolve) => (reply = resolve))
+    },
+  })
+  render(App)
+  expect(await screen.findByText('Loading accounts…')).toBeTruthy()
+  await vi.waitFor(() => expect(reply).toBeDefined())
+  reply?.([])
+  await vi.waitFor(() => expect(screen.queryByText('Loading accounts…')).toBeNull())
+})
+
+test('Accounts shows loading until the list arrives each time it opens', async () => {
+  let delayed = false
+  const replies: ((value: unknown) => void)[] = []
+  serve([account], {
+    list_accounts: () => (delayed ? new Promise((resolve) => replies.push(resolve)) : [account]),
+  })
+  render(App)
+  await screen.findByRole('button', { name: /Commands/ })
+
+  for (let i = 0; i < 2; i++) {
+    delayed = true
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
+    await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+    const dialog = await screen.findByRole('dialog', { name: 'Accounts' })
+    await vi.waitFor(() => expect(replies).toHaveLength(i + 1))
+    expect(within(dialog).getByRole('status').textContent).toBe('Loading accounts…')
+    expect(within(dialog).queryByText(account.label)).toBeNull()
+
+    delayed = false
+    replies[i]([account])
+    expect(await within(dialog).findByText(account.label)).toBeTruthy()
+    expect(within(dialog).queryByText('Loading accounts…')).toBeNull()
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Back to the calendar' }))
+    await vi.waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: /Commands/ })),
+    )
+  }
 })
 
 test('with Accounts, the week view shows; Accounts open from the palette', async () => {
@@ -71,6 +148,7 @@ test('with Accounts, the week view shows; Accounts open from the palette', async
   expect(screen.getByRole('dialog', { name: 'Accounts' }).contains(document.activeElement)).toBe(
     true,
   )
+  expect(screen.getByRole('textbox', { name: 'Add calendar via email or server' })).toBeTruthy()
   expect(isInert(screen.getByRole('button', { name: /Commands/, hidden: true }))).toBe(true)
 
   // The week view's shortcuts wait while Accounts are open.
@@ -121,7 +199,7 @@ test('a slow check for Accounts never leaves setup while a lookup runs', async (
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Open the calendar' }))
   // The check is still out when a lookup starts.
-  await fireEvent.input(screen.getByLabelText(/Email or server/), {
+  await fireEvent.input(screen.getByLabelText(/Add calendar via email or server/i), {
     target: { value: 'new@example.org' },
   })
   await fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -147,7 +225,7 @@ test('Accounts stay open while an Account is being looked up', async () => {
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
   await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
-  await fireEvent.input(await screen.findByLabelText(/Email or server/), {
+  await fireEvent.input(await screen.findByLabelText(/Add calendar via email or server/i), {
     target: { value: 'new@example.org' },
   })
   await fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
