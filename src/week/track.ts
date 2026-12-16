@@ -141,8 +141,8 @@ export function overlapText(entries: TimeEntryView[], start: string, end: string
   return `Overlaps ${duration(ms)} of tracked time (${labels.join(', ')})`
 }
 
-/** The toast after a booking: what Clockodo actually stored. An update
- * says "Updated", so it never reads as a new booking. */
+/** The toast after saving a Time entry: what Clockodo actually stored. An
+ * update says "Updated", so it never reads as a new booking. */
 export function bookedText(
   booked: Pick<Booked, 'entry' | 'stoppedClock'>,
   verb: 'Booked' | 'Updated' = 'Booked',
