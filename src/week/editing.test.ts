@@ -924,7 +924,7 @@ test('an “Event:” prefix typed into the palette stays in the title', async (
   )
 })
 
-test('the New Event command opens the palette for a description without a prefix', async () => {
+test('the New Event command reopens the palette empty for a description', async () => {
   const sent = serve([])
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
@@ -942,8 +942,9 @@ test('the New Event command opens the palette for a description without a prefix
     'Create “Standup”, Thu 09:00–10:00 in Work',
   )
   await fireEvent.keyDown(description, { key: 'Enter' })
-  await waitFor(() => expect(sent[0]?.[0]).toBe('create_event'))
-  expect((sent[0][1] as { event: { title: string } }).event.title).toBe('Standup')
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][0]).toBe('create_event')
+  expect(sent[0][1]).toMatchObject({ event: { title: 'Standup' } })
 })
 
 test('a description without a title offers no Event', async () => {

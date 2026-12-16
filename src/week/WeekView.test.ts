@@ -200,7 +200,9 @@ test('the palette example reads as a description, not an “Event:” prefix to 
 
   await fireEvent.keyDown(window, { key: '/' })
   const input = screen.getByRole('combobox', { name: 'Command' })
-  expect(input.getAttribute('placeholder')).not.toMatch(/Event:/)
+  const example = input.getAttribute('placeholder')
+  expect(example).toContain('“Lunch fri 13-14 @Café”')
+  expect(example).not.toMatch(/Event:/)
 })
 
 test.each(['click', 'Enter'])(
