@@ -723,16 +723,23 @@ impl Sync {
                     if matches!(outcome, Outcome::NoValidator) {
                         report.no_validator += 1;
                     }
-                    let next = now
-                        .checked_add(backoff(change.attempts))
-                        .unwrap_or(Timestamp::MAX);
                     if wrote.get() {
                         // A write went out but no verdict came back (a
                         // 500 read-back, a missing validator): durable
                         // retry bookkeeping, even if the intent was
-                        // amended while its write was in flight.
-                        lock(store).note_unconfirmed_attempt(change.id, Some(next))?;
+                        // amended while its write was in flight. The
+                        // amendment reset the attempt count, so the
+                        // backoff comes from the row as it stands now,
+                        // not from the claimed revision's snapshot
+                        // (issue #226).
+                        let store = lock(store);
+                        let attempts = store.attempts(change.id)?.unwrap_or(change.attempts);
+                        let next = now.checked_add(backoff(attempts)).unwrap_or(Timestamp::MAX);
+                        store.note_unconfirmed_attempt(change.id, Some(next))?;
                     } else {
+                        let next = now
+                            .checked_add(backoff(change.attempts))
+                            .unwrap_or(Timestamp::MAX);
                         lock(store).note_attempt_at_revision(change.id, outcome_rev, Some(next))?;
                     }
                     report.deferred += 1;

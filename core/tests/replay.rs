@@ -4510,6 +4510,88 @@ fn a_revision_mismatch_still_records_an_unconfirmed_attempt() {
 }
 
 #[test]
+fn an_amended_intent_backs_off_from_its_own_first_attempt() {
+    // The Reply's PUT lands; its read-back is held and then answers 500.
+    // The user amends the Reply meanwhile, which resets its attempt
+    // count. The unconfirmed write is still recorded, but the retry must
+    // back off from the amended row's count (its first attempt, 30 s),
+    // not from the claimed revision's (issue #226).
+    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+        HeldStep {
+            expect: "GET /cal/a.ics",
+            status: "200 OK",
+            body: INVITATION.to_owned(),
+            etag: "\"1\"",
+            hold: true,
+        },
+        held_step("PUT /cal/a.ics", "204 No Content", "", "\"2\""),
+        HeldStep {
+            expect: "GET /cal/a.ics",
+            status: "500 Internal Server Error",
+            body: String::new(),
+            etag: "",
+            hold: true,
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), INVITATION.as_bytes())
+        .unwrap();
+    let store = std::sync::Arc::new(store);
+    let invite = target(cal, "/cal/a.ics");
+    let change =
+        pending::queue_reply(&lock(&store), &invite, "mailto:me@example.com", "ACCEPTED").unwrap();
+    // Earlier failures: the claimed revision's count would derive a
+    // minutes-long backoff, while the amended row starts over at zero.
+    for _ in 0..4 {
+        lock(&store).note_attempt(change, None).unwrap();
+    }
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 4);
+
+    let thread_store = std::sync::Arc::clone(&store);
+    let thread_creds = Credentials {
+        account: creds.account,
+        base_url: creds.base_url.clone(),
+        username: creds.username.clone(),
+        password: creds.password.clone(),
+    };
+    let at = now();
+    let watch = std::time::Instant::now();
+    let push =
+        std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, at));
+    let wait = || {
+        signal_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    };
+    wait(); // The fresh GET is on the wire.
+    let _ = release_tx.send(());
+    wait(); // The read-back GET is held, the PUT already sent.
+    let amended =
+        pending::queue_reply(&lock(&store), &invite, "mailto:me@example.com", "TENTATIVE").unwrap();
+    let _ = release_tx.send(());
+
+    let report = push.join().unwrap().unwrap();
+    assert_eq!(report.deferred, 1);
+    let took = watch.elapsed().as_secs() as i64;
+    let stored = lock(&store)
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .find(|current| current.id == amended)
+        .unwrap();
+    assert_eq!(
+        stored.attempts, 1,
+        "the amendment reset the count, then this one unconfirmed write was charged"
+    );
+    let wait_s = stored.next_attempt_at.unwrap().as_second() - at.as_second();
+    assert!(
+        (30..=31 + took).contains(&wait_s),
+        "the amended intent backs off from its first attempt, not the claimed revision's: {wait_s} s"
+    );
+}
+
+#[test]
 fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
     // Push A's retitle on the second Calendar lands its PUT; the
     // read-back 401 is held. Push B, on the same Sync, starts a change
