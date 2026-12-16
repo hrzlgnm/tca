@@ -1636,21 +1636,19 @@ test('changing a pass back to its original value does not submit', async () => {
   expect(sent).toEqual([])
 })
 
-test('an invalid pass-only edit does not silently move the end to tomorrow', async () => {
+test('a pass-only edit that ends before the start is refused, not moved to tomorrow', async () => {
   vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
   const occurrence = timed('Fold', '2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')
   const sent = serve([occurrence])
   render(WeekView, { zone: 'Europe/Berlin' })
   await screen.findByRole('article', { name: /Fold/ })
   const popover = await openFirst('Fold')
+  // First 02:15 (00:15Z) is before the second 02:30 start (00:30Z).
   await fireEvent.change(within(popover).getByLabelText('End pass'), { target: { value: '0' } })
   await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
-  await waitFor(() => expect(sent).toHaveLength(1))
-  expect((sent[0][1].fields as Record<string, unknown>).end).toEqual({
-    local: '2026-10-25T02:15:00',
-    zoneId: 'Europe/Berlin',
-    instantUtc: '2026-10-25T00:15:00Z',
-  })
+  expect(await within(popover).findByText('The end must be after the start')).toBeTruthy()
+  expect(sent).toEqual([])
+  expect(screen.getByRole('dialog', { name: 'Fold' })).toBeTruthy()
 })
 
 test('a Series pass-only edit is carried through the chosen scope', async () => {

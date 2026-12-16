@@ -304,6 +304,17 @@
         typeof occurrence?.end === 'object' ? occurrence.end : undefined,
         endPass,
       )
+      // Passes chosen in a repeated hour can put the end before the
+      // start even though the wall times read in order.
+      const told = changed
+      if (
+        typeof told.start === 'object' &&
+        typeof told.end === 'object' &&
+        Date.parse(told.end.instantUtc) <= Date.parse(told.start.instantUtc)
+      ) {
+        error = 'The end must be after the start'
+        return null
+      }
     }
     if (allDay && (isNew || switchingKind || endDay !== addDays(draft.end.slice(0, 10), -1))) {
       changed.start = day
