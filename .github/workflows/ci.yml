@@ -86,6 +86,7 @@ jobs:
       - name: Setup pnpm and cache store
         uses: ./.github/actions/pnpm-setup
       - run: pnpm install --frozen-lockfile
+      - run: pnpm icons:check
       - run: pnpm check
       - run: pnpm test
       - run: pnpm build

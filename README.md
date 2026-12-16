@@ -1,4 +1,4 @@
-# tca
+# <img src="src-tauri/icons/icon.svg" alt="calendar-and-clock icon" width="64"> tca
 
 A beautiful, local-first desktop calendar for CalDAV Events on Nextcloud and SOGo, built with Tauri 2 and Svelte 5, with a read-only lane of Clockodo Time entries beside each day and Time entries booked from Events.
 
