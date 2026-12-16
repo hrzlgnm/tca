@@ -725,6 +725,13 @@
   {/if}
 {/snippet}
 
+{#snippet descriptionField()}
+  <label class="description">
+    Description
+    <input bind:value={text} placeholder="What did you work on?" {@attach focus} />
+  </label>
+{/snippet}
+
 <Popover
   {anchor}
   label={occurrence
@@ -775,8 +782,11 @@
       <p class="muted">
         {times ? `${clock(times.start)}–${clock(times.end)}` : ''} · {duration(length)} · {billable
           ? 'billable'
-          : 'not billable'} · {text}
+          : 'not billable'}{entryTarget?.apply === 'update' ? ` · ${text}` : ''}
       </p>
+      {#if entryTarget?.apply !== 'update'}
+        {@render descriptionField()}
+      {/if}
       {#if confirmNote}<p class="muted">{confirmNote}</p>{/if}
       {#if entryTarget?.reason && entryTarget.apply === 'create'}<p class="warn" role="note">
           {entryTarget.reason} Copying it here will be refused.
@@ -839,14 +849,14 @@
           {/each}
         </ul>
       {:else}
+        {@render descriptionField()}
         <div class="when">
           <input type="date" bind:value={day} aria-label="Day" />
-          <input type="time" bind:value={from} aria-label="Start" {@attach focus} />
+          <input type="time" bind:value={from} aria-label="Start" />
           <span>–</span>
           <input type="time" bind:value={to} aria-label="End" />
           <span class="muted">{duration(length)}</span>
         </div>
-        <input bind:value={text} aria-label="Text" placeholder="Text" />
         <label class="billable">
           <input type="checkbox" bind:checked={billable} /> Billable <kbd>Alt B</kbd>
         </label>
@@ -970,6 +980,16 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+  }
+  .description {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .description input {
+    font-size: 14px;
   }
   .billable {
     display: flex;
