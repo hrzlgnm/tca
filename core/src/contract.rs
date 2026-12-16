@@ -625,7 +625,7 @@ pub fn get_due_reminders(
                     .unwrap_or_default(),
                 title: local.event.summary().unwrap_or(action.uid.clone()),
                 location: local.event.location(action.recurrence_id.as_str()),
-                meeting_url: None,
+                meeting_url: meeting_url(&local.event.to_bytes()),
                 start_at: reminder_span(&local, recurrence_id, &display, from, to).and_then(
                     |(start, _)| {
                         Timestamp::from_second(start.as_second())

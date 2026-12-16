@@ -86,11 +86,30 @@ fn display_zone() -> String {
             return zone.to_owned();
         }
     }
+    if let Ok(link) = std::fs::read_link("/etc/localtime") {
+        let path = link.to_string_lossy();
+        if let Some(zone) = path.rsplit_once("/zoneinfo/").map(|(_, zone)| zone)
+            && !zone.is_empty()
+        {
+            return zone.to_owned();
+        }
+    }
     "UTC".to_owned()
 }
 
 fn format_instant(timestamp: Timestamp) -> String {
     timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+fn display_time(text: &str, zone_name: &str) -> String {
+    let Ok(timestamp) = text.parse::<Timestamp>() else {
+        return text.get(11..16).unwrap_or(text).to_owned();
+    };
+    jiff::tz::TimeZone::get(zone_name)
+        .ok()
+        .map(|zone| timestamp.to_zoned_datetime(zone))
+        .map(|zoned| zoned.strftime("%H:%M").to_string())
+        .unwrap_or_else(|| text.get(11..16).unwrap_or(text).to_owned())
 }
 
 fn plan(
@@ -119,24 +138,27 @@ fn plan(
             return;
         };
         let store = lock(store);
-        for reminder in &reminders {
-            let _ = contract::mark_reminder_fired(
-                &store,
-                reminder.calendar_id,
-                &reminder.uid,
-                reminder.recurrence_id.as_deref(),
-                &reminder.trigger_at,
-            );
-        }
         let id = runtime.id();
         runtime.remember_summary(id);
-        let _ = app
+        if app
             .notification()
             .builder()
             .id(id)
             .title(format!("{} Reminders", reminders.len()))
             .body("Open the palette")
-            .show();
+            .show()
+            .is_ok()
+        {
+            for reminder in &reminders {
+                let _ = contract::mark_reminder_fired(
+                    &store,
+                    reminder.calendar_id,
+                    &reminder.uid,
+                    reminder.recurrence_id.as_deref(),
+                    &reminder.trigger_at,
+                );
+            }
+        }
         return;
     }
 
@@ -159,8 +181,25 @@ fn plan(
         );
         let mut parts = Vec::new();
         if let (Some(start), Some(end)) = (&reminder.start_at, &reminder.end_at) {
-            let start_time = start.get(11..16).unwrap_or(start);
-            let end_time = end.get(11..16).unwrap_or(end);
+            let zone_name = display_zone();
+            let start_time = display_time(start, &zone_name);
+            let end_time = display_time(end, &zone_name);
+            let relative = reminder
+                .trigger_at
+                .parse::<Timestamp>()
+                .ok()
+                .map(|trigger| {
+                    let now = Timestamp::now();
+                    let seconds = trigger.as_second() - now.as_second();
+                    if seconds >= 0 {
+                        format!("in {} min", (seconds + 59) / 60)
+                    } else {
+                        format!("started {} min ago", ((-seconds) + 59) / 60)
+                    }
+                });
+            if let Some(relative) = relative {
+                parts.push(relative);
+            }
             parts.push(format!("{start_time}–{end_time}"));
         }
         if let Some(location) = &reminder.location {
@@ -180,14 +219,15 @@ fn plan(
         if !body.is_empty() {
             builder = builder.body(body);
         }
-        let _ = builder.show();
-        let _ = contract::mark_reminder_fired(
-            &store,
-            reminder.calendar_id,
-            &reminder.uid,
-            reminder.recurrence_id.as_deref(),
-            &reminder.trigger_at,
-        );
+        if builder.show().is_ok() {
+            let _ = contract::mark_reminder_fired(
+                &store,
+                reminder.calendar_id,
+                &reminder.uid,
+                reminder.recurrence_id.as_deref(),
+                &reminder.trigger_at,
+            );
+        }
     }
 }
 
