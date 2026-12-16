@@ -430,6 +430,41 @@ test('dragging in the lane to midnight books to the day boundary (#126 review)',
   })
 })
 
+test('an unchanged 23:30–00:30 manual seed does not book (#126 review)', async () => {
+  vi.setSystemTime(new Date('2026-12-16T23:30:00Z'))
+  const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  const book = await screen.findByRole('button', { name: /^Book/ })
+  expect((book as HTMLButtonElement).disabled).toBe(true)
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+})
+
+test('b with a today Event selected preserves the repeated-hour instant (#126 review)', async () => {
+  vi.setSystemTime(new Date('2026-11-01T06:30:00Z'))
+  const calls = serve({
+    tracker: ada,
+    booked: manualBooked,
+    lastUsed,
+    occurrences: [timed('Standup', '2026-11-01T13:00:00Z', '2026-11-01T14:00:00Z')],
+  })
+  render(WeekView, { zone: 'America/New_York' })
+
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    start: '2026-11-01T06:30:00Z',
+    end: '2026-11-01T07:30:00Z',
+  })
+})
+
 test('with several services available the picker still lists them all (#127)', async () => {
   serve({
     tracker: ada,

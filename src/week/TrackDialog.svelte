@@ -121,7 +121,7 @@
     // means the coming midnight): an entered End before Start is a
     // negative length the dialog refuses, never a near-24h span.
     const endDay = !occurrence
-      ? to === '00:00'
+      ? to < from
         ? splitWall(shiftWall(`${startWall.slice(0, 10)}T00:00`, 1440)).day
         : startWall.slice(0, 10)
       : to >= from
@@ -132,6 +132,10 @@
     // before; a manual Time entry is single-day and simply does not
     // book (`length` stays ≤ 0, so `bookable` refuses it) (#126).
     if (occurrence && wallMinutes(start, end) <= 0) end = shiftWall(end, 1440)
+    // A manual span whose entered End precedes Start does not book —
+    // including an unchanged overnight seed like 23:30–00:30 — rather
+    // than rolling into a near-24h span (#126 review).
+    if (!occurrence && to < from && to !== '00:00') return null
     // Unchanged manual times keep the span's own instants: rebuilding
     // them from wall labels would move a repeated-hour span (#126 review).
     if (

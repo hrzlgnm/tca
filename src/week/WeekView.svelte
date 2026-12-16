@@ -817,7 +817,7 @@
           : null
       : null
     const day = selectedDay ?? (visibleDays.includes(clock.day) ? clock.day : visibleDays[0])
-    if (day === clock.day && !selectedDay) {
+    if (day === clock.day) {
       // Preserve the current instant: rebuilding it from wall labels
       // picks the first of a repeated hour (#126 review).
       const startMs = Math.floor(now / 60000) * 60000
