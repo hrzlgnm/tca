@@ -1806,6 +1806,39 @@ fn a_split_edit_at_an_rdate_moves_the_tail_by_delta_not_onto_the_rdate() {
 }
 
 #[test]
+fn a_split_resize_writes_day_durations_on_moved_all_day_overrides() {
+    for duration in ["DURATION:P1D\r\n", ""] {
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n\
+             BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART;VALUE=DATE:20261217\r\nDURATION:P1D\r\n\
+             RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Offsite\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             RECURRENCE-ID;VALUE=DATE:20261224\r\nDTSTART;VALUE=DATE:20261225\r\n\
+             {duration}SUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let series = EventResource::parse(raw).unwrap();
+        let tail = series.split_tail("20261224", "tail@tca").unwrap();
+        let mut tail = EventResource::parse(&tail).unwrap();
+        let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
+        series
+            .retime_tail(
+                &mut tail,
+                "20261224",
+                &Changes {
+                    times: Some((at("2026-12-25T00:00:00Z"), at("2026-12-27T00:00:00Z"))),
+                    all_day: true,
+                    ..Changes::default()
+                },
+            )
+            .unwrap();
+        let text = String::from_utf8(tail.to_bytes()).unwrap();
+        assert_eq!(text.matches("DURATION:P2D").count(), 2, "{text}");
+        assert!(!text.contains("PT172800S"), "{text}");
+    }
+}
+
+#[test]
 fn a_mirrored_duration_override_in_minutes_follows_a_resize() {
     let wrap = |body: &str| {
         EventResource::parse(

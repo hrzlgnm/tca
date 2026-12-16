@@ -1384,6 +1384,138 @@ fn create_event_accepts_an_all_day_date_span() {
 }
 
 #[test]
+fn create_event_rejects_a_blank_all_day_title() {
+    let mut f = fixture();
+    let new: NewEvent = serde_json::from_value(json!({
+        "calendarId": f.cal.raw(),
+        "title": "   ",
+        "allDay": true,
+        "start": "2026-12-18",
+        "end": "2026-12-19"
+    }))
+    .unwrap();
+    assert_eq!(
+        contract::create_event(&mut f.store, &new, "UTC")
+            .unwrap_err()
+            .kind,
+        ErrorKind::Validation
+    );
+    assert!(f.store.pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn create_event_preserves_second_pass_endpoints() {
+    let mut f = fixture();
+    let new: NewEvent = serde_json::from_value(json!({
+        "calendarId": f.cal.raw(),
+        "title": "Fold",
+        "start": {"local":"2026-10-25T02:30:00","zoneId":"Europe/Berlin","instantUtc":"2026-10-25T01:30:00Z"},
+        "end": {"local":"2026-10-25T02:45:00","zoneId":"Europe/Berlin","instantUtc":"2026-10-25T01:45:00Z"}
+    }))
+    .unwrap();
+    let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
+    assert_eq!(
+        result["upserted"][0]["start"]["instantUtc"],
+        "2026-10-25T01:30:00Z"
+    );
+    assert_eq!(
+        result["upserted"][0]["end"]["instantUtc"],
+        "2026-10-25T01:45:00Z"
+    );
+}
+
+#[test]
+fn create_event_preserves_each_pass_independently() {
+    let mut f = fixture();
+    let new: NewEvent = serde_json::from_value(json!({
+        "calendarId": f.cal.raw(),
+        "title": "Fold",
+        "start": {"local":"2026-10-25T02:15:00","zoneId":"Europe/Berlin","instantUtc":"2026-10-25T00:15:00Z"},
+        "end": {"local":"2026-10-25T02:15:00","zoneId":"Europe/Berlin","instantUtc":"2026-10-25T01:15:00Z"}
+    })).unwrap();
+    let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
+    assert_eq!(
+        result["upserted"][0]["start"]["instantUtc"],
+        "2026-10-25T00:15:00Z"
+    );
+    assert_eq!(
+        result["upserted"][0]["end"]["instantUtc"],
+        "2026-10-25T01:15:00Z"
+    );
+    let uid = result["upserted"][0]["id"]["uid"].as_str().unwrap();
+    let event = f.store.local_event(f.cal, uid).unwrap().unwrap();
+    let raw = String::from_utf8(event.event.to_bytes()).unwrap();
+    assert!(
+        raw.contains("DTSTART;TZID=Europe/Berlin:20261025T021500"),
+        "{raw}"
+    );
+    assert!(raw.contains("DTEND:20261025T011500Z"), "{raw}");
+}
+
+#[test]
+fn create_event_includes_a_resolvable_display_timezone() {
+    let mut f = fixture();
+    let new: NewEvent = serde_json::from_value(json!({
+        "calendarId": f.cal.raw(),
+        "title": "DST",
+        "start": "2026-10-24T12:00",
+        "end": "2026-10-26T12:00"
+    }))
+    .unwrap();
+    let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
+    assert_eq!(
+        result["upserted"][0]["start"]["instantUtc"],
+        "2026-10-24T10:00:00Z"
+    );
+    assert_eq!(
+        result["upserted"][0]["end"]["instantUtc"],
+        "2026-10-26T11:00:00Z"
+    );
+    let uid = result["upserted"][0]["id"]["uid"].as_str().unwrap();
+    let event = f.store.local_event(f.cal, uid).unwrap().unwrap();
+    let raw = String::from_utf8(event.event.to_bytes()).unwrap();
+    assert!(raw.contains("BEGIN:VTIMEZONE"), "{raw}");
+    assert!(raw.contains("TZID:Europe/Berlin"), "{raw}");
+    // Summer time in force at the start, and its end within the Event.
+    assert!(raw.contains("BEGIN:DAYLIGHT\r\nDTSTART:20260329T020000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\n"), "{raw}");
+    assert!(raw.contains("BEGIN:STANDARD\r\nDTSTART:20261025T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\n"), "{raw}");
+    let reread = tca_core::ical::EventResource::parse(raw.clone()).unwrap();
+    assert_eq!(reread.to_bytes(), raw.as_bytes());
+}
+
+#[test]
+fn a_series_cannot_be_shifted_to_an_unrepresentable_second_pass_start() {
+    let mut f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
+        UID:fold-series@tca\r\nDTSTAMP:20261001T000000Z\r\n\
+        DTSTART;TZID=Europe/Berlin:20261025T021500\r\n\
+        DTEND;TZID=Europe/Berlin:20261025T033000\r\n\
+        RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Fold\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/fold.ics",
+            Some("\"1\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let changes: EventFields = serde_json::from_value(json!({
+        "start": {"local":"2026-10-25T02:15:00","zoneId":"Europe/Berlin","instantUtc":"2026-10-25T01:15:00Z"},
+        "end": {"local":"2026-10-25T03:30:00","zoneId":"Europe/Berlin","instantUtc":"2026-10-25T02:30:00Z"}
+    })).unwrap();
+    let error = contract::update_event(
+        &mut f.store,
+        &id(f.cal, "fold-series@tca", Some("20261025T021500")),
+        &changes,
+        Scope::All,
+        "Europe/Berlin",
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Validation);
+    assert!(f.store.pending_changes().unwrap().is_empty());
+}
+
+#[test]
 fn update_all_day_end_preserves_dates_across_display_zones_and_undo() {
     let mut f = fixture();
     let event = id(f.cal, "allday@tca", None);
@@ -1541,6 +1673,43 @@ fn all_day_series_end_edit_preserves_date_duration_for_matching_overrides() {
 }
 
 #[test]
+fn all_day_series_end_edit_extends_implicit_one_day_overrides() {
+    let mut f = fixture();
+    let raw = ALL_DAY
+        .replace("DTEND;VALUE=DATE:20261218\r\n", "")
+        .replace(
+            "SUMMARY:Offsite",
+            "RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Offsite",
+        )
+        .replace(
+            "END:VCALENDAR",
+            "BEGIN:VEVENT\r\n\
+            UID:allday@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            RECURRENCE-ID;VALUE=DATE:20261224\r\nDTSTART;VALUE=DATE:20261224\r\n\
+            SUMMARY:Offsite\r\nEND:VEVENT\r\nEND:VCALENDAR",
+        );
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/allday.ics",
+            Some("\"2\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "allday@tca", Some("20261224")),
+        &fields(None, None, Some(("2026-12-24", "2026-12-26"))),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let event = f.store.local_event(f.cal, "allday@tca").unwrap().unwrap();
+    let raw = String::from_utf8(event.event.to_bytes()).unwrap();
+    assert_eq!(raw.matches("DURATION:P2D").count(), 2, "{raw}");
+}
+
+#[test]
 fn pending_date_and_timed_edits_do_not_apply_to_a_changed_event_type() {
     use tca_core::{ical::EventResource, intent::Intent};
 
@@ -1588,8 +1757,28 @@ fn pending_date_and_timed_edits_do_not_apply_to_a_changed_event_type() {
     )
     .unwrap();
     let (_, stored) = split.to_stored();
+    assert_eq!(stored["v"], 2);
     assert_eq!(stored["all_day"], true);
     assert_eq!(stored["reminders"], json!([15]));
+    assert!(Intent::from_stored("split", &stored).is_some());
+    for (kind, extra) in [
+        ("edit", json!({})),
+        ("override", json!({"recurrence_id": "20261217"})),
+        (
+            "move",
+            json!({"calendar_id": 2, "href": "/target.ics", "uid": "event@tca"}),
+        ),
+    ] {
+        let mut payload = extra;
+        payload["v"] = json!(1);
+        payload["start"] = json!(start);
+        payload["end"] = json!(end);
+        payload["all_day"] = json!(true);
+        let intent = Intent::from_stored(kind, &payload).unwrap();
+        let (_, serialized) = intent.to_stored();
+        assert_eq!(serialized["v"], 2, "{kind}");
+        assert!(Intent::from_stored(kind, &serialized).is_some(), "{kind}");
+    }
 }
 
 #[test]

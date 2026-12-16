@@ -1038,6 +1038,9 @@ pub fn create_event(
     display_zone: &str,
 ) -> Result<MutationResult, ApiError> {
     let display = self::display_zone(display_zone)?;
+    if new.title.trim().is_empty() {
+        return Err(ApiError::validation("a title can't be empty"));
+    }
     let changes = if new.all_day {
         let start_text = match &new.start {
             TimeEdit::Wall(text) => text,

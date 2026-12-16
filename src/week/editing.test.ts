@@ -1642,9 +1642,9 @@ test('a pass selection survives a delayed Event detail response', async () => {
   })
 })
 
-test('a floating Event pass-only selection does not submit a time change', async () => {
+test('a floating Event does not offer instant pass selection', async () => {
   vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
-  const occurrence = timed('Floating', '2026-10-25T00:15:00Z', '2026-10-25T02:30:00Z')
+  const occurrence = timed('Floating', '2026-10-25T00:15:00Z', '2026-10-25T00:45:00Z')
   if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string')
     throw new Error('Expected timed Event')
   occurrence.start.zoneId = null
@@ -1653,10 +1653,36 @@ test('a floating Event pass-only selection does not submit a time change', async
   render(WeekView, { zone: 'Europe/Berlin' })
   await screen.findByRole('article', { name: /Floating/ })
   const popover = await openFirst('Floating')
-  await fireEvent.change(within(popover).getByLabelText('Start pass'), { target: { value: '1' } })
+  expect(within(popover).queryByLabelText('Start pass')).toBeNull()
+  expect(within(popover).queryByLabelText('End pass')).toBeNull()
+  await fireEvent.input(within(popover).getByLabelText('End'), { target: { value: '03:15' } })
   await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Floating' })).toBeNull())
-  expect(sent).toEqual([])
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toEqual({ start: '2026-10-25T02:15', end: '2026-10-25T03:15' })
+})
+
+test('a new Event can choose the second end pass before rollover', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  const sent = serve([])
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('button', { name: /W43/ })
+  const grid = sizeGrid()
+  const column = columns(weekDays('2026-10-25'), '2026-10-25')[6]
+  const x = ((column.left + column.width / 2) / 100) * WIDTH
+  await drag(grid, { clientX: x, clientY: 2.5 * HOUR }, { clientX: x, clientY: 3.5 * HOUR })
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Fold' },
+  })
+  await fireEvent.input(within(popover).getByLabelText('End'), { target: { value: '02:15' } })
+  await fireEvent.change(within(popover).getByLabelText('End pass'), { target: { value: '1' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect((sent[0][1].event as Record<string, unknown>).end).toEqual({
+    local: '2026-10-25T02:15:00',
+    zoneId: 'Europe/Berlin',
+    instantUtc: '2026-10-25T01:15:00Z',
+  })
 })
 
 test('saving with an emptied day says what is missing', async () => {
@@ -2148,6 +2174,48 @@ test('a Calendar move with a time change selects the occurrence at the new time'
   await waitFor(() => {
     const current = screen.getByRole('article', { current: true })
     expect(current.getAttribute('aria-label')).toContain('11:00')
+  })
+})
+
+test('a Series edit in a different Display zone keeps the moved Occurrence selected', async () => {
+  const daily = (recurrenceId: string, start: string, end: string) =>
+    timed('Daily', start, end, {
+      id: { calendarId: 1, uid: 'Daily', recurrenceId },
+      isSeries: true,
+    })
+  const first = daily('first', '2026-12-15T09:00:00Z', '2026-12-15T10:00:00Z')
+  const second = daily('second', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z')
+  const movedFirst = daily('moved-first', '2026-12-15T10:00:00Z', '2026-12-15T11:00:00Z')
+  const movedSecond = daily('moved-second', '2026-12-16T10:00:00Z', '2026-12-16T11:00:00Z')
+  let saved = false
+  serve([first, second], {
+    get_range: () => ({ occurrences: saved ? [movedFirst, movedSecond] : [first, second] }),
+    update_event: () => {
+      saved = true
+      return {
+        changeId: 7,
+        upserted: [movedFirst, movedSecond],
+        removed: [{ calendarId: 1, uid: 'Daily', recurrenceId: null }],
+      }
+    },
+  })
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findAllByRole('article', { name: /Daily/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Daily' })
+  await fireEvent.input(within(popover).getByLabelText('Start'), { target: { value: '11:00' } })
+  await fireEvent.input(within(popover).getByLabelText('End'), { target: { value: '12:00' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  const scope = await screen.findByRole('listbox', { name: /Save changes/ })
+  await fireEvent.keyDown(scope, { key: '3' })
+  await fireEvent.keyDown(scope, { key: 'Enter' })
+  await findToast()
+  await waitFor(() => {
+    const current = screen.getByRole('article', { current: true })
+    expect(current.getAttribute('aria-label')).toContain('11:00')
+    expect(current.getAttribute('data-key')).toContain('moved-second')
   })
 })
 

@@ -197,7 +197,18 @@
     }
     return end
   })
-  const endInstants = $derived(endWall ? zonedInstants(endWall, zone) : [])
+  const endInstants = $derived.by(() => {
+    if (!endWall) return []
+    const intended = `${addDays(day, extraDays)}T${to}`
+    const options = zonedInstants(intended, zone)
+    const start = startInstants[startPass] ?? startInstants[0]
+    return intended < endWall &&
+      startInstants.length === 2 &&
+      options.length === 2 &&
+      options.some((instant) => Date.parse(instant) > Date.parse(start))
+      ? options
+      : zonedInstants(endWall, zone)
+  })
 
   function toggleReminder(minutes: number) {
     reminderOffsets = reminderOffsets.includes(minutes)
@@ -513,7 +524,7 @@
           <span aria-hidden="true">–</span>
           <input type="time" aria-label="End" bind:value={to} step={gridStep} required />
         </div>
-        {#if startInstants.length === 2}
+        {#if startInstants.length === 2 && !(typeof occurrence?.start === 'object' && occurrence.start.zoneId === null)}
           <label class="pass">
             Start pass
             <select aria-label="Start pass" bind:value={startPass}>
@@ -522,7 +533,7 @@
             </select>
           </label>
         {/if}
-        {#if endInstants.length === 2}
+        {#if endInstants.length === 2 && !(typeof occurrence?.end === 'object' && occurrence.end.zoneId === null)}
           <label class="pass">
             End pass
             <select aria-label="End pass" bind:value={endPass}>

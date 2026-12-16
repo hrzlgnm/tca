@@ -236,6 +236,8 @@ pub enum EditError {
     /// A time shift this Series' rule shape cannot be translated
     /// through (an ordinal BYDAY with a day-moving shift).
     UnsupportedRuleShift,
+    /// A zoned Series cannot express a second-pass DTSTART in local time.
+    UnrepresentableSeriesStart,
 }
 
 impl fmt::Display for EditError {
@@ -248,6 +250,9 @@ impl fmt::Display for EditError {
             Self::UnsupportedRuleShift => f.write_str(
                 "moving this Series across days isn't supported for its recurrence rule",
             ),
+            Self::UnrepresentableSeriesStart => {
+                f.write_str("a Series cannot start on the second pass of a repeated hour")
+            }
         }
     }
 }
@@ -587,6 +592,84 @@ fn utc_ical_datetime(at: i64) -> String {
     )
 }
 
+/// A VTIMEZONE for `tzid` that resolves every wall time from `from` to `to`
+/// (UTC seconds) on its own: the observance in force at `from` and each
+/// transition up to `to`, as one-off observances without rules.
+fn vtimezone(zone: &TimeZone, tzid: &str, from: i64, to: i64) -> String {
+    let offset = |seconds: i32| {
+        let sign = if seconds < 0 { '-' } else { '+' };
+        let seconds = seconds.unsigned_abs();
+        let (hours, minutes, rest) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+        if rest == 0 {
+            format!("{sign}{hours:02}{minutes:02}")
+        } else {
+            format!("{sign}{hours:02}{minutes:02}{rest:02}")
+        }
+    };
+    let observance = |kind: &str, onset: &str, before: i32, after: i32, name: &str| {
+        let name = if name.is_empty() {
+            String::new()
+        } else {
+            format!("TZNAME:{name}\r\n")
+        };
+        format!(
+            "BEGIN:{kind}\r\nDTSTART:{onset}\r\nTZOFFSETFROM:{}\r\nTZOFFSETTO:{}\r\n{name}END:{kind}\r\n",
+            offset(before),
+            offset(after),
+        )
+    };
+    let at = |second: i64| Timestamp::from_second(second).unwrap_or(Timestamp::UNIX_EPOCH);
+    let from = at(from);
+    let to = at(to);
+    // The onset is written on the clock in force before it.
+    let onset = |when: Timestamp, before: i32| {
+        let local = when.as_second() + i64::from(before);
+        at(local)
+            .to_zoned_datetime(TimeZone::UTC)
+            .strftime("%Y%m%dT%H%M%S")
+            .to_string()
+    };
+    let kind = |dst: bool| if dst { "DAYLIGHT" } else { "STANDARD" };
+    let start = from
+        .checked_add(jiff::SignedDuration::from_secs(1))
+        .unwrap_or(from);
+    let mut observances = String::new();
+    match zone.preceding(start).next() {
+        Some(first) => {
+            let before = zone.to_offset(first.timestamp() - jiff::SignedDuration::from_secs(1));
+            observances.push_str(&observance(
+                kind(first.dst().is_dst()),
+                &onset(first.timestamp(), before.seconds()),
+                before.seconds(),
+                first.offset().seconds(),
+                first.abbreviation(),
+            ));
+        }
+        None => {
+            let info = zone.to_offset_info(from);
+            let fixed = info.offset().seconds();
+            observances.push_str(&observance(
+                kind(info.dst().is_dst()),
+                "19700101T000000",
+                fixed,
+                fixed,
+                info.abbreviation(),
+            ));
+        }
+    }
+    for next in zone.following(from).take_while(|t| t.timestamp() <= to) {
+        let before = zone.to_offset(next.timestamp() - jiff::SignedDuration::from_secs(1));
+        observances.push_str(&observance(
+            kind(next.dst().is_dst()),
+            &onset(next.timestamp(), before.seconds()),
+            before.seconds(),
+            next.offset().seconds(),
+            next.abbreviation(),
+        ));
+    }
+    format!("BEGIN:VTIMEZONE\r\nTZID:{tzid}\r\n{observances}END:VTIMEZONE\r\n")
+}
+
 impl EventResource {
     /// A new All-day Event: DATE values with an exclusive DTEND.
     pub fn compose_all_day(
@@ -642,10 +725,11 @@ impl EventResource {
                 })
                 .ok_or_else(|| ParseError("time is outside jiff's range".into()))
         };
+        let timezone = vtimezone(&zone, display_zone, start.min(end), start.max(end));
         let start = wall(start)?;
         let end = wall(end)?;
         let skeleton = format!(
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tca//EN\r\n\
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tca//EN\r\n{timezone}\
              BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:{}\r\nDTSTART;TZID={}:{}\r\nDTEND;TZID={}:{}\r\n\
              SUMMARY:\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
             utc_ical_datetime(stamp),
@@ -656,11 +740,8 @@ impl EventResource {
         );
         let mut event = Self::parse(skeleton)?;
         event
-            .try_apply(&Edit::Update(Changes {
-                times: None,
-                ..changes.clone()
-            }))
-            .expect("text fields always apply");
+            .try_apply(&Edit::Update(changes.clone()))
+            .map_err(|err| ParseError(err.to_string()))?;
         Ok(event.to_bytes())
     }
 
@@ -1073,11 +1154,26 @@ impl EventResource {
                     if prop_line(component, "DTEND").is_some() {
                         set_line_instant(component, "DTEND", new_end, &clock)?;
                     } else if prop_line(component, "DURATION").is_some() {
+                        let duration = (new_end - new_start).max(0);
+                        let all_day = prop_line(component, "DTSTART")
+                            .is_some_and(|start| !start.raw_value_str().contains(['T', 't']));
                         set_prop(
                             component,
                             "DURATION",
-                            &format!("PT{}S", (new_end - new_start).max(0)),
+                            &if all_day {
+                                format!("P{}D", duration / 86_400)
+                            } else {
+                                format!("PT{duration}S")
+                            },
                         );
+                    } else if prop_line(component, "DTSTART")
+                        .is_some_and(|start| !start.raw_value_str().contains(['T', 't']))
+                        && new_end - new_start != 86_400
+                    {
+                        component.push_line(IcalLine::text(
+                            "DURATION",
+                            format!("P{}D", (new_end - new_start) / 86_400),
+                        ));
                     }
                     break;
                 }
@@ -1162,6 +1258,9 @@ impl EventResource {
             Some((start, end)) => Some(self.times_text(start, end)?),
             None => None,
         };
+        if was_series && matches!(&times, Some(((_, true), _))) {
+            return Err(EditError::UnrepresentableSeriesStart);
+        }
         let primary = self.primary_mut();
         if let Some(summary) = &changes.summary {
             set_summary(primary, summary);
@@ -1551,6 +1650,15 @@ impl EventResource {
                     };
                     set_prop(component, "DURATION", &text);
                 }
+            } else if was_duration == 86_400
+                && elapsed_dur_delta != 0
+                && prop_line(component, "DTSTART")
+                    .is_some_and(|start| !start.raw_value_str().contains(['T', 't']))
+            {
+                component.push_line(IcalLine::text(
+                    "DURATION",
+                    format!("P{}D", (was_duration + elapsed_dur_delta) / 86_400),
+                ));
             }
         }
         Ok(())

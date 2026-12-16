@@ -987,7 +987,8 @@
         ? sameUid.filter(
             (view) =>
               typeof view.start === 'object' &&
-              (view.start.local === selectStart || view.start.instantUtc.startsWith(selectStart)),
+              (wallAt(view.start.instantUtc, zone) === selectStart ||
+                view.start.instantUtc.startsWith(selectStart)),
           )
         : []
       // The requested start wins over the identity match when the

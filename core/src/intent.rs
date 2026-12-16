@@ -53,8 +53,7 @@ pub enum SplitPhase {
     Confirmed,
 }
 
-/// One queued change, as the user made it. The store's `kind` text and the
-/// versioned `v1` JSON payload spell the same thing.
+/// One queued change, as the user made it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     /// A locally created Event: its row's bytes, waiting for their first
@@ -125,10 +124,15 @@ pub enum Intent {
 
 impl Intent {
     /// Reads the store's spelling of an intent: `kind` names the shape,
-    /// the JSON carries the `v1` payload. Unreadable means the change can
+    /// the JSON carries the versioned payload. Unreadable means the change can
     /// never apply, so it becomes the user's to discard.
     pub fn from_stored(kind: &str, intent: &Value) -> Option<Self> {
-        if intent.get("v").and_then(Value::as_i64) != Some(1) {
+        let version = intent.get("v").and_then(Value::as_i64);
+        if version != Some(1)
+            && !(version == Some(2)
+                && matches!(kind, "edit" | "override" | "move" | "split")
+                && intent.get("all_day").and_then(Value::as_bool) == Some(true))
+        {
             return None;
         }
         let text = |name: &str| intent.get(name).and_then(Value::as_str).map(str::to_owned);
@@ -271,7 +275,7 @@ impl Intent {
     }
 
     /// Writes the store's spelling of an intent: the `kind` text and the
-    /// versioned `v1` JSON payload. The one place both are spelled, so
+    /// versioned JSON payload. The one place both are spelled, so
     /// queueing and replaying can never drift apart.
     pub fn to_stored(&self) -> (&'static str, Value) {
         match self {
@@ -286,7 +290,7 @@ impl Intent {
                 changes,
             }) => (
                 "override",
-                json!({"v": 1, "recurrence_id": recurrence_id, "summary": changes.summary,
+                json!({"v": if changes.all_day && changes.times.is_some() { 2 } else { 1 }, "recurrence_id": recurrence_id, "summary": changes.summary,
                 "location": changes.location,
                 "start": changes.times.map(|(start, _)| start),
                 "end": changes.times.map(|(_, end)| end),
@@ -295,7 +299,7 @@ impl Intent {
             ),
             Self::Edit(Edit::Update(changes)) => (
                 "edit",
-                json!({"v": 1, "summary": changes.summary, "location": changes.location,
+                json!({"v": if changes.all_day && changes.times.is_some() { 2 } else { 1 }, "summary": changes.summary, "location": changes.location,
                 "start": changes.times.map(|(start, _)| start),
                 "end": changes.times.map(|(_, end)| end),
                 "reminders": changes.reminders,
@@ -330,7 +334,15 @@ impl Intent {
                 await_create,
                 changes,
             } => ("move", {
-                let mut payload = json!({"v": 1, "calendar_id": calendar_id, "href": href, "uid": uid,
+                let version = if changes
+                    .as_ref()
+                    .is_some_and(|c| c.all_day && c.times.is_some())
+                {
+                    2
+                } else {
+                    1
+                };
+                let mut payload = json!({"v": version, "calendar_id": calendar_id, "href": href, "uid": uid,
                 "etag": base_etag, "await_create": await_create,
                 "phase": match phase {
                     SplitPhase::None => "none",
@@ -364,7 +376,15 @@ impl Intent {
                 phase,
                 changes,
             } => ("split", {
-                let mut payload = json!({"v": 1, "at": at, "uid": uid, "href": href,
+                let version = if changes
+                    .as_ref()
+                    .is_some_and(|c| c.all_day && c.times.is_some())
+                {
+                    2
+                } else {
+                    1
+                };
+                let mut payload = json!({"v": version, "at": at, "uid": uid, "href": href,
                 "phase": match phase {
                     SplitPhase::None => "none",
                     SplitPhase::Attempted => "attempted",
