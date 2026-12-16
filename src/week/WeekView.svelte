@@ -2630,7 +2630,10 @@
                   <span class="t">{heading}</span>
                   {#if partHeight >= 0.5}
                     <span class="m">
-                      {clockText(part.startLabel)} · {duration(part.to - part.from)}
+                      {clockText(part.startLabel)} · {duration(
+                        part.to - part.from,
+                      )}{#if run.billable}
+                        &nbsp;·&nbsp;<span role="img" aria-label="Billable">💶</span>{/if}
                     </span>
                   {/if}
                 </button>
@@ -2735,9 +2738,11 @@
         {#if run.project || run.service}
           <p>{[run.project, run.service].filter(Boolean).join(' · ')}</p>
         {/if}
-        <p>{clockText(run.start)} – {clockText(run.endLabel)} · {duration(run.ms)}</p>
+        <p>
+          {clockText(run.start)} – {clockText(run.endLabel)} · {duration(run.ms)}{#if run.billable}
+            &nbsp;·&nbsp;<span role="img" aria-label="Billable">💶</span>{/if}
+        </p>
         {#each run.texts as text, i (i)}<p class="text">{text}</p>{/each}
-        <p class="muted">{run.billable ? 'Billable' : 'Not billable'}</p>
       </div>
     </Popover>
   {/if}
@@ -3469,6 +3474,7 @@
   .run .m {
     color: var(--muted);
     font-variant-numeric: tabular-nums;
+    max-width: 100%;
   }
   .untracked {
     box-sizing: border-box;
@@ -3521,17 +3527,9 @@
     color: var(--accent);
     background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
-  /* Full-width runs read on one line in the Time entries view (#134). */
-  .grid.entries .run {
-    flex-direction: row;
-    align-items: baseline;
-    gap: 0.5em;
-  }
+  /* The Time entries view keeps the lane's own width, tinted by Customer. */
   .grid.entries .lane.colored .run {
     border: 2px solid var(--customer-color);
-  }
-  .grid.entries .run .m {
-    white-space: nowrap;
   }
   .entry h2 {
     margin: 0 0 0.25rem;

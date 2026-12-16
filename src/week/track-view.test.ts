@@ -714,8 +714,33 @@ test('an entry before the edit lock opens read-only, with the reason (#126)', as
   await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
   const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
   expect(dialog.textContent).toContain('before the edit lock')
+  // The booking path stays; the Customer/color row is gone (#210).
+  expect(dialog.textContent).toContain('Acme')
+  expect(dialog.textContent).toContain('Website')
+  expect(dialog.textContent).not.toContain('No color known')
   expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
+})
+
+test('the popover marks a billable entry with a symbol and omits it otherwise (#210)', async () => {
+  serve({
+    tracker: { ...ada, editLock: '2026-12-15' },
+    entries: [mockups, { ...review, billable: false }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const runs = await screen.findAllByRole('button', { name: /Acme · Website/ })
+  await fireEvent.click(runs[0])
+  const billable = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(within(billable).getByRole('img', { name: 'Billable' }).textContent).toBe('💶')
+  expect(billable.textContent).not.toContain('not billable')
+  await fireEvent.click(within(billable).getByRole('button', { name: 'Close' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  await fireEvent.click(runs[1])
+  const plain = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(within(plain).queryByRole('img', { name: 'Billable' })).toBeNull()
+  expect(plain.textContent).not.toContain('billable')
 })
 
 const lanePoint = async (hours: number) => {
@@ -823,8 +848,11 @@ test('Ctrl+Shift+drop lets you edit a copied Time entry description before booki
   await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
   await fireEvent.pointerUp(run, { ...to, ctrlKey: true, shiftKey: true, pointerId: 1 })
 
-  await screen.findByRole('dialog', { name: 'Copy a Time entry in Clockodo' })
+  const copyDialog = await screen.findByRole('dialog', { name: 'Copy a Time entry in Clockodo' })
   const description = await screen.findByRole('textbox', { name: 'Description' })
+  // The path names the Customer; no Customer/color row above it (#210).
+  expect(copyDialog.textContent).toContain('Acme')
+  expect(copyDialog.textContent).not.toContain('No color known')
   expect(description).toHaveProperty('value', 'Mockups')
   expect(document.activeElement).toBe(description)
   await fireEvent.input(description, { target: { value: 'Reviewed mockups' } })
@@ -1253,7 +1281,9 @@ test('a tracked Event shows its check and c opens its entry instead of booking t
   expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  await screen.findByRole('dialog', { name: /Time entry: Acme/ })
+  const entryPopover = await screen.findByRole('dialog', { name: /Time entry: Acme/ })
+  // Billable is a symbol, not a word (#210).
+  expect(within(entryPopover).getByRole('img', { name: 'Billable' }).textContent).toBe('💶')
   expect(calls.map(([cmd]) => cmd)).not.toContain('get_clockodo_pickers')
 })
 
