@@ -834,22 +834,18 @@
       {:else}
         {@render descriptionField()}
         <div class="when">
-          <div class="span">
-            <input
-              type="date"
-              aria-label="Day"
-              value={day}
-              oninput={(event) => setDay(event.currentTarget.value)}
-            />
-            <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
-          </div>
-          <div class="span">
-            {#if target.kind !== 'manual'}
-              <input type="date" aria-label="End date" bind:value={toDay} min={day} />
-            {/if}
-            <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
-            <span class="muted">{duration(length)}</span>
-          </div>
+          <input
+            type="date"
+            aria-label="Day"
+            value={day}
+            oninput={(event) => setDay(event.currentTarget.value)}
+          />
+          <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
+          {#if target.kind !== 'manual'}
+            <input type="date" aria-label="End date" bind:value={toDay} min={day} />
+          {/if}
+          <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
+          <span class="muted length">{duration(length)}</span>
         </div>
         <label class="billable">
           <input type="checkbox" bind:checked={billable} /> Billable <kbd>Alt B</kbd>
@@ -926,6 +922,7 @@
     cursor: default;
   }
   input:not([type='checkbox']) {
+    box-sizing: border-box;
     padding: 5px 8px;
     border-radius: 8px;
     border: 1px solid var(--line2);
@@ -956,20 +953,21 @@
     background: var(--line);
   }
   .when {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
     gap: 6px;
-  }
-  .when .span {
-    display: flex;
     align-items: center;
-    gap: 6px;
   }
-  .when .span input[type='date'] {
-    flex: 1 1 8rem;
+  .when input[type='date'] {
+    grid-column: 1;
+    padding: 6px 8px;
   }
-  .when .span > :global(.time-field) {
-    flex: 1 1 auto;
+  .when > :global(.time-field) {
+    grid-column: 2;
+  }
+  .length {
+    grid-column: 2;
+    justify-self: end;
   }
   .description {
     display: flex;

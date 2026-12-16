@@ -99,14 +99,17 @@
 
 <style>
   .time-field {
-    display: inline-flex;
+    display: flex;
     align-items: center;
+    width: 100%;
   }
   .clock {
+    box-sizing: border-box;
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 5px 8px;
+    width: 100%;
+    padding: 6px 8px;
     border: 1px solid var(--line2);
     border-radius: 8px;
     background: transparent;

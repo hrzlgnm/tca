@@ -621,20 +621,16 @@
         </label>
       {:else}
         <div class="when">
-          <div class="span">
-            <input
-              type="date"
-              aria-label="Day"
-              value={day}
-              required
-              oninput={(event) => setDay(event.currentTarget.value)}
-            />
-            <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
-          </div>
-          <div class="span">
-            <input type="date" aria-label="End date" bind:value={toDay} min={day} required />
-            <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
-          </div>
+          <input
+            type="date"
+            aria-label="Day"
+            value={day}
+            required
+            oninput={(event) => setDay(event.currentTarget.value)}
+          />
+          <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
+          <input type="date" aria-label="End date" bind:value={toDay} min={day} required />
+          <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
         </div>
         {#if startInstants.length === 2 && !(typeof occurrence?.start === 'object' && occurrence.start.zoneId === null)}
           <label class="pass">
@@ -765,20 +761,16 @@
     white-space: nowrap;
   }
   .when {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
     gap: 6px;
-  }
-  .when .span {
-    display: flex;
     align-items: center;
-    gap: 6px;
   }
-  .when .span input[type='date'] {
-    flex: 1 1 8rem;
+  .when input[type='date'] {
+    grid-column: 1;
   }
-  .when .span > :global(.time-field) {
-    flex: 1 1 auto;
+  .when > :global(.time-field) {
+    grid-column: 2;
   }
   h2 {
     margin: 0;
