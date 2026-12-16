@@ -175,12 +175,13 @@ test('quick-create defaults to the first shown writable Calendar; its picker sti
 
   await clickGrid(2, 13)
   const popover = await screen.findByRole('dialog', { name: 'New Event' })
-  const picker = within(popover).getByRole('combobox', { name: 'Calendar' }) as HTMLSelectElement
-  expect(picker.value).toBe('3')
+  const picker = within(popover).getByRole('combobox', { name: 'Calendar' })
+  expect(picker.textContent).toContain('Home')
+  await fireEvent.click(picker)
   expect(
-    within(picker)
+    within(popover)
       .getAllByRole('option')
-      .map((o) => o.textContent),
+      .map((o) => o.textContent?.trim()),
   ).toEqual(['Work', 'Home'])
 })
 

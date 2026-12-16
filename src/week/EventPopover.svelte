@@ -40,6 +40,7 @@
 
 <script lang="ts">
   import { untrack } from 'svelte'
+  import CalendarPicker from './CalendarPicker.svelte'
   import { addDays, shiftWall, splitWall, zonedInstants } from './layout'
   import Popover from './Popover.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
@@ -393,7 +394,8 @@
     if (event.key === 'Escape') onclose()
     // In the read-only details, nothing is typed: c tracks, as in the week.
     else if (event.key === 'c' && readOnly && ontrack) ontrack()
-    // Enter on a button or the Calendar select keeps its own meaning.
+    // Enter on a button (the Calendar picker included) or a pass select
+    // keeps its own meaning.
     else if (event.key === 'Enter' && !readOnly && !ownsEnter(event.target)) save()
     else return
     event.preventDefault()
@@ -647,11 +649,15 @@
         {/if}
         <button type="button" onclick={addCustomReminder}>Add custom</button>
       </div>
-      <select aria-label="Calendar" bind:value={calendarId}>
-        {#each isNew ? choices : moveChoices as calendar (calendar.id)}
-          <option value={calendar.id}>{calendar.name}</option>
-        {/each}
-      </select>
+      <CalendarPicker
+        label="Calendar"
+        choices={(isNew ? choices : moveChoices).map((calendar) => ({
+          id: calendar.id,
+          name: calendar.name,
+          color: calendar.color,
+        }))}
+        bind:value={calendarId}
+      />
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="actions">
         {#if !isNew}

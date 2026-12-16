@@ -1,0 +1,317 @@
+<!-- Copyright 2026 hrzlgnm -->
+<!-- SPDX-License-Identifier: MIT -->
+
+<!-- The Calendar choice as an in-app listbox (issue #222): a select-only
+     combobox following the WAI-ARIA APG pattern. The trigger keeps focus;
+     the open list is followed through aria-activedescendant, and is drawn
+     with the same tokens and active-row treatment as the command palette
+     and the scope prompt. -->
+<script lang="ts" module>
+  export interface Choice {
+    id: number
+    name: string
+    color?: string
+  }
+
+  let count = 0
+</script>
+
+<script lang="ts">
+  import { cubicOut } from 'svelte/easing'
+  import { fly } from 'svelte/transition'
+  import { motion } from './motion'
+
+  let {
+    choices,
+    value = $bindable(),
+    label,
+  }: {
+    /** The Calendars to offer, in order. */
+    choices: Choice[]
+    /** The chosen Calendar's id. */
+    value: number
+    /** The accessible name of the picker. */
+    label: string
+  } = $props()
+
+  const uid = ++count
+  const listId = `calendar-${uid}-listbox`
+  const optionId = (index: number) => `calendar-${uid}-option-${index}`
+
+  let open = $state(false)
+  let active = $state(0)
+  let trigger = $state<HTMLButtonElement>()
+  let typed = ''
+  let typedAt = 0
+  const chosenIndex = $derived(choices.findIndex((choice) => choice.id === value))
+  const chosen = $derived(chosenIndex >= 0 ? choices[chosenIndex] : undefined)
+
+  // The list is fixed to the window, so the popover's own scrolling
+  // cannot clip it; it flips above the field when there is no room below.
+  let place = $state({
+    left: 0,
+    width: 0,
+    top: 0,
+    bottom: 0,
+    maxHeight: 240,
+    below: true,
+  })
+
+  function measure() {
+    if (!trigger) return
+    const box = trigger.getBoundingClientRect()
+    const gap = 4
+    const margin = 12
+    const roomBelow = innerHeight - box.bottom - gap - margin
+    const roomAbove = box.top - gap - margin
+    const below = !(roomBelow < 160 && roomAbove > roomBelow)
+    const maxHeight = Math.max(96, Math.min(240, below ? roomBelow : roomAbove))
+    place = {
+      left: Math.max(8, Math.min(box.left, innerWidth - box.width - 8)),
+      width: box.width,
+      top: box.bottom + gap,
+      bottom: innerHeight - box.top + gap,
+      maxHeight,
+      below,
+    }
+  }
+
+  function show() {
+    active = Math.max(chosenIndex, 0)
+    open = true
+    measure()
+  }
+
+  function hide() {
+    open = false
+    typed = ''
+  }
+
+  function pick(index: number) {
+    const choice = choices[index]
+    if (!choice) return
+    value = choice.id
+    hide()
+  }
+
+  function step(by: 1 | -1) {
+    if (choices.length === 0) return
+    const from = chosenIndex >= 0 ? chosenIndex : 0
+    const next = (from + by + choices.length) % choices.length
+    value = choices[next].id
+  }
+
+  function move(by: 1 | -1) {
+    if (choices.length === 0) return
+    active = (active + by + choices.length) % choices.length
+    document.getElementById(optionId(active))?.scrollIntoView?.({ block: 'nearest' })
+  }
+
+  /** Typeahead over Calendar names, from the current one and wrapping. */
+  function jump(key: string) {
+    const now = Date.now()
+    typed = now - typedAt > 600 ? key : typed + key
+    typedAt = now
+    const from = (open ? active : Math.max(chosenIndex, 0)) + 1
+    const ordered = [...choices.slice(from), ...choices.slice(0, from)]
+    const matches = (needle: string) =>
+      ordered.find((choice) => choice.name.toLowerCase().startsWith(needle))
+    const found =
+      matches(typed.toLowerCase()) ?? (typed.length > 1 ? matches(key.toLowerCase()) : undefined)
+    if (!found) return
+    if (open) active = choices.findIndex((choice) => choice.id === found.id)
+    else value = found.id
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    const { key, altKey } = event
+    const typeahead = key.length === 1 && key !== ' '
+    if (open) {
+      // The open list owns these keys: Escape closes it, not the popover.
+      if (key === 'Escape') {
+        hide()
+        event.preventDefault()
+        event.stopPropagation()
+      } else if (key === 'Tab') {
+        hide()
+      } else if (key === 'ArrowDown') {
+        move(1)
+        event.preventDefault()
+        event.stopPropagation()
+      } else if (key === 'ArrowUp') {
+        move(-1)
+        event.preventDefault()
+        event.stopPropagation()
+      } else if (key === 'Home') {
+        active = 0
+        event.preventDefault()
+        event.stopPropagation()
+      } else if (key === 'End') {
+        active = choices.length - 1
+        event.preventDefault()
+        event.stopPropagation()
+      } else if (key === 'Enter' || key === ' ') {
+        pick(active)
+        event.preventDefault()
+        event.stopPropagation()
+      } else if (typeahead) {
+        jump(key)
+        event.preventDefault()
+        event.stopPropagation()
+      }
+      return
+    }
+    if (key === 'Enter' || key === ' ') {
+      show()
+      // The trigger is a button: keep its own click from firing too.
+      event.preventDefault()
+    } else if (key === 'ArrowDown' && altKey) {
+      show()
+      event.preventDefault()
+    } else if (key === 'ArrowDown') {
+      step(1)
+      event.preventDefault()
+    } else if (key === 'ArrowUp') {
+      step(-1)
+      event.preventDefault()
+    } else if (typeahead) {
+      jump(key)
+      event.preventDefault()
+    }
+  }
+
+  function outside(event: PointerEvent) {
+    if (!open) return
+    if (trigger && !trigger.parentElement?.contains(event.target as Node)) hide()
+  }
+</script>
+
+<svelte:window
+  onpointerdown={outside}
+  onresize={() => open && measure()}
+  onscrollcapture={() => open && measure()}
+/>
+
+<span class="picker">
+  <button
+    bind:this={trigger}
+    type="button"
+    class="field"
+    role="combobox"
+    aria-label={label}
+    aria-haspopup="listbox"
+    aria-expanded={open}
+    aria-controls={open ? listId : undefined}
+    aria-activedescendant={open ? optionId(active) : undefined}
+    onclick={() => (open ? hide() : show())}
+    {onkeydown}
+  >
+    <span class="dot" style="--c:{chosen?.color}" aria-hidden="true"></span>
+    <span class="name">{chosen?.name ?? ''}</span>
+    <span class="chevron" aria-hidden="true">▾</span>
+  </button>
+  {#if open}
+    <ul
+      id={listId}
+      class="menu"
+      role="listbox"
+      aria-label={label}
+      style="left:{place.left}px; width:{place.width}px; max-height:{place.maxHeight}px; {place.below
+        ? `top:${place.top}px`
+        : `bottom:${place.bottom}px`}"
+      transition:fly={{ y: place.below ? -4 : 4, duration: motion(120), easing: cubicOut }}
+      onmousedown={(event) => event.preventDefault()}
+    >
+      {#each choices as choice, index (choice.id)}
+        <li
+          id={optionId(index)}
+          role="option"
+          aria-selected={choice.id === value}
+          class:active={index === active}
+          onmouseenter={() => (active = index)}
+          onclick={() => pick(index)}
+          onkeydown={() => {}}
+        >
+          <span class="dot" style="--c:{choice.color}" aria-hidden="true"></span>
+          <span class="name">{choice.name}</span>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</span>
+
+<style>
+  .picker {
+    display: block;
+  }
+  .field {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid var(--line2);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .field:hover {
+    border-color: color-mix(in srgb, var(--accent) 40%, var(--line2));
+  }
+  .field:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    outline-offset: 1px;
+  }
+  .dot {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--c, var(--muted));
+  }
+  .name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .chevron {
+    flex: none;
+    color: var(--muted);
+    font-size: 10px;
+  }
+  .menu {
+    position: fixed;
+    box-sizing: border-box;
+    z-index: 95;
+    margin: 0;
+    padding: 4px;
+    overflow-y: auto;
+    list-style: none;
+    background: var(--surface);
+    border: 1px solid var(--line2);
+    border-radius: 10px;
+    box-shadow: 0 18px 50px rgb(0 0 0 / 0.3);
+  }
+  [role='option'] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 8px;
+    border-radius: 7px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  [role='option'].active {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  [role='option'][aria-selected='true'] .name {
+    font-weight: 500;
+  }
+</style>
