@@ -568,6 +568,16 @@
     font-size: 15px;
     font-weight: 600;
   }
+  .all-day {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .all-day input {
+    width: auto;
+    margin: 0;
+    padding: 0;
+  }
   .when {
     display: flex;
     flex-wrap: wrap;
