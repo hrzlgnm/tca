@@ -7,4 +7,5 @@ the repository root with:
 pnpm icons:generate
 ```
 
-The generator requires ImageMagick (`magick`) and Python 3.9 or newer.
+Tauri also generates mobile and Windows Store icons locally; those extra
+platform assets are ignored by Git.

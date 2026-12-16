@@ -5,3 +5,8 @@ node_modules/
 dist/
 target/
 src-tauri/gen/
+# Additional platform assets produced by the Tauri icon generator.
+src-tauri/icons/android/
+src-tauri/icons/ios/
+src-tauri/icons/Square*Logo.png
+src-tauri/icons/StoreLogo.png
