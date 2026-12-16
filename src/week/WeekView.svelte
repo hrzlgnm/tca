@@ -3417,7 +3417,7 @@
   }
   .toast-progress {
     grid-column: 1 / -1;
-    height: 2px;
+    height: 3px;
     overflow: hidden;
     border-radius: 999px;
     background: color-mix(in srgb, var(--bg) 42%, transparent);
@@ -3428,7 +3428,7 @@
     height: 100%;
     transform: scaleX(var(--remaining));
     transform-origin: left center;
-    background: var(--accent);
+    background: var(--bg);
     transition: transform 250ms linear;
   }
   .toast button {
