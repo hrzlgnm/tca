@@ -1522,14 +1522,49 @@
 
   /** A press on a lane entry (#126): drag to move or copy it, click to
    * edit. Read-only entries never start a drag. */
-  let entryDrag: {
+  let entryDrag = $state<{
     entry: TimeEntryView
     /** Minutes from the press point back to the entry's start. */
     offset: number
     x: number
     y: number
     travelled: boolean
-  } | null = null
+    /** The latest pointer point on the grid, for the drag preview. */
+    point: WallTime | null
+  } | null>(null)
+  /** Where a drag of `entry` to `point` places it, or null when that
+   * placement ends on another day. Shared by the drop and the preview
+   * drawn while dragging (#126). */
+  function entryPlacement(entry: TimeEntryView, offset: number, point: WallTime) {
+    const startWall = shiftWall(point, -offset)
+    // Move by elapsed delta from the entry's own instant, not by
+    // rebuilding wall labels: in a repeated hour the labels cannot
+    // tell first from second pass, but the grab's pass is the entry's
+    // own (#126 review). An unchanged placement falls out as entry.start.
+    const startMs =
+      Date.parse(entry.start) +
+      (Date.parse(zonedInstant(startWall, zone)) -
+        Date.parse(zonedInstant(wallAt(entry.start, zone), zone)))
+    const at = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z')
+    const start = at(startMs)
+    // Elapsed, not wall-clock, duration: across a DST transition the
+    // wall labels stretch or fold, the span of work must not (#126 review).
+    const end = at(startMs + (Date.parse(entry.end) - Date.parse(entry.start)))
+    if (splitWall(wallAt(end, zone)).day !== splitWall(startWall).day) return null
+    return { startWall, start, end }
+  }
+  const entryPreview = $derived.by(() => {
+    if (!entryDrag?.travelled || !entryDrag.point) return null
+    const placed = entryPlacement(entryDrag.entry, entryDrag.offset, entryDrag.point)
+    if (!placed) return null
+    const column = visibleDays.indexOf(splitWall(placed.startWall).day)
+    if (column < 0) return null
+    const start = splitWall(placed.startWall).minutes / 60
+    const endWall = splitWall(wallAt(placed.end, zone)).minutes / 60
+    const elapsed = (Date.parse(placed.end) - Date.parse(placed.start)) / 3_600_000
+    const end = Math.min(24, Math.max(endWall, start + elapsed))
+    return end > start ? { column, start, end } : null
+  })
   /** Set by a travelled entry drag, so its trailing click does not
    * reopen the editor it just applied. */
   let suppressLaneClick = false
@@ -1554,6 +1589,7 @@
           x: event.clientX,
           y: event.clientY,
           travelled: false,
+          point: null,
         }
         // Capture on the pressed entry itself: capturing the whole
         // grid retargets the release and eats its click (#126 review).
@@ -1649,21 +1685,9 @@
     if (!fresh) return
     pending = { ...pending, entry: fresh }
     const { entry } = pending
-    const startWall = shiftWall(point, -pending.offset)
-    // Move by elapsed delta from the entry's own instant, not by
-    // rebuilding wall labels: in a repeated hour the labels cannot
-    // tell first from second pass, but the grab's pass is the entry's
-    // own (#126 review). An unchanged placement falls out as entry.start.
-    const startMs =
-      Date.parse(entry.start) +
-      (Date.parse(zonedInstant(startWall, zone)) -
-        Date.parse(zonedInstant(wallAt(entry.start, zone), zone)))
-    const start = new Date(startMs).toISOString().replace(/\.000Z$/, 'Z')
-    // Elapsed, not wall-clock, duration: across a DST transition the
-    // wall labels stretch or fold, the span of work must not (#126 review).
-    const elapsed = Date.parse(entry.end) - Date.parse(entry.start)
-    const end = new Date(Date.parse(start) + elapsed).toISOString().replace(/\.000Z$/, 'Z')
-    if (splitWall(wallAt(end, zone)).day !== splitWall(startWall).day) return
+    const placement = entryPlacement(entry, pending.offset, point)
+    if (!placement) return
+    const { startWall, start, end } = placement
     const span = { start, end }
     const placed = { ...entry, ...span }
     if (event.shiftKey) {
@@ -1742,6 +1766,8 @@
     if (entryDrag) {
       if (Math.hypot(event.clientX - entryDrag.x, event.clientY - entryDrag.y) >= 4) {
         entryDrag.travelled = true
+        const point = pointAt(event.clientX, event.clientY)
+        if (point) entryDrag.point = point
       }
       return
     }
@@ -2652,6 +2678,25 @@
             {/if}
           </div>
         {/if}
+        {#if entryPreview && entryDrag}
+          {@const box = laneBox(cols[entryPreview.column], laneShare)}
+          {@const moving = entryDrag.entry}
+          <div
+            class="lane booking moving"
+            data-testid="entry-preview"
+            style="top:{entryPreview.start * HOUR + 1}px; height:{(entryPreview.end -
+              entryPreview.start) *
+              HOUR -
+              2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
+          >
+            <span class="t">
+              {[moving.project, moving.service].filter(Boolean).join(' · ') || moving.customer}
+            </span>
+            {#if entryPreview.end - entryPreview.start >= 0.5}
+              <span>{clockText(entryPreview.start)} – {clockText(entryPreview.end)}</span>
+            {/if}
+          </div>
+        {/if}
         {#if visibleDays.includes(nowAt.day)}
           {@const column = cols[visibleDays.indexOf(nowAt.day)]}
           <div class="nowall" style="top:{nowAt.hours * HOUR}px"></div>
@@ -3374,6 +3419,18 @@
     padding: 2px 5px;
     overflow: hidden;
     pointer-events: none;
+  }
+  .lane.booking.moving {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .lane.booking .t {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
   }
   .run {
     display: flex;

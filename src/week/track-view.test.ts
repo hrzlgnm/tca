@@ -493,7 +493,12 @@ test('dragging a lane entry moves it on drop, keeping its span (#126)', async ()
   const to = await lanePoint(10)
   await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
   await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  // While dragging, the destination span previews in the lane.
+  const preview = await screen.findByTestId('entry-preview')
+  expect(preview.textContent).toContain('Website · Design')
+  expect(preview.textContent).toContain('09:30 – 10:30')
   await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+  await waitFor(() => expect(screen.queryByTestId('entry-preview')).toBeNull())
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
   const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
