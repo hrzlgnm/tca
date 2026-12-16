@@ -2331,16 +2331,32 @@
           }, 8000)
         : undefined
     }
+    let drainingOutcomes = true
+    let liveDuringDrain: SyncOutcome[] = []
     const stopOutcome = onCoreEvent<SyncOutcome>(CoreEvent.syncOutcome, (outcome) => {
       const key = outcomeKey(outcome)
       void acknowledgeSyncOutcome(key).catch(() => {})
+      if (drainingOutcomes) liveDuringDrain.push(outcome)
       showOutcomes([outcome])
     })
     // Subscribe first, then drain outcomes missed before this view mounted.
+    // Buffer live outcomes while the query is in flight: a late drain must
+    // not replace the newer notification.
     void stopOutcome
       .then(() => getSyncOutcomes())
-      .then((outcomes) => showOutcomes(outcomes))
-      .catch(() => {})
+      .then((outcomes) => {
+        const combined = [...outcomes, ...liveDuringDrain].filter(
+          (outcome, index, all) =>
+            all.findIndex((other) => outcomeKey(other) === outcomeKey(outcome)) === index,
+        )
+        liveDuringDrain = []
+        drainingOutcomes = false
+        showOutcomes(combined)
+      })
+      .catch(() => {
+        drainingOutcomes = false
+        liveDuringDrain = []
+      })
     const stopSync = onCoreEvent<SyncStatusChanged>(CoreEvent.syncStatusChanged, (status) => {
       syncEventSeen = true
       syncing = status.active

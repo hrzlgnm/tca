@@ -672,6 +672,43 @@ test('a mounted outcome and its earlier query result are shown once', async () =
   expect(screen.getByText(/1 Calendar could not sync/)).toBeTruthy()
 })
 
+test('a live outcome arriving during the initial drain is kept with drained outcomes', async () => {
+  let settleDrain: ((outcomes: unknown[]) => void) | undefined
+  serve(() => [], {
+    sync_outcomes: () =>
+      new Promise((resolve) => {
+        settleDrain = resolve as (outcomes: unknown[]) => void
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await emit('syncOutcome', {
+    accounts: [
+      {
+        account: 1,
+        calendars: [{ calendarId: 1, name: 'Work', change: 'removed', message: null }],
+      },
+    ],
+  })
+  expect(await screen.findByText(/Calendar “Work” was deleted on the server/)).toBeTruthy()
+
+  settleDrain?.([
+    {
+      accounts: [
+        {
+          account: 2,
+          calendars: [{ calendarId: 2, name: 'Home', change: 'failed', message: 'offline' }],
+        },
+      ],
+    },
+  ])
+
+  expect(
+    await screen.findByText(/Calendar “Work” was deleted on the server; 1 Calendar could not sync/),
+  ).toBeTruthy()
+})
+
 test('an informational sync outcome does not clear another Account failure', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })
