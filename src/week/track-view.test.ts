@@ -1062,6 +1062,87 @@ test('booking picks times from the quarter-hour menus (#207)', async () => {
   })
 })
 
+test('a picked time cannot invert the span: the end moves past the start (#207)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'tca' }))
+
+  // Picking the start at the end (08:00–09:00 → 09:00–) moves the end
+  // a quarter hour past it.
+  const start = await screen.findByRole('button', { name: /^Start/ })
+  await fireEvent.click(start)
+  let menu = await screen.findByRole('dialog', { name: 'Start time' })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Hours' })).getByRole('button', { name: '09' }),
+  )
+  expect(screen.getByRole('button', { name: /^End/ }).textContent).toContain('09:15')
+  await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  let [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 1,
+    start: '2026-12-14T09:00:00Z',
+    end: '2026-12-14T09:15:00Z',
+  })
+})
+
+test('picking an end before the start moves it a quarter hour past the start (#207)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'tca' }))
+
+  // 08:00–09:00: an end picked at 07:xx cannot precede the start.
+  const end = await screen.findByRole('button', { name: /^End/ })
+  await fireEvent.click(end)
+  const menu = await screen.findByRole('dialog', { name: 'End time' })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Hours' })).getByRole('button', { name: '07' }),
+  )
+  expect(end.textContent).toContain('08:15')
+  await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 1,
+    start: '2026-12-14T08:00:00Z',
+    end: '2026-12-14T08:15:00Z',
+  })
+})
+
+test('a manual booking’s end picked before its start moves past it (#207)', async () => {
+  const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  // The manual span seeds at 10:30–11:30.
+  const end = await screen.findByRole('button', { name: /^End/ })
+  await fireEvent.click(end)
+  const menu = await screen.findByRole('dialog', { name: 'End time' })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Hours' })).getByRole('button', { name: '10' }),
+  )
+  expect(end.textContent).toContain('10:45')
+  await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    start: '2026-12-16T10:30:00Z',
+    end: '2026-12-16T10:45:00Z',
+  })
+})
+
 test('editing a 23:30 manual span times stays on the same day (#126 review)', async () => {
   vi.setSystemTime(new Date('2026-12-16T23:30:00Z'))
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })

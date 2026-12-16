@@ -43,6 +43,7 @@
     wallAt,
     wallMinutes,
     zonedInstant,
+    wallTime,
     type WallTime,
   } from './layout'
   import Popover from './Popover.svelte'
@@ -240,6 +241,30 @@
    * again here could book it twice, so only the lane can tell. */
   let uncertain = $state(false)
   const bookable = $derived(!busy && !uncertain && length > 0 && timesOnGrid)
+
+  /** A picked time must leave a span that can book (#207): an Event's
+   * end rolls into the next day on its own, but for an entry or a manual
+   * span an end at or before the start moves to the quarter hour after
+   * the start. An untouched seed is never rewritten, only a pick. */
+  function pickedTime(which: 'start' | 'end', next: string) {
+    if (which === 'start') from = next
+    else to = next
+    if (occurrence) return
+    if (target.kind === 'manual') {
+      // The manual rule refuses an end before the start on the same day;
+      // midnight alone still means the coming one.
+      if (to > from || to === '00:00') return
+    } else {
+      const dayShift = Math.round(
+        (Date.parse(`${day}T00:00:00Z`) - Date.parse(`${startWall.slice(0, 10)}T00:00:00Z`)) /
+          86_400_000,
+      )
+      const endDay = addDays(endWall.slice(0, 10), dayShift)
+      if (wallMinutes(`${day}T${from}`, `${endDay}T${to}`) > 0) return
+    }
+    const at = Number(from.slice(0, 2)) * 60 + Number(from.slice(3, 5))
+    to = wallTime('2000-01-01', (Math.floor(at / 15) + 1) * 15).slice(11, 16)
+  }
 
   void (async () => {
     try {
@@ -804,9 +829,9 @@
         {@render descriptionField()}
         <div class="when">
           <input type="date" bind:value={day} aria-label="Day" />
-          <TimeField label="Start" bind:value={from} />
+          <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
           <span>–</span>
-          <TimeField label="End" bind:value={to} />
+          <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
           <span class="muted">{duration(length)}</span>
         </div>
         <label class="billable">

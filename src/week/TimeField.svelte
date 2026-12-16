@@ -7,7 +7,11 @@
 <script lang="ts">
   import Popover from './Popover.svelte'
 
-  let { label, value = $bindable('') }: { label: string; value: string } = $props()
+  let {
+    label,
+    value = $bindable(''),
+    onpick,
+  }: { label: string; value: string; onpick?: (value: string) => void } = $props()
 
   const pad = (n: number) => String(n).padStart(2, '0')
   const hours = Array.from({ length: 24 }, (_, hour) => pad(hour))
@@ -23,10 +27,12 @@
 
   function pickHour(next: string) {
     value = `${next}:${minute}`
+    onpick?.(value)
     open = false
   }
   function pickMinute(next: string) {
     value = `${hour}:${next}`
+    onpick?.(value)
     open = false
   }
   function onMenuKey(event: KeyboardEvent) {
