@@ -202,9 +202,7 @@ pub async fn update_event(
     })
     .await?;
     announce(&app, calendars.clone());
-    for calendar in calendars {
-        background.queue_calendar(CalendarId::from_raw(calendar));
-    }
+    background.queue_calendars(calendars.into_iter().map(CalendarId::from_raw));
     Ok(result)
 }
 
