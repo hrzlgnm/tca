@@ -895,7 +895,7 @@ impl TimeTracker {
         store: &Mutex<Store>,
         id: i64,
         entry: &NewEntry<'_>,
-    ) -> Result<Created, TrackerError> {
+    ) -> Result<(Created, i64), TrackerError> {
         let span = |text: &str| {
             text.parse::<Timestamp>()
                 .map_err(|err| TrackerError::Server(format!("{text:?}: {err}")))
@@ -907,8 +907,9 @@ impl TimeTracker {
         );
         self.with_login(store, |login, tracker| {
             let lost = match self.api.update(login, id, entry) {
+                Ok(created) => return Ok((created, tracker.user_id)),
                 Err(TrackerError::Unreachable(what) | TrackerError::Server(what)) => what,
-                other => return other,
+                Err(err) => return Err(err),
             };
             let found = self
                 .api
@@ -930,10 +931,15 @@ impl TimeTracker {
                         && edited.service_id == Some(entry.services_id)
                         && edited.billable == (entry.billable >= 1)
                 })
-                .map(|edited| Created {
-                    id: edited.id,
-                    billable: edited.billable,
-                    stopped_clock: false,
+                .map(|edited| {
+                    (
+                        Created {
+                            id: edited.id,
+                            billable: edited.billable,
+                            stopped_clock: false,
+                        },
+                        tracker.user_id,
+                    )
                 })
                 .ok_or(TrackerError::Uncertain(lost))
         })
@@ -971,9 +977,12 @@ impl TimeTracker {
         })
     }
 
-    /// Deletes the Time entry `id` in Clockodo.
-    pub fn delete(&self, store: &Mutex<Store>, id: i64) -> Result<(), TrackerError> {
-        self.with_login(store, |login, _| self.api.delete(login, id))
+    /// Deletes the Time entry `id` in Clockodo, answering with the user
+    /// whose login sent the DELETE (the reconnect check's baseline).
+    pub fn delete(&self, store: &Mutex<Store>, id: i64) -> Result<i64, TrackerError> {
+        self.with_login(store, |login, tracker| {
+            self.api.delete(login, id).map(|()| tracker.user_id)
+        })
     }
 
     /// Forgets the Time tracker and its API key. The key goes first, so a

@@ -374,13 +374,20 @@
     const current = ++trackerReads
     try {
       const status = await getClockodoStatus()
-      if (current === trackerReads) tracker = status
+      // Assign only on change: a fresh-but-equal status would retrigger
+      // the effect that refreshes entries, which reads the status again.
+      if (current === trackerReads && JSON.stringify(status) !== JSON.stringify(tracker)) {
+        tracker = status
+      }
     } catch {
       if (current === trackerReads) tracker = null
     }
   }
   function refreshEntries() {
     if (!tracker || tracker.needsLogin) return
+    // Status too: the rolling edit-lock boundary moves with the day,
+    // and a cached status would keep yesterday's answer (#126 review).
+    void readTracker()
     // A failed refresh keeps the cached lane; the next one tries again.
     refreshTimeEntries(days[0], days[6], zone).catch(() => {})
   }
@@ -388,6 +395,7 @@
    * failed without a usable answer may still have landed elsewhere, and
    * `load()` alone would reread the stale cache and show it again. */
   async function resync() {
+    void readTracker()
     await refreshTimeEntries(visibleDays[0], visibleDays.at(-1)!, zone).catch(() => {})
     await load()
   }
@@ -1880,6 +1888,12 @@
   )
 
   function onkeydown(event: KeyboardEvent) {
+    // Before every early return below: a focused lane button's Escape
+    // must still abandon a pending drag (#126 round-3 review).
+    if (event.key === 'Escape') {
+      entryDrag = null
+      laneDrag = null
+    }
     if (event.key === 'Escape' && colorFor) {
       const id = colorFor.id
       colorForId = null
@@ -1921,9 +1935,6 @@
       return
     }
     if (event.key === 'Escape') {
-      // Esc mid-drag abandons the pending placement (#126 review).
-      entryDrag = null
-      laneDrag = null
       if (staged && selected && key(staged.occurrence) === key(selected)) {
         if (stagedTimer) clearTimeout(stagedTimer)
         unmove(staged.occurrence)

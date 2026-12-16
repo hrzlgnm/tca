@@ -485,8 +485,10 @@ pub fn update_time_entry(
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (time_since, time_until) = (utc(since), utc(until));
     let text = Some(edit.text.trim()).filter(|text| !text.is_empty());
-    let user = lock(store).time_tracker()?.map(|tracker| tracker.user_id);
-    let created = tracker.update(
+    // The user the PUT actually went out as, returned by the tracker:
+    // captured here after the fact it could name a reconnected login
+    // that never sent anything (#126 round-3 review).
+    let (created, user) = tracker.update(
         store,
         edit.entry_id,
         &NewEntry {
@@ -517,7 +519,7 @@ pub fn update_time_entry(
     let mut store = lock(store);
     // Reconnected as someone else while the PUT was in flight: this
     // answer is the previous login's and must not enter this cache.
-    if store.time_tracker()?.map(|now| now.user_id) != user {
+    if store.time_tracker()?.map(|now| now.user_id) != Some(user) {
         return Err(ApiError::validation(
             "Clockodo was reconnected while saving: the change went to the previous login; \
              check its Time entries in Clockodo",
@@ -547,9 +549,11 @@ pub fn delete_time_entry(
         .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
     let edit_lock = lock(store).edit_lock()?;
     editable(&current, edit_lock.as_deref(), zone)?;
-    let user = lock(store).time_tracker()?.map(|tracker| tracker.user_id);
+    let mut user = lock(store).time_tracker()?.map(|tracker| tracker.user_id);
     match tracker.delete(store, entry_id) {
-        Ok(()) => {}
+        // The login that actually sent the DELETE is the baseline for
+        // the reconnect check below, not one captured before it.
+        Ok(sent_as) => user = Some(sent_as),
         Err(lost @ (TrackerError::Unreachable(_) | TrackerError::Server(_))) => {
             // The DELETE may have landed anyway: resync against the
             // same login's listing before reporting anything.

@@ -155,16 +155,6 @@
     // A field being typed in (or cleared) names no time yet.
     const hhmm = /^\d\d:\d\d$/
     if (!hhmm.test(from) || !hhmm.test(to) || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
-    // Unchanged Day and times save the entry's own instants: rebuilding
-    // them from wall labels would move a repeated-hour entry (#126 review).
-    if (
-      entryTarget &&
-      day === startWall.slice(0, 10) &&
-      from === startWall.slice(11, 16) &&
-      to === endWall.slice(11, 16)
-    ) {
-      return { start: entryTarget.entry.start, end: entryTarget.entry.end }
-    }
     const start: WallTime = `${day}T${from}`
     // The end's day follows the entered End, not the seed span: moving
     // Start must not drag End into tomorrow, which would book a
@@ -204,7 +194,16 @@
     ) {
       return { start: manualSpan.start, end: manualSpan.end }
     }
-    return { start: zonedInstant(start, zone), end: zonedInstant(end, zone) }
+    // Each unchanged endpoint keeps the entry's own instant: rebuilding
+    // it from wall labels would move a repeated-hour entry, even when
+    // only the other endpoint was edited (#126 review).
+    const keepStart =
+      entryTarget && day === startWall.slice(0, 10) && from === startWall.slice(11, 16)
+    const keepEnd = entryTarget && to === endWall.slice(11, 16) && endDay === endWall.slice(0, 10)
+    return {
+      start: keepStart ? entryTarget!.entry.start : zonedInstant(start, zone),
+      end: keepEnd ? entryTarget!.entry.end : zonedInstant(end, zone),
+    }
   })
   const length = $derived(times ? Date.parse(times.end) - Date.parse(times.start) : 0)
   // Editing one entry never warns about itself (#126).
