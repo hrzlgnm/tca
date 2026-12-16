@@ -11,6 +11,7 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "icons:generate": "tauri icon src-tauri/icons/icon.svg",
     "test": "vitest run",
     "tauri": "tauri"
   },
