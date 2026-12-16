@@ -418,9 +418,12 @@
     await refreshTimeEntries(visibleDays[0], visibleDays.at(-1)!, zone).catch(() => {})
     await load()
   }
+  const calendarOnly = $derived(view === 'calendar')
   $effect(() => {
     void days
     void zone
+    // Leaving Calendar refreshes the lane it skipped (#134 review).
+    void calendarOnly
     if (tracker && !tracker.needsLogin) untrack(refreshEntries)
   })
 
@@ -437,7 +440,14 @@
     } catch {
       // Storage refused: the choice holds until the app closes.
     }
-    if (next === 'calendar') laneOpen = null
+    // A press begun in the old view must not act in the new one.
+    cancelGestures()
+    // Calendar has no tracking: the lane popover and any open booking
+    // or entry editor close with it (#134 review).
+    if (next === 'calendar') {
+      laneOpen = null
+      tracking = null
+    }
     // No Event is drawn in the Time entries view, so none stays selected.
     if (next === 'entries') select(null)
   }
@@ -1502,6 +1512,9 @@
 
   function onGridDown(event: PointerEvent) {
     if (event.button !== 0 || asking) return
+    // A bookable span is a button of its own: its click tracks the Event,
+    // never an empty-lane booking (#134 review).
+    if ((event.target as Element).closest('button.untracked:not(:disabled)')) return
     const card = (event.target as Element).closest<HTMLElement>('[data-key]')
     // A lane entry's press owns the gesture before the card logic below
     // dismisses data-key elements that are not Occurrences (#126).
@@ -1564,6 +1577,19 @@
     const grip = wallMinutes(origin.start, point)
     drag = { kind, occurrence, x: event.clientX, y: event.clientY, grip, origin, travelled: false }
     grid?.setPointerCapture?.(event.pointerId)
+  }
+
+  /** Ends every pending press without applying it: a touch the browser
+   * took over (scroll, gesture) (#126 review), or a view change. */
+  function cancelGestures() {
+    entryDrag = null
+    laneDrag = null
+    suppressLaneClick = false
+    if (drag?.occurrence) {
+      unmove(drag.occurrence)
+      restoreStagedPreview(drag.occurrence)
+    } else if (drag) ghost = null
+    drag = null
   }
 
   /** Applies a dropped entry drag (#126): modifiers are read at the
@@ -2068,6 +2094,10 @@
       '.legend button, .allhidden button',
     )
     if (onToggle && ['Enter', ' '].includes(event.key)) return
+    // The view switch keeps Tab too: it moves on through the header
+    // (#134 review).
+    const onSwitch = (event.target as Element | null)?.closest?.('.viewswitch button')
+    if (onSwitch && ['Enter', ' ', 'Tab'].includes(event.key)) return
     // The popover and the scope prompt take their own keys.
     if (paused || palette || editing || asking || tracking || typing(event.target)) return
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -2454,18 +2484,7 @@
         onpointerdown={onGridDown}
         onpointermove={onGridMove}
         onpointerup={onGridUp}
-        onpointercancel={() => {
-          // A touch the browser took over (scroll, gesture) ends lane
-          // and entry drags without applying anything (#126 review).
-          entryDrag = null
-          laneDrag = null
-          suppressLaneClick = false
-          if (drag?.occurrence) {
-            unmove(drag.occurrence)
-            restoreStagedPreview(drag.occurrence)
-          } else if (drag) ghost = null
-          drag = null
-        }}
+        onpointercancel={cancelGestures}
         ondblclick={onGridDouble}
       >
         <!-- Columns are kept across weeks, so their widths slide. -->

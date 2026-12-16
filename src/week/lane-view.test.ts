@@ -480,3 +480,97 @@ test('the keyboard reaches a run from the palette, and Enter there is the run’
   expect(enter.defaultPrevented).toBe(false)
   expect(screen.queryByRole('dialog', { name: /Workshop/ })).toBeNull()
 })
+
+test('leaving Calendar refreshes the Time entries it skipped (#134 review)', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByText('Workshop')
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('get_clockodo_status'))
+  expect(refreshes(calls)).toHaveLength(0)
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Calendar + Time entries' }))
+  await waitFor(() => expect(refreshes(calls)).toHaveLength(1))
+})
+
+test('switching to Calendar closes an open entry editor (#134 review)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  expect(await screen.findByRole('dialog')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Calendar' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
+test('the view switch buttons keep Tab, Enter and Space (#134 review)', async () => {
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByText('Workshop')
+
+  const button = screen.getByRole('button', { name: 'Calendar' })
+  button.focus()
+  for (const key of ['Tab', 'Enter', ' ']) {
+    const press = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    button.dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(false)
+  }
+  // Tab moved no Event selection.
+  expect(document.querySelector('.ev.selected')).toBeNull()
+})
+
+test('pressing a bookable span tracks its Event, never an empty-lane booking (#134 review)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    // Tuesday: no Time entries that day.
+    occurrences: [timed('Workshop', '2026-12-15T09:00:00Z', '2026-12-15T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  const span = await screen.findByTitle('Track “Workshop” in Clockodo')
+
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, 700, 24 * 60)
+  const tuesday = columns(weekDays('2026-12-16'), '2026-12-16')[1]
+  const at = {
+    clientX: ((tuesday.left + 2) / 100) * 700,
+    clientY: 10 * 60,
+    button: 0,
+    pointerId: 1,
+  }
+  await fireEvent.pointerDown(span, at)
+  await fireEvent.pointerUp(span, at)
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  await fireEvent.click(span)
+  expect(await screen.findByRole('dialog', { name: /Track “Workshop”/ })).toBeTruthy()
+})
+
+test('a view change cancels a pending lane press (#134 review)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Website · Design/ })
+
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, 700, 24 * 60)
+  const tuesday = columns(weekDays('2026-12-16'), '2026-12-16')[1]
+  const at = { clientX: ((tuesday.left + 2) / 100) * 700, clientY: 12 * 60, pointerId: 1 }
+  await fireEvent.pointerDown(grid, { ...at, button: 0 })
+  await fireEvent.keyDown(window, { key: 'w' })
+  await fireEvent.pointerUp(grid, at)
+
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.queryByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeNull()
+})
