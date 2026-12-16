@@ -234,6 +234,18 @@ test('customers have distinct quiet tints while run labels and accessible names 
   expect(runs[1].classList.contains('unbillable')).toBe(true)
 })
 
+test('a custom customer color appears in the lane and entry editor', async () => {
+  serve({ tracker: ada, entries: [{ ...mockups, colorCode: 0x1123456 }] })
+  render(WeekView, { zone: 'UTC' })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(run.closest<HTMLElement>('.lane')?.style.getPropertyValue('--customer-color')).toBe(
+    '#123456',
+  )
+  await fireEvent.click(run)
+  const editor = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(editor.textContent).toContain('Acme · #123456')
+})
+
 test('a run opens its editor, pre-filled from the entry (#126)', async () => {
   serve({
     tracker: ada,

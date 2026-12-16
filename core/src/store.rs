@@ -241,6 +241,20 @@ CREATE TABLE time_customer_colors (
     override_color INTEGER CHECK (override_color BETWEEN 1 AND 9)
 ) STRICT;
 "#,
+    r#"
+-- Preserve existing overrides while allowing tagged 24-bit RGB colors.
+CREATE TABLE time_customer_colors_new (
+    customer_id    INTEGER PRIMARY KEY,
+    customer       TEXT NOT NULL,
+    clockodo_color INTEGER CHECK (clockodo_color BETWEEN 1 AND 9),
+    override_color INTEGER CHECK (
+        override_color BETWEEN 1 AND 9 OR override_color BETWEEN 16777216 AND 33554431
+    )
+) STRICT;
+INSERT INTO time_customer_colors_new SELECT * FROM time_customer_colors;
+DROP TABLE time_customer_colors;
+ALTER TABLE time_customer_colors_new RENAME TO time_customer_colors;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -3362,6 +3376,35 @@ mod tests {
         let mut late = Connection::open(&path).unwrap();
         migrate(&mut late, MIGRATIONS).unwrap();
         assert_eq!(store.pending_changes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upgrading_customer_colors_preserves_existing_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        {
+            let mut store = Store::open_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
+            store
+                .replace_time_customer_colors(&[StoredTimeCustomerColor {
+                    customer_id: 1,
+                    customer: "Acme".into(),
+                    clockodo_color: Some(3),
+                    override_color: None,
+                }])
+                .unwrap();
+            store.set_time_customer_color_override(1, Some(7)).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let customers = store.time_customer_colors().unwrap();
+        assert_eq!(customers[0].clockodo_color, Some(3));
+        assert_eq!(customers[0].override_color, Some(7));
+        store
+            .set_time_customer_color_override(1, Some(0x1123456))
+            .unwrap();
+        assert_eq!(
+            store.time_customer_colors().unwrap()[0].override_color,
+            Some(0x1123456)
+        );
     }
 
     #[test]

@@ -444,6 +444,49 @@ fn a_local_customer_color_override_wins_until_reset_and_follows_a_rename() {
 }
 
 #[test]
+fn a_custom_rgb_override_persists_and_can_be_reset() {
+    let (tracker, dir, store, _requests) = connected(vec![
+        ("200 OK", COLORED_ENTRY),
+        ("200 OK", COLORED_CUSTOMERS),
+    ]);
+    tracker
+        .refresh(
+            &store,
+            at("2026-12-14T00:00:00Z"),
+            at("2026-12-16T00:00:00Z"),
+        )
+        .unwrap();
+    let custom = 0x1123456;
+    contract::set_time_customer_color(&lock(&store), 1, Some(custom)).unwrap();
+    drop(store);
+    let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
+    assert_eq!(
+        contract::get_range(&lock(&store), &week("UTC"))
+            .unwrap()
+            .time_entries
+            .unwrap()[0]
+            .color_code,
+        Some(custom)
+    );
+    for boundary in [0x1000000, 0x1ffffff] {
+        contract::set_time_customer_color(&lock(&store), 1, Some(boundary)).unwrap();
+    }
+    for invalid in [10, 0x1000000 - 1, 0x2000000] {
+        assert_eq!(
+            contract::set_time_customer_color(&lock(&store), 1, Some(invalid))
+                .unwrap_err()
+                .kind,
+            contract::ErrorKind::Validation
+        );
+    }
+    contract::set_time_customer_color(&lock(&store), 1, None).unwrap();
+    assert_eq!(
+        contract::get_time_customer_colors(&lock(&store)).unwrap()[0].color_code,
+        Some(3)
+    );
+}
+
+#[test]
 fn a_customer_without_a_clockodo_color_uses_the_neutral_range_value() {
     let (tracker, _dir, store, _requests) = connected(vec![
         ("200 OK", COLORED_ENTRY),

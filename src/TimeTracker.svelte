@@ -19,7 +19,12 @@
     type TimeTrackerStatus,
     type TimeCustomerColorView,
   } from './api'
-  import { TIME_CUSTOMER_COLORS, timeCustomerColorHex, timeCustomerColorName } from './week/layout'
+  import {
+    customTimeCustomerColorCode,
+    TIME_CUSTOMER_COLORS,
+    timeCustomerColorHex,
+    timeCustomerColorName,
+  } from './week/layout'
 
   let tracker = $state<TimeTrackerStatus | null>(null)
   let customerColors = $state<TimeCustomerColorView[]>([])
@@ -97,9 +102,9 @@
 
   const colorName = (code: number | null) => timeCustomerColorName(code) ?? 'No color'
 
-  const chooseCustomerColor = (customerId: number, value: string) =>
+  const chooseCustomerColor = (customerId: number, code: number | null) =>
     run(async () => {
-      await setTimeCustomerColor(customerId, value === 'clockodo' ? null : Number(value))
+      await setTimeCustomerColor(customerId, code)
     })
 </script>
 
@@ -113,7 +118,7 @@
       <fieldset class="customer-colors" disabled={busy}>
         <legend>Customer colors</legend>
         {#each customerColors as customer (customer.customerId)}
-          <label class="customer-color">
+          <div class="customer-color">
             <span
               class="swatch"
               aria-hidden="true"
@@ -129,18 +134,40 @@
                     : 'No Clockodo color'}
               </small>
             </span>
-            <select
-              aria-label="Color for {customer.customer}"
-              value={customer.overrideColor ?? 'clockodo'}
-              onchange={(event) =>
-                chooseCustomerColor(customer.customerId, event.currentTarget.value)}
-            >
-              <option value="clockodo">Use Clockodo's color</option>
+            <div class="color-options" role="group" aria-label="Colors for {customer.customer}">
               {#each TIME_CUSTOMER_COLORS as color (color.code)}
-                <option value={color.code}>Override · {color.name}</option>
+                <button
+                  type="button"
+                  class="color-option"
+                  style="--color: {color.hex}"
+                  aria-label="{color.name} for {customer.customer}"
+                  aria-pressed={customer.overrideColor === color.code}
+                  title={color.name}
+                  onclick={() => chooseCustomerColor(customer.customerId, color.code)}
+                ></button>
               {/each}
-            </select>
-          </label>
+              <input
+                type="color"
+                aria-label="Custom color for {customer.customer}"
+                title="Custom color"
+                value={timeCustomerColorHex(customer.colorCode) ?? '#808080'}
+                onchange={(event) =>
+                  chooseCustomerColor(
+                    customer.customerId,
+                    customTimeCustomerColorCode(event.currentTarget.value),
+                  )}
+              />
+              <button
+                type="button"
+                class="reset-color"
+                aria-label="Use Clockodo's color for {customer.customer}"
+                disabled={customer.overrideColor === null}
+                onclick={() => chooseCustomerColor(customer.customerId, null)}
+              >
+                Use Clockodo's color
+              </button>
+            </div>
+          </div>
         {/each}
       </fieldset>
     {:else}
@@ -231,8 +258,8 @@
   }
   .customer-color {
     display: grid;
-    grid-template-columns: 0.8rem minmax(0, 1fr) auto;
-    gap: 0.6rem;
+    grid-template-columns: 0.8rem minmax(0, 1fr);
+    gap: 0.3rem 0.6rem;
     align-items: center;
   }
   .swatch {
@@ -246,6 +273,39 @@
   }
   .customer-name small {
     color: var(--muted);
+    font-size: 0.8em;
+  }
+  .color-options {
+    grid-column: 2;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    align-items: center;
+  }
+  .color-option {
+    width: 1.7rem;
+    height: 1.7rem;
+    padding: 0;
+    border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+    border-radius: 50%;
+    background: var(--color);
+  }
+  .color-option[aria-pressed='true'] {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .color-option:focus-visible,
+  .color-options input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .color-options input[type='color'] {
+    width: 2rem;
+    height: 1.7rem;
+    padding: 0;
+    cursor: pointer;
+  }
+  .reset-color {
     font-size: 0.8em;
   }
   .row {

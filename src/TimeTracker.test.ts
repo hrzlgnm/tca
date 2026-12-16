@@ -186,15 +186,27 @@ test('the customer color control shows the active source and applies a local ove
   })
   render(TimeTracker)
 
-  const picker = await screen.findByRole('combobox', { name: 'Color for Acme' })
+  const magenta = await screen.findByRole('button', { name: 'Magenta for Acme' })
   expect(screen.getByText('Current: Clockodo · Light green')).toBeTruthy()
-  await fireEvent.change(picker, { target: { value: '8' } })
+  expect(magenta.getAttribute('style')).toContain('#fc71d1')
+  await fireEvent.click(magenta)
 
   await waitFor(() =>
     expect(calls).toContainEqual(['set_time_customer_color', { customerId: 1, colorCode: 8 }]),
   )
   expect(await screen.findByText('Current: tca override · Magenta')).toBeTruthy()
-  await fireEvent.change(picker, { target: { value: 'clockodo' } })
+  expect((screen.getByLabelText('Custom color for Acme') as HTMLInputElement).value).toBe('#fc71d1')
+  await fireEvent.change(screen.getByLabelText('Custom color for Acme'), {
+    target: { value: '#123456' },
+  })
+  await waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_time_customer_color',
+      { customerId: 1, colorCode: 0x1123456 },
+    ]),
+  )
+  expect(await screen.findByText('Current: tca override · #123456')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: "Use Clockodo's color for Acme" }))
   await waitFor(() =>
     expect(calls).toContainEqual(['set_time_customer_color', { customerId: 1, colorCode: null }]),
   )

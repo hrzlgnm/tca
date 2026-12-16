@@ -553,15 +553,18 @@ fn time_customer_color_view(customer: StoredTimeCustomerColor) -> TimeCustomerCo
     }
 }
 
-/// Sets or resets a local override; it never writes back to Clockodo.
+/// Sets or resets a local override; tagged 24-bit RGB codes start at 0x1000000.
+/// Overrides never write back to Clockodo.
 pub fn set_time_customer_color(
     store: &Store,
     customer_id: i64,
     color_code: Option<i64>,
 ) -> Result<(), ApiError> {
-    if color_code.is_some_and(|code| !(1..=9).contains(&code)) {
+    if color_code
+        .is_some_and(|code| !(1..=9).contains(&code) && !(0x1000000..=0x1ffffff).contains(&code))
+    {
         return Err(ApiError::validation(
-            "that color is not one of the Time tracker customer colors",
+            "that color is not a valid Time tracker customer color",
         ));
     }
     if !store

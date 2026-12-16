@@ -39,7 +39,6 @@
     addDays,
     shiftWall,
     splitWall,
-    TIME_CUSTOMER_COLORS,
     timeCustomerColorHex,
     timeCustomerColorName,
     wallAt,

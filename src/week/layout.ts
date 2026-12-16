@@ -483,8 +483,14 @@ export const TIME_CUSTOMER_COLORS = [
   { code: 9, name: 'Chewing gum', hex: '#efa4d5' },
 ]
 
-export const timeCustomerColorHex = (code: number | null | undefined) =>
-  TIME_CUSTOMER_COLORS.find((color) => color.code === code)?.hex
+// Bit 24 distinguishes local RGB colors from Clockodo's palette codes.
+export const timeCustomerColorHex = (code: number | null | undefined) => {
+  if (code != null && Number.isInteger(code) && code >= 0x1000000 && code <= 0x1ffffff)
+    return `#${(code - 0x1000000).toString(16).padStart(6, '0')}`
+  return TIME_CUSTOMER_COLORS.find((color) => color.code === code)?.hex
+}
 
 export const timeCustomerColorName = (code: number | null | undefined) =>
-  TIME_CUSTOMER_COLORS.find((color) => color.code === code)?.name
+  TIME_CUSTOMER_COLORS.find((color) => color.code === code)?.name ?? timeCustomerColorHex(code)
+
+export const customTimeCustomerColorCode = (hex: string) => 0x1000000 + parseInt(hex.slice(1), 16)
