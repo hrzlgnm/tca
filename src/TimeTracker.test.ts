@@ -158,6 +158,72 @@ test('a later status lookup that fails shows its error until one succeeds', asyn
   expect(screen.getByText(/Ada Lovelace/)).toBeTruthy()
 })
 
+test('customer colors show a loading indication until the first read finishes', async () => {
+  let resolveColors!: (colors: TimeCustomerColorView[]) => void
+  const pending = new Promise<TimeCustomerColorView[]>((resolve) => (resolveColors = resolve))
+  serve({
+    get_clockodo_status: () => ada,
+    get_time_customer_colors: () => pending,
+  })
+  render(TimeTracker)
+
+  expect((await screen.findByRole('status')).textContent).toContain('Loading customer colors')
+  expect(screen.queryByText(/appear after the first Time-entry refresh/)).toBeNull()
+  resolveColors([])
+  expect(await screen.findByText(/appear after the first Time-entry refresh/)).toBeTruthy()
+  expect(screen.queryByRole('status')).toBeNull()
+})
+
+test('saving a customer color shows progress and clears it on failure', async () => {
+  let rejectSave!: (error: unknown) => void
+  const pending = new Promise<null>((_, reject) => (rejectSave = reject))
+  serve({
+    get_clockodo_status: () => ada,
+    get_time_customer_colors: () => [
+      { customerId: 1, customer: 'Acme', clockodoColor: 3, overrideColor: null, colorCode: 3 },
+    ],
+    set_time_customer_color: () => pending,
+  })
+  render(TimeTracker)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Magenta for Acme' }))
+
+  expect((await screen.findByRole('status')).textContent).toContain('Saving customer color')
+  expect(screen.getByRole('button', { name: 'Magenta for Acme' }).matches(':disabled')).toBe(true)
+  rejectSave({ kind: 'internal', message: 'Could not save color' })
+  expect((await screen.findByRole('alert')).textContent).toContain('Could not save color')
+  expect(screen.queryByRole('status')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Magenta for Acme' }).matches(':disabled')).toBe(false)
+})
+
+test('saving remains visible until updated customer colors are read', async () => {
+  let resolveSave!: (value: null) => void
+  let resolveColors!: (colors: TimeCustomerColorView[]) => void
+  const pendingSave = new Promise<null>((resolve) => (resolveSave = resolve))
+  const pendingColors = new Promise<TimeCustomerColorView[]>((resolve) => (resolveColors = resolve))
+  const original = {
+    customerId: 1,
+    customer: 'Acme',
+    clockodoColor: 3,
+    overrideColor: null,
+    colorCode: 3,
+  }
+  let reads = 0
+  serve({
+    get_clockodo_status: () => ada,
+    get_time_customer_colors: () => (++reads === 1 ? [original] : pendingColors),
+    set_time_customer_color: () => pendingSave,
+  })
+  render(TimeTracker)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Magenta for Acme' }))
+  expect((await screen.findByRole('status')).textContent).toContain('Saving customer color')
+  resolveSave(null)
+  await waitFor(() => expect(reads).toBe(2))
+  expect(screen.getByRole('status').textContent).toContain('Saving customer color')
+  resolveColors([{ ...original, overrideColor: 8, colorCode: 8 }])
+  expect(await screen.findByText('Current: tca override · Magenta')).toBeTruthy()
+  await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+})
+
 test('the customer color control shows the active source and applies a local override', async () => {
   let colors: TimeCustomerColorView[] = [
     {

@@ -32,6 +32,8 @@
   let email = $state('')
   let apiKey = $state('')
   let busy = $state(false)
+  let colorsLoading = $state(false)
+  let savingColor = $state(false)
   /** Busy connecting or disconnecting: the sheet holding this stays open. */
   let { working = $bindable(false), compact = false }: { working?: boolean; compact?: boolean } =
     $props()
@@ -47,17 +49,21 @@
   let reads = 0
   async function refresh() {
     const current = ++reads
+    if (tracker) colorsLoading = true
     try {
       const status = await getClockodoStatus()
       if (current !== reads) return
       tracker = status
       loaded = true
+      colorsLoading = status !== null
       const colors = status ? await getTimeCustomerColors() : []
       if (current !== reads) return
       statusError = ''
       customerColors = colors
     } catch (err) {
       if (current === reads) statusError = failure(err).message
+    } finally {
+      if (current === reads) colorsLoading = false
     }
   }
 
@@ -102,10 +108,17 @@
 
   const colorName = (code: number | null) => timeCustomerColorName(code) ?? 'No color'
 
-  const chooseCustomerColor = (customerId: number, code: number | null) =>
-    run(async () => {
-      await setTimeCustomerColor(customerId, code)
-    })
+  async function chooseCustomerColor(customerId: number, code: number | null) {
+    if (busy) return
+    savingColor = true
+    try {
+      await run(async () => {
+        await setTimeCustomerColor(customerId, code)
+      })
+    } finally {
+      savingColor = false
+    }
+  }
 </script>
 
 <section class="tracker" class:compact aria-labelledby="tracker-title">
@@ -114,6 +127,12 @@
   {#if tracker}
     <div class="name">Clockodo · {tracker.userName}</div>
     <div class="meta">{tracker.email}</div>
+    {#if savingColor || colorsLoading}
+      <p class="color-status" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        {savingColor ? 'Saving customer color…' : 'Loading customer colors…'}
+      </p>
+    {/if}
     {#if customerColors.length}
       <fieldset class="customer-colors" disabled={busy}>
         <legend>Customer colors</legend>
@@ -170,7 +189,7 @@
           </div>
         {/each}
       </fieldset>
-    {:else}
+    {:else if !colorsLoading && !statusError}
       <p class="hint">Customer colors appear after the first Time-entry refresh.</p>
     {/if}
     {#if tracker.needsLogin}
@@ -256,6 +275,33 @@
     margin-bottom: 0.5rem;
     font-weight: 600;
   }
+  .color-status {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--muted);
+    font-size: 0.9em;
+  }
+  .spinner {
+    width: 0.9rem;
+    height: 0.9rem;
+    flex: none;
+    box-sizing: border-box;
+    border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spinner {
+      animation: none;
+    }
+  }
   .customer-color {
     display: grid;
     grid-template-columns: 0.8rem minmax(0, 1fr);
@@ -279,12 +325,12 @@
     grid-column: 2;
     display: flex;
     flex-wrap: wrap;
-    gap: 0.35rem;
+    gap: 0.125rem;
     align-items: center;
   }
   .color-option {
-    flex: 0 0 32px;
-    width: 32px;
+    flex: 0 0 24px;
+    width: 24px;
     height: 32px;
     box-sizing: border-box;
     padding: 0;
