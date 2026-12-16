@@ -1055,12 +1055,14 @@ pub fn create_event(
                 ));
             }
         };
-        let start = start_text.parse::<Date>().map_err(|_| {
-            ApiError::validation(format!("{start_text:?} is not a YYYY-MM-DD date"))
-        })?;
-        let end = end_text
-            .parse::<Date>()
-            .map_err(|_| ApiError::validation(format!("{end_text:?} is not a YYYY-MM-DD date")))?;
+        let parse_date = |text: &str| {
+            text.parse::<Date>()
+                .ok()
+                .filter(|date| date.to_string() == text)
+                .ok_or_else(|| ApiError::validation(format!("{text:?} is not a YYYY-MM-DD date")))
+        };
+        let start = parse_date(start_text)?;
+        let end = parse_date(end_text)?;
         if end <= start {
             return Err(ApiError::validation(
                 "an All-day Event's end must be after its start",
@@ -1071,6 +1073,7 @@ pub fn create_event(
             location: new.location.clone(),
             times: None,
             reminders: new.reminders.clone(),
+            all_day: false,
         }
     } else {
         changes_of(
@@ -1083,6 +1086,7 @@ pub fn create_event(
                 reminders: new.reminders.clone(),
             },
             &display,
+            false,
         )?
     };
     let calendar = store
@@ -1179,12 +1183,13 @@ pub fn update_event(
     // Floating time belongs to no zone: the wall clock told is the one
     // written, whichever zone the user is in (the seam reads a floating
     // value as that wall clock on UTC).
-    let clock = if local.event.is_floating() {
+    let all_day = local.event.is_all_day();
+    let clock = if local.event.is_floating() || all_day {
         TimeZone::UTC
     } else {
         display.clone()
     };
-    let mut changes = changes_of(fields, &clock)?;
+    let mut changes = changes_of(fields, &clock, all_day)?;
     if moving_to.is_none() && changes == Changes::default() {
         return Err(ApiError::validation("the edit changes nothing"));
     }
@@ -1197,7 +1202,17 @@ pub fn update_event(
     let occurrence_times =
         find_placed(&local, id, &clock).and_then(|placed| match placed.occurrence.when {
             When::Timed { start, end } => Some((start.as_second(), end.as_second())),
-            When::AllDay { .. } => None,
+            When::AllDay { start, end } => Some((
+                start
+                    .to_zoned_datetime(TimeZone::UTC)
+                    .ok()?
+                    .timestamp()
+                    .as_second(),
+                end.to_zoned_datetime(TimeZone::UTC)
+                    .ok()?
+                    .timestamp()
+                    .as_second(),
+            )),
         });
     if let Some((start, end)) = changes.times {
         match scope {
@@ -1544,30 +1559,44 @@ fn move_event(
 
 /// Reads [`EventFields`] into the seam's [`Changes`], validating them;
 /// wall times are read on `clock`.
-fn changes_of(fields: &EventFields, clock: &TimeZone) -> Result<Changes, ApiError> {
+fn changes_of(fields: &EventFields, clock: &TimeZone, all_day: bool) -> Result<Changes, ApiError> {
     let summary = match fields.title.as_deref().map(str::trim) {
         Some("") => return Err(ApiError::validation("a title can't be empty")),
         title => title.map(str::to_owned),
     };
-    let instant = |edit: &TimeEdit| match edit {
-        TimeEdit::Zoned(exact) => exact
-            .instant_utc
-            .parse::<Timestamp>()
-            .map(|at| at.as_second())
-            .map_err(|_| {
-                ApiError::validation(format!(
-                    "{:?} is not an RFC 3339 instant",
-                    exact.instant_utc
-                ))
-            }),
-        TimeEdit::Wall(text) => text
-            .parse::<jiff::civil::DateTime>()
-            .ok()
-            .and_then(|civil| civil.to_zoned_datetime(clock.clone()).ok())
-            .map(|zoned| zoned.timestamp().as_second())
-            .ok_or_else(|| {
-                ApiError::validation(format!("{text:?} is not a YYYY-MM-DDTHH:MM time"))
-            }),
+    let instant = |edit: &TimeEdit| {
+        if all_day {
+            return match edit {
+                TimeEdit::Wall(text) => text
+                    .parse::<Date>()
+                    .ok()
+                    .filter(|date| date.to_string() == *text)
+                    .and_then(|date| date.to_zoned_datetime(TimeZone::UTC).ok())
+                    .map(|zoned| zoned.timestamp().as_second()),
+                TimeEdit::Zoned(_) => None,
+            }
+            .ok_or_else(|| ApiError::validation("an All-day Event needs DATE endpoints"));
+        }
+        match edit {
+            TimeEdit::Zoned(exact) => exact
+                .instant_utc
+                .parse::<Timestamp>()
+                .map(|at| at.as_second())
+                .map_err(|_| {
+                    ApiError::validation(format!(
+                        "{:?} is not an RFC 3339 instant",
+                        exact.instant_utc
+                    ))
+                }),
+            TimeEdit::Wall(text) => text
+                .parse::<jiff::civil::DateTime>()
+                .ok()
+                .and_then(|civil| civil.to_zoned_datetime(clock.clone()).ok())
+                .map(|zoned| zoned.timestamp().as_second())
+                .ok_or_else(|| {
+                    ApiError::validation(format!("{text:?} is not a YYYY-MM-DDTHH:MM time"))
+                }),
+        }
     };
     let times = match (fields.start.as_ref(), fields.end.as_ref()) {
         (None, None) => None,
@@ -1592,6 +1621,7 @@ fn changes_of(fields: &EventFields, clock: &TimeZone) -> Result<Changes, ApiErro
             .map(|location| location.trim().to_owned()),
         times,
         reminders: fields.reminders.clone(),
+        all_day: all_day && times.is_some(),
     })
 }
 

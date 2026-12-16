@@ -154,6 +154,10 @@ impl Intent {
                     location: text("location"),
                     times: instant("start").zip(instant("end")),
                     reminders: reminders(),
+                    all_day: intent
+                        .get("all_day")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 }))
             }
             "reply" => Self::Edit(Edit::SetPartstat {
@@ -181,6 +185,10 @@ impl Intent {
                         location: text("location"),
                         times: instant("start").zip(instant("end")),
                         reminders: reminders(),
+                        all_day: intent
+                            .get("all_day")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                     }
                 },
             }),
@@ -199,6 +207,10 @@ impl Intent {
                         location: text("location"),
                         times: instant("start").zip(instant("end")),
                         reminders: reminders(),
+                        all_day: intent
+                            .get("all_day")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                     };
                     (changes.summary.is_some()
                         || changes.location.is_some()
@@ -228,6 +240,10 @@ impl Intent {
                         location: text("location"),
                         times: instant("start").zip(instant("end")),
                         reminders: reminders(),
+                        all_day: intent
+                            .get("all_day")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                     };
                     (changes.summary.is_some()
                         || changes.location.is_some()
@@ -274,14 +290,16 @@ impl Intent {
                 "location": changes.location,
                 "start": changes.times.map(|(start, _)| start),
                 "end": changes.times.map(|(_, end)| end),
-                "reminders": changes.reminders}),
+                "reminders": changes.reminders,
+                "all_day": changes.all_day}),
             ),
             Self::Edit(Edit::Update(changes)) => (
                 "edit",
                 json!({"v": 1, "summary": changes.summary, "location": changes.location,
                 "start": changes.times.map(|(start, _)| start),
                 "end": changes.times.map(|(_, end)| end),
-                "reminders": changes.reminders}),
+                "reminders": changes.reminders,
+                "all_day": changes.all_day}),
             ),
             Self::Edit(Edit::SetPartstat {
                 attendee,
@@ -329,9 +347,9 @@ impl Intent {
                     if let Some((start, end)) = changes.times {
                         payload["start"] = json!(start);
                         payload["end"] = json!(end);
-                    }
-                    if let Some(reminders) = &changes.reminders {
-                        payload["reminders"] = json!(reminders);
+                        if changes.all_day {
+                            payload["all_day"] = json!(true);
+                        }
                     }
                     if let Some(reminders) = &changes.reminders {
                         payload["reminders"] = json!(reminders);
@@ -362,6 +380,12 @@ impl Intent {
                     if let Some((start, end)) = changes.times {
                         payload["start"] = json!(start);
                         payload["end"] = json!(end);
+                        if changes.all_day {
+                            payload["all_day"] = json!(true);
+                        }
+                    }
+                    if let Some(reminders) = &changes.reminders {
+                        payload["reminders"] = json!(reminders);
                     }
                 }
                 payload
@@ -407,7 +431,14 @@ impl Intent {
                         .is_none_or(|location| event.location("").unwrap_or_default() == *location)
                     && changes
                         .times
-                        .is_none_or(|times| event.times() == Some(times))
+                        .is_none_or(|times| {
+                            event.is_all_day() == changes.all_day && event.times() == Some(times)
+                        })
+                    && changes.reminders.as_ref().is_none_or(|reminders| {
+                        let mut expected = reminders.clone();
+                        expected.sort_unstable();
+                        event.reminder_offsets("") == expected
+                    })
                     // A Primary already showing the new times proves
                     // nothing about its components: every EXDATE/RDATE/
                     // Override identity must still be generated by the

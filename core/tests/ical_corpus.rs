@@ -1562,7 +1562,7 @@ fn a_composed_event_is_written_in_the_display_zone_with_its_text_escaped() {
                 ts("2026-12-18T12:00Z").as_second(),
                 ts("2026-12-18T13:00Z").as_second(),
             )),
-            reminders: None,
+            ..Changes::default()
         },
         "Europe/Berlin",
     )

@@ -213,6 +213,8 @@ pub struct Changes {
     pub times: Option<(i64, i64)>,
     /// Relative Reminder offsets in minutes. `None` leaves VALARMs unchanged.
     pub reminders: Option<Vec<i64>>,
+    /// The endpoints are All-day dates represented as UTC midnights.
+    pub all_day: bool,
 }
 
 /// Why an [`Edit`] could not be applied. The bytes are then left alone: a
@@ -1143,6 +1145,9 @@ impl EventResource {
     }
 
     fn update_inner(&mut self, changes: &Changes) -> Result<(), EditError> {
+        if changes.times.is_some() && self.is_all_day() != changes.all_day {
+            return Err(EditError::NotTimed);
+        }
         let was_series = self.is_series();
         let was_summary = self
             .primary()
@@ -1534,17 +1539,17 @@ impl EventResource {
                 // the Override's own length keeps it.
                 let text = line.raw_value_str();
                 if let Ok(span) = text.parse::<jiff::Span>()
-                    && i64::from(span.get_days()) * 86_400
-                        + i64::from(span.get_hours()) * 3_600
-                        + span.get_minutes() * 60
-                        + span.get_seconds()
-                        == was_duration
+                    && span_total_seconds(&span) == was_duration
                 {
-                    set_prop(
-                        component,
-                        "DURATION",
-                        &format!("PT{}S", was_duration + elapsed_dur_delta),
-                    );
+                    let duration = was_duration + elapsed_dur_delta;
+                    let all_day = prop_line(component, "DTSTART")
+                        .is_some_and(|start| !start.raw_value_str().contains(['T', 't']));
+                    let text = if all_day {
+                        format!("P{}D", duration / 86_400)
+                    } else {
+                        format!("PT{duration}S")
+                    };
+                    set_prop(component, "DURATION", &text);
                 }
             }
         }
@@ -1638,6 +1643,9 @@ impl EventResource {
         recurrence_id: &str,
         changes: &Changes,
     ) -> Result<(), EditError> {
+        if changes.times.is_some() && self.is_all_day() != changes.all_day {
+            return Err(EditError::NotTimed);
+        }
         let clock = self
             .clock_for(recurrence_id)
             .map_err(|_| EditError::NotTimed)?;
@@ -1886,6 +1894,13 @@ impl EventResource {
             })
     }
 
+    /// Whether the Primary starts with a DATE rather than a date-time.
+    pub fn is_all_day(&self) -> bool {
+        self.edited()
+            .and_then(|primary| prop_line(primary, "DTSTART"))
+            .is_some_and(|line| !line.raw_value_str().contains(['T', 't']))
+    }
+
     /// The Primary's start and end as instants (Unix seconds), read on
     /// each line's own clock: what an [`Edit::Update`] of times wrote.
     pub fn times(&self) -> Option<(i64, i64)> {
@@ -1902,9 +1917,17 @@ impl EventResource {
         let end = match prop_line(primary, "DTEND") {
             Some(end_line) => instant_of(end_line, &clock)?,
             None => {
-                let duration = prop_line(primary, "DURATION")?.raw_value_str();
+                let Some(line) = prop_line(primary, "DURATION") else {
+                    return self.is_all_day().then_some((start, start + 86_400));
+                };
+                let duration = line.raw_value_str();
                 let span: jiff::Span = duration.trim().parse().ok()?;
-                start.saturating_add(span.total(jiff::Unit::Second).ok()? as i64)
+                let seconds = if self.is_all_day() {
+                    span_total_seconds(&span)
+                } else {
+                    span.total(jiff::Unit::Second).ok()? as i64
+                };
+                start.saturating_add(seconds)
             }
         };
         Some((start, end))
@@ -2562,7 +2585,7 @@ fn set_summary(component: &mut IcalCst<'_>, summary: &str) {
 /// UTC-written identity of a zoned Series as UTC civil time.)
 /// The total length of a parsed DURATION span in seconds.
 fn span_total_seconds(span: &jiff::Span) -> i64 {
-    i64::from(span.get_days()) * 86_400
+    (i64::from(span.get_weeks()) * 7 + i64::from(span.get_days())) * 86_400
         + i64::from(span.get_hours()) * 3_600
         + span.get_minutes() * 60
         + span.get_seconds()
@@ -2659,7 +2682,8 @@ fn times_text_on(
     end: i64,
 ) -> Result<((String, bool), End), EditError> {
     let start_line = prop_line(primary, "DTSTART").ok_or(EditError::NotTimed)?;
-    if !start_line.raw_value_str().contains(['T', 't']) {
+    let all_day = !start_line.raw_value_str().contains(['T', 't']);
+    if all_day && (start.rem_euclid(86_400) != 0 || end.rem_euclid(86_400) != 0) {
         return Err(EditError::NotTimed);
     }
     let start_text = format_instant(start, start_line, clock).ok_or(EditError::NotTimed)?;
@@ -2668,6 +2692,7 @@ fn times_text_on(
             let (text, drop) = format_instant(end, end_line, clock).ok_or(EditError::NotTimed)?;
             End::At(text, drop)
         }
+        None if all_day => End::Lasting(format!("P{}D", end.saturating_sub(start) / 86_400)),
         None => End::Lasting(format!("PT{}S", end.saturating_sub(start).max(0))),
     };
     Ok((start_text, end))

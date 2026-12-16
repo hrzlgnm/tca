@@ -568,6 +568,85 @@ test('a custom reminder edit survives a late Event detail', async () => {
     'true',
   )
 })
+test('a new all-day Event accepts an inclusive end date', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Trip' } })
+  await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+  await fireEvent.click(within(popover).getByRole('button', { name: '15 min' }))
+  const end = within(popover).getByLabelText('End date') as HTMLInputElement
+  expect(end.value).toBe('2026-12-17')
+  await fireEvent.input(end, { target: { value: '2026-12-18' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent[0]).toEqual([
+      'create_event',
+      {
+        event: {
+          calendarId: 1,
+          title: 'Trip',
+          start: '2026-12-17',
+          end: '2026-12-19',
+          allDay: true,
+          reminders: [15],
+        },
+        displayZone: 'UTC',
+      },
+    ]),
+  )
+})
+
+test('an existing all-day Event can change its inclusive end date', async () => {
+  const occurrence = timed('Trip', '2026-12-15T00:00:00Z', '2026-12-17T00:00:00Z', {
+    allDay: true,
+    start: '2026-12-15',
+    end: '2026-12-17',
+  })
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('article', { name: 'Trip, all day' }))
+  const popover = await screen.findByRole('dialog', { name: 'Trip' })
+  const end = within(popover).getByLabelText('End date') as HTMLInputElement
+  expect(end.value).toBe('2026-12-16')
+  await fireEvent.input(end, { target: { value: '2026-12-18' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent[0]).toEqual([
+      'update_event',
+      {
+        id: occurrence.id,
+        fields: { start: '2026-12-15', end: '2026-12-19' },
+        scope: 'all',
+        displayZone: 'UTC',
+      },
+    ]),
+  )
+})
+
+test('an all-day end date before the start is not saved with Enter', async () => {
+  const occurrence = timed('Trip', '2026-12-15T00:00:00Z', '2026-12-17T00:00:00Z', {
+    allDay: true,
+    start: '2026-12-15',
+    end: '2026-12-17',
+  })
+  const sent = serve([occurrence])
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('article', { name: 'Trip, all day' }))
+  const popover = await screen.findByRole('dialog', { name: 'Trip' })
+  await fireEvent.input(within(popover).getByLabelText('End date'), {
+    target: { value: '2026-12-14' },
+  })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  expect(within(popover).getByRole('alert').textContent).toBe(
+    'The end date must be on or after the start date',
+  )
+  expect(sent).toEqual([])
+})
 
 test('dragging a card moves it, and dragging its bottom edge resizes it', async () => {
   const sent = serve([standup()])

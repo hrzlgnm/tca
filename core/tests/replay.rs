@@ -287,6 +287,46 @@ fn a_retitle_pushes_and_stores_what_the_server_answers() {
 }
 
 #[test]
+fn an_all_day_end_edit_replays_over_a_concurrent_server_edit() {
+    let (_dir, store) = rig();
+    let account = account(&store);
+    let scratch = scratch(&store, account, "all-day-end");
+    let raw = String::from_utf8(event("all-day@tca"))
+        .unwrap()
+        .replace("DTSTART:20261214T090000Z", "DTSTART;VALUE=DATE:20261214")
+        .replace("DTEND:20261214T091500Z", "DTEND;VALUE=DATE:20261215");
+    let href = seeded(&store, account, &scratch.href, "a.ics", raw.as_bytes());
+    contract::update_event(
+        &mut lock(&store),
+        &contract::OccurrenceId {
+            calendar_id: scratch.cal.raw(),
+            uid: "all-day@tca".into(),
+            recurrence_id: None,
+        },
+        &contract::EventFields {
+            start: Some("2026-12-14".into()),
+            end: Some("2026-12-17".into()),
+            ..Default::default()
+        },
+        contract::Scope::All,
+        "America/New_York",
+    )
+    .unwrap();
+    rig_edit(&format!("{}{href}", rig_url()), |body| {
+        body.replace("END:VEVENT", "DESCRIPTION:Theirs\r\nEND:VEVENT")
+    });
+
+    let report = Sync::new()
+        .push_pending(&store, &creds(account), now())
+        .unwrap();
+    assert_eq!(report.pushed, 1);
+    assert_eq!(report.conflicts, 0);
+    let raw = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(raw.contains("DTEND;VALUE=DATE:20261217"), "{raw}");
+    assert!(raw.contains("DESCRIPTION:Theirs"), "{raw}");
+}
+
+#[test]
 fn an_edit_replays_its_new_times_onto_a_concurrent_server_edit() {
     let (_dir, store) = rig();
     let id = account(&store);
@@ -298,7 +338,7 @@ fn an_edit_replays_its_new_times_onto_a_concurrent_server_edit() {
         summary: Some("Moved".into()),
         location: Some("Room 2".into()),
         times: Some((at("2026-12-15T10:00:00Z"), at("2026-12-15T10:45:00Z"))),
-        reminders: None,
+        ..Changes::default()
     };
     pending::queue_edit(&lock(&store), &target, changes).unwrap();
     rig_edit(&format!("{}{href}", rig_url()), |body| {

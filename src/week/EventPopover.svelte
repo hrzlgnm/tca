@@ -81,6 +81,7 @@
   let title = $state('')
   let location = $state('')
   let day = $state('')
+  let endDay = $state('')
   let from = $state('')
   let to = $state('')
   let startPass = $state(0)
@@ -100,6 +101,12 @@
       title = keep(title, filled?.title, next.title)
       location = keep(location, filled?.location, next.location)
       day = keep(day, filled ? splitWall(filled.start).day : undefined, splitWall(next.start).day)
+      const lastDay = (value: Draft) => {
+        const start = value.start.slice(0, 10)
+        const days = (Date.parse(value.end.slice(0, 10)) - Date.parse(start)) / 86_400_000
+        return addDays(start, Math.max(days - 1, 0))
+      }
+      endDay = keep(endDay, filled ? lastDay(filled) : undefined, lastDay(next))
       from = keep(from, filled ? time(filled.start) : undefined, time(next.start))
       to = keep(to, filled ? time(filled.end) : undefined, time(next.end))
       const startOptions = zonedInstants(next.start, zone)
@@ -185,6 +192,10 @@
       error = 'Give it a title'
       return null
     }
+    if (allDay && (!day || !endDay || endDay < day)) {
+      error = 'The end date must be on or after the start date'
+      return null
+    }
     // Enter saves without the form's own checks: an emptied field is
     // caught here, before it is read as a date.
     if (!allDay && (!day || !from || !to)) {
@@ -253,9 +264,9 @@
         endPass,
       )
     }
-    if (isNew && allDay) {
+    if (allDay && (isNew || endDay !== addDays(draft.end.slice(0, 10), -1))) {
       changed.start = day
-      changed.end = addDays(day, extraDays > 0 ? extraDays : 1)
+      changed.end = addDays(endDay, 1)
     }
     if (
       (isNew && reminderOffsets.length > 0) ||
@@ -321,9 +332,7 @@
       month: 'short',
     })
   const allDayDates = $derived(
-    extraDays > 1
-      ? `${dayText(draft.start)} – ${dayText(addDays(draft.end.slice(0, 10), -1))}`
-      : dayText(draft.start),
+    endDay && endDay > day ? `${dayText(day)} – ${dayText(endDay)}` : dayText(day || draft.start),
   )
   const PARTSTAT: Record<string, string> = {
     accepted: 'accepted',
@@ -425,6 +434,7 @@
                 fields: { reminders: reminderOffsets },
                 calendarId,
                 scope: 'all',
+                allDay,
               })}
           >
             Save reminders
@@ -454,12 +464,22 @@
       />
       {#if isNew}
         <label class="all-day">
-          <input type="checkbox" bind:checked={allDay} />
+          <input
+            type="checkbox"
+            bind:checked={allDay}
+            onchange={(event) => {
+              if (event.currentTarget.checked) endDay = addDays(day, Math.max(extraDays - 1, 0))
+            }}
+          />
           All day
         </label>
       {/if}
       {#if allDay}
         <p class="muted">All day, {allDayDates}</p>
+        <label class="end-date">
+          End date
+          <input type="date" bind:value={endDay} min={day} required />
+        </label>
       {:else}
         <div class="when">
           <input type="date" aria-label="Day" bind:value={day} required />
@@ -586,6 +606,13 @@
     width: auto;
     margin: 0;
     padding: 0;
+  }
+  .end-date {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    white-space: nowrap;
   }
   .when {
     display: flex;
