@@ -7,6 +7,7 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 
@@ -31,19 +32,53 @@ def identify(path: Path) -> str:
     ).stdout
 
 
+def image_size(path: Path) -> str:
+    return identify(path).split()[-3]
+
+
+def check_ico(path: Path) -> None:
+    data = path.read_bytes()
+    if data[:4] != b"\x00\x00\x01\x00":
+        raise AssertionError("icon.ico has an invalid header")
+    count = int.from_bytes(data[4:6], "little")
+    if count != 6:
+        raise AssertionError("icon.ico does not contain six images")
+    result = subprocess.run(
+        ["magick", "identify", "-format", "%wx%h\n", str(path)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    if result != ["16x16", "32x32", "48x48", "64x64", "128x128", "256x256"]:
+        raise AssertionError(f"icon.ico has unexpected resolutions: {result}")
+
+
 def check_icns(path: Path) -> None:
     data = path.read_bytes()
     if data[:4] != b"icns" or struct.unpack(">I", data[4:8])[0] != len(data):
         raise AssertionError(f"{path.name} is not a valid ICNS container")
-    expected_types = {b"icp4", b"icp5", b"icp6", b"ic07", b"ic08", b"ic09"}
-    found_types = set()
+    expected_types = {
+        b"icp4": "16x16",
+        b"icp5": "32x32",
+        b"icp6": "48x48",
+        b"ic07": "128x128",
+        b"ic08": "256x256",
+        b"ic09": "512x512",
+    }
+    found_types = {}
     offset = 8
     while offset < len(data):
         type_code = data[offset : offset + 4]
         length = struct.unpack(">I", data[offset + 4 : offset + 8])[0]
         if length < 8 or offset + length > len(data):
             raise AssertionError(f"{path.name} contains a malformed entry")
-        found_types.add(type_code)
+        payload = data[offset + 8 : offset + length]
+        if not payload.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise AssertionError(f"{path.name} contains a non-PNG entry")
+        with tempfile.NamedTemporaryFile(suffix=".png") as image:
+            image.write(payload)
+            image.flush()
+            found_types[type_code] = image_size(Path(image.name))
         offset += length
     if found_types != expected_types:
         raise AssertionError(f"{path.name} has unexpected resolutions")
@@ -72,9 +107,7 @@ def main() -> int:
     ico = ICONS / "icon.ico"
     if not ico.exists():
         raise AssertionError(f"missing {ico}")
-    ico_header = ico.read_bytes()
-    if ico_header[:4] != b"\x00\x00\x01\x00" or int.from_bytes(ico_header[4:6], "little") != 6:
-        raise AssertionError("icon.ico does not contain six images")
+    check_ico(ico)
 
     icns = ICONS / "icon.icns"
     if not icns.exists():

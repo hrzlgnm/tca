@@ -1,13 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
   <title>tca calendar and clock icon</title>
-  <defs>
-    <linearGradient id="calendar" x1="86" y1="50" x2="426" y2="462" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#A78BFA"/>
-      <stop offset="1" stop-color="#7C3AED"/>
-    </linearGradient>
-  </defs>
   <rect x="58" y="52" width="396" height="408" rx="72" fill="#211A35" stroke="#120D1F" stroke-width="16"/>
-  <rect x="74" y="68" width="364" height="376" rx="56" fill="url(#calendar)"/>
+  <rect x="74" y="68" width="364" height="376" rx="56" fill="#8B5CF6"/>
   <path d="M74 124a56 56 0 0 1 56-56h252a56 56 0 0 1 56 56v72H74z" fill="#5B21B6"/>
   <rect x="142" y="40" width="44" height="116" rx="22" fill="#F8F7FF" stroke="#211A35" stroke-width="14"/>
   <rect x="326" y="40" width="44" height="116" rx="22" fill="#F8F7FF" stroke="#211A35" stroke-width="14"/>
