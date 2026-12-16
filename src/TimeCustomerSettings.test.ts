@@ -18,6 +18,7 @@ const colorProps = {
   customerColors: [acmeColor],
   colorsLoading: false,
   savingColor: false,
+  colorBusy: false,
   colorStatusError: '',
   onChooseCustomerColor: async () => {},
 }
@@ -139,4 +140,58 @@ test('stale defaults can be cleared when current Clockodo picker data is unavail
   await fireEvent.click(clear)
 
   await waitFor(() => expect(calls).toContain('clear_customer_booking_project_default'))
+})
+
+test('customers missing from the current bookable list are not customizable', async () => {
+  mockIPC(
+    (cmd) => {
+      switch (cmd) {
+        case 'get_customer_booking_preferences':
+          return [
+            {
+              customerId: 7,
+              customer: 'Former customer',
+              projectDefaultSet: true,
+              projectId: 88,
+              project: 'Old project',
+              serviceId: null,
+              service: null,
+              disabled: false,
+            },
+          ]
+        case 'get_clockodo_pickers':
+          return {
+            customers: [
+              { id: 8, name: 'Current customer', billableDefault: true, serviceAssignments: [] },
+            ],
+            projects: [],
+            subprojects: [],
+            services: [],
+          }
+      }
+      throw new Error(`unexpected command ${cmd}`)
+    },
+    { shouldMockEvents: true },
+  )
+
+  render(TimeCustomerSettings, {
+    ...colorProps,
+    customerColors: [
+      {
+        customerId: 7,
+        customer: 'Former customer',
+        clockodoColor: 3,
+        overrideColor: null,
+        colorCode: 3,
+      },
+    ],
+  })
+
+  expect(await screen.findByText('Current customer')).toBeTruthy()
+  await waitFor(() => {
+    expect(screen.queryByText('Former customer')).toBeNull()
+    expect(
+      screen.queryByRole('checkbox', { name: 'Hide Former customer from booking choices' }),
+    ).toBeNull()
+  })
 })

@@ -35,12 +35,14 @@
     customerColors,
     colorsLoading,
     savingColor,
+    colorBusy,
     colorStatusError,
     onChooseCustomerColor,
   }: {
     customerColors: TimeCustomerColorView[]
     colorsLoading: boolean
     savingColor: boolean
+    colorBusy: boolean
     colorStatusError: string
     onChooseCustomerColor: (customerId: number, code: number | null) => Promise<void>
   } = $props()
@@ -73,31 +75,33 @@
         color: colors.get(customer.id) ?? null,
       })
     }
-    for (const saved of preferences) {
-      if (!all.has(saved.customerId)) {
-        all.set(saved.customerId, {
-          ...saved,
-          available: false,
-          configured: true,
-          color: colors.get(saved.customerId) ?? null,
-        })
+    if (pickerError) {
+      for (const saved of preferences) {
+        if (!all.has(saved.customerId)) {
+          all.set(saved.customerId, {
+            ...saved,
+            available: false,
+            configured: true,
+            color: colors.get(saved.customerId) ?? null,
+          })
+        }
       }
-    }
-    for (const color of customerColors) {
-      if (!all.has(color.customerId)) {
-        all.set(color.customerId, {
-          customerId: color.customerId,
-          customer: color.customer,
-          projectDefaultSet: false,
-          projectId: null,
-          project: null,
-          serviceId: null,
-          service: null,
-          disabled: false,
-          available: false,
-          configured: false,
-          color,
-        })
+      for (const color of customerColors) {
+        if (!all.has(color.customerId)) {
+          all.set(color.customerId, {
+            customerId: color.customerId,
+            customer: color.customer,
+            projectDefaultSet: false,
+            projectId: null,
+            project: null,
+            serviceId: null,
+            service: null,
+            disabled: false,
+            available: false,
+            configured: false,
+            color,
+          })
+        }
       }
     }
     return [...all.values()].sort((a, b) => a.customer.localeCompare(b.customer))
@@ -198,7 +202,16 @@
     Colors and booking choices are stored on this device for this Clockodo login. Project and
     Service assignments are checked again when booking.
   </p>
-  {#if loading}<p class="hint" role="status">Loading customer booking preferences…</p>{/if}
+  {#if loading || colorsLoading || savingColor}
+    <p class="loading" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      {savingColor
+        ? 'Saving customer color…'
+        : colorsLoading
+          ? 'Loading customer colors…'
+          : 'Loading customer choices…'}
+    </p>
+  {/if}
   {#if !customerColors.length && !colorsLoading && !colorStatusError}
     <p class="hint">Customer color choices appear after the first Time-entry refresh.</p>
   {/if}
@@ -273,7 +286,7 @@
                       aria-label="{color.name} for {row.customer}"
                       aria-pressed={row.color.overrideColor === color.code}
                       title={color.name}
-                      disabled={savingColor || colorsLoading || !!colorStatusError}
+                      disabled={colorBusy || colorsLoading || !!colorStatusError}
                       onclick={() => void onChooseCustomerColor(row.customerId, color.code)}
                     ></button>
                   {/each}
@@ -282,7 +295,7 @@
                     aria-label="Custom color for {row.customer}"
                     title="Custom color"
                     value={timeCustomerColorHex(row.color.colorCode) ?? '#808080'}
-                    disabled={savingColor || colorsLoading || !!colorStatusError}
+                    disabled={colorBusy || colorsLoading || !!colorStatusError}
                     onchange={(event) =>
                       void onChooseCustomerColor(
                         row.customerId,
@@ -293,7 +306,7 @@
                     type="button"
                     class="reset-color"
                     aria-label="Use Clockodo's color for {row.customer}"
-                    disabled={savingColor ||
+                    disabled={colorBusy ||
                       colorsLoading ||
                       !!colorStatusError ||
                       row.color.overrideColor === null}
@@ -402,6 +415,33 @@
   }
   .error {
     color: var(--danger);
+  }
+  .loading {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--muted);
+    font-size: 0.9em;
+  }
+  .spinner {
+    width: 0.9rem;
+    height: 0.9rem;
+    flex: none;
+    box-sizing: border-box;
+    border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spinner {
+      animation: none;
+    }
   }
   .customers {
     display: grid;

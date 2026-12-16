@@ -126,16 +126,11 @@
   {#if tracker}
     <div class="name">Clockodo · {tracker.userName}</div>
     <div class="meta">{tracker.email}</div>
-    {#if savingColor || colorsLoading}
-      <p class="color-status" role="status">
-        <span class="spinner" aria-hidden="true"></span>
-        {savingColor ? 'Saving customer color…' : 'Loading customer colors…'}
-      </p>
-    {/if}
     <TimeCustomerSettings
       {customerColors}
       {colorsLoading}
-      savingColor={busy}
+      {savingColor}
+      colorBusy={busy}
       colorStatusError={statusError}
       onChooseCustomerColor={chooseCustomerColor}
     />
@@ -210,33 +205,6 @@
   .hint {
     color: var(--muted);
     font-size: 0.9em;
-  }
-  .color-status {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    color: var(--muted);
-    font-size: 0.9em;
-  }
-  .spinner {
-    width: 0.9rem;
-    height: 0.9rem;
-    flex: none;
-    box-sizing: border-box;
-    border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: spin 0.9s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .spinner {
-      animation: none;
-    }
   }
   .row {
     display: flex;
