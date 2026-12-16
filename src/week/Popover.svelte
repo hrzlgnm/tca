@@ -15,12 +15,22 @@
     label,
     width = 320,
     onclose,
+    closeOnOutsidePointer = true,
+    modal = false,
+    initialFocus = false,
+    onkeydown,
+    className = '',
     children,
   }: {
     anchor: Element | null
     label: string
     width?: number
     onclose: () => void
+    closeOnOutsidePointer?: boolean
+    modal?: boolean
+    initialFocus?: boolean
+    onkeydown?: (event: KeyboardEvent) => void
+    className?: string
     children: Snippet
   } = $props()
 
@@ -58,9 +68,17 @@
     return () => observer.disconnect()
   }
   function onpointerdown(event: PointerEvent) {
+    if (!closeOnOutsidePointer) return
     const target = event.target as Node
     if (root?.contains(target) || anchor?.contains(target)) return
     onclose()
+  }
+
+  const takeFocus = (element: HTMLElement) => {
+    if (!initialFocus) return
+    const stops =
+      'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
+    element.querySelector<HTMLElement>(stops)?.focus()
   }
 </script>
 
@@ -68,11 +86,15 @@
 <svelte:document onscrollcapture={follow} />
 
 <div
-  class="pop"
+  class="pop {className}"
   role="dialog"
   aria-label={label}
+  aria-modal={modal ? 'true' : undefined}
+  tabindex="-1"
   bind:this={root}
   {@attach watch}
+  {@attach takeFocus}
+  {onkeydown}
   style="left:{place.left}px; top:{place.top}px; width:{place.wide}px; transform-origin:{place.origin}"
   transition:scale={{ start: 0.96, duration: motion(160), easing: cubicOut }}
 >
@@ -91,5 +113,8 @@
     box-shadow: 0 24px 60px rgb(0 0 0 / 0.28);
     max-height: calc(100vh - 24px);
     overflow-y: auto;
+  }
+  .pop.config-popover {
+    padding: 18px 20px 20px;
   }
 </style>
