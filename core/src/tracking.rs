@@ -459,8 +459,15 @@ pub fn update_time_entry(
         // current ids and names are the only honest fallback — the
         // edit being undone changed fields, not identity (#126 review).
         Err(err) if err.kind == ErrorKind::StaleMapping => {
-            match (current.customer_id, current.service_id) {
-                (Some(customer_id), Some(service_id)) => StoredMapping {
+            // Only an unchanged identity falls back to the cached entry:
+            // a requested replacement that went stale must surface as
+            // StaleMapping, never silently book the old choice (#126 review).
+            let same_identity = current.customer_id == Some(edit.choice.customer_id)
+                && current.project_id == edit.choice.project_id
+                && current.subproject_id == edit.choice.subproject_id
+                && current.service_id == Some(edit.choice.service_id);
+            match (same_identity, current.customer_id, current.service_id) {
+                (true, Some(customer_id), Some(service_id)) => StoredMapping {
                     customer_id,
                     customer: current.customer.clone(),
                     project_id: current.project_id,
@@ -549,32 +556,12 @@ pub fn delete_time_entry(
         .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
     let edit_lock = lock(store).edit_lock()?;
     editable(&current, edit_lock.as_deref(), zone)?;
-    let mut user = lock(store).time_tracker()?.map(|tracker| tracker.user_id);
-    match tracker.delete(store, entry_id) {
-        // The login that actually sent the DELETE is the baseline for
-        // the reconnect check below, not one captured before it.
-        Ok(sent_as) => user = Some(sent_as),
-        Err(lost @ (TrackerError::Unreachable(_) | TrackerError::Server(_))) => {
-            // The DELETE may have landed anyway: resync against the
-            // same login's listing before reporting anything.
-            if lock(store).time_tracker()?.map(|now| now.user_id) != user {
-                return Err(lost.into());
-            }
-            let widen = jiff::SignedDuration::from_hours(24);
-            let from = Timestamp::from_second(current.since)
-                .ok()
-                .and_then(|at| at.checked_sub(widen).ok())
-                .unwrap_or(Timestamp::MIN);
-            let to = Timestamp::from_second(current.until)
-                .ok()
-                .and_then(|at| at.checked_add(widen).ok())
-                .unwrap_or(Timestamp::MAX);
-            if tracker.contains_entry(store, entry_id, from, to)? {
-                return Err(lost.into());
-            }
-        }
+    // The DELETE reconciles its own lost answer under its login;
+    // `user` here is only the reconnect check below's baseline.
+    let user = match tracker.delete(store, entry_id) {
+        Ok((_, sent_as)) => Some(sent_as),
         Err(err) => return Err(err.into()),
-    }
+    };
     // Reconnected as someone else while the DELETE was in flight: this
     // cache is a different account's and keeps its own rows.
     let mut store = lock(store);

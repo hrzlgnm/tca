@@ -294,6 +294,16 @@ impl Api {
         })
     }
 
+    /// Whether `GET /v2/entries/{id}` still finds an entry.
+    fn entry_exists(&self, login: Login<'_>, id: i64) -> Result<bool, TrackerError> {
+        let path = format!("v2/entries/{id}");
+        match self.send::<serde_json::Value>(self.client.get(self.url(&path)?), &path, login) {
+            Ok(_) => Ok(true),
+            Err(TrackerError::Refused(_)) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
     /// `DELETE /v2/entries/{id}`.
     fn delete(&self, login: Login<'_>, id: i64) -> Result<(), TrackerError> {
         let path = format!("v2/entries/{id}");
@@ -959,29 +969,34 @@ impl TimeTracker {
             Ok(())
         })
     }
-    /// Whether `id` is still listed in Clockodo across `from..to`:
-    /// the read-back a lost DELETE answer resyncs on (#126 review).
-    pub fn contains_entry(
-        &self,
-        store: &Mutex<Store>,
-        id: i64,
-        from: Timestamp,
-        to: Timestamp,
-    ) -> Result<bool, TrackerError> {
-        self.with_login(store, |login, tracker| {
-            Ok(self
-                .api
-                .entries(login, tracker.user_id, from, to)?
-                .iter()
-                .any(|entry| entry.id == id))
-        })
+    /// Whether entry `id` still exists in Clockodo, fetched by id
+    /// under the login that sent the DELETE (#126 review): a span
+    /// listing could miss an entry another client moved.
+    pub fn entry_exists(&self, store: &Mutex<Store>, id: i64) -> Result<bool, TrackerError> {
+        self.with_login(store, |login, _| self.api.entry_exists(login, id))
     }
 
     /// Deletes the Time entry `id` in Clockodo, answering with the user
-    /// whose login sent the DELETE (the reconnect check's baseline).
-    pub fn delete(&self, store: &Mutex<Store>, id: i64) -> Result<i64, TrackerError> {
+    /// whose login sent the DELETE (the reconnect check's baseline) —
+    /// or, when the answer was lost, that same user with `deleted` as
+    /// [`TrackerError::Uncertain`](TrackerError::Uncertain)'s payload
+    /// already reconciled: the entry is gone, verified by id under the
+    /// DELETE's own login (#126 review).
+    pub fn delete(&self, store: &Mutex<Store>, id: i64) -> Result<(bool, i64), TrackerError> {
         self.with_login(store, |login, tracker| {
-            self.api.delete(login, id).map(|()| tracker.user_id)
+            match self.api.delete(login, id) {
+                Ok(()) => Ok((true, tracker.user_id)),
+                Err(TrackerError::Unreachable(what) | TrackerError::Server(what)) => {
+                    // Lost answer: the DELETE may have landed. Verify by
+                    // id under this same login before reporting either way.
+                    match self.api.entry_exists(login, id) {
+                        Ok(false) => Ok((true, tracker.user_id)),
+                        Ok(true) => Err(TrackerError::Unreachable(what)),
+                        Err(_) => Err(TrackerError::Uncertain(what)),
+                    }
+                }
+                Err(err) => Err(err),
+            }
         })
     }
 

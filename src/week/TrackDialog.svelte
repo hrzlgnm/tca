@@ -189,6 +189,7 @@
     if (
       !occurrence &&
       manualSpan &&
+      day === startWall.slice(0, 10) &&
       from === startWall.slice(11, 16) &&
       to === endWall.slice(11, 16)
     ) {

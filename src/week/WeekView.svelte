@@ -697,6 +697,9 @@
     restoreEdit?: EntryEdit
     /** A deletion's fields, which its Undo re-books under a new id. */
     recreate?: Booking
+    /** Set when a recreation's outcome is uncertain: repeating the
+     * POST could duplicate the entry, so Undo refuses until resynced. */
+    recreateUncertain?: boolean
   }
   const undoable = (entry: Entry | undefined) =>
     !!entry &&
@@ -783,6 +786,13 @@
 
   async function undo(entry = done.at(-1)) {
     if (!entry || !undoable(entry) || stepping) return
+    // An uncertain recreation is never POSTed twice: resync first and
+    // let the lane show what Clockodo actually holds (#126 review).
+    if (entry.recreateUncertain) {
+      say('That recreation\u2019s outcome is uncertain — resyncing instead of booking again')
+      await resync()
+      return
+    }
     stepping = true
     try {
       if (entry.restoreEdit !== undefined) await updateTimeEntry(entry.restoreEdit)
@@ -807,6 +817,11 @@
       load()
     } catch (err) {
       fail(err)
+      const failed = apiError(err)
+      // A recreation whose POST may have landed must not repeat (#126 review).
+      if (entry.recreate !== undefined && failed.kind === 'bookingUncertain') {
+        entry.recreateUncertain = true
+      }
       // A failed Time entry Undo may have landed without an answer:
       // resync from Clockodo before showing the lane again (#126 review).
       if (
@@ -947,12 +962,21 @@
   const entryChoiceOf = choiceOfEntry
 
   /** Opens the editor on a lane entry, or a copy of it (#126). */
-  function openEntry(
+  async function openEntry(
     entry: TimeEntryView,
     apply: 'update' | 'create',
     anchor: Element | null = grid ?? null,
     prior: TimeEntryView = entry,
   ) {
+    // A preceding drop applies first, so this opens on settled fields;
+    // a pending placement passed in keeps its fields (#126 review).
+    const queuedBefore = dropsQueued
+    await entryDrops
+    if (queuedBefore !== dropsQueued) {
+      const settled = entryById(entry.id) ?? entry
+      entry = apply === 'update' ? settled : entry
+      if (prior === undefined) prior = settled
+    }
     tracking = {
       target: { kind: 'entry', entry, prior, apply, reason: entryReason(entry) },
       anchor,
@@ -1476,15 +1500,34 @@
    * drop — plain moves, `Ctrl` copies, either with `Shift` opens the
    * editor on the pending placement instead. A drop ending after
    * midnight, or an immediate one onto the edit lock, applies nothing. */
+  /** Entry mutations applied one at a time, in drop order: a second
+   * drop's prior fields are captured only after the first settles, so
+   * Undo of the latest restores the intermediate state (#126 review). */
+  let entryDrops: Promise<unknown> = Promise.resolve()
+  let dropsQueued = 0
+
   async function dropEntry(event: PointerEvent) {
     const pending = entryDrag!
     entryDrag = null
     suppressLaneClick = true
+    dropsQueued++
+    entryDrops = entryDrops.then(() => applyDrop(event, pending))
+    await entryDrops
+  }
+
+  async function applyDrop(event: PointerEvent, pending: NonNullable<typeof entryDrag>) {
     const point = pointAt(event.clientX, event.clientY)
     if (!point) return
+    // Re-read the entry as the preceding drop left it.
+    const fresh = entryById(pending.entry.id)
+    if (!fresh) return
+    pending = { ...pending, entry: fresh }
     const { entry } = pending
     const startWall = shiftWall(point, -pending.offset)
-    const start = zonedInstant(startWall, zone)
+    // An unchanged snapped placement keeps the original instant: in a
+    // repeated hour the wall labels cannot tell first from second pass.
+    const start =
+      startWall === wallAt(entry.start, zone) ? entry.start : zonedInstant(startWall, zone)
     // Elapsed, not wall-clock, duration: across a DST transition the
     // wall labels stretch or fold, the span of work must not (#126 review).
     const elapsed = Date.parse(entry.end) - Date.parse(entry.start)
@@ -2393,7 +2436,7 @@
                   partHeight,
                   MIN_CARD_HOURS,
                 ) * HOUR}px"
-                aria-label="{label}, {clockText(part.start)}–{clockText(part.endLabel)}"
+                aria-label="{label}, {clockText(part.startLabel)}–{clockText(part.endLabel)}"
                 title={tracker?.needsLogin
                   ? 'Clockodo needs login: these Time entries may be out of date'
                   : undefined}
@@ -2408,7 +2451,7 @@
               >
                 <span class="t">{label || run.customer}</span>
                 {#if partHeight >= 0.75}
-                  <span class="m">{clockText(part.start)} – {clockText(part.endLabel)}</span>
+                  <span class="m">{clockText(part.startLabel)} – {clockText(part.endLabel)}</span>
                 {/if}
                 {#if partHeight >= 0.5}<span class="m">{duration(part.to - part.from)}</span>{/if}
               </button>

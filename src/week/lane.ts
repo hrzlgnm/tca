@@ -47,6 +47,7 @@ export interface LaneRun {
     id: number
     start: number
     end: number
+    startLabel: number
     endLabel: number
     from: number
     to: number
@@ -141,6 +142,7 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
           id: entry.id,
           start: partStart,
           end: drawnEnd(partStart, from, to, dayBounds, zone),
+          startLabel: wallClock(from, zone).hours,
           endLabel: wallClock(to, zone).hours,
           from,
           to,
@@ -167,6 +169,7 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
             id: entry.id,
             start,
             end: drawnEnd(start, from, to, dayBounds, zone),
+            startLabel: wallClock(from, zone).hours,
             endLabel: wallClock(to, zone).hours,
             from,
             to,

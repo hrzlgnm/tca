@@ -550,7 +550,7 @@ test('Shift+drop opens the editor on the pending move; Esc applies nothing (#126
   await fireEvent.pointerUp(run, { ...to, shiftKey: true, pointerId: 1 })
 
   const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
-  expect(dialog.textContent).toContain('11:30–12:30')
+  await waitFor(() => expect(dialog.textContent).toContain('11:30–12:30'))
   await fireEvent.keyDown(dialog.querySelector('.track')!, { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
