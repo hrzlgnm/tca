@@ -582,6 +582,23 @@ test('a failed tracker-status read is retried on the next refresh (#126 review)'
   expect(await screen.findByRole('button', { name: 'Time entries' })).toBeTruthy()
 })
 
+test('an entry turns read-only in the mounted view when the lock boundary advances (#126 review)', async () => {
+  const tracker = { ...ada }
+  serve({ tracker, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Website · Design/ })
+  // The boundary crosses the entry's day: the next status read reports
+  // it, and the mounted view's next opening is read-only.
+  tracker.editLock = '2026-12-15'
+  await fireEvent.focus(window)
+  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(dialog.textContent).toContain('before the edit lock')
+  expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull()
+})
+
 test('saving a DST-fold entry unchanged keeps both original instants (#126 review)', async () => {
   vi.setSystemTime(new Date('2026-10-21T10:00:00Z'))
   const fold = {
