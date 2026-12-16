@@ -37,7 +37,8 @@
   import { duration } from './lane'
   import {
     addDays,
-    onQuarterHour,
+    keptOrOnQuarterHour,
+    quarterHourStep,
     shiftWall,
     splitWall,
     wallAt,
@@ -229,16 +230,16 @@
         )
       : null,
   )
-  /** Only a time the user changes must land on the quarter hour: the
+  /** Only a time the user changes must land on the quarter-hour grid: the
    * seeded span or entry time may be off-grid and is kept as it is (#207). */
-  const onGrid = $derived(
-    (from === startWall.slice(11, 16) || onQuarterHour(from)) &&
-      (to === endWall.slice(11, 16) || onQuarterHour(to)),
+  const timesOnGrid = $derived(
+    keptOrOnQuarterHour(from, startWall.slice(11, 16)) &&
+      keptOrOnQuarterHour(to, endWall.slice(11, 16)),
   )
   /** Clockodo may have booked it already (`bookingUncertain`): booking
    * again here could book it twice, so only the lane can tell. */
   let uncertain = $state(false)
-  const bookable = $derived(!busy && !uncertain && length > 0 && onGrid)
+  const bookable = $derived(!busy && !uncertain && length > 0 && timesOnGrid)
 
   void (async () => {
     try {
@@ -803,19 +804,9 @@
         {@render descriptionField()}
         <div class="when">
           <input type="date" bind:value={day} aria-label="Day" />
-          <input
-            type="time"
-            bind:value={from}
-            aria-label="Start"
-            step={onQuarterHour(from) ? 900 : 'any'}
-          />
+          <input type="time" bind:value={from} aria-label="Start" step={quarterHourStep(from)} />
           <span>–</span>
-          <input
-            type="time"
-            bind:value={to}
-            aria-label="End"
-            step={onQuarterHour(to) ? 900 : 'any'}
-          />
+          <input type="time" bind:value={to} aria-label="End" step={quarterHourStep(to)} />
           <span class="muted">{duration(length)}</span>
         </div>
         <label class="billable">

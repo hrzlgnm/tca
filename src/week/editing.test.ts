@@ -1336,7 +1336,7 @@ test('renaming an Event that ends in the repeated fall-back hour leaves its time
   expect(sent[0][1].fields).toEqual({ title: 'Night shift' })
 })
 
-test('a changed Event time must land on a quarter hour, while an untouched off-grid one is kept', async () => {
+test('a changed Event time an off-grid time survives an unrelated edit', async () => {
   // 09:07–09:22: not on the quarter-hour grid.
   const odd = timed('Standup', '2026-12-16T09:07:00Z', '2026-12-16T09:22:00Z')
   const sent = serve([odd])
@@ -1351,7 +1351,7 @@ test('a changed Event time must land on a quarter hour, while an untouched off-g
   expect(sent[0][1].fields).toEqual({ title: 'Daily' })
 })
 
-test('an off-grid time the user changes in an Event is refused, and a quarter hour saved', async () => {
+test('an off-grid time the user changes in an Event is refused, and a quarter-hour time saved', async () => {
   const sent = serve([standup()])
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
@@ -1379,7 +1379,7 @@ test('an off-grid time the user changes in an Event is refused, and a quarter ho
   expect(sent[0][1].fields).toEqual({ start: '2026-12-16T09:30', end: '2026-12-16T09:45' })
 })
 
-test('a new Event refuses an off-grid time and creates it on the quarter hour', async () => {
+test('a new Event refuses an off-grid time and creates it on the quarter-hour grid', async () => {
   const sent = serve([])
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
@@ -1404,6 +1404,28 @@ test('a new Event refuses an off-grid time and creates it on the quarter hour', 
     start: '2026-12-17T13:15',
     end: '2026-12-17T14:30',
   })
+})
+
+test('the quarter-hour rule holds across midnight in an Event', async () => {
+  const late = timed('Late', '2026-12-16T23:30:00Z', '2026-12-16T23:45:00Z')
+  const sent = serve([late])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Late/ })
+  const popover = await openFirst('Late')
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  const end = within(popover).getByLabelText('End')
+
+  await fireEvent.input(end, { target: { value: '00:07' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  expect((await within(popover).findByRole('alert')).textContent).toBe(
+    'Times must be in 15-minute steps',
+  )
+  expect(sent).toEqual([])
+
+  await fireEvent.input(end, { target: { value: '00:15' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toMatchObject({ end: '2026-12-17T00:15' })
 })
 
 test.each([

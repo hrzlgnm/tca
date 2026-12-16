@@ -41,7 +41,14 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import CalendarPicker from './CalendarPicker.svelte'
-  import { addDays, onQuarterHour, shiftWall, splitWall, zonedInstants } from './layout'
+  import {
+    addDays,
+    keptOrOnQuarterHour,
+    quarterHourStep,
+    shiftWall,
+    splitWall,
+    zonedInstants,
+  } from './layout'
   import Popover from './Popover.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
 
@@ -197,10 +204,6 @@
    * Occurrence ids and exclusions would have to switch with it. */
   const canSwitchKind = $derived(isNew || !occurrence?.isSeries)
   const switchingKind = $derived(!isNew && allDay !== wasAllDay)
-  /** The quarter-hour grid applies while both times sit on it; an
-   * untouched off-grid time must not block the submit (native step
-   * validation runs before `onsubmit`) for a title-only change. */
-  const gridStep = $derived(onQuarterHour(from) && onQuarterHour(to) ? 900 : 'any')
   const startInstants = $derived(day && from ? zonedInstants(`${day}T${from}`, zone) : [])
   const endWall = $derived.by(() => {
     if (!day || !from || !to) return ''
@@ -280,12 +283,14 @@
       error = 'Give it a day and times'
       return null
     }
-    // Only a time the user changed must land on the quarter hour: an
+    // Only a time the user changed must land on the quarter-hour grid: an
     // off-grid time carried through an edit is kept as it is (#207).
     if (
       !allDay &&
-      ((from !== draft.start.slice(11, 16) && !onQuarterHour(from)) ||
-        (to !== draft.end.slice(11, 16) && !onQuarterHour(to)))
+      !(
+        keptOrOnQuarterHour(from, draft.start.slice(11, 16)) &&
+        keptOrOnQuarterHour(to, draft.end.slice(11, 16))
+      )
     ) {
       error = 'Times must be in 15-minute steps'
       return null
@@ -583,9 +588,15 @@
       {:else}
         <div class="when">
           <input type="date" aria-label="Day" bind:value={day} required />
-          <input type="time" aria-label="Start" bind:value={from} step={gridStep} required />
+          <input
+            type="time"
+            aria-label="Start"
+            bind:value={from}
+            step={quarterHourStep(from)}
+            required
+          />
           <span aria-hidden="true">–</span>
-          <input type="time" aria-label="End" bind:value={to} step={gridStep} required />
+          <input type="time" aria-label="End" bind:value={to} step={quarterHourStep(to)} required />
         </div>
         {#if startInstants.length === 2 && !(typeof occurrence?.start === 'object' && occurrence.start.zoneId === null)}
           <label class="pass">

@@ -72,6 +72,14 @@ const review: TimeEntryView = {
   end: '2026-12-14T09:45:00Z',
   text: 'Review',
 }
+/** A Time entry whose times are off the quarter-hour grid (#207). */
+const odd: TimeEntryView = {
+  ...mockups,
+  id: 8,
+  start: '2026-12-14T08:07:00Z',
+  end: '2026-12-14T09:23:00Z',
+  text: 'Odd',
+}
 
 interface Served {
   tracker?: TimeTrackerStatus | null
@@ -953,13 +961,6 @@ test('saving a DST-fold entry unchanged keeps both original instants (#126 revie
 })
 
 test('saving an entry with off-grid times unchanged keeps them exact (#207)', async () => {
-  const odd = {
-    ...mockups,
-    id: 8,
-    start: '2026-12-14T08:07:00Z',
-    end: '2026-12-14T09:23:00Z',
-    text: 'Odd',
-  }
   const calls = serve({ tracker: ada, entries: [odd], pickers: entryPickers })
   render(WeekView, { zone: 'UTC' })
 
@@ -975,13 +976,6 @@ test('saving an entry with off-grid times unchanged keeps them exact (#207)', as
 })
 
 test('editing a Time entry refuses an off-grid change and keeps the untouched endpoint (#207)', async () => {
-  const odd = {
-    ...mockups,
-    id: 8,
-    start: '2026-12-14T08:07:00Z',
-    end: '2026-12-14T09:23:00Z',
-    text: 'Odd',
-  }
   const calls = serve({ tracker: ada, entries: [odd], pickers: entryPickers })
   render(WeekView, { zone: 'UTC' })
 
@@ -1008,7 +1002,7 @@ test('editing a Time entry refuses an off-grid change and keeps the untouched en
   })
 })
 
-test('booking refuses an off-grid change and books on the quarter hour (#207)', async () => {
+test('booking refuses an off-grid change and books on the quarter-hour grid (#207)', async () => {
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
