@@ -577,6 +577,14 @@ impl EventResource {
     }
 }
 
+fn utc_ical_datetime(at: i64) -> String {
+    let at = IcalRecurDateTime::from_seconds(at);
+    format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+        at.year, at.month, at.day, at.hour, at.minute, at.second
+    )
+}
+
 impl EventResource {
     /// A new All-day Event: DATE values with an exclusive DTEND.
     pub fn compose_all_day(
@@ -591,20 +599,13 @@ impl EventResource {
                 .map(|value| format!("{:04}{:02}{:02}", value.year(), value.month(), value.day()))
                 .map_err(|err| ParseError(err.to_string()))
         };
-        let utc = |at: i64| {
-            let at = IcalRecurDateTime::from_seconds(at);
-            format!(
-                "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
-                at.year, at.month, at.day, at.hour, at.minute, at.second
-            )
-        };
         let start = date(start)?;
         let end = date(end)?;
         let skeleton = format!(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tca//EN\r\n\
              BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:{}\r\nDTSTART;VALUE=DATE:{}\r\n\
              DTEND;VALUE=DATE:{}\r\nSUMMARY:\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
-            utc(stamp),
+            utc_ical_datetime(stamp),
             start,
             end,
         );
@@ -627,13 +628,6 @@ impl EventResource {
         display_zone: &str,
     ) -> Result<Vec<u8>, ParseError> {
         let (start, end) = changes.times.unwrap_or((stamp, stamp));
-        let utc = |at: i64| {
-            let at = IcalRecurDateTime::from_seconds(at);
-            format!(
-                "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
-                at.year, at.month, at.day, at.hour, at.minute, at.second
-            )
-        };
         let zone = TimeZone::get(display_zone).unwrap_or(TimeZone::UTC);
         let wall = |at: i64| {
             Timestamp::from_second(at)
@@ -652,7 +646,7 @@ impl EventResource {
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tca//EN\r\n\
              BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:{}\r\nDTSTART;TZID={}:{}\r\nDTEND;TZID={}:{}\r\n\
              SUMMARY:\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
-            utc(stamp),
+            utc_ical_datetime(stamp),
             display_zone,
             start,
             display_zone,
