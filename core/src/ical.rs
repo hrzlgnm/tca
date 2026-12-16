@@ -525,6 +525,7 @@ impl EventResource {
             .iana_name()
             .and_then(|name| tzdb::zone(name, through));
 
+        let moz_ack = moz_lastack(&self.to_bytes());
         IcalAlarms::of_uid(&cal.components, &self.uid, &zones)
             .firings(
                 window.start.as_second(),
@@ -542,6 +543,9 @@ impl EventResource {
                     return None;
                 }
                 if firing.acknowledged.is_some_and(|ack| ack >= firing.instant) {
+                    return None;
+                }
+                if moz_ack.is_some_and(|ack| ack >= firing.instant) {
                     return None;
                 }
                 let recurrence_id = firing.occurrence.map(|occurrence| {
@@ -2646,13 +2650,20 @@ fn remove_prop(component: &mut IcalCst<'_>, name: &str) {
 /// Replaces a component's VALARM children with relative DISPLAY alarms.
 fn set_reminders(component: &mut IcalCst<'static>, offsets: &[i64]) {
     component.items.retain(|item| {
-        !matches!(
-            item,
-            IcalItem::Component(child)
-                if child.begin.as_ref().is_some_and(|begin| {
-                    begin.raw_value_str().eq_ignore_ascii_case("VALARM")
-                })
-        )
+        let IcalItem::Component(child) = item else {
+            return true;
+        };
+        if !child
+            .begin
+            .as_ref()
+            .is_some_and(|begin| begin.raw_value_str().eq_ignore_ascii_case("VALARM"))
+        {
+            return true;
+        }
+        let action = prop_line(child, "ACTION")
+            .map(|line| line.raw_value_str().to_ascii_uppercase())
+            .unwrap_or_else(|| "DISPLAY".to_owned());
+        !(action == "DISPLAY" || action == "AUDIO")
     });
     for offset in offsets {
         let raw = format!(
@@ -2821,9 +2832,26 @@ fn when_of(instant: &IcalRecurInstant, display: &TimeZone) -> Option<When> {
 }
 
 /// The crate reaches the year 10000, one past jiff's range.
+fn moz_lastack(raw: &[u8]) -> Option<i64> {
+    String::from_utf8_lossy(raw)
+        .lines()
+        .filter_map(|line| {
+            let value = line
+                .trim()
+                .strip_prefix("X-MOZ-LASTACK:")
+                .or_else(|| line.trim().strip_prefix("X-MOZ-LASTACK;"))?;
+            let value = value.trim().strip_suffix('Z').unwrap_or(value.trim());
+            jiff::civil::DateTime::strptime("%Y%m%dT%H%M%S", value)
+                .ok()
+                .and_then(|civil| civil.to_zoned_datetime(TimeZone::UTC).ok())
+                .map(|zoned| zoned.timestamp().as_second())
+        })
+        .max()
+}
+
 fn parse_relative_trigger(text: &str) -> Option<i64> {
     let text = text.trim();
-    let sign = if text.starts_with('-') { -1 } else { 1 };
+    let before = text.starts_with('-');
     let body = text.trim_start_matches(['-', '+']);
     let body = body.strip_prefix("PT").or_else(|| body.strip_prefix("P"))?;
     let mut minutes = 0i64;
@@ -2843,7 +2871,11 @@ fn parse_relative_trigger(text: &str) -> Option<i64> {
             _ => return None,
         }
     }
-    Some(sign * minutes)
+    if before {
+        Some(minutes)
+    } else {
+        Some(-minutes)
+    }
 }
 
 fn timestamp(seconds: i64) -> Option<Timestamp> {

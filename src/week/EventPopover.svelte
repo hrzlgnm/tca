@@ -373,6 +373,19 @@
         {/if}
       {/if}
       <input aria-label="Location" placeholder="Location" bind:value={location} />
+      {#if detail?.meetingUrl}
+        <div class="actions">
+          <button
+            type="button"
+            onclick={() => window.open(detail.meetingUrl!, '_blank', 'noopener,noreferrer')}
+          >
+            Join
+          </button>
+          <button type="button" onclick={() => navigator.clipboard?.writeText(detail.meetingUrl!)}>
+            Copy
+          </button>
+        </div>
+      {/if}
       <div class="reminders" aria-label="Reminders">
         {#each [0, 5, 10, 15, 30, 60, 1440] as minutes}
           <button

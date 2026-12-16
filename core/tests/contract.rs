@@ -189,11 +189,11 @@ fn due_reminders_include_pending_edits_but_skip_hidden_and_cancelled_events() {
 }
 
 #[test]
-fn reminder_only_edits_are_allowed_on_a_read_only_calendar() {
+fn reminder_only_edits_are_refused_on_a_read_only_calendar() {
     let mut f = fixture();
     f.store.set_calendar_read_only(f.cal, true).unwrap();
     let id = id(f.cal, "standup@tca", None);
-    let result = contract::update_event(
+    let err = contract::update_event(
         &mut f.store,
         &id,
         &EventFields {
@@ -203,8 +203,8 @@ fn reminder_only_edits_are_allowed_on_a_read_only_calendar() {
         Scope::All,
         "UTC",
     )
-    .unwrap();
-    assert!(result.change_id.is_some());
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
 }
 
 fn json_of(value: impl serde::Serialize) -> Value {

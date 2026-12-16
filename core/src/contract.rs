@@ -1093,45 +1093,18 @@ pub fn update_event(
         && fields.location.is_none()
         && fields.start.is_none()
         && fields.end.is_none()
-        && fields.calendar_id.is_none()
-        && let Some(reminders) = fields.reminders.clone()
-    {
-        let local = find_event(store, id)?;
-        let target = whole(&local);
-        let changes = Changes {
-            reminders: Some(reminders),
-            ..Changes::default()
-        };
-        let change = match scope {
-            Scope::All => pending::queue_edit(store, &target, changes),
-            Scope::ThisOne => {
-                let recurrence_id = id.recurrence_id.clone().ok_or_else(|| {
-                    ApiError::validation(
-                        "this Occurrence of a one-off Event has no recurrence identity",
-                    )
-                })?;
-                pending::queue_override(store, &target, &recurrence_id, changes)
-            }
-            Scope::ThisAndFollowing => pending::queue_edit(store, &target, changes),
-        };
-        let change = change.map_err(pending_error)?;
-        let context = Context::of(store)?;
-        return Ok(MutationResult {
-            change_id: Some(change.raw()),
-            upserted: upserted(store, &context, id, &display),
-            removed: vec![],
-        });
-    }
-    if fields.title.is_none()
-        && fields.location.is_none()
-        && fields.start.is_none()
-        && fields.end.is_none()
         && fields.reminders.is_none()
         && moving_to.is_none()
     {
         return Err(ApiError::validation("the edit changes nothing"));
     }
-    let local = editable(store, id, scope)?;
+    let reminder_only = fields.title.is_none()
+        && fields.location.is_none()
+        && fields.start.is_none()
+        && fields.end.is_none()
+        && fields.calendar_id.is_none()
+        && fields.reminders.is_some();
+    let local = editable(store, id, scope, reminder_only)?;
     // Floating time belongs to no zone: the wall clock told is the one
     // written, whichever zone the user is in (the seam reads a floating
     // value as that wall clock on UTC).
@@ -1555,7 +1528,7 @@ pub fn delete_event(
     display_zone: &str,
 ) -> Result<MutationResult, ApiError> {
     let display = self::display_zone(display_zone)?;
-    let local = editable(store, id, scope)?;
+    let local = editable(store, id, scope, false)?;
     let context = Context::of(store)?;
     let around = find_placed(&local, id, &display)
         .and_then(|placed| match placed.occurrence.when {
@@ -1891,7 +1864,12 @@ fn find_placed(local: &LocalEvent, id: &OccurrenceId, display: &TimeZone) -> Opt
 }
 
 /// The Event a whole-Event edit may change, or why it may not.
-fn editable(store: &Store, id: &OccurrenceId, scope: Scope) -> Result<LocalEvent, ApiError> {
+fn editable(
+    store: &Store,
+    id: &OccurrenceId,
+    scope: Scope,
+    reminder_only: bool,
+) -> Result<LocalEvent, ApiError> {
     let calendar = CalendarId::from_raw(id.calendar_id);
     if store.live_resources_with_uid(calendar, &id.uid)? > 1 {
         // Mid-sync (a renamed resource stored before the old one's
@@ -1910,7 +1888,7 @@ fn editable(store: &Store, id: &OccurrenceId, scope: Scope) -> Result<LocalEvent
     if id.recurrence_id.is_some() && find_placed(&local, id, &TimeZone::UTC).is_none() {
         return Err(ApiError::not_found("that Occurrence no longer exists"));
     }
-    if local.event.organizer_with_attendees() {
+    if local.event.organizer_with_attendees() && !reminder_only {
         return Err(ApiError::new(
             ErrorKind::ReadOnly,
             "an Event with attendees can't be changed in tca yet, only answered",
