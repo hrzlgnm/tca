@@ -771,6 +771,75 @@ test('a pending Undo does not show its Event in a newly selected week', async ()
   await waitFor(() => expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull())
 })
 
+test('a later edit wins over a pending Undo projection after a background reload', async () => {
+  const original = standup()
+  const moved = timed('Standup', '2026-12-23T09:00:00Z', '2026-12-23T09:15:00Z', {
+    id: original.id,
+  })
+  let current = [original]
+  let rangeReads = 0
+  let finishUndo: () => void = () => {}
+  const sent = serve(current, {
+    get_range: (args) => {
+      rangeReads++
+      const { fromDate, toDate } = (args as { query: { fromDate: string; toDate: string } }).query
+      return {
+        occurrences: current.filter((occurrence) => {
+          const date =
+            typeof occurrence.start === 'string' ? occurrence.start : occurrence.start.instantUtc
+          const day = date.slice(0, 10)
+          return day >= fromDate && day <= toDate
+        }),
+      }
+    },
+    delete_event: () => {
+      current = []
+      return { changeId: 9, upserted: [], removed: [original.id] }
+    },
+    undo_change: () => {
+      current = [original]
+      return new Promise((resolve) => {
+        finishUndo = () => resolve(1)
+      })
+    },
+    update_event: () => {
+      current = [moved]
+      return { changeId: 10, upserted: [moved], removed: [original.id] }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  await waitFor(() => expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull())
+  await fireEvent.click(within(await findToast()).getByRole('button', { name: /Undo/ }))
+  await waitFor(() => expect(sent.at(-1)?.[0]).toBe('undo_change'))
+  expect(screen.getByRole('article', { name: /Standup/ })).toBeTruthy()
+
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  await fireEvent.input(within(popover).getByLabelText('Day'), {
+    target: { value: '2026-12-23' },
+  })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), {
+    key: 'Enter',
+  })
+  await waitFor(() => expect(sent.at(-1)?.[0]).toBe('update_event'))
+  expect(sent.at(-1)?.[1].fields).toEqual({
+    start: '2026-12-23T09:00',
+    end: '2026-12-23T09:15',
+  })
+  const beforeReload = rangeReads
+  await emit('calendarChanged', { calendarIds: [1] })
+  await waitFor(() => expect(rangeReads).toBeGreaterThan(beforeReload))
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull()
+
+  finishUndo()
+  await waitFor(() => expect(screen.getByTestId('toast').textContent).toContain('Undone'))
+})
+
 test('Undo removes a created Event while the core command is still running', async () => {
   const neighbor = timed('Lunch with team', '2026-12-16T14:00:00Z', '2026-12-16T15:00:00Z')
   const created = timed('Lunch', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
