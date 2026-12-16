@@ -73,6 +73,7 @@
     shiftWall,
     splitWall,
     shownWeekTitle,
+    timeCustomerColorHex,
     wallAt,
     wallClock,
     wallMinutes,
@@ -2890,6 +2891,7 @@
             <div
               class="lane"
               class:stale={tracker?.needsLogin}
+              style:--customer-color={timeCustomerColorHex(run.colorCode)}
               style="top:{run.start * HOUR + 1}px; height:{Math.max(height, MIN_CARD_HOURS) * HOUR -
                 2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
             >
@@ -2910,9 +2912,9 @@
                   data-key="{LANE_PREFIX}{part.id}"
                   style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR -
                     (nextPart ? 0 : 2)}px"
-                  aria-label="{[part.text, label].filter(Boolean).join(', ')}, {clockText(
-                    part.startLabel,
-                  )}–{clockText(part.endLabel)}"
+                  aria-label="{[part.text, label, run.service]
+                    .filter(Boolean)
+                    .join(', ')}, {clockText(part.startLabel)}–{clockText(part.endLabel)}"
                   title={tracker?.needsLogin
                     ? 'Clockodo needs login: these Time entries may be out of date'
                     : label}
@@ -3728,7 +3730,6 @@
   }
   .lane.stale {
     opacity: 0.45;
-    filter: grayscale(1);
   }
   /* The span a lane press will book, drawn while dragging — the lane's
    * counterpart to a new Event's ghost card (#126). */
@@ -3770,9 +3771,9 @@
     height: 100%;
     overflow: hidden;
     padding: 2px 5px;
-    border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent);
+    border: 1px solid color-mix(in srgb, var(--customer-color, var(--muted)) 40%, transparent);
     border-radius: 4px;
-    background: color-mix(in srgb, var(--muted) 16%, transparent);
+    background: color-mix(in srgb, var(--customer-color, var(--muted)) 16%, transparent);
     color: var(--fg);
     font: inherit;
     font-size: 0.72em;

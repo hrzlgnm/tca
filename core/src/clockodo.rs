@@ -26,7 +26,9 @@ use reqwest::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
-use crate::store::{Store, StoreError, StoredTimeEntry, StoredTimeTracker};
+use crate::store::{
+    Store, StoreError, StoredTimeCustomerColor, StoredTimeEntry, StoredTimeTracker,
+};
 
 /// Clockodo's API root; versions sit below it (`v2/entries`, `v4/users/me`).
 pub const API_BASE: &str = "https://my.clockodo.com/api/";
@@ -264,6 +266,26 @@ impl Api {
         })
     }
 
+    /// Every customer, including inactive ones, with its optional Clockodo
+    /// palette position. Some API versions omit `color`, which is neutral.
+    fn customer_colors(
+        &self,
+        login: Login<'_>,
+    ) -> Result<Vec<StoredTimeCustomerColor>, TrackerError> {
+        self.list::<RawCustomer>("v3/customers", &[], login)
+            .map(|customers| {
+                customers
+                    .into_iter()
+                    .map(|customer| StoredTimeCustomerColor {
+                        customer_id: customer.id,
+                        customer: customer.name,
+                        clockodo_color: customer.color.filter(|color| (1..=9).contains(color)),
+                        override_color: None,
+                    })
+                    .collect()
+            })
+    }
+
     /// `POST /v2/entries`: never retried, since it isn't idempotent.
     fn create(&self, login: Login<'_>, entry: &NewEntry<'_>) -> Result<Created, TrackerError> {
         let path = "v2/entries";
@@ -400,6 +422,14 @@ struct Paging {
 struct ListReply<T> {
     paging: Paging,
     data: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct RawCustomer {
+    id: i64,
+    name: String,
+    #[serde(default, alias = "color_id")]
+    color: Option<i64>,
 }
 
 /// Clockodo's refusal: `{error: {message, fields}}`, with no reason codes
@@ -582,7 +612,7 @@ pub enum Refresh {
     /// No tracker, or one that needs login: Clockodo wasn't asked.
     Skipped,
     Unchanged,
-    /// The cached Time entries changed: `timeEntriesChanged`.
+    /// The cached Time entries or customer colors changed: `timeEntriesChanged`.
     Changed,
     /// Clockodo refused the key, so the tracker now needs login:
     /// `clockodoChanged`.
@@ -674,11 +704,13 @@ impl TimeTracker {
         let key_entry = entry(keyring, &self.app_id, email)?;
         let mut store = lock(store);
         let before = store.time_tracker()?;
-        // Another Clockodo user's cached Time entries aren't this one's.
-        let other_user = before.as_ref().map(|before| before.user_id) != Some(connected.user_id);
+        // A different login must not inherit the previous login's cache.
+        let different_login = before.as_ref().is_none_or(|before| {
+            before.user_id != connected.user_id || before.email != connected.email
+        });
         // The row and the cache commit only once the key is stored: a failed
         // keyring write keeps the previous tracker and its cache.
-        store.set_time_tracker_then(&connected, other_user, || {
+        store.set_time_tracker_then(&connected, different_login, || {
             key_entry.set_password(api_key).map_err(TrackerError::from)
         })?;
         // The picker lists were fetched for the previous connection.
@@ -715,7 +747,7 @@ impl TimeTracker {
     }
 
     /// Reads the user's Time entries for `from..to` (widened a day each
-    /// side) from Clockodo into the cache, which the lane reads offline.
+    /// side) and all customers' colors from Clockodo into the local cache.
     /// A refused key marks the tracker "needs login" and keeps the cache.
     pub fn refresh(
         &self,
@@ -753,13 +785,26 @@ impl TimeTracker {
             }
             other => other?,
         };
+        // Customer colors are best-effort: an unavailable customer endpoint
+        // must not discard a successful Time-entry refresh or its last colors.
+        let customers = match self.api.customer_colors(login) {
+            Ok(customers) => Some(customers),
+            Err(err) => {
+                eprintln!("tca: Clockodo customer colors unavailable; keeping cache: {err}");
+                None
+            }
+        };
         let mut store = lock(store);
         // Connected anew while Clockodo answered: that answer is someone
         // else's, or older than the new connection.
         if store.time_tracker()?.map(|now| now.user_id) != Some(tracker.user_id) {
             return Ok(Refresh::Skipped);
         }
-        let changed = store.replace_time_entries(since.as_second()..until.as_second(), &entries)?;
+        let mut changed =
+            store.replace_time_entries(since.as_second()..until.as_second(), &entries)?;
+        if let Some(customers) = customers {
+            changed |= store.replace_time_customer_colors(&customers)?;
+        }
         Ok(if changed {
             Refresh::Changed
         } else {

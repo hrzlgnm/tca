@@ -38,6 +38,8 @@ export interface LaneRun {
   to: number
   ms: number
   customer: string
+  customerId: number | null
+  colorCode: number | null
   project: string | null
   service: string
   billable: boolean
@@ -124,10 +126,16 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
       const piece = clip(entrySpan(entry), dayBounds)
       if (!piece) continue
       const [from, to] = piece
+      const sameCustomer =
+        last &&
+        (last.customerId === entry.customerId
+          ? last.customerId !== null || last.customer === entry.customer
+          : false)
       const same =
         last &&
         last.to === from &&
-        last.customer === entry.customer &&
+        sameCustomer &&
+        last.colorCode === (entry.colorCode ?? null) &&
         last.project === entry.project &&
         last.service === entry.service &&
         last.billable === entry.billable
@@ -164,6 +172,8 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
         to,
         ms: to - from,
         customer: entry.customer,
+        customerId: entry.customerId,
+        colorCode: entry.colorCode ?? null,
         project: entry.project,
         service: entry.service,
         billable: entry.billable,

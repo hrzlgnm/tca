@@ -68,6 +68,19 @@ export const disconnectClockodo = () => invoke<null>('disconnect_clockodo')
  * `timeEntriesChanged` follows when they changed. */
 export const refreshTimeEntries = (fromDate: string, toDate: string, displayZone: string) =>
   invoke<null>('refresh_time_entries', { fromDate, toDate, displayZone })
+export const getTimeCustomerColors = () =>
+  invoke<TimeCustomerColorView[]>('get_time_customer_colors')
+export const setTimeCustomerColor = (customerId: number, colorCode: number | null) =>
+  invoke<null>('set_time_customer_color', { customerId, colorCode })
+
+/** A known Clockodo customer and its local/effective color settings. */
+export interface TimeCustomerColorView {
+  customerId: number
+  customer: string
+  clockodoColor: number | null
+  overrideColor: number | null
+  colorCode: number | null
+}
 
 /** A customer, project or subproject to book on. `serviceAssignments`
  * lists the services allowed there; empty allows every service. */
@@ -241,10 +254,12 @@ export interface TimeEntryView {
   projectId: number | null
   subprojectId: number | null
   serviceId: number | null
+  /** The customer's local override or Clockodo color; absent when unknown. */
+  colorCode?: number | null
 }
 
 /** A Time entry version without the range-specific clipping flag. */
-export type TimeEntrySnapshot = Omit<TimeEntryView, 'clipped'>
+export type TimeEntrySnapshot = Omit<TimeEntryView, 'clipped' | 'colorCode'>
 
 export const timeEntrySnapshot = (entry: TimeEntryView): TimeEntrySnapshot => ({
   id: entry.id,

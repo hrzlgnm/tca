@@ -5,6 +5,7 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { emit } from '@tauri-apps/api/event'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, expect, test } from 'vitest'
+import type { TimeCustomerColorView } from './api'
 import TimeTracker from './TimeTracker.svelte'
 
 type Args = Record<string, unknown>
@@ -36,6 +37,7 @@ test('connecting sends the email and API key, then shows who is connected and cl
   let connected: typeof ada | null = null
   const calls = serve({
     get_clockodo_status: () => connected,
+    get_time_customer_colors: () => [],
     connect_clockodo: () => (connected = ada),
   })
   render(TimeTracker)
@@ -72,6 +74,7 @@ test('a tracker that needs login asks for the API key again, keeping its email',
   let current = { ...ada, needsLogin: true }
   const calls = serve({
     get_clockodo_status: () => current,
+    get_time_customer_colors: () => [],
     connect_clockodo: () => (current = ada),
   })
   render(TimeTracker)
@@ -87,6 +90,7 @@ test('disconnecting returns to the connect form, and clockodoChanged refreshes i
   let current: typeof ada | null = ada
   serve({
     get_clockodo_status: () => current,
+    get_time_customer_colors: () => [],
     disconnect_clockodo: () => ((current = null), null),
   })
   render(TimeTracker)
@@ -102,6 +106,7 @@ test('disconnecting from the login form leaves no API key behind', async () => {
   let current: typeof ada | null = { ...ada, needsLogin: true }
   serve({
     get_clockodo_status: () => current,
+    get_time_customer_colors: () => [],
     disconnect_clockodo: () => ((current = null), null),
   })
   render(TimeTracker)
@@ -138,6 +143,7 @@ test('a later status lookup that fails shows its error until one succeeds', asyn
       if (fail) throw { kind: 'store', message: 'The store could not be read', tried: [] }
       return ada
     },
+    get_time_customer_colors: () => [],
   })
   render(TimeTracker)
   await screen.findByText(/Ada Lovelace/)
@@ -150,4 +156,70 @@ test('a later status lookup that fails shows its error until one succeeds', asyn
   await emit('clockodoChanged', null)
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
   expect(screen.getByText(/Ada Lovelace/)).toBeTruthy()
+})
+
+test('the customer color control shows the active source and applies a local override', async () => {
+  let colors: TimeCustomerColorView[] = [
+    {
+      customerId: 1,
+      customer: 'Acme',
+      clockodoColor: 3,
+      overrideColor: null,
+      colorCode: 3,
+    },
+  ]
+  const calls = serve({
+    get_clockodo_status: () => ada,
+    get_time_customer_colors: () => colors,
+    set_time_customer_color: ({ customerId, colorCode }) => {
+      const overrideColor = typeof colorCode === 'number' ? colorCode : null
+      colors = [
+        {
+          ...colors[0],
+          customerId: customerId as number,
+          overrideColor,
+          colorCode: overrideColor ?? colors[0].clockodoColor,
+        },
+      ]
+      return null
+    },
+  })
+  render(TimeTracker)
+
+  const picker = await screen.findByRole('combobox', { name: 'Color for Acme' })
+  expect(screen.getByText('Current: Clockodo · Light green')).toBeTruthy()
+  await fireEvent.change(picker, { target: { value: '8' } })
+
+  await waitFor(() =>
+    expect(calls).toContainEqual(['set_time_customer_color', { customerId: 1, colorCode: 8 }]),
+  )
+  expect(await screen.findByText('Current: tca override · Magenta')).toBeTruthy()
+  await fireEvent.change(picker, { target: { value: 'clockodo' } })
+  await waitFor(() =>
+    expect(calls).toContainEqual(['set_time_customer_color', { customerId: 1, colorCode: null }]),
+  )
+  expect(await screen.findByText('Current: Clockodo · Light green')).toBeTruthy()
+})
+
+test('a Time-entry refresh updates the customer colors in open settings', async () => {
+  let color = 3
+  serve({
+    get_clockodo_status: () => ada,
+    get_time_customer_colors: () => [
+      {
+        customerId: 1,
+        customer: 'Acme',
+        clockodoColor: color,
+        overrideColor: null,
+        colorCode: color,
+      },
+    ],
+  })
+  render(TimeTracker)
+  expect(await screen.findByText('Current: Clockodo · Light green')).toBeTruthy()
+
+  color = 5
+  await emit('timeEntriesChanged', null)
+
+  expect(await screen.findByText('Current: Clockodo · Sky')).toBeTruthy()
 })

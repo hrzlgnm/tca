@@ -469,3 +469,19 @@ export const CALENDAR_COLORS = [
   '#d63f8c',
   '#5a7d8f',
 ]
+
+/** Clockodo CustomerColor codes, rendered as quiet tints matching its timetable palette. */
+export const TIME_CUSTOMER_COLORS = [
+  { code: 1, name: 'Blood orange', hex: '#ee9163' },
+  { code: 2, name: 'Sunflower', hex: '#f0d758' },
+  { code: 3, name: 'Light green', hex: '#9de34a' },
+  { code: 4, name: 'Caribbean', hex: '#39e6ca' },
+  { code: 5, name: 'Sky', hex: '#56c6f9' },
+  { code: 6, name: 'Brand blue', hex: '#32689a' },
+  { code: 7, name: 'Blue-purple', hex: '#7b4be7' },
+  { code: 8, name: 'Magenta', hex: '#fc71d1' },
+  { code: 9, name: 'Chewing gum', hex: '#efa4d5' },
+]
+
+export const timeCustomerColorHex = (code: number | null | undefined) =>
+  TIME_CUSTOMER_COLORS.find((color) => color.code === code)?.hex

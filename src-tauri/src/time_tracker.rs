@@ -13,7 +13,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
 use tca_core::{
     clockodo::{Pickers, Refresh, TrackerError},
-    contract::{self, ApiError, ErrorKind, OccurrenceId, events},
+    contract::{self, ApiError, ErrorKind, OccurrenceId, TimeCustomerColorView, events},
     store::StoredTimeTracker,
     tracking::{self, Booked, Booking, Choice, EntryEdit, Suggestion, Undone},
 };
@@ -190,6 +190,38 @@ pub async fn get_clockodo_pickers(
         tracking::pickers(&a.tracker, store_of(a)?)
     })
     .await
+}
+
+/// Customers whose Clockodo colors are cached for the connected login.
+#[tauri::command]
+pub async fn get_time_customer_colors(
+    app: AppHandle,
+    accounts: Shared<'_>,
+) -> Result<Vec<TimeCustomerColorView>, ApiError> {
+    tracking(&app, &accounts, |a| {
+        contract::get_time_customer_colors(&store_of(a)?.lock().unwrap_or_else(|p| p.into_inner()))
+    })
+    .await
+}
+
+/// Sets or resets a local customer color override, then invalidates the lane.
+#[tauri::command]
+pub async fn set_time_customer_color(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    customer_id: i64,
+    color_code: Option<i64>,
+) -> Result<(), ApiError> {
+    tracking(&app, &accounts, move |a| {
+        contract::set_time_customer_color(
+            &store_of(a)?.lock().unwrap_or_else(|p| p.into_inner()),
+            customer_id,
+            color_code,
+        )
+    })
+    .await?;
+    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    Ok(())
 }
 
 /// The stored Tracking mapping for an Occurrence's Event: its Series'

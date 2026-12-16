@@ -79,6 +79,23 @@ test('back-to-back entries of one project, service and billability merge into on
   expect(runs[0].ms).toBe(105 * 60_000)
 })
 
+test('back-to-back entries for different customer ids never share a lane run', () => {
+  const first = entry('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z', {
+    customerId: 1,
+    colorCode: 3,
+  })
+  const second = entry('2026-12-14T09:00:00Z', '2026-12-14T10:00:00Z', {
+    customerId: 2,
+    colorCode: 4,
+  })
+  const runs = placeRuns([first, second], days, 'UTC')
+
+  expect(runs.map((run) => [run.customerId, run.colorCode, run.ids])).toEqual([
+    [1, 3, [first.id]],
+    [2, 4, [second.id]],
+  ])
+})
+
 test('an entry across midnight is drawn on both days, at exact times in the Display zone', () => {
   const runs = placeRuns(
     [entry('2026-12-15T22:30:00Z', '2026-12-16T01:10:00Z')],

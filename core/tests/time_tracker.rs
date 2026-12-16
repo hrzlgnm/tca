@@ -239,6 +239,27 @@ const PAGE_2: &str = r#"{"paging":{"items_per_page":2,"current_page":2,"count_pa
    "customers_name":"Acme","projects_name":null,"services_name":"Support","text":null,"billable":0}
  ]}"#;
 const EMPTY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":0},"entries":[]}"#;
+const EMPTY_CUSTOMERS: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":0},"data":[]}"#;
+const COLORED_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
+ "entries":[
+  {"id":11,"type":1,"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T09:00:00Z","duration":3600,
+   "customers_name":"Acme","customers_id":1,"projects_name":"Website","projects_id":10,
+   "services_name":"Design","services_id":5,"text":"Mockups","billable":1}
+ ]}"#;
+const COLORED_CUSTOMERS: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
+ "data":[{"id":1,"name":"Acme","active":true,"color":3}]}"#;
+const RENAMED_CUSTOMER_COLOR: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
+ "data":[{"id":1,"name":"Acme renamed","active":false,"color":4}]}"#;
+const UPDATED_CUSTOMER_COLOR: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
+ "data":[{"id":1,"name":"Acme renamed","active":false,"color":5}]}"#;
+const NO_COLOR_CUSTOMER: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
+ "data":[{"id":1,"name":"Acme","active":false},{"id":2,"name":"Globex","active":false,"color":0}]}"#;
+const REVISED_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
+ "entries":[
+  {"id":11,"type":1,"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T09:00:00Z","duration":3600,
+   "customers_name":"Acme","customers_id":1,"projects_name":"Website","projects_id":10,
+   "services_name":"Design","services_id":5,"text":"Revised","billable":1}
+ ]}"#;
 
 fn connected(
     replies: Vec<(&'static str, &'static str)>,
@@ -275,7 +296,11 @@ fn week(zone: &str) -> RangeQuery {
 
 #[test]
 fn a_refresh_reads_every_page_of_the_users_time_entries_over_a_widened_window() {
-    let (tracker, _dir, store, requests) = connected(vec![("200 OK", PAGE_1), ("200 OK", PAGE_2)]);
+    let (tracker, _dir, store, requests) = connected(vec![
+        ("200 OK", PAGE_1),
+        ("200 OK", PAGE_2),
+        ("200 OK", EMPTY_CUSTOMERS),
+    ]);
 
     let refreshed = tracker
         .refresh(
@@ -334,12 +359,163 @@ fn a_refresh_reads_every_page_of_the_users_time_entries_over_a_widened_window() 
 }
 
 #[test]
+fn a_refresh_returns_the_customer_id_and_clockodo_color_on_each_time_entry() {
+    let (tracker, _dir, store, requests) = connected(vec![
+        ("200 OK", COLORED_ENTRY),
+        ("200 OK", COLORED_CUSTOMERS),
+    ]);
+
+    tracker
+        .refresh(
+            &store,
+            at("2026-12-14T00:00:00Z"),
+            at("2026-12-16T00:00:00Z"),
+        )
+        .unwrap();
+
+    requests.recv().unwrap();
+    let customers_request = requests.recv().unwrap();
+    assert!(
+        customers_request
+            .lines()
+            .next()
+            .unwrap()
+            .starts_with("GET /api/v3/customers?"),
+        "{customers_request}"
+    );
+    assert!(!customers_request.contains("filter%5Bactive%5D"));
+
+    let range = contract::get_range(&lock(&store), &week("UTC")).unwrap();
+    assert_eq!(
+        serde_json::to_value(range.time_entries.unwrap()).unwrap(),
+        serde_json::json!([{
+            "id": 11, "start": "2026-12-14T08:00:00Z", "end": "2026-12-14T09:00:00Z",
+            "customer": "Acme", "project": "Website", "service": "Design", "text": "Mockups",
+            "billable": true, "clipped": false,
+            "customerId": 1, "projectId": 10, "subprojectId": null, "serviceId": 5,
+            "colorCode": 3
+        }])
+    );
+}
+
+#[test]
+fn a_local_customer_color_override_wins_until_reset_and_follows_a_rename() {
+    let (tracker, dir, store, _requests) = connected(vec![
+        ("200 OK", COLORED_ENTRY),
+        ("200 OK", COLORED_CUSTOMERS),
+        ("200 OK", COLORED_ENTRY),
+        ("200 OK", RENAMED_CUSTOMER_COLOR),
+        ("200 OK", COLORED_ENTRY),
+        ("200 OK", UPDATED_CUSTOMER_COLOR),
+    ]);
+    let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"));
+    tracker.refresh(&store, from, to).unwrap();
+    contract::set_time_customer_color(&lock(&store), 1, Some(7)).unwrap();
+    drop(store);
+    let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
+
+    assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Changed);
+    let colors = contract::get_time_customer_colors(&lock(&store)).unwrap();
+    assert_eq!(colors[0].customer, "Acme renamed");
+    assert_eq!(colors[0].clockodo_color, Some(4));
+    assert_eq!(colors[0].override_color, Some(7));
+    assert_eq!(colors[0].color_code, Some(7));
+    assert_eq!(
+        contract::get_range(&lock(&store), &week("UTC"))
+            .unwrap()
+            .time_entries
+            .unwrap()[0]
+            .color_code,
+        Some(7)
+    );
+
+    contract::set_time_customer_color(&lock(&store), 1, None).unwrap();
+    assert_eq!(
+        contract::get_time_customer_colors(&lock(&store)).unwrap()[0].color_code,
+        Some(4),
+        "reset uses the most recently fetched Clockodo color"
+    );
+    assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Changed);
+    assert_eq!(
+        contract::get_time_customer_colors(&lock(&store)).unwrap()[0].color_code,
+        Some(5),
+        "a later Clockodo change reaches tca when no override is set"
+    );
+}
+
+#[test]
+fn a_customer_without_a_clockodo_color_uses_the_neutral_range_value() {
+    let (tracker, _dir, store, _requests) = connected(vec![
+        ("200 OK", COLORED_ENTRY),
+        ("200 OK", NO_COLOR_CUSTOMER),
+    ]);
+
+    tracker
+        .refresh(
+            &store,
+            at("2026-12-14T00:00:00Z"),
+            at("2026-12-16T00:00:00Z"),
+        )
+        .unwrap();
+    let range = contract::get_range(&lock(&store), &week("UTC")).unwrap();
+    assert_eq!(range.time_entries.unwrap()[0].color_code, None);
+    let customers = contract::get_time_customer_colors(&lock(&store)).unwrap();
+    let customer = customers
+        .iter()
+        .find(|customer| customer.customer_id == 1)
+        .unwrap();
+    assert_eq!(customer.customer, "Acme");
+    assert_eq!(customer.color_code, None);
+    assert_eq!(
+        customers
+            .iter()
+            .find(|customer| customer.customer_id == 2)
+            .unwrap()
+            .color_code,
+        None
+    );
+    assert_eq!(
+        contract::set_time_customer_color(&lock(&store), 1, Some(0))
+            .unwrap_err()
+            .kind,
+        contract::ErrorKind::Validation
+    );
+    assert_eq!(
+        contract::set_time_customer_color(&lock(&store), 999, Some(1))
+            .unwrap_err()
+            .kind,
+        contract::ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn a_failed_customer_color_fetch_keeps_the_last_color_and_refreshes_entries() {
+    let (tracker, _dir, store, _requests) = connected(vec![
+        ("200 OK", COLORED_ENTRY),
+        ("200 OK", COLORED_CUSTOMERS),
+        ("200 OK", REVISED_ENTRY),
+        ("500 Internal Server Error", "{}"),
+    ]);
+    let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"));
+    tracker.refresh(&store, from, to).unwrap();
+
+    assert_eq!(tracker.refresh(&store, from, to).unwrap(), Refresh::Changed);
+    let range = contract::get_range(&lock(&store), &week("UTC")).unwrap();
+    let entry = &range.time_entries.unwrap()[0];
+    assert_eq!(entry.text.as_deref(), Some("Revised"));
+    assert_eq!(entry.color_code, Some(3));
+}
+
+#[test]
 fn a_refresh_drops_entries_gone_from_clockodo_and_says_when_nothing_changed() {
     let (tracker, _dir, store, _requests) = connected(vec![
         ("200 OK", PAGE_1),
         ("200 OK", PAGE_2),
+        ("200 OK", EMPTY_CUSTOMERS),
         ("200 OK", EMPTY),
+        ("200 OK", EMPTY_CUSTOMERS),
         ("200 OK", EMPTY),
+        ("200 OK", EMPTY_CUSTOMERS),
     ]);
     let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"));
     tracker.refresh(&store, from, to).unwrap();
@@ -358,6 +534,7 @@ fn a_refused_key_puts_the_tracker_in_needs_login_and_keeps_the_cache() {
     let (tracker, _dir, store, _requests) = connected(vec![
         ("200 OK", PAGE_1),
         ("200 OK", PAGE_2),
+        ("200 OK", EMPTY_CUSTOMERS),
         ("401 Unauthorized", "{}"),
     ]);
     let (from, to) = (at("2026-12-14T00:00:00Z"), at("2026-12-16T00:00:00Z"));
@@ -380,7 +557,11 @@ fn a_refused_key_puts_the_tracker_in_needs_login_and_keeps_the_cache() {
 
 #[test]
 fn disconnecting_forgets_the_cached_time_entries() {
-    let (tracker, _dir, store, _requests) = connected(vec![("200 OK", PAGE_1), ("200 OK", PAGE_2)]);
+    let (tracker, _dir, store, _requests) = connected(vec![
+        ("200 OK", COLORED_ENTRY),
+        ("200 OK", COLORED_CUSTOMERS),
+        ("200 OK", ME),
+    ]);
     tracker
         .refresh(
             &store,
@@ -388,9 +569,24 @@ fn disconnecting_forgets_the_cached_time_entries() {
             at("2026-12-16T00:00:00Z"),
         )
         .unwrap();
+    contract::set_time_customer_color(&lock(&store), 1, Some(7)).unwrap();
     tracker.disconnect(&store).unwrap();
     let range = contract::get_range(&lock(&store), &week("UTC")).unwrap();
     assert_eq!(range.time_entries.unwrap(), vec![]);
+    assert!(
+        contract::get_time_customer_colors(&lock(&store))
+            .unwrap()
+            .is_empty()
+    );
+    tracker
+        .connect(&store, "ada@example.org", "new-key")
+        .unwrap();
+    assert!(
+        contract::get_time_customer_colors(&lock(&store))
+            .unwrap()
+            .is_empty(),
+        "reconnecting the same login does not restore its former override"
+    );
 }
 
 #[test]
@@ -415,6 +611,7 @@ fn logging_in_again_keeps_the_cache_and_another_user_starts_empty() {
     let (tracker, _dir, store, _requests) = connected(vec![
         ("200 OK", PAGE_1),
         ("200 OK", PAGE_2),
+        ("200 OK", COLORED_CUSTOMERS),
         ("200 OK", ME),
         ("200 OK", BOB),
     ]);
@@ -433,16 +630,27 @@ fn logging_in_again_keeps_the_cache_and_another_user_starts_empty() {
             .len()
     };
     assert_eq!(cached(), 2);
+    contract::set_time_customer_color(&lock(&store), 1, Some(7)).unwrap();
 
     tracker
         .connect(&store, "ada@example.org", "new-key")
         .unwrap();
     assert_eq!(cached(), 2, "the same Clockodo user keeps the cache");
+    assert_eq!(
+        contract::get_time_customer_colors(&lock(&store)).unwrap()[0].override_color,
+        Some(7),
+        "the same login keeps its local override"
+    );
 
     tracker
         .connect(&store, "bob@example.org", "bobs-key")
         .unwrap();
     assert_eq!(cached(), 0, "another user's entries aren't Bob's");
+    assert!(
+        contract::get_time_customer_colors(&lock(&store))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
