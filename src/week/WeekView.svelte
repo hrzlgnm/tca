@@ -3380,10 +3380,26 @@
     font-weight: 700;
   }
   .viewswitch {
+    flex: none;
     display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--line2);
+    border-radius: 9px;
+  }
+  .viewswitch button {
+    padding: 4px 10px;
+    border-radius: 7px;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .viewswitch button:hover {
+    color: var(--fg);
   }
   .viewswitch button[aria-pressed='true'] {
     color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
   /* Full-width runs read on one line in the Time entries view (#134). */
   .grid.entries .run {
