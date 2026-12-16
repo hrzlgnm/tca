@@ -22,3 +22,11 @@ if (!Element.prototype.animate) {
     return animation as unknown as Animation
   }
 }
+
+// jsdom has no ResizeObserver, which `bind:clientHeight` uses; it lays
+// nothing out either, so nothing would ever be observed.
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}

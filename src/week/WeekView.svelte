@@ -120,7 +120,14 @@
     localeRule?: WeekRule
   } = $props()
 
-  const HOUR = 60
+  /** The working day the view opens on and fits on screen. */
+  const DAY_FROM = 8
+  const DAY_TO = 18
+  /** The scroller's height, for fitting the working day. */
+  let viewHeight = $state(0)
+  /** Pixels per hour: the working day fills the view, never below 60
+   * (whole pixels, so the hour lines stay crisp). */
+  const HOUR = $derived(Math.max(60, Math.floor(viewHeight / (DAY_TO - DAY_FROM))))
 
   // The week rule: the WebView locale's, with the first day overridable
   // from the palette and remembered across starts (ADR 0007: view state
@@ -2208,8 +2215,17 @@
     staged = null
   })
 
+  // Open on the working day, and keep the same hour at the top when a
+  // resize changes the hour height.
+  let shownHour = 0
+  $effect(() => {
+    const hour = HOUR
+    if (!scroller || !viewHeight) return
+    scroller.scrollTop = shownHour ? (scroller.scrollTop * hour) / shownHour : hour * DAY_FROM
+    shownHour = hour
+  })
+
   onMount(() => {
-    if (scroller) scroller.scrollTop = HOUR * 7.5
     const clock = setInterval(() => (now = Date.now()), 30_000)
     // Until the user picks a theme, the label follows the system's.
     const system = window.matchMedia?.('(prefers-color-scheme: dark)')
@@ -2513,7 +2529,7 @@
     </div>
   </div>
 
-  <div class="scroll" bind:this={scroller}>
+  <div class="scroll" bind:this={scroller} bind:clientHeight={viewHeight}>
     <div class="body">
       <div class="gutter hours" aria-hidden="true">
         {#each { length: 24 } as _, hour (hour)}
