@@ -185,6 +185,21 @@ fn outcome_key(outcome: &SyncOutcome) -> String {
         .join("~")
 }
 
+/// The distinct Accounts owning `wanted`, in the order `owners` lists them:
+/// one mutation touching several Calendars of an Account queues it once.
+fn owning_accounts(
+    wanted: &HashSet<CalendarId>,
+    owners: impl Iterator<Item = (CalendarId, AccountId)>,
+) -> Vec<AccountId> {
+    let mut accounts = Vec::new();
+    for (calendar, account) in owners {
+        if wanted.contains(&calendar) && !accounts.contains(&account) {
+            accounts.push(account);
+        }
+    }
+    accounts
+}
+
 impl BackgroundSync {
     pub fn new(app: AppHandle, accounts: Arc<Accounts>) -> Arc<Self> {
         Arc::new(Self {
@@ -262,21 +277,35 @@ impl BackgroundSync {
         self.queue_all(false);
     }
 
-    /// Queues a sync of the Account owning `calendar` (which just queued a
-    /// Pending change locally, so the push goes out soon).
-    pub fn queue_calendar(self: &Arc<Self>, calendar: CalendarId) {
+    /// Queues a sync of each Account owning one of `calendars` (which just
+    /// queued Pending changes locally, so their pushes go out soon), once per
+    /// Account however many of its Calendars are involved.
+    pub fn queue_calendars(self: &Arc<Self>, calendars: impl IntoIterator<Item = CalendarId>) {
+        let wanted: HashSet<CalendarId> = calendars.into_iter().collect();
+        if wanted.is_empty() {
+            return;
+        }
         let this = Arc::clone(self);
         spawn_detached(move || {
             let Some(store) = this.store() else { return };
             match lock(store).all_calendars() {
                 Ok(calendars) => {
-                    if let Some(owner) = calendars.iter().find(|c| c.id == calendar) {
-                        this.queue_account(owner.account, Trigger::default());
+                    let owners = calendars
+                        .iter()
+                        .map(|calendar| (calendar.id, calendar.account));
+                    for account in owning_accounts(&wanted, owners) {
+                        this.queue_account(account, Trigger::default());
                     }
                 }
-                Err(err) => eprintln!("tca: sync could not resolve Calendar {calendar:?}: {err}"),
+                Err(err) => eprintln!("tca: sync could not resolve Calendars {wanted:?}: {err}"),
             }
         });
+    }
+
+    /// Queues a sync of the Account owning `calendar` (which just queued a
+    /// Pending change locally, so the push goes out soon).
+    pub fn queue_calendar(self: &Arc<Self>, calendar: CalendarId) {
+        self.queue_calendars([calendar]);
     }
 
     fn store(&self) -> Option<&Mutex<Store>> {
@@ -539,16 +568,37 @@ pub fn acknowledge_sync_outcome(background: SharedSync<'_>, key: String) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use tca_core::{
         contract::SyncOutcome,
-        store::AccountId,
+        store::{AccountId, CalendarId},
         sync::{AccountSyncReport, CalendarChange, CalendarChangeView},
     };
 
-    use super::{Activity, PendingOutcomes, Schedule, Trigger};
+    use super::{Activity, PendingOutcomes, Schedule, Trigger, owning_accounts};
 
     fn account(raw: i64) -> AccountId {
         AccountId::from_raw(raw)
+    }
+
+    fn calendar(raw: i64) -> CalendarId {
+        CalendarId::from_raw(raw)
+    }
+
+    #[test]
+    fn calendars_of_one_account_queue_it_once() {
+        let wanted: HashSet<_> = [calendar(1), calendar(2), calendar(3)].into();
+        let owners = [
+            (calendar(1), account(9)),
+            (calendar(2), account(9)),
+            (calendar(3), account(4)),
+            (calendar(4), account(4)),
+        ];
+        assert_eq!(
+            owning_accounts(&wanted, owners.into_iter()),
+            vec![account(9), account(4)]
+        );
     }
 
     #[test]
