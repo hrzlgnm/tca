@@ -135,9 +135,9 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup()
+  vi.useRealTimers()
   await new Promise((resolve) => setTimeout(resolve))
   clearMocks()
-  vi.useRealTimers()
 })
 
 test('a click opens the popover, Enter saves what changed, and the toast undoes it', async () => {
@@ -732,6 +732,76 @@ async function openFirst(name: string) {
   await fireEvent.keyDown(window, { key: 'Enter' })
   return screen.findByRole('dialog', { name })
 }
+
+test('an Undo toast exposes its remaining lifetime and expires with Undo', async () => {
+  const sent = serve([standup()], {
+    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Daily' } })
+
+  vi.useFakeTimers({
+    toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    now: new Date('2026-12-16T10:30:00Z'),
+  })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await vi.waitFor(() => expect(sent).toHaveLength(1))
+
+  const toast = screen.getByTestId('toast')
+  const progress = within(toast).getByRole('progressbar', { name: 'Undo time remaining' })
+  expect(progress.getAttribute('aria-valuemin')).toBe('0')
+  expect(progress.getAttribute('aria-valuemax')).toBe('9000')
+  expect(progress.getAttribute('aria-valuenow')).toBe('9000')
+  expect(progress.getAttribute('aria-valuetext')).toBe('9 seconds remaining')
+  expect(progress.getAttribute('aria-live')).toBe('off')
+  expect(within(toast).getByRole('button', { name: /Undo/ })).toBeTruthy()
+
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(progress.getAttribute('aria-valuenow')).toBe('6000')
+
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(progress.getAttribute('aria-valuenow')).toBe('1000')
+  expect(progress.getAttribute('aria-valuetext')).toBe('1 second remaining')
+
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(screen.queryByTestId('toast')).toBeNull()
+})
+
+test('a replacement Undo toast starts full and a non-Undo toast has no progress', async () => {
+  const sent = serve([standup()], {
+    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  let popover = await openFirst('Standup')
+  let title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Daily' } })
+
+  vi.useFakeTimers({
+    toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    now: new Date('2026-12-16T10:30:00Z'),
+  })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await vi.waitFor(() => expect(sent).toHaveLength(1))
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(
+    screen.getByRole('progressbar', { name: 'Undo time remaining' }).getAttribute('aria-valuenow'),
+  ).toBe('6000')
+
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+  await vi.waitFor(() => expect(sent.at(-1)?.[0]).toBe('undo_change'))
+  expect(screen.getByTestId('toast').textContent).toContain('Undone: Saved “Daily”')
+  expect(screen.queryByRole('progressbar', { name: 'Undo time remaining' })).toBeNull()
+
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true })
+  await vi.waitFor(() => expect(sent.at(-1)?.[0]).toBe('update_event'))
+  expect(
+    screen.getByRole('progressbar', { name: 'Undo time remaining' }).getAttribute('aria-valuenow'),
+  ).toBe('9000')
+})
 
 test('Enter on the Delete button deletes rather than saving', async () => {
   const sent = serve([standup()], { delete_event: () => result(8) })
