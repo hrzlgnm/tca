@@ -1399,12 +1399,13 @@
     closePopover()
     if (!current) return
     if (!current.occurrence) {
-      const { title = '', location, start = '', end = '' } = saved.fields
+      const { title = '', location, start = '', end = '', reminders } = saved.fields
       const event = {
         calendarId: saved.calendarId,
         title,
         start,
         end,
+        ...(reminders ? { reminders } : {}),
         ...(location ? { location } : {}),
       }
       const result = await create(`Created “${title}”`, event)

@@ -23,6 +23,7 @@ struct Identity {
     recurrence_id: Option<String>,
     trigger_at: String,
     meeting_url: Option<String>,
+    start_at: Option<String>,
 }
 
 pub struct ReminderRuntime {
@@ -153,6 +154,7 @@ fn plan(
                 recurrence_id: reminder.recurrence_id.clone(),
                 trigger_at: reminder.trigger_at.clone(),
                 meeting_url: reminder.meeting_url.clone(),
+                start_at: reminder.start_at.clone(),
             },
         );
         let mut parts = Vec::new();
@@ -259,8 +261,16 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
                 "snooze" => {
                     if let Ok(store) = action_accounts.store.as_ref() {
                         let store = lock(store);
-                        let until =
-                            format_instant(Timestamp::now() + jiff::SignedDuration::from_mins(5));
+                        let now = Timestamp::now();
+                        let five = now + jiff::SignedDuration::from_mins(5);
+                        let until = match identity
+                            .start_at
+                            .as_deref()
+                            .and_then(|start| start.parse().ok())
+                        {
+                            Some(start) if start > now => format_instant(five.min(start)),
+                            _ => format_instant(five),
+                        };
                         let _ = contract::snooze_reminder(
                             &store,
                             identity.calendar_id,

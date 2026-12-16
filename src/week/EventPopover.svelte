@@ -167,7 +167,10 @@
       changed.start = start
       changed.end = end
     }
-    if (isNew || reminderOffsets.join(',') !== (draft.reminders ?? []).join(',')) {
+    if (
+      (isNew && reminderOffsets.length > 0) ||
+      (!isNew && reminderOffsets.join(',') !== (draft.reminders ?? []).join(','))
+    ) {
       changed.reminders = reminderOffsets
     }
     if (!isNew && occurrence && calendarId !== occurrence.id.calendarId) {

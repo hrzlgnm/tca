@@ -472,6 +472,7 @@ export interface NewEvent {
   end: WallTime
   /** Only to redo an undone create under its old UID. */
   uid?: string
+  reminders?: number[]
 }
 
 export const createEvent = (event: NewEvent, zone = displayZone()) =>

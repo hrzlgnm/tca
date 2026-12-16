@@ -151,6 +151,8 @@ pub struct Changes {
     /// Start and end as instants (Unix seconds), written back on each
     /// line's own clock.
     pub times: Option<(i64, i64)>,
+    /// Relative Reminder offsets in minutes. `None` leaves VALARMs unchanged.
+    pub reminders: Option<Vec<i64>>,
 }
 
 /// Why an [`Edit`] could not be applied. The bytes are then left alone: a
@@ -1053,6 +1055,9 @@ impl EventResource {
             }
             None => {}
         }
+        if let Some(reminders) = changes.reminders.as_deref() {
+            set_reminders(primary, reminders);
+        }
         if let Some(((start, drop_start_zone), end)) = times {
             set_prop(primary, "DTSTART", &start);
             if drop_start_zone {
@@ -1464,6 +1469,9 @@ impl EventResource {
                     .set_text(location);
             }
             None => {}
+        }
+        if let Some(reminders) = changes.reminders.as_deref() {
+            set_reminders(component, reminders);
         }
         if let Some((start, end)) = changes.times {
             let ((start_text, drop_start_zone), end_text) =
@@ -2573,6 +2581,45 @@ fn remove_prop(component: &mut IcalCst<'_>, name: &str) {
     component.items.retain(
         |item| !matches!(item, IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case(name)),
     );
+}
+
+/// Replaces a component's VALARM children with relative DISPLAY alarms.
+fn set_reminders(component: &mut IcalCst<'static>, offsets: &[i64]) {
+    component.items.retain(|item| {
+        !matches!(
+            item,
+            IcalItem::Component(child)
+                if child.begin.as_ref().is_some_and(|begin| {
+                    begin.raw_value_str().eq_ignore_ascii_case("VALARM")
+                })
+        )
+    });
+    for offset in offsets {
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nTRIGGER:-PT{offset}M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let Ok(calendar) = IcalCst::parse(raw.as_bytes()) else {
+            continue;
+        };
+        let alarm = calendar.items.iter().find_map(|item| {
+            let IcalItem::Component(event) = item else {
+                return None;
+            };
+            event.items.iter().find_map(|item| {
+                let IcalItem::Component(alarm) = item else {
+                    return None;
+                };
+                alarm
+                    .begin
+                    .as_ref()
+                    .is_some_and(|begin| begin.raw_value_str().eq_ignore_ascii_case("VALARM"))
+                    .then(|| alarm.clone().into_static())
+            })
+        });
+        if let Some(alarm) = alarm {
+            component.push_component(alarm);
+        }
+    }
 }
 
 /// The value of the first `name` property, read as the civil date or

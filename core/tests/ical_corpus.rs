@@ -677,6 +677,23 @@ fn nextcloud_all_day_series_with_moved_renamed_and_excluded_occurrences() {
 }
 
 #[test]
+fn reminder_offsets_replace_existing_valarms() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:reminders@tca\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Planning\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Old\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let mut event = EventResource::parse(raw).unwrap();
+    event
+        .try_apply(&Edit::Update(Changes {
+            reminders: Some(vec![15, 60]),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let bytes = String::from_utf8(event.to_bytes()).unwrap();
+    assert_eq!(bytes.matches("BEGIN:VALARM").count(), 2);
+    assert!(bytes.contains("TRIGGER:-PT15M"));
+    assert!(bytes.contains("TRIGGER:-PT60M"));
+    assert!(!bytes.contains("Old"));
+}
+
+#[test]
 fn sogo_timed_series_with_utc_exdate_and_override() {
     let series = fixture("sogo-weekly-timed-series.ics");
     let window = ts("2026-12-14T00:00Z")..ts("2027-01-12T00:00Z");
@@ -1545,6 +1562,7 @@ fn a_composed_event_is_written_in_utc_with_its_text_escaped() {
                 ts("2026-12-18T12:00Z").as_second(),
                 ts("2026-12-18T13:00Z").as_second(),
             )),
+            reminders: None,
         },
     )
     .unwrap();

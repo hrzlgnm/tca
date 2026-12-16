@@ -591,7 +591,7 @@ pub fn get_due_reminders(
             continue;
         }
         for reminder in local.event.reminders(from..to, &display) {
-            let recurrence_id = "";
+            let recurrence_id = reminder.recurrence_id.as_deref().unwrap_or("");
             if let Some(action) = actions.iter().find(|action| {
                 action.uid == local.event.uid()
                     && action.recurrence_id == recurrence_id
@@ -611,7 +611,7 @@ pub fn get_due_reminders(
             }
             let key = (
                 local.event.uid().to_owned(),
-                None::<String>,
+                reminder.recurrence_id.clone(),
                 reminder.at.as_second(),
             );
             if !seen.insert(key) {
@@ -931,6 +931,8 @@ pub struct NewEvent {
     /// so later changes made to it still find it. A fresh one otherwise.
     #[serde(default)]
     pub uid: Option<String>,
+    #[serde(default)]
+    pub reminders: Option<Vec<i64>>,
 }
 
 /// Creates a timed Event, written in UTC, and queues its push.
@@ -947,7 +949,7 @@ pub fn create_event(
             location: new.location.clone(),
             start: Some(new.start.clone()),
             end: Some(new.end.clone()),
-            reminders: None,
+            reminders: new.reminders.clone(),
         },
         &display,
     )?;
@@ -1018,6 +1020,7 @@ pub fn update_event(
         && fields.location.is_none()
         && fields.start.is_none()
         && fields.end.is_none()
+        && fields.reminders.is_none()
         && moving_to.is_none()
     {
         return Err(ApiError::validation("the edit changes nothing"));
@@ -1417,6 +1420,7 @@ fn changes_of(fields: &EventFields, clock: &TimeZone) -> Result<Changes, ApiErro
             .as_deref()
             .map(|location| location.trim().to_owned()),
         times,
+        reminders: fields.reminders.clone(),
     })
 }
 

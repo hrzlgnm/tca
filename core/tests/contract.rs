@@ -748,6 +748,7 @@ fn create_event_refuses_a_gone_calendar() {
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             uid: None,
+            reminders: None,
         },
         "Europe/Berlin",
     )
@@ -883,6 +884,7 @@ fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             uid: None,
+            reminders: None,
         },
         "Europe/Berlin",
     )
@@ -911,6 +913,7 @@ fn held_changes_on_a_disabled_calendar_leave_status_but_not_the_removal_count() 
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             uid: None,
+            reminders: None,
         },
         "Europe/Berlin",
     )
@@ -1347,6 +1350,7 @@ fn create_event_queues_a_new_event_that_shows_at_once() {
         start: "2026-12-18T13:00".into(),
         end: "2026-12-18T14:00".into(),
         uid: None,
+        reminders: None,
     };
     let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
     assert!(result["changeId"].is_i64());
@@ -1378,6 +1382,7 @@ fn create_event_validates_before_queueing_anything() {
         start: start.into(),
         end: end.into(),
         uid: None,
+        reminders: None,
     };
     let cal = f.cal.raw();
     for (bad, kind) in [
@@ -1579,6 +1584,7 @@ fn a_create_redone_under_its_old_uid_is_found_again() {
         start: "2026-12-18T13:00".into(),
         end: "2026-12-18T14:00".into(),
         uid: uid.map(Into::into),
+        reminders: None,
     };
     let first = json_of(contract::create_event(&mut f.store, &new(None), "UTC").unwrap());
     let uid = first["upserted"][0]["id"]["uid"]
@@ -1650,6 +1656,7 @@ fn writes_to_a_read_only_calendar_are_refused_and_queue_nothing() {
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             uid: None,
+            reminders: None,
         },
         "UTC",
     );
@@ -1920,6 +1927,7 @@ fn moving_a_not_yet_synced_event_still_moves_and_undoes() {
             start: "2026-12-17T13:00".into(),
             end: "2026-12-17T14:00".into(),
             uid: Some("abc123@tca".into()),
+            reminders: None,
         },
         "UTC",
     )
