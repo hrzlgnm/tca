@@ -23,7 +23,8 @@
   let apiKey = $state('')
   let busy = $state(false)
   /** Busy connecting or disconnecting: the sheet holding this stays open. */
-  let { working = $bindable(false) }: { working?: boolean } = $props()
+  let { working = $bindable(false), compact = false }: { working?: boolean; compact?: boolean } =
+    $props()
   $effect(() => {
     working = busy
   })
@@ -82,7 +83,7 @@
     })
 </script>
 
-<section class="tracker" aria-labelledby="tracker-title">
+<section class="tracker" class:compact aria-labelledby="tracker-title">
   <h2 id="tracker-title">Time tracker</h2>
 
   {#if tracker}
@@ -145,6 +146,15 @@
     max-width: 36rem;
     margin: 2rem auto;
     padding: 0 1rem;
+  }
+  .tracker.compact {
+    max-width: none;
+    margin: 18px 0 0;
+    padding: 16px 0 0;
+    border-top: 1px solid var(--line);
+  }
+  .tracker.compact h2 {
+    margin: 0 0 10px;
   }
   .meta,
   .hint {
