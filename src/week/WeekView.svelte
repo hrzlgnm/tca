@@ -74,7 +74,6 @@
     splitWall,
     shownWeekTitle,
     timeCustomerColorHex,
-    timeCustomerColorInk,
     wallAt,
     wallClock,
     wallMinutes,
@@ -2895,7 +2894,6 @@
               class:stale={tracker?.needsLogin}
               class:colored={!!customerColor}
               style:--customer-color={customerColor}
-              style:--customer-ink={timeCustomerColorInk(customerColor)}
               style="top:{run.start * HOUR + 1}px; height:{Math.max(height, MIN_CARD_HOURS) * HOUR -
                 2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
             >
@@ -3871,11 +3869,8 @@
     gap: 0.5em;
   }
   .grid.entries .lane.colored .run {
-    background: var(--customer-color);
-    color: var(--customer-ink);
-  }
-  .grid.entries .lane.colored .run .m {
-    color: inherit;
+    background: color-mix(in srgb, var(--muted) 16%, transparent);
+    border: 2px solid var(--customer-color);
   }
   .grid.entries .run .m {
     white-space: nowrap;

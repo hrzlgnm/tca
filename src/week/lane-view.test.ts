@@ -246,7 +246,7 @@ test('a custom customer color appears in the lane and entry editor', async () =>
   expect(editor.textContent).toContain('Acme · #123456')
 })
 
-test('Time entries use readable text on bright and dark customer colors', async () => {
+test('Time entries distinguish known and unknown customer colors', async () => {
   localStorage.setItem('tca.weekView', 'entries')
   serve({
     tracker: ada,
@@ -266,9 +266,9 @@ test('Time entries use readable text on bright and dark customer colors', async 
 
   const runs = await screen.findAllByRole('button', { name: /Acme · Website/ })
   const lanes = runs.map((run) => run.closest<HTMLElement>('.lane')!)
-  expect(lanes.map((lane) => lane.style.getPropertyValue('--customer-ink'))).toEqual([
-    '#000000',
+  expect(lanes.map((lane) => lane.style.getPropertyValue('--customer-color'))).toEqual([
     '#ffffff',
+    '#000000',
     '',
   ])
   expect(lanes.map((lane) => lane.classList.contains('colored'))).toEqual([true, true, false])
