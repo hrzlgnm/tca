@@ -668,6 +668,9 @@
     changeId: number | null
     /** The Time entry a booking made, which its Undo deletes. */
     bookedEntryId?: number
+    /** The entry this history step deleted or edited, so Undoing a
+     * recreation can remap older steps onto the new id (#126 review). */
+    entryId?: number
     /** An edit or move's previous fields, which its Undo writes back
      * (#126). */
     restoreEdit?: EntryEdit
@@ -762,8 +765,20 @@
     stepping = true
     try {
       if (entry.restoreEdit !== undefined) await updateTimeEntry(entry.restoreEdit)
-      else if (entry.recreate !== undefined) await bookTracking(entry.recreate)
-      else if (entry.bookedEntryId !== undefined) await undoTracking(entry.bookedEntryId)
+      else if (entry.recreate !== undefined) {
+        const recreated = await bookTracking(entry.recreate)
+        // The recreation has a new id: older history steps that edited
+        // or booked the deleted entry must aim at it (#126 review).
+        if (entry.entryId !== undefined && recreated.entry.id !== entry.entryId) {
+          for (const step of [...done, ...undone]) {
+            if (step.restoreEdit?.entryId === entry.entryId) {
+              step.restoreEdit = { ...step.restoreEdit, entryId: recreated.entry.id }
+            }
+            if (step.bookedEntryId === entry.entryId) step.bookedEntryId = recreated.entry.id
+            if (step.entryId === entry.entryId) step.entryId = recreated.entry.id
+          }
+        }
+      } else if (entry.bookedEntryId !== undefined) await undoTracking(entry.bookedEntryId)
       else await undoChange(entry.changeId!)
       done = done.filter((other) => other !== entry)
       if (entry.apply) undone = [...undone, entry]
@@ -907,8 +922,12 @@
     entry: TimeEntryView,
     apply: 'update' | 'create',
     anchor: Element | null = grid ?? null,
+    prior: TimeEntryView = entry,
   ) {
-    tracking = { target: { kind: 'entry', entry, apply, reason: entryReason(entry) }, anchor }
+    tracking = {
+      target: { kind: 'entry', entry, prior, apply, reason: entryReason(entry) },
+      anchor,
+    }
   }
 
   /** An edit landed (#126): Undo writes the previous fields back. */
@@ -926,11 +945,12 @@
   }
 
   /** An entry was deleted (#126): Undo re-books its fields (new id). */
-  function deleted(prior: Booking | null) {
+  function deleted(prior: Booking | null, entryId: number) {
     tracking = null
     const entry: Entry = {
       label: 'Delete a Time entry',
       changeId: null,
+      entryId,
       ...(prior ? { recreate: prior } : {}),
     }
     done = [...done, entry]
@@ -1365,6 +1385,8 @@
     const card = (event.target as Element).closest<HTMLElement>('[data-key]')
     // A lane entry's press owns the gesture before the card logic below
     // dismisses data-key elements that are not Occurrences (#126).
+    // A fresh press consumes any stale click suppression (#126 review).
+    suppressLaneClick = false
     if (card?.dataset.key?.startsWith(LANE_PREFIX) && tracker && !tracker.needsLogin && !tracking) {
       const entry = entryById(Number(card.dataset.key.slice(LANE_PREFIX.length)))
       const pressPoint = entry ? pointAt(event.clientX, event.clientY) : null
@@ -1376,7 +1398,9 @@
           y: event.clientY,
           travelled: false,
         }
-        grid?.setPointerCapture?.(event.pointerId)
+        // Capture on the pressed entry itself: capturing the whole
+        // grid retargets the release and eats its click (#126 review).
+        card.setPointerCapture?.(event.pointerId)
         return
       }
     }
@@ -1440,12 +1464,12 @@
     const span = { start, end }
     const placed = { ...entry, ...span }
     if (event.shiftKey) {
-      openEntry(placed, event.ctrlKey ? 'create' : 'update')
+      openEntry(placed, event.ctrlKey ? 'create' : 'update', grid ?? null, entry)
       return
     }
     const choice = entryChoiceOf(entry)
     if (!choice) {
-      openEntry(placed, event.ctrlKey ? 'create' : 'update')
+      openEntry(placed, event.ctrlKey ? 'create' : 'update', grid ?? null, entry)
       return
     }
     if (tracker?.editLock && span.start.slice(0, 10) < tracker.editLock) {
@@ -1873,6 +1897,9 @@
       return
     }
     if (event.key === 'Escape') {
+      // Esc mid-drag abandons the pending placement (#126 review).
+      entryDrag = null
+      laneDrag = null
       if (staged && selected && key(staged.occurrence) === key(selected)) {
         if (stagedTimer) clearTimeout(stagedTimer)
         unmove(staged.occurrence)
@@ -2325,7 +2352,7 @@
                   partHeight,
                   MIN_CARD_HOURS,
                 ) * HOUR}px"
-                aria-label="{label}, {clockText(part.start)}–{clockText(part.end)}"
+                aria-label="{label}, {clockText(part.start)}–{clockText(part.endLabel)}"
                 title={tracker?.needsLogin
                   ? 'Clockodo needs login: these Time entries may be out of date'
                   : undefined}
@@ -2340,7 +2367,7 @@
               >
                 <span class="t">{label || run.customer}</span>
                 {#if height >= 0.75}
-                  <span class="m">{clockText(part.start)} – {clockText(part.end)}</span>
+                  <span class="m">{clockText(part.start)} – {clockText(part.endLabel)}</span>
                 {/if}
                 {#if height >= 0.5}<span class="m">{duration(part.to - part.from)}</span>{/if}
               </button>
@@ -2442,7 +2469,13 @@
         onbooked={booked}
         onedited={edited}
         ondeleted={deleted}
-        onfailed={() => void load()}
+        onfailed={() => {
+          // The cache alone may hold the stale copy: resync from
+          // Clockodo first, then show it (#126 review).
+          void refreshTimeEntries(visibleDays[0], visibleDays.at(-1)!, zone)
+            .catch(() => {})
+            .then(() => load())
+        }}
         onclose={() => (tracking = null)}
       />
     {/key}

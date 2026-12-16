@@ -55,7 +55,7 @@ export interface TimeTrackerStatus {
   email: string
   userName: string
   needsLogin: boolean
-  /** The edit lock's first locked-out day (`YYYY-MM-DD`), when known. */
+  /** The edit lock's first editable day (`YYYY-MM-DD`), when known. */
   editLock: string | null
 }
 

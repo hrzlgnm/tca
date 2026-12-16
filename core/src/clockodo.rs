@@ -143,28 +143,9 @@ struct Me {
     edit_lock_dyn: Option<i64>,
 }
 
-/// The first locked-out day (`YYYY-MM-DD`) from a user's two edit-lock
-/// settings, whichever locks more (#126).
-fn edit_lock_date(me: &Me) -> Option<String> {
-    let fixed = me.edit_lock.as_deref().filter(|date| !date.is_empty());
-    let rolling = me.edit_lock_dyn.filter(|days| *days >= 1).map(|days| {
-        let today: jiff::civil::Date = jiff::Timestamp::now()
-            .strftime("%Y-%m-%d")
-            .to_string()
-            .parse()
-            .unwrap_or_else(|_| "1970-01-01".parse().unwrap());
-        (today
-            .checked_sub(jiff::Span::new().days(days - 1))
-            .unwrap_or(today))
-        .strftime("%Y-%m-%d")
-        .to_string()
-    });
-    match (fixed, rolling) {
-        (Some(fixed), Some(rolling)) => Some(fixed.to_owned().max(rolling)),
-        (Some(fixed), None) => Some(fixed.to_owned()),
-        (None, rolling) => rolling,
-    }
-}
+// The two raw settings are stored as read; combining them into the
+// first editable day happens on every read in the store, so a rolling
+// boundary moves with the current day (#126 review).
 
 impl Api {
     fn new(base: Url, app_id: &str) -> Self {
@@ -644,7 +625,8 @@ impl TimeTracker {
             user_id: me.id,
             user_name: me.name.clone(),
             needs_login: false,
-            edit_lock: edit_lock_date(&me),
+            edit_lock: me.edit_lock,
+            edit_lock_dyn: me.edit_lock_dyn,
         };
         // Built before anything is stored, so its failure changes nothing.
         let key_entry = entry(keyring, &self.app_id, email)?;

@@ -225,6 +225,12 @@ ALTER TABLE time_entries ADD COLUMN subproject_id INTEGER;
 ALTER TABLE time_entries ADD COLUMN service_id INTEGER;
 ALTER TABLE time_tracker ADD COLUMN edit_lock TEXT;
 "#,
+    r#"
+-- The rolling edit lock in days, raw (#126 review): its boundary moves
+-- with the current day, so only the setting is stored and the first
+-- editable day is recomputed on every read.
+ALTER TABLE time_tracker ADD COLUMN edit_lock_dyn INTEGER;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -308,6 +314,24 @@ impl From<StoredChoice> for StoredMapping {
     }
 }
 
+/// A connected tracker's effective first editable day, for today.
+pub fn effective_edit_lock_of(tracker: &StoredTimeTracker) -> Option<String> {
+    effective_edit_lock(
+        tracker.edit_lock.as_deref(),
+        tracker.edit_lock_dyn,
+        utc_today(),
+    )
+}
+
+/// Today in UTC, for the rolling edit lock's boundary.
+fn utc_today() -> jiff::civil::Date {
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%d")
+        .to_string()
+        .parse()
+        .unwrap_or_else(|_| jiff::civil::date(1970, 1, 1))
+}
+
 /// The nine shared columns of `tracking_mappings` and `last_used_choice`.
 fn choice_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredChoice> {
     Ok(StoredChoice {
@@ -364,9 +388,30 @@ pub struct StoredTimeTracker {
     pub user_name: String,
     /// Clockodo refused the stored API key; the key must be entered again.
     pub needs_login: bool,
-    /// The edit lock's first locked-out day (`YYYY-MM-DD`), as last read
-    /// at connect; entries starting before it refuse writes (#126).
+    /// The fixed edit lock (`YYYY-MM-DD`) as last read at connect;
+    /// entries starting before the effective boundary refuse writes.
     pub edit_lock: Option<String>,
+    /// The rolling edit lock in days, as last read at connect.
+    pub edit_lock_dyn: Option<i64>,
+}
+
+/// The edit lock's first editable day from the fixed date and the
+/// rolling days-back setting, whichever locks more, for `today`.
+pub fn effective_edit_lock(
+    fixed: Option<&str>,
+    dyn_days: Option<i64>,
+    today: jiff::civil::Date,
+) -> Option<String> {
+    let fixed = fixed.filter(|date| !date.is_empty());
+    let rolling = dyn_days
+        .filter(|days| *days >= 1)
+        .and_then(|days| today.checked_sub(jiff::Span::new().days(days - 1)).ok())
+        .map(|day| day.strftime("%Y-%m-%d").to_string());
+    match (fixed, rolling) {
+        (Some(fixed), Some(rolling)) => Some(fixed.to_owned().max(rolling)),
+        (Some(fixed), None) => Some(fixed.to_owned()),
+        (None, rolling) => rolling,
+    }
 }
 
 /// An Account's row. It holds no secrets: credentials live in the keyring.
@@ -749,7 +794,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT email, user_id, user_name, needs_login, edit_lock
+                "SELECT email, user_id, user_name, needs_login, edit_lock, edit_lock_dyn
                  FROM time_tracker WHERE id = 1",
                 [],
                 |row| {
@@ -759,6 +804,7 @@ impl Store {
                         user_name: row.get(2)?,
                         needs_login: row.get(3)?,
                         edit_lock: row.get(4)?,
+                        edit_lock_dyn: row.get(5)?,
                     })
                 },
             )
@@ -778,14 +824,15 @@ impl Store {
         let tx = self.conn.transaction().map_err(StoreError::from)?;
         tx.execute(
             "INSERT OR REPLACE INTO time_tracker
-                 (id, email, user_id, user_name, needs_login, edit_lock)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5)",
+                 (id, email, user_id, user_name, needs_login, edit_lock, edit_lock_dyn)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 tracker.email,
                 tracker.user_id,
                 tracker.user_name,
                 tracker.needs_login,
-                tracker.edit_lock
+                tracker.edit_lock,
+                tracker.edit_lock_dyn
             ],
         )
         .map_err(StoreError::from)?;
@@ -1043,9 +1090,14 @@ impl Store {
         Ok(())
     }
 
-    /// The edit lock's first locked-out day, if a tracker is connected.
+    /// The edit lock's first editable day, if a tracker is connected:
+    /// fixed and rolling settings combined for today, recomputed on
+    /// every read so a rolling boundary moves with the day (#126 review).
     pub fn edit_lock(&self) -> Result<Option<String>, StoreError> {
-        Ok(self.time_tracker()?.and_then(|tracker| tracker.edit_lock))
+        Ok(match self.time_tracker()? {
+            Some(tracker) => effective_edit_lock_of(&tracker),
+            None => None,
+        })
     }
 
     /// The Tracking mapping stored under `key`, if any.

@@ -570,6 +570,26 @@ fn a_lost_delete_answer_resyncs_against_clockodo() {
     );
 }
 
+const ME_ROLLING: &str =
+    r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org","edit_lock_dyn":1}}"#;
+
+/// A rolling lock of one day makes yesterday's entry read-only today,
+/// recomputed from the stored setting rather than frozen at connect.
+#[test]
+fn a_rolling_edit_lock_refuses_yesterdays_entry() {
+    let f = fixture_me(vec![], ME_ROLLING);
+    let day = |days_ago: i64| {
+        (Timestamp::now() - jiff::Span::new().hours(24 * days_ago))
+            .strftime("%Y-%m-%dT08:00:00Z")
+            .to_string()
+    };
+    seed_entry(&f, 900, &day(1), &day(1).replace("T08:00", "T08:15"));
+    let (kind, message) =
+        error_of(tracking::update_time_entry(&f.tracker, &f.store, &standup_edit()).unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+    assert!(message.contains("edit lock"), "{message}");
+}
+
 /// A pre-existing multi-day entry is refused core-side, edit and delete.
 #[test]
 fn a_multi_day_entry_cannot_be_edited_or_deleted() {

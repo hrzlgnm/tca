@@ -13,7 +13,15 @@ import type { Booked, Choice, OccurrenceView, PickService, Pickers, TimeEntryVie
 export type TrackTarget =
   | { kind: 'event'; occurrence: OccurrenceView }
   | { kind: 'manual'; span: { start: string; end: string } }
-  | { kind: 'entry'; entry: TimeEntryView; apply: 'update' | 'create'; reason: string | null }
+  | {
+      kind: 'entry'
+      entry: TimeEntryView
+      /** The entry as it stands, for Undo's prior fields when `entry`
+       * is a pending placement (#126 review). */
+      prior: TimeEntryView
+      apply: 'update' | 'create'
+      reason: string | null
+    }
 import { duration } from './lane'
 
 export type Step = 'customer' | 'project' | 'subproject' | 'service'

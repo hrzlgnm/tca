@@ -27,17 +27,18 @@ pub struct TimeTrackerStatus {
     email: String,
     user_name: String,
     needs_login: bool,
-    /// The edit lock's first locked-out day, when one is known (#126).
+    /// The edit lock's first editable day, when one is known (#126).
     edit_lock: Option<String>,
 }
 
 impl From<StoredTimeTracker> for TimeTrackerStatus {
     fn from(tracker: StoredTimeTracker) -> Self {
+        let edit_lock = tca_core::store::effective_edit_lock_of(&tracker);
         Self {
             email: tracker.email,
             user_name: tracker.user_name,
             needs_login: tracker.needs_login,
-            edit_lock: tracker.edit_lock,
+            edit_lock,
         }
     }
 }

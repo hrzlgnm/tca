@@ -76,8 +76,9 @@
     onbooked: (booked: Booked) => void
     /** An edit landed; `prior` restores the entry's old fields (#126). */
     onedited?: (booked: Booked, prior: EntryEdit | null) => void
-    /** The entry was deleted; `prior` recreates it on Undo (#126). */
-    ondeleted?: (prior: Booking | null) => void
+    /** The entry was deleted; `prior` recreates it on Undo and
+     * `entryId` is the deleted entry's id for history remapping. */
+    ondeleted?: (prior: Booking | null, entryId: number) => void
     /** A save failed in a way the lane must resync for (#126): an
      * uncertain update, or an entry deleted elsewhere meanwhile. */
     onfailed?: () => void
@@ -156,6 +157,16 @@
     // A field being typed in (or cleared) names no time yet.
     const hhmm = /^\d\d:\d\d$/
     if (!hhmm.test(from) || !hhmm.test(to) || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
+    // Unchanged Day and times save the entry's own instants: rebuilding
+    // them from wall labels would move a repeated-hour entry (#126 review).
+    if (
+      entryTarget &&
+      day === startWall.slice(0, 10) &&
+      from === startWall.slice(11, 16) &&
+      to === endWall.slice(11, 16)
+    ) {
+      return { start: entryTarget.entry.start, end: entryTarget.entry.end }
+    }
     const start: WallTime = `${day}T${from}`
     // The end's day follows the entered End, not the seed span: moving
     // Start must not drag End into tomorrow, which would book a
@@ -202,7 +213,11 @@
   const overlap = $derived(
     times
       ? overlapText(
-          entryTarget ? entries.filter((one) => one.id !== entryTarget.entry.id) : entries,
+          // Only an update replaces the source entry; a pending copy
+          // overlaps it for real and must say so (#126 review).
+          entryTarget?.apply === 'update'
+            ? entries.filter((one) => one.id !== entryTarget.entry.id)
+            : entries,
           times.start,
           times.end,
         )
@@ -429,14 +444,22 @@
    * an edit through `updateTimeEntry`, a delete through a fresh Time
    * entry with a new id (#126). Null when the entry's ids were never listed. */
   const priorEdit = (): EntryEdit | null =>
-    entryChoice && entryTarget
-      ? {
-          entryId: entryTarget.entry.id,
-          choice: entryChoice,
-          start: entryTarget.entry.start,
-          end: entryTarget.entry.end,
-          text: entryTarget.entry.text ?? '',
-        }
+    entryTarget
+      ? (() => {
+          // Undo restores the entry as it stood (`prior`), even when
+          // this dialog opened on a pending placement (#126 review).
+          const prior = entryTarget.prior
+          const choice = choiceOfEntry(prior)
+          return choice
+            ? {
+                entryId: prior.id,
+                choice,
+                start: prior.start,
+                end: prior.end,
+                text: prior.text ?? '',
+              }
+            : null
+        })()
       : null
   const priorBooking = (occurrenceId: OccurrenceId | null = null): Booking | null => {
     const edit = priorEdit()
@@ -456,11 +479,14 @@
   /** Deletes the entry being edited; Undo recreates it (#126). */
   async function remove() {
     if (!entryTarget || busy) return
+    // Defense in depth (#126 review): a read-only entry never saves
+    // or deletes, by keyboard paths the hidden buttons would miss.
+    if (entryTarget.reason && entryTarget.apply === 'update') return
     busy = true
     error = null
     try {
       const undone = await deleteTimeEntry(entryTarget.entry.id)
-      ondeleted?.(priorBooking(undone.occurrenceId))
+      ondeleted?.(priorBooking(undone.occurrenceId), entryTarget.entry.id)
     } catch (err) {
       error = apiError(err).message
       busy = false
@@ -470,6 +496,7 @@
 
   async function book() {
     if (!choice || !times || !bookable) return
+    if (entryTarget?.reason && entryTarget.apply === 'update') return
     busy = true
     error = null
     try {
@@ -535,6 +562,9 @@
       return
     }
     const typing = (event.target as HTMLElement).tagName === 'INPUT'
+    // Enter on a focused button is that button's click (Delete, Close,
+    // Change…), never a silent Book/Save underneath it (#126 review).
+    if (event.key === 'Enter' && (event.target as HTMLElement).tagName === 'BUTTON') return
     if (confirmOnly) {
       if (event.key === 'Enter') {
         event.preventDefault()

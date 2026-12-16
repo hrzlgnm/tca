@@ -43,7 +43,14 @@ export interface LaneRun {
   ids: number[]
   /** Each constituent entry's drawn segment, so every entry in a run
    * is its own click and drag target (#126 review). */
-  parts: { id: number; start: number; end: number; from: number; to: number }[]
+  parts: {
+    id: number
+    start: number
+    end: number
+    endLabel: number
+    from: number
+    to: number
+  }[]
 }
 
 /** A span of planned time no Time entry covers, in hours of its day. */
@@ -126,11 +133,15 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
         last.ms += to - from
         last.ids.push(entry.id)
         if (entry.text) last.texts.push(entry.text)
-        const partStart = wallClock(from, zone).hours
+        // Adjacent parts continue the run's drawn coordinates: across
+        // a DST fold the next entry's wall hour can go backwards, its
+        // segment still starts where the previous one ended (#126 review).
+        const partStart = last.parts[last.parts.length - 1].end
         last.parts.push({
           id: entry.id,
           start: partStart,
           end: drawnEnd(partStart, from, to, dayBounds, zone),
+          endLabel: wallClock(to, zone).hours,
           from,
           to,
         })
@@ -151,7 +162,16 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
         billable: entry.billable,
         texts: entry.text ? [entry.text] : [],
         ids: [entry.id],
-        parts: [{ id: entry.id, start, end: drawnEnd(start, from, to, dayBounds, zone), from, to }],
+        parts: [
+          {
+            id: entry.id,
+            start,
+            end: drawnEnd(start, from, to, dayBounds, zone),
+            endLabel: wallClock(to, zone).hours,
+            from,
+            to,
+          },
+        ],
       }
       runs.push(last)
     }
