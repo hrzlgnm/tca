@@ -808,11 +808,23 @@
   function bookManualNow() {
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
     const selectedSpan = selected ? span(selected) : null
-    const day = selectedSpan
-      ? splitWall(selectedSpan.start).day
-      : visibleDays.includes(clock.day)
-        ? clock.day
-        : visibleDays[0]
+    // An All-day Event's start is its date itself (#126 review).
+    const selectedDay = selected
+      ? typeof selected.start === 'string'
+        ? selected.start.slice(0, 10)
+        : selectedSpan
+          ? splitWall(selectedSpan.start).day
+          : null
+      : null
+    const day = selectedDay ?? (visibleDays.includes(clock.day) ? clock.day : visibleDays[0])
+    if (day === clock.day && !selectedDay) {
+      // Preserve the current instant: rebuilding it from wall labels
+      // picks the first of a repeated hour (#126 review).
+      const startMs = Math.floor(now / 60000) * 60000
+      const at = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z')
+      bookManual({ start: at(startMs), end: at(startMs + 3_600_000) }, grid ?? null)
+      return
+    }
     const start = wallTime(day, clock.minutes)
     bookManual(
       { start: zonedInstant(start, zone), end: zonedInstant(shiftWall(start, 60), zone) },
@@ -1304,7 +1316,16 @@
       if (Math.hypot(event.clientX - laneDrag.x, event.clientY - laneDrag.y) >= 4) {
         laneDrag.travelled = true
         const point = pointAt(event.clientX, event.clientY)
-        if (point && splitWall(point).day === splitWall(laneDrag.start).day) laneDrag.end = point
+        // The lane day's closing midnight is next-day 00:00: accepting
+        // it books up to midnight instead of discarding the drag.
+        if (
+          point &&
+          (splitWall(point).day === splitWall(laneDrag.start).day ||
+            (splitWall(point).minutes === 0 &&
+              splitWall(point).day === addDays(splitWall(laneDrag.start).day, 1)))
+        ) {
+          laneDrag.end = point
+        }
       }
       return
     }
@@ -1994,6 +2015,7 @@
         onpointermove={onGridMove}
         onpointerup={onGridUp}
         onpointercancel={() => {
+          laneDrag = null
           if (drag?.occurrence) {
             unmove(drag.occurrence)
             restoreStagedPreview(drag.occurrence)

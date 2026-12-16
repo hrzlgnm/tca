@@ -339,6 +339,97 @@ test('Undo after a manual booking deletes only the new Time entry (#126)', async
   await waitFor(() => expect(calls).toContainEqual(['undo_tracking', { entryId: 900 }]))
 })
 
+test('editing a 23:30 manual span times stays on the same day (#126 review)', async () => {
+  vi.setSystemTime(new Date('2026-12-16T23:30:00Z'))
+  const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  await fireEvent.input(await screen.findByLabelText('Start'), { target: { value: '09:00' } })
+  await fireEvent.input(await screen.findByLabelText('End'), { target: { value: '10:00' } })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    occurrenceId: null,
+    start: '2026-12-16T09:00:00Z',
+    end: '2026-12-16T10:00:00Z',
+  })
+})
+
+test('b uses the selected All-day Event\u2019s date (#126 review)', async () => {
+  const calls = serve({
+    tracker: ada,
+    booked: manualBooked,
+    lastUsed,
+    occurrences: [
+      {
+        ...timed('Holiday', '2026-12-14T00:00:00Z', '2026-12-15T00:00:00Z'),
+        allDay: true,
+        start: '2026-12-14',
+        end: '2026-12-15',
+      },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const bar = (await screen.findByText(/Holiday/)).closest('[data-key]')!
+  await fireEvent.click(bar)
+  await fireEvent.keyDown(await screen.findByLabelText('Title'), { key: 'Escape' })
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({ start: '2026-12-14T10:30:00Z' })
+})
+
+test('b in the repeated hour preserves the current instant (#126 review)', async () => {
+  vi.setSystemTime(new Date('2026-11-01T06:30:00Z'))
+  const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
+  render(WeekView, { zone: 'America/New_York' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    start: '2026-11-01T06:30:00Z',
+    end: '2026-11-01T07:30:00Z',
+  })
+})
+
+test('dragging in the lane to midnight books to the day boundary (#126 review)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], booked: manualBooked, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Website · Design/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const column = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+  const x = ((column.left + column.width * 0.82) / 100) * WIDTH
+  await fireEvent.pointerDown(grid, { clientX: x, clientY: 23 * HOUR, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { clientX: x, clientY: 24 * HOUR, pointerId: 1 })
+  await fireEvent.pointerUp(grid, { clientX: x, clientY: 24 * HOUR, pointerId: 1 })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    start: '2026-12-14T23:00:00Z',
+    end: '2026-12-15T00:00:00Z',
+  })
+})
+
 test('with several services available the picker still lists them all (#127)', async () => {
   serve({
     tracker: ada,

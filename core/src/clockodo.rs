@@ -841,6 +841,21 @@ impl TimeTracker {
         }
     }
 
+    /// Re-reads `from..to` from Clockodo into the cache: the reconcile
+    /// a created-but-unrecorded entry takes instead of a second POST.
+    pub fn adopt(
+        &self,
+        store: &Mutex<Store>,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<(), TrackerError> {
+        self.with_login(store, |login, tracker| {
+            let entries = self.api.entries(login, tracker.user_id, from, to)?;
+            lock(store).replace_time_entries(from.as_second()..to.as_second(), &entries)?;
+            Ok(())
+        })
+    }
+
     /// Deletes the Time entry `id` in Clockodo.
     pub fn delete(&self, store: &Mutex<Store>, id: i64) -> Result<(), TrackerError> {
         self.with_login(store, |login, _| self.api.delete(login, id))

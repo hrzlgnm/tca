@@ -211,6 +211,14 @@ pub fn book(
     if until <= since {
         return Err(ApiError::validation("the entry must end after it starts"));
     }
+    // A manual Time entry is single-day: never created into a span of
+    // a day or more (#126 review). An Event's overnight span books as
+    // it always has.
+    if booking.occurrence_id.is_none() && (until - since).as_secs() >= 86_400 {
+        return Err(ApiError::validation(
+            "a Time entry cannot span more than a day",
+        ));
+    }
     // The recheck bypasses the picker cache with a fresh fetch (#127),
     // which also reseeds it with what Clockodo offers now.
     let mapping = named(&booking.choice, &tracker.fresh_pickers(store)?)?;
@@ -240,16 +248,39 @@ pub fn book(
         text: text.map(str::to_owned),
         billable: created.billable,
     };
-    let mut store = lock(store);
-    // Reconnected as someone else (or disconnected) while Clockodo
-    // answered: the entry is the previous login's, not this cache's.
-    if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
-        return Err(ApiError::validation(
-            "Clockodo was reconnected while booking: the entry went to the previous login; \
-             check its Time entries in Clockodo",
-        ));
+    let recorded = {
+        let mut store = lock(store);
+        // Reconnected as someone else (or disconnected) while Clockodo
+        // answered: the entry is the previous login's, not this cache's.
+        if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+            return Err(ApiError::validation(
+                "Clockodo was reconnected while booking: the entry went to the previous login; \
+                 check its Time entries in Clockodo",
+            ));
+        }
+        store.record_booking(&entry, occurrence.as_ref(), &keys, &mapping)
+    };
+    if recorded.is_err() {
+        // Clockodo confirmed the entry but the local write failed:
+        // resync the span into the cache and record once more — never
+        // surface a retryable failure that invites a duplicate POST.
+        let widen = jiff::SignedDuration::from_hours(24);
+        let from = since.checked_sub(widen).unwrap_or(Timestamp::MIN);
+        let to = until.checked_add(widen).unwrap_or(Timestamp::MAX);
+        let _ = tracker.adopt(store, from, to);
+        lock(store)
+            .record_booking(&entry, occurrence.as_ref(), &keys, &mapping)
+            .map_err(|_| {
+                ApiError::new(
+                    ErrorKind::BookingUncertain,
+                    format!(
+                        "Clockodo created entry #{} but it could not be recorded locally; \
+                         refresh the lane instead of booking again",
+                        created.id
+                    ),
+                )
+            })?;
     }
-    store.record_booking(&entry, occurrence.as_ref(), &keys, &mapping)?;
     Ok(Booked {
         entry: contract::time_entry_view(entry, i64::MIN..i64::MAX)?,
         occurrence_id: booking.occurrence_id.clone(),

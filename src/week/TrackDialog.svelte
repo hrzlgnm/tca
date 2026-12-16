@@ -62,6 +62,7 @@
 
   // Read once: the dialog is remounted for each booking ({#key}).
   const occurrence = untrack(() => (target.kind === 'event' ? target.occurrence : null))
+  const manualSpan = untrack(() => (target.kind === 'manual' ? target.span : null))
 
   let pickers = $state<Pickers | null>(null)
   let suggestion = $state<Suggestion | null>(null)
@@ -112,12 +113,29 @@
     const hhmm = /^\d\d:\d\d$/
     if (!hhmm.test(from) || !hhmm.test(to)) return null
     const start: WallTime = `${startWall.slice(0, 10)}T${from}`
-    const endDay = splitWall(shiftWall(startWall, span)).day
+    // The end's day follows the entered End, not the seed span: moving
+    // Start must not drag End into tomorrow, which would book a
+    // manual entry of a day or more (#126 review). An End of 00:00
+    // before the Start still means the coming midnight.
+    const endDay =
+      to >= from
+        ? startWall.slice(0, 10)
+        : splitWall(shiftWall(`${startWall.slice(0, 10)}T00:00`, 1440)).day
     let end: WallTime = `${endDay}T${to}`
     // An Event's end at or before its start rolls to the next day, as
     // before; a manual Time entry is single-day and simply does not
     // book (`length` stays ≤ 0, so `bookable` refuses it) (#126).
     if (occurrence && wallMinutes(start, end) <= 0) end = shiftWall(end, 1440)
+    // Unchanged manual times keep the span's own instants: rebuilding
+    // them from wall labels would move a repeated-hour span (#126 review).
+    if (
+      !occurrence &&
+      manualSpan &&
+      from === startWall.slice(11, 16) &&
+      to === endWall.slice(11, 16)
+    ) {
+      return { start: manualSpan.start, end: manualSpan.end }
+    }
     return { start: zonedInstant(start, zone), end: zonedInstant(end, zone) }
   })
   const length = $derived(times ? Date.parse(times.end) - Date.parse(times.start) : 0)
