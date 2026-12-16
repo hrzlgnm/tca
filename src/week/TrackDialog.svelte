@@ -678,9 +678,11 @@
       <p class="muted">
         {times ? `${clock(times.start)}–${clock(times.end)}` : ''} · {duration(length)} · {billable
           ? 'billable'
-          : 'not billable'}
+          : 'not billable'}{target.kind === 'entry' ? ` · ${text}` : ''}
       </p>
-      {@render descriptionField()}
+      {#if target.kind !== 'entry'}
+        {@render descriptionField()}
+      {/if}
       {#if confirmNote}<p class="muted">{confirmNote}</p>{/if}
       {#if entryTarget?.reason && entryTarget.apply === 'create'}<p class="warn" role="note">
           {entryTarget.reason} Copying it here will be refused.
