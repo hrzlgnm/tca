@@ -621,6 +621,13 @@
   {/if}
 {/snippet}
 
+{#snippet descriptionField()}
+  <label class="description">
+    Description
+    <input bind:value={text} placeholder="What did you work on?" {@attach focus} />
+  </label>
+{/snippet}
+
 <Popover
   {anchor}
   label={occurrence
@@ -673,10 +680,7 @@
           ? 'billable'
           : 'not billable'}
       </p>
-      <label class="description">
-        Description
-        <input bind:value={text} placeholder="What did you work on?" {@attach focus} />
-      </label>
+      {@render descriptionField()}
       {#if confirmNote}<p class="muted">{confirmNote}</p>{/if}
       {#if entryTarget?.reason && entryTarget.apply === 'create'}<p class="warn" role="note">
           {entryTarget.reason} Copying it here will be refused.
@@ -730,10 +734,7 @@
           {/each}
         </ul>
       {:else}
-        <label class="description">
-          Description
-          <input bind:value={text} placeholder="What did you work on?" {@attach focus} />
-        </label>
+        {@render descriptionField()}
         <div class="when">
           <input type="date" bind:value={day} aria-label="Day" />
           <input type="time" bind:value={from} aria-label="Start" />
