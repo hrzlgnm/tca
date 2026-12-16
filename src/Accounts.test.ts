@@ -39,6 +39,19 @@ afterEach(async () => {
 const field = (name: RegExp) => screen.getByLabelText(name) as HTMLInputElement
 const advancedBox = () => screen.getByRole('checkbox', { name: /^advanced$/i }) as HTMLInputElement
 
+test('a failed initial Account load replaces the loading message with the error', async () => {
+  let reject: ((reason: unknown) => void) | undefined
+  serve({
+    list_accounts: () => new Promise((_, fail) => (reject = fail)),
+  })
+  render(Accounts)
+  expect(screen.getByRole('status').textContent).toBe('Loading accounts…')
+  await vi.waitFor(() => expect(reject).toBeDefined())
+  reject?.({ kind: 'store', message: 'the store is busy', tried: [] })
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'the store is busy')
+  expect(screen.queryByText('Loading accounts…')).toBeNull()
+})
+
 test('a syncStatusChanged event refreshes the list, surfacing a background needs-login', async () => {
   let needsLogin = false
   serve({

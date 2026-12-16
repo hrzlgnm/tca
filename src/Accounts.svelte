@@ -25,6 +25,7 @@
 
   let accounts = $state<Account[]>([])
   let calendars = $state<CalendarView[]>([])
+  let loading = $state(true)
   // Display name drafts per Calendar, seeded from its stored override the
   // first time the Calendar is listed; a refresh never clobbers typing.
   let displayNames = $state<Record<number, string>>({})
@@ -83,6 +84,7 @@
           ? listedCalendars.reason
           : null
     listError = failed === null ? null : failure(failed)
+    loading = false
   }
 
   // A background sync can mark an Account needs-login (or clear it after
@@ -217,6 +219,12 @@
 
 <section class="accounts" class:compact aria-labelledby="accounts-title">
   <h1 id="accounts-title">Accounts</h1>
+
+  {#if loading}
+    <p class="loading" role="status">
+      <span class="spinner" aria-hidden="true"></span>Loading accounts…
+    </p>
+  {/if}
 
   {#if listError}
     <p class="error" role="alert">{listError.message}</p>
@@ -403,6 +411,37 @@
   }
   .meta {
     overflow-wrap: anywhere;
+  }
+  .loading {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 1rem;
+    border: 1px solid var(--line2);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .spinner {
+    width: 1.25rem;
+    height: 1.25rem;
+    flex: none;
+    box-sizing: border-box;
+    border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spinner {
+      animation: none;
+    }
   }
   .setup,
   fieldset,
