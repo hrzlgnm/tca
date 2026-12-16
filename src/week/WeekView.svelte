@@ -736,12 +736,30 @@
    * the change is queued, before this timer does, so the margin takes the
    * Undo button away before the hold ends. */
   const TOAST_MS = 9_000
-  let toast = $state<{ message: string; undo: Entry | null } | null>(null)
+  let toast = $state<{ message: string; undo: Entry | null; id: number } | null>(null)
+  let toastId = 0
+  let toastRemaining = $state(TOAST_MS)
   let toastTimer: ReturnType<typeof setTimeout> | undefined
-  function say(message: string, undo: Entry | null = null) {
+  let toastProgressTimer: ReturnType<typeof setInterval> | undefined
+  function dismissToast() {
     clearTimeout(toastTimer)
-    toast = { message, undo }
-    toastTimer = setTimeout(() => (toast = null), TOAST_MS)
+    clearInterval(toastProgressTimer)
+    toastTimer = undefined
+    toastProgressTimer = undefined
+    toast = null
+  }
+  function say(message: string, undo: Entry | null = null) {
+    dismissToast()
+    const startedAt = Date.now()
+    toastRemaining = TOAST_MS
+    toast = { message, undo, id: ++toastId }
+    if (undo) {
+      toastProgressTimer = setInterval(
+        () => (toastRemaining = Math.max(0, TOAST_MS - (Date.now() - startedAt))),
+        motion(250) || 1_000,
+      )
+    }
+    toastTimer = setTimeout(dismissToast, TOAST_MS)
   }
   const fail = (err: unknown) => say(apiError(err).message)
 
@@ -852,7 +870,7 @@
   // the same entry.
   let stepping = false
 
-  async function undo(entry = done.at(-1)) {
+  async function undo(entry = done.at(-1), fromShortcut = false) {
     if (!entry || !undoable(entry) || stepping) return
     // An uncertain recreation is never POSTed twice: resync first and
     // let the lane show what Clockodo actually holds (#126 review).
@@ -865,6 +883,10 @@
       await resync()
       return
     }
+    // Starting Undo retires its toast and countdown at once; only the
+    // shortcut also skips the follow-up "Undone" message.
+    const dismissingUndoToast = fromShortcut && Boolean(toast?.undo)
+    if (toast?.undo) dismissToast()
     stepping = true
     try {
       if (entry.restoreEdit !== undefined) await updateTimeEntry(entry.restoreEdit)
@@ -885,7 +907,7 @@
       else await undoChange(entry.changeId!)
       done = done.filter((other) => other !== entry)
       if (entry.apply) undone = [...undone, entry]
-      say(`Undone: ${entry.label}`)
+      if (!dismissingUndoToast) say(`Undone: ${entry.label}`)
       load()
     } catch (err) {
       fail(err)
@@ -2170,7 +2192,7 @@
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
       event.preventDefault()
       if (event.shiftKey) redo()
-      else undo()
+      else undo(done.at(-1), true)
       return
     }
     if (event.key === 'Escape') {
@@ -2381,6 +2403,7 @@
       stopEntries.then((unlisten) => unlisten())
       stopTracker.then((unlisten) => unlisten())
       clearTimeout(toastTimer)
+      clearInterval(toastProgressTimer)
       clearTimeout(outcomeTimer)
       system?.removeEventListener?.('change', followSystem)
       stopOpen.then((unlisten) => unlisten())
@@ -2810,10 +2833,27 @@
       data-testid="toast"
       transition:fly={{ y: 12, duration: motion(180) }}
     >
-      {toast.message}
+      <span>{toast.message}</span>
       {#if toast.undo}
         {@const entry = toast.undo}
         <button onclick={() => undo(entry)}>Undo <kbd>Ctrl Z</kbd></button>
+        {#key toast.id}
+          <div
+            class="toast-progress"
+            role="progressbar"
+            aria-label="Undo time remaining"
+            aria-live="off"
+            aria-valuemin="0"
+            aria-valuemax={TOAST_MS}
+            aria-valuenow={toastRemaining}
+            aria-valuetext="{Math.ceil(toastRemaining / 1_000)} {toastRemaining <= 1_000
+              ? 'second'
+              : 'seconds'} remaining"
+          >
+            <span class="toast-progress-fill" style="--remaining: {toastRemaining / TOAST_MS}"
+            ></span>
+          </div>
+        {/key}
       {/if}
     </div>
   {/if}
@@ -3375,7 +3415,8 @@
     right: 16px;
     bottom: 14px;
     z-index: 95;
-    display: flex;
+    display: grid;
+    grid-template-columns: auto auto;
     align-items: center;
     gap: 10px;
     padding: 8px 12px;
@@ -3383,6 +3424,21 @@
     background: var(--fg);
     color: var(--bg);
     font-size: 12.5px;
+  }
+  .toast-progress {
+    grid-column: 1 / -1;
+    height: 3px;
+    overflow: hidden;
+    border-radius: 999px;
+  }
+  .toast-progress-fill {
+    display: block;
+    width: 100%;
+    height: 100%;
+    transform: scaleX(var(--remaining));
+    transform-origin: left center;
+    background: color-mix(in srgb, var(--accent) 75%, var(--bg));
+    transition: transform 250ms linear;
   }
   .toast button {
     border: 0;
