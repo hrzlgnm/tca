@@ -193,6 +193,29 @@ test('the command palette filters as you type and runs the chosen command', asyn
   expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
 })
 
+test.each(['click', 'Enter'])(
+  'Pick a week in the command palette opens the mini-month with %s',
+  async (method) => {
+    serve(() => [])
+    render(WeekView, { zone: 'UTC' })
+    await screen.findByRole('button', { name: /W51/ })
+
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    const input = screen.getByRole('combobox', { name: 'Command' })
+    await fireEvent.input(input, { target: { value: 'Pick a week' } })
+    if (method === 'click')
+      await fireEvent.click(screen.getByRole('option', { name: /Pick a week/ }))
+    else await fireEvent.keyDown(input, { key: 'Enter' })
+
+    expect(screen.queryByRole('dialog', { name: 'Commands' })).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Pick a week' })).toBeTruthy()
+    expect(document.activeElement?.getAttribute('aria-current')).toBe('date')
+    await fireEvent.click(screen.getByRole('button', { name: 'Thursday, 7 January 2027' }))
+    expect(screen.queryByRole('dialog', { name: 'Pick a week' })).toBeNull()
+    expect(await screen.findByRole('button', { name: /January.*2027.*W1\b/ })).toBeTruthy()
+  },
+)
+
 test('Sync now in the palette asks the core to sync', async () => {
   const { calls } = serve(() => [], { sync_now: () => null })
   render(WeekView, { zone: 'UTC' })
