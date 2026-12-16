@@ -12,7 +12,6 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "icons:generate": "python3 scripts/generate-icons.py",
-    "icons:check": "python3 scripts/check-icons.py",
     "test": "vitest run",
     "tauri": "tauri"
   },

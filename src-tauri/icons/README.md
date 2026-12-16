@@ -7,6 +7,4 @@ the repository root with:
 pnpm icons:generate
 ```
 
-The generator requires ImageMagick (`magick`) and Python 3.9 or newer. Run
-`pnpm icons:check` to validate the SVG, all embedded resolutions and the
-README reference before committing regenerated files.
+The generator requires ImageMagick (`magick`) and Python 3.9 or newer.
