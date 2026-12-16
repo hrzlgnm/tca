@@ -81,6 +81,8 @@ interface Served {
   pickers?: unknown
   /** What `book_tracking` rejects with, instead of answering. */
   bookError?: unknown
+  updateError?: unknown
+  undoError?: unknown
 }
 
 function serve(served: Served) {
@@ -117,6 +119,7 @@ function serve(served: Served) {
         case 'get_last_used_choice':
           return served.lastUsed ?? null
         case 'update_time_entry':
+          if (served.updateError) throw served.updateError
           return { ...booked, occurrenceId: null }
         case 'delete_time_entry':
           return { occurrenceId: { calendarId: 1, uid: 'mockups@tca', recurrenceId: null } }
@@ -133,6 +136,7 @@ function serve(served: Served) {
           if (served.bookError) throw served.bookError
           return served.booked
         case 'undo_tracking':
+          if (served.undoError) throw served.undoError
           return { occurrenceId: (args as Args).entryId }
       }
       throw new Error(`unexpected command ${cmd}`)
@@ -455,6 +459,55 @@ test('dragging a lane entry moves it on drop, keeping its span (#126)', async ()
     entryId: 1,
     start: '2026-12-14T09:30:00Z',
     end: '2026-12-14T10:30:00Z',
+  })
+})
+
+test('a failed drop resyncs from Clockodo before reloading (#126 review)', async () => {
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    updateError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(10)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+
+  await waitFor(() => {
+    const cmds = calls.map(([cmd]) => cmd)
+    const failed = cmds.lastIndexOf('update_time_entry')
+    expect(failed).toBeGreaterThan(-1)
+    const refreshed = cmds.indexOf('refresh_time_entries', failed + 1)
+    expect(refreshed).toBeGreaterThan(failed)
+    expect(cmds.indexOf('get_range', refreshed + 1)).toBeGreaterThan(refreshed)
+  })
+})
+
+test('a failed Undo of a booking resyncs from Clockodo before reloading (#126 review)', async () => {
+  const calls = serve({
+    tracker: ada,
+    booked: manualBooked,
+    lastUsed,
+    undoError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
+
+  await waitFor(() => {
+    const cmds = calls.map(([cmd]) => cmd)
+    const failed = cmds.lastIndexOf('undo_tracking')
+    expect(failed).toBeGreaterThan(-1)
+    const refreshed = cmds.indexOf('refresh_time_entries', failed + 1)
+    expect(refreshed).toBeGreaterThan(failed)
+    expect(cmds.indexOf('get_range', refreshed + 1)).toBeGreaterThan(refreshed)
   })
 })
 

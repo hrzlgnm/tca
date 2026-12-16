@@ -384,6 +384,13 @@
     // A failed refresh keeps the cached lane; the next one tries again.
     refreshTimeEntries(days[0], days[6], zone).catch(() => {})
   }
+  /** Resync from Clockodo, then reload (#126 review): a mutation that
+   * failed without a usable answer may still have landed elsewhere, and
+   * `load()` alone would reread the stale cache and show it again. */
+  async function resync() {
+    await refreshTimeEntries(visibleDays[0], visibleDays.at(-1)!, zone).catch(() => {})
+    await load()
+  }
   $effect(() => {
     void days
     void zone
@@ -786,6 +793,14 @@
       load()
     } catch (err) {
       fail(err)
+      // A failed Time entry Undo may have landed without an answer:
+      // resync from Clockodo before showing the lane again (#126 review).
+      if (
+        entry.bookedEntryId !== undefined ||
+        entry.restoreEdit !== undefined ||
+        entry.recreate !== undefined
+      )
+        await resync()
     } finally {
       stepping = false
     }
@@ -1521,6 +1536,10 @@
       }
     } catch (err) {
       fail(err)
+      // The drop may have landed without an answer: resync from
+      // Clockodo before reloading, or the stale cache shows again.
+      await resync()
+      return
     }
     load()
   }
@@ -2474,13 +2493,7 @@
         onbooked={booked}
         onedited={edited}
         ondeleted={deleted}
-        onfailed={() => {
-          // The cache alone may hold the stale copy: resync from
-          // Clockodo first, then show it (#126 review).
-          void refreshTimeEntries(visibleDays[0], visibleDays.at(-1)!, zone)
-            .catch(() => {})
-            .then(() => load())
-        }}
+        onfailed={() => void resync()}
         onclose={() => (tracking = null)}
       />
     {/key}
