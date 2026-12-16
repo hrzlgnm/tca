@@ -133,6 +133,8 @@ test('the lane takes the right 36% of a day, and its Events squeeze into the res
   const column = { day: days[0], left: 10, width: 20 }
   expect(laneBox(column)).toEqual({ left: 10 + 20 * 0.64, width: 20 * 0.36 })
   expect(squeezed(column)).toEqual({ day: days[0], left: 10, width: 20 * 0.64 })
+  // The Time entries view's lane is the whole column (#134).
+  expect(laneBox(column, 1)).toEqual({ left: 10, width: 20 })
 })
 
 test('not tracked starts below a short run drawn taller than it is, never under it', () => {
