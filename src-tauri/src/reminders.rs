@@ -112,6 +112,19 @@ fn display_time(text: &str, zone_name: &str) -> String {
         .unwrap_or_else(|| text.get(11..16).unwrap_or(text).to_owned())
 }
 
+fn relative_start(start: Timestamp, now: Timestamp) -> String {
+    let seconds = start.as_second() - now.as_second();
+    if seconds > 0 {
+        format!("in {} min", (seconds + 59) / 60)
+    } else if seconds == 0 {
+        "starting now".to_owned()
+    } else if seconds > -60 {
+        "started just now".to_owned()
+    } else {
+        format!("started {} min ago", -seconds / 60)
+    }
+}
+
 fn plan(
     app: &tauri::AppHandle,
     accounts: &Arc<Accounts>,
@@ -184,19 +197,10 @@ fn plan(
             let zone_name = display_zone();
             let start_time = display_time(start, &zone_name);
             let end_time = display_time(end, &zone_name);
-            let relative = reminder
-                .trigger_at
+            let relative = start
                 .parse::<Timestamp>()
                 .ok()
-                .map(|trigger| {
-                    let now = Timestamp::now();
-                    let seconds = trigger.as_second() - now.as_second();
-                    if seconds >= 0 {
-                        format!("in {} min", (seconds + 59) / 60)
-                    } else {
-                        format!("started {} min ago", ((-seconds) + 59) / 60)
-                    }
-                });
+                .map(|start| relative_start(start, Timestamp::now()));
             if let Some(relative) = relative {
                 parts.push(relative);
             }
@@ -416,4 +420,25 @@ pub fn dismiss_reminder(
         recurrence_id.as_deref(),
         &trigger_at,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reminder_describes_time_relative_to_event_start() {
+        let start = "2026-12-16T18:00:00Z".parse::<Timestamp>().unwrap();
+        let cases = [
+            ("2026-12-16T17:50:00Z", "in 10 min"),
+            ("2026-12-16T18:00:00Z", "starting now"),
+            ("2026-12-16T18:00:15Z", "started just now"),
+            ("2026-12-16T18:00:59Z", "started just now"),
+            ("2026-12-16T18:01:00Z", "started 1 min ago"),
+            ("2026-12-16T18:01:59Z", "started 1 min ago"),
+        ];
+        for (now, expected) in cases {
+            assert_eq!(relative_start(start, now.parse().unwrap()), expected);
+        }
+    }
 }
