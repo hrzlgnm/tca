@@ -245,11 +245,15 @@
     try {
       const listsPromise =
         entryTarget?.apply === 'update' ? getClockodoPickers() : getClockodoBookingPickers()
+      const preferencesPromise = getCustomerBookingPreferences().catch((err) => {
+        error = `Customer booking preferences could not be loaded: ${apiError(err).message}`
+        return []
+      })
       const [suggested, lastChoice, lists, savedPreferences] = await Promise.all([
         occurrence ? getTrackingSuggestion(occurrence.id) : Promise.resolve(null),
         occurrence || entryTarget ? Promise.resolve(null) : getLastUsedChoice(),
         listsPromise,
-        getCustomerBookingPreferences(),
+        preferencesPromise,
       ])
       suggestion = suggested
       lastUsed = lastChoice

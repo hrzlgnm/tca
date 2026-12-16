@@ -87,6 +87,7 @@ interface Served {
   /** What `get_clockodo_pickers` answers, instead of the one-service lists. */
   pickers?: unknown
   preferences?: unknown[]
+  preferencesError?: unknown
   /** What `book_tracking` rejects with, instead of answering. */
   bookError?: unknown
   updateError?: unknown
@@ -163,6 +164,7 @@ function serve(served: Served) {
             }
           )
         case 'get_customer_booking_preferences':
+          if (served.preferencesError) throw served.preferencesError
           return served.preferences ?? []
         case 'book_tracking':
         case 'restore_deleted_time_entry':
@@ -646,6 +648,27 @@ test('clicking a lane entry edits it, and Undo writes the old fields back (#126)
     edit: { expected: unknown }
   }
   expect(restored.edit.expected).toEqual(timeEntrySnapshot(booked.entry))
+})
+
+test('an entry can still be edited when saved preference loading fails', async () => {
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    pickers: entryPickers,
+    preferencesError: { kind: 'internal', message: 'local preference read failed' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  expect(await screen.findByRole('button', { name: /^Save/ })).toBeTruthy()
+  expect(
+    await screen.findByText(
+      'Customer booking preferences could not be loaded: local preference read failed',
+    ),
+  ).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
 })
 
 test('deleting from the editor removes the entry, and Undo re-books it (#126)', async () => {
