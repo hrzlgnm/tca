@@ -53,6 +53,7 @@ test('with no Account yet, Account setup is the first screen', async () => {
   serve([])
   render(App)
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
+  expect(screen.getByRole('textbox', { name: 'Add calendar via email or server' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: /Commands/ })).toBeNull()
 })
 
@@ -71,6 +72,7 @@ test('with Accounts, the week view shows; Accounts open from the palette', async
   expect(screen.getByRole('dialog', { name: 'Accounts' }).contains(document.activeElement)).toBe(
     true,
   )
+  expect(screen.getByRole('textbox', { name: 'Add calendar via email or server' })).toBeTruthy()
   expect(isInert(screen.getByRole('button', { name: /Commands/, hidden: true }))).toBe(true)
 
   // The week view's shortcuts wait while Accounts are open.
@@ -121,7 +123,7 @@ test('a slow check for Accounts never leaves setup while a lookup runs', async (
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Open the calendar' }))
   // The check is still out when a lookup starts.
-  await fireEvent.input(screen.getByLabelText(/Email or server/), {
+  await fireEvent.input(screen.getByLabelText(/Add calendar via email or server/i), {
     target: { value: 'new@example.org' },
   })
   await fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -147,7 +149,7 @@ test('Accounts stay open while an Account is being looked up', async () => {
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
   await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
-  await fireEvent.input(await screen.findByLabelText(/Email or server/), {
+  await fireEvent.input(await screen.findByLabelText(/Add calendar via email or server/i), {
     target: { value: 'new@example.org' },
   })
   await fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
