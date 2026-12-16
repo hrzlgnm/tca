@@ -114,7 +114,10 @@
         aria-selected={i === chosen}
         class:chosen={i === chosen}
         onmouseenter={() => (chosen = i)}
-        onclick={() => run(command)}
+        onclick={(event) => {
+          event.stopPropagation()
+          run(command)
+        }}
         onkeydown={() => {}}
       >
         {command.label}{#if command.key}<kbd>{command.key}</kbd>{/if}
