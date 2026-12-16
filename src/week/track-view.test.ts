@@ -298,7 +298,7 @@ test('a plain click in the empty lane opens a one-hour Time entry from the click
   const calls = serve({ tracker: ada, entries: [mockups], booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
-  await screen.findByRole('button', { name: /Website · Design/ })
+  await screen.findByRole('button', { name: /Acme · Website/ })
   const grid = document.querySelector<HTMLElement>('.grid')!
   const HOUR = 60
   const WIDTH = 700
@@ -328,7 +328,7 @@ test('dragging in the empty lane opens a Time entry spanning the drag (#126)', a
   const calls = serve({ tracker: ada, entries: [mockups], booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
-  await screen.findByRole('button', { name: /Website · Design/ })
+  await screen.findByRole('button', { name: /Acme · Website/ })
   const grid = document.querySelector<HTMLElement>('.grid')!
   const HOUR = 60
   const WIDTH = 700
@@ -337,7 +337,12 @@ test('dragging in the empty lane opens a Time entry spanning the drag (#126)', a
   const x = ((column.left + column.width * 0.82) / 100) * WIDTH
   await fireEvent.pointerDown(grid, { clientX: x, clientY: 12 * HOUR, button: 0, pointerId: 1 })
   await fireEvent.pointerMove(grid, { clientX: x, clientY: 14 * HOUR, pointerId: 1 })
+  // While dragging, the span to book previews in the lane, as a new
+  // Event's ghost does in the grid (#126).
+  const preview = await screen.findByTestId('lane-preview')
+  expect(preview.textContent).toContain('12:00 – 14:00')
   await fireEvent.pointerUp(grid, { clientX: x, clientY: 14 * HOUR, pointerId: 1 })
+  await waitFor(() => expect(screen.queryByTestId('lane-preview')).toBeNull())
   await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
@@ -371,7 +376,7 @@ test('the overlap warning shows for a manual entry but never blocks it (#126)', 
   })
   render(WeekView, { zone: 'UTC' })
 
-  await screen.findByRole('button', { name: /Website · Design/ })
+  await screen.findByRole('button', { name: /Acme · Website/ })
   const grid = document.querySelector<HTMLElement>('.grid')!
   const HOUR = 60
   const WIDTH = 700
@@ -405,7 +410,7 @@ test('clicking a lane entry edits it, and Undo writes the old fields back (#126)
   const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
   render(WeekView, { zone: 'UTC' })
 
-  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
   await fireEvent.click(await screen.findByRole('button', { name: /^Save/ }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
   const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
@@ -425,7 +430,7 @@ test('deleting from the editor removes the entry, and Undo re-books it (#126)', 
   const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
   render(WeekView, { zone: 'UTC' })
 
-  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
   await waitFor(() =>
     expect(calls).toContainEqual(['delete_time_entry', { entryId: 1, zone: 'UTC' }]),
@@ -453,7 +458,7 @@ test('an uncertain recreation is not POSTed again by Ctrl-Z after toast Undo (#1
   })
   render(WeekView, { zone: 'UTC' })
 
-  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
   await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
   await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'book_tracking')).toHaveLength(1))
@@ -467,7 +472,7 @@ test('an entry before the edit lock opens read-only, with the reason (#126)', as
   serve({ tracker: { ...ada, editLock: '2026-12-15' }, entries: [mockups] })
   render(WeekView, { zone: 'UTC' })
 
-  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
   const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
   expect(dialog.textContent).toContain('before the edit lock')
   expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull()
@@ -487,12 +492,17 @@ test('dragging a lane entry moves it on drop, keeping its span (#126)', async ()
   const calls = serve({ tracker: ada, entries: [mockups] })
   render(WeekView, { zone: 'UTC' })
 
-  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
   const from = await lanePoint(8.5)
   const to = await lanePoint(10)
   await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
   await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  // While dragging, the destination span previews in the lane.
+  const preview = await screen.findByTestId('entry-preview')
+  expect(preview.textContent).toContain('Mockups')
+  expect(preview.textContent).toContain('09:30 – 10:30')
   await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+  await waitFor(() => expect(screen.queryByTestId('entry-preview')).toBeNull())
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
   const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
@@ -511,7 +521,7 @@ test('a failed drop resyncs from Clockodo before reloading (#126 review)', async
   })
   render(WeekView, { zone: 'UTC' })
 
-  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
   const from = await lanePoint(8.5)
   const to = await lanePoint(10)
   await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
@@ -556,7 +566,7 @@ test('Ctrl+dragging a lane entry copies it on drop, unlinked (#126)', async () =
   const calls = serve({ tracker: ada, entries: [mockups], booked: manualBooked })
   render(WeekView, { zone: 'UTC' })
 
-  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
   const from = await lanePoint(8.5)
   const to = await lanePoint(12)
   await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
@@ -577,7 +587,7 @@ test('Shift+drop opens the editor on the pending move; Esc applies nothing (#126
   const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
   render(WeekView, { zone: 'UTC' })
 
-  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
   const from = await lanePoint(8.5)
   const to = await lanePoint(12)
   await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
@@ -596,7 +606,7 @@ test('Escape on the focused lane button mid-drag cancels the pending move (#126 
   const calls = serve({ tracker: ada, entries: [mockups] })
   render(WeekView, { zone: 'UTC' })
 
-  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
   const from = await lanePoint(8.5)
   const to = await lanePoint(12)
   await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
@@ -622,12 +632,12 @@ test('an entry turns read-only in the mounted view when the lock boundary advanc
   serve({ tracker, entries: [mockups] })
   render(WeekView, { zone: 'UTC' })
 
-  await screen.findByRole('button', { name: /Website · Design/ })
+  await screen.findByRole('button', { name: /Acme · Website/ })
   // The boundary crosses the entry's day: the next status read reports
   // it, and the mounted view's next opening is read-only.
   tracker.editLock = '2026-12-15'
   await fireEvent.focus(window)
-  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
 
   const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
   expect(dialog.textContent).toContain('before the edit lock')
@@ -646,7 +656,7 @@ test('saving a DST-fold entry unchanged keeps both original instants (#126 revie
   const calls = serve({ tracker: ada, entries: [fold], pickers: entryPickers })
   render(WeekView, { zone: 'Europe/Berlin' })
 
-  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
   await fireEvent.click(await screen.findByRole('button', { name: /^Save/ }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
   const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
@@ -728,7 +738,7 @@ test('dragging in the lane to midnight books to the day boundary (#126 review)',
   const calls = serve({ tracker: ada, entries: [mockups], booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
-  await screen.findByRole('button', { name: /Website · Design/ })
+  await screen.findByRole('button', { name: /Acme · Website/ })
   const grid = document.querySelector<HTMLElement>('.grid')!
   const HOUR = 60
   const WIDTH = 700
@@ -824,7 +834,7 @@ test('dragging a second-pass fold entry keeps its pass (#126 review)', async () 
   const calls = serve({ tracker: ada, entries: [fold], pickers: entryPickers })
   render(WeekView, { zone: 'Europe/Berlin' })
 
-  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
   const grid = document.querySelector<HTMLElement>('.grid')!
   const HOUR = 60
   const WIDTH = 700
@@ -846,13 +856,47 @@ test('dragging a second-pass fold entry keeps its pass (#126 review)', async () 
   })
 })
 
+test('a drag into the spring-forward gap previews where the drop books (#134 review)', async () => {
+  vi.setSystemTime(new Date('2026-03-25T10:00:00Z'))
+  // 01:00–01:30 CET on the Sunday clocks skip 02:00–03:00.
+  const early = {
+    ...mockups,
+    id: 9,
+    start: '2026-03-29T00:00:00Z',
+    end: '2026-03-29T00:30:00Z',
+    text: 'Gap move',
+  }
+  const calls = serve({ tracker: ada, entries: [early], pickers: entryPickers })
+  render(WeekView, { zone: 'Europe/Berlin' })
+
+  const run = await screen.findByRole('button', { name: /Gap move/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const column = columns(weekDays('2026-03-25'), '2026-03-25')[6]
+  const x = ((column.left + column.width * 0.82) / 100) * WIDTH
+  const from = { clientX: x, clientY: 1.25 * HOUR }
+  // 02:30 on the wall does not exist that day: the drop books 03:30.
+  const to = { clientX: x, clientY: 2.75 * HOUR }
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  const preview = await screen.findByTestId('entry-preview')
+  expect(preview.textContent).toContain('03:30 – 04:00')
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({ start: '2026-03-29T01:30:00Z', end: '2026-03-29T02:00:00Z' })
+})
+
 test('opening the editor during a pending drop shows the settled fields (#126 review)', async () => {
   let release!: () => void
   const gate = new Promise<void>((resolve) => (release = resolve))
   const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers, updateGate: gate })
   render(WeekView, { zone: 'UTC' })
 
-  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
   const from = await lanePoint(8.5)
   const to = await lanePoint(10)
   await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
@@ -956,8 +1000,8 @@ test('a tracked Event shows its check and c opens its entry instead of booking t
   expect(calls.map(([cmd]) => cmd)).not.toContain('get_clockodo_pickers')
 })
 
-test('c on a tracked Event opens its entry even with the lane hidden', async () => {
-  localStorage.setItem('tca.timeLane', 'off')
+test('c on a tracked Event does nothing in the Calendar view (#134)', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
   const planning = {
     ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
     trackedEntryId: 1,
@@ -969,10 +1013,11 @@ test('c on a tracked Event opens its entry even with the lane hidden', async () 
   })
   render(WeekView, { zone: 'UTC' })
 
-  await screen.findByRole('article', { name: /Planning/ })
+  const card = await screen.findByRole('article', { name: /Planning/ })
+  expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  expect(await screen.findByRole('dialog', { name: /Time entry: Acme/ })).toBeTruthy()
+  expect(screen.queryByRole('dialog')).toBeNull()
 })
 
 test('a cleared time field disables booking instead of breaking the dialog', async () => {

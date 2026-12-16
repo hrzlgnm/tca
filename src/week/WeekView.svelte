@@ -88,6 +88,7 @@
   } from './layout'
   import EventPopover, { type Draft, type Saved } from './EventPopover.svelte'
   import {
+    LANE_SHARE,
     clearOfRuns,
     dayTotals,
     duration,
@@ -121,7 +122,14 @@
     localeRule?: WeekRule
   } = $props()
 
-  const HOUR = 60
+  /** The working day the view opens on and fits on screen. */
+  const DAY_FROM = 8
+  const DAY_TO = 18
+  /** The scroller's height, for fitting the working day. */
+  let viewHeight = $state(0)
+  /** Pixels per hour: the working day fills the view, never below 60
+   * (whole pixels, so the hour lines stay crisp). */
+  const HOUR = $derived(Math.max(60, Math.floor(viewHeight / (DAY_TO - DAY_FROM))))
 
   // The week rule: the WebView locale's, with the first day overridable
   // from the palette and remembered across starts (ADR 0007: view state
@@ -230,17 +238,28 @@
   let timeEntries = $state<TimeEntryView[]>([])
   /** The Clockodo Time tracker, `null` when none is connected. */
   let tracker = $state<TimeTrackerStatus | null>(null)
-  // The lane's toggle (`w`), remembered across starts.
+  // The week view (`w` cycles it), remembered across starts (#134):
+  // Calendar, Calendar + Time entries, or Time entries alone.
+  type WeekViewMode = 'calendar' | 'combined' | 'entries'
+  const VIEW_KEY = 'tca.weekView'
   const LANE_KEY = 'tca.timeLane'
-  let laneOn = $state(savedLane())
-  function savedLane() {
+  let storedView = $state<WeekViewMode>(savedView())
+  function savedView(): WeekViewMode {
     try {
-      return localStorage.getItem(LANE_KEY) !== 'off'
+      const view = localStorage.getItem(VIEW_KEY)
+      if (view === 'calendar' || view === 'combined' || view === 'entries') return view
+      // First read under the new key: the old lane toggle's choice.
+      return localStorage.getItem(LANE_KEY) === 'off' ? 'calendar' : 'combined'
     } catch {
-      // Storage refused: the lane shows.
-      return true
+      // Storage refused: the lane shows, as it always has.
+      return 'combined'
     }
   }
+  // Without a connected tracker the stored view is kept but the week
+  // behaves as Calendar (#134); a tracker that needs login still counts
+  // as connected, so its Time-entry views stay.
+  const view = $derived<WeekViewMode>(tracker ? storedView : 'calendar')
+  const laneShare = $derived(view === 'entries' ? 1 : LANE_SHARE)
   let laneOpen = $state<{ run: LaneRun; anchor: Element } | null>(null)
   let error = $state<string | null>(null)
   let syncing = $state(false)
@@ -392,7 +411,8 @@
       void readTracker()
       return
     }
-    if (tracker.needsLogin) return
+    // The Calendar view refreshes no Time entries (#134).
+    if (view === 'calendar' || tracker.needsLogin) return
     // Status too: the rolling edit-lock boundary moves with the day,
     // and a cached status would keep yesterday's answer (#126 review).
     void readTracker()
@@ -407,9 +427,12 @@
     await refreshTimeEntries(visibleDays[0], visibleDays.at(-1)!, zone).catch(() => {})
     await load()
   }
+  const calendarOnly = $derived(view === 'calendar')
   $effect(() => {
     void days
     void zone
+    // Leaving Calendar refreshes the lane it skipped (#134 review).
+    void calendarOnly
     if (tracker && !tracker.needsLogin) untrack(refreshEntries)
   })
 
@@ -418,15 +441,27 @@
     document.querySelector<HTMLElement>('button.run')?.focus()
   }
 
-  function toggleLane() {
-    laneOn = !laneOn
+  function setView(next: WeekViewMode) {
+    storedView = next
     try {
-      localStorage.setItem(LANE_KEY, laneOn ? 'on' : 'off')
+      localStorage.setItem(VIEW_KEY, next)
+      localStorage.removeItem(LANE_KEY)
     } catch {
       // Storage refused: the choice holds until the app closes.
     }
-    if (!laneOn) laneOpen = null
+    // A press begun in the old view must not act in the new one.
+    cancelGestures()
+    // Calendar has no tracking: the lane popover and any open booking
+    // or entry editor close with it (#134 review).
+    if (next === 'calendar') {
+      laneOpen = null
+      tracking = null
+    }
+    // No Event is drawn in the Time entries view, so none stays selected.
+    if (next === 'entries') select(null)
   }
+  const cycleView = () =>
+    setView(view === 'calendar' ? 'combined' : view === 'combined' ? 'entries' : 'calendar')
 
   /** An open popover follows a reload's read-only state; its draft stays.
    * A Calendar that turns Disabled closes the popover and the tracking
@@ -572,11 +607,18 @@
         }),
   )
   const cards = $derived(placeTimed([...shown, ...ghosts], visibleDays, zone))
-  // The lane: only on days with Time entries, which squeeze their Events.
-  const runs = $derived(tracker && laneOn ? placeRuns(timeEntries, visibleDays, zone) : [])
-  const laneDays = $derived(new Set(runs.map((run) => run.day)))
+  // The lane: in the combined view only on days with Time entries, which
+  // squeeze their Events; in the Time entries view on every day (#134).
+  const runs = $derived(
+    tracker && view !== 'calendar' ? placeRuns(timeEntries, visibleDays, zone) : [],
+  )
+  const laneDays = $derived(
+    view === 'entries'
+      ? new Set(visibleDays.map((_, day) => day))
+      : new Set(runs.map((run) => run.day)),
+  )
   const notTracked = $derived(
-    runs.length
+    view !== 'calendar'
       ? clearOfRuns(
           untracked(shown, timeEntries, visibleDays, zone).filter((span) => laneDays.has(span.day)),
           runs,
@@ -584,9 +626,29 @@
         )
       : [],
   )
-  const totals = $derived(runs.length ? dayTotals(shown, timeEntries, visibleDays, zone) : [])
-  const eventColumn = (day: number) => (laneDays.has(day) ? squeezed(cols[day]) : cols[day])
-  const bars = $derived(placeAllDay(shown, visibleDays))
+  const totals = $derived(
+    view === 'entries' || runs.length ? dayTotals(shown, timeEntries, visibleDays, zone) : [],
+  )
+  const eventColumn = (day: number) =>
+    view === 'combined' && laneDays.has(day) ? squeezed(cols[day]) : cols[day]
+  // One Tab order through the lane (#134): each day's runs and bookable
+  // "not tracked" spans together, by day and time.
+  type LaneItem =
+    | { kind: 'run'; day: number; start: number; run: LaneRun }
+    | { kind: 'span'; day: number; start: number; span: (typeof notTracked)[number]; i: number }
+  const laneItems = $derived<LaneItem[]>(
+    [
+      ...runs.map((run): LaneItem => ({ kind: 'run', day: run.day, start: run.start, run })),
+      ...notTracked.map((span, i): LaneItem => ({
+        kind: 'span',
+        day: span.day,
+        start: span.start,
+        span,
+        i,
+      })),
+    ].sort((a, b) => a.day - b.day || a.start - b.start),
+  )
+  const bars = $derived(view === 'entries' ? [] : placeAllDay(shown, visibleDays))
   const allDayRows = $derived(Math.max(1, ...bars.map((bar) => bar.row + 1)))
 
   /** A timed view of `start`..`end` with nothing else known. */
@@ -889,6 +951,7 @@
   /** The palette/shortcut span: the selected day (else today's, else the
    * first shown) at the current time for one hour (#126). */
   function bookManualNow() {
+    if (view === 'calendar') return
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
     const selectedSpan = selected ? span(selected) : null
     // An All-day Event's start is its date itself (#126 review).
@@ -914,25 +977,35 @@
       grid ?? null,
     )
   }
+  // The Calendar view has no tracking actions at all (#134): `c`, the
+  // palette's and popover's tracking commands all read this one gate.
   const trackable = (occurrence: OccurrenceView) =>
-    !!tracker && !tracker.needsLogin && !occurrence.allDay && !isGhost(occurrence)
+    view !== 'calendar' &&
+    !!tracker &&
+    !tracker.needsLogin &&
+    !occurrence.allDay &&
+    !isGhost(occurrence)
 
   /** Opens the booking dialog, or the entry an already tracked
-   * Occurrence went into instead of booking twice. */
-  async function track(occurrence: OccurrenceView) {
+   * Occurrence went into instead of booking twice. `anchor` is the
+   * "not tracked" span in the Time entries view, where no card is drawn
+   * to anchor at (#134). */
+  async function track(occurrence: OccurrenceView, anchor?: Element) {
     if (!trackable(occurrence)) return
-    select(occurrence)
+    if (view !== 'entries') select(occurrence)
     closePopover()
     const entryId = occurrence.trackedEntryId
     if (entryId !== null) {
-      if (!laneOn) toggleLane()
       await tick()
       const run = runs.find((one) => one.ids.includes(entryId))
-      if (run) laneOpen = { run, anchor: cardElement(occurrence) ?? document.body }
+      if (run) laneOpen = { run, anchor: anchor ?? cardElement(occurrence) ?? document.body }
       else say('Tracked in Clockodo')
       return
     }
-    tracking = { target: { kind: 'event', occurrence }, anchor: cardElement(occurrence) }
+    tracking = {
+      target: { kind: 'event', occurrence },
+      anchor: anchor ?? cardElement(occurrence),
+    }
   }
 
   function booked(result: Booked) {
@@ -1391,13 +1464,37 @@
   /** A press in a drawn lane's empty strip (#126): click books one hour,
    * a drag books its span. Entries themselves keep their popover —
    * editing them is the stacked follow-up. */
-  let laneDrag: {
+  let laneDrag = $state<{
     start: WallTime
     end: WallTime
     x: number
     y: number
     travelled: boolean
-  } | null = null
+  } | null>(null)
+  /** The span a lane press books: the drag's (either direction) once it
+   * travels, else one hour from the press. Shared by the drop and the
+   * preview drawn while dragging, as a new Event's ghost is (#126). */
+  function laneSpan(pending: NonNullable<typeof laneDrag>) {
+    const backwards = pending.travelled && pending.end < pending.start
+    return {
+      from: backwards ? pending.end : pending.start,
+      to: pending.travelled
+        ? backwards
+          ? pending.start
+          : pending.end
+        : shiftWall(pending.start, 60),
+    }
+  }
+  const lanePreview = $derived.by(() => {
+    if (!laneDrag) return null
+    const { from, to } = laneSpan(laneDrag)
+    const day = splitWall(from).day
+    const column = visibleDays.indexOf(day)
+    if (column < 0) return null
+    const start = splitWall(from).minutes / 60
+    const end = splitWall(to).day === day ? splitWall(to).minutes / 60 : 24
+    return end > start ? { column, start, end } : null
+  })
   let drag: {
     kind: 'create' | 'move' | 'resize'
     occurrence: OccurrenceView | null
@@ -1434,20 +1531,61 @@
 
   /** A press on a lane entry (#126): drag to move or copy it, click to
    * edit. Read-only entries never start a drag. */
-  let entryDrag: {
+  let entryDrag = $state<{
     entry: TimeEntryView
     /** Minutes from the press point back to the entry's start. */
     offset: number
     x: number
     y: number
     travelled: boolean
-  } | null = null
+    /** The latest pointer point on the grid, for the drag preview. */
+    point: WallTime | null
+  } | null>(null)
+  /** Where a drag of `entry` to `point` places it, or null when that
+   * placement ends on another day. Shared by the drop and the preview
+   * drawn while dragging (#126). */
+  function entryPlacement(entry: TimeEntryView, offset: number, point: WallTime) {
+    const startWall = shiftWall(point, -offset)
+    // Move by elapsed delta from the entry's own instant, not by
+    // rebuilding wall labels: in a repeated hour the labels cannot
+    // tell first from second pass, but the grab's pass is the entry's
+    // own (#126 review). An unchanged placement falls out as entry.start.
+    const startMs =
+      Date.parse(entry.start) +
+      (Date.parse(zonedInstant(startWall, zone)) -
+        Date.parse(zonedInstant(wallAt(entry.start, zone), zone)))
+    const at = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z')
+    const start = at(startMs)
+    // Elapsed, not wall-clock, duration: across a DST transition the
+    // wall labels stretch or fold, the span of work must not (#126 review).
+    const end = at(startMs + (Date.parse(entry.end) - Date.parse(entry.start)))
+    if (splitWall(wallAt(end, zone)).day !== splitWall(startWall).day) return null
+    return { startWall, start, end }
+  }
+  const entryPreview = $derived.by(() => {
+    if (!entryDrag?.travelled || !entryDrag.point) return null
+    const placed = entryPlacement(entryDrag.entry, entryDrag.offset, entryDrag.point)
+    if (!placed) return null
+    // From the placed instant, as the drop books it, not the pointer's
+    // wall label: they differ across a DST transition (#134 review).
+    const startAt = splitWall(wallAt(placed.start, zone))
+    const column = visibleDays.indexOf(startAt.day)
+    if (column < 0) return null
+    const start = startAt.minutes / 60
+    const endWall = splitWall(wallAt(placed.end, zone)).minutes / 60
+    const elapsed = (Date.parse(placed.end) - Date.parse(placed.start)) / 3_600_000
+    const end = Math.min(24, Math.max(endWall, start + elapsed))
+    return end > start ? { column, start, end } : null
+  })
   /** Set by a travelled entry drag, so its trailing click does not
    * reopen the editor it just applied. */
   let suppressLaneClick = false
 
   function onGridDown(event: PointerEvent) {
     if (event.button !== 0 || asking) return
+    // A bookable span is a button of its own: its click tracks the Event,
+    // never an empty-lane booking (#134 review).
+    if ((event.target as Element).closest('button.untracked:not(:disabled)')) return
     const card = (event.target as Element).closest<HTMLElement>('[data-key]')
     // A lane entry's press owns the gesture before the card logic below
     // dismisses data-key elements that are not Occurrences (#126).
@@ -1463,6 +1601,7 @@
           x: event.clientX,
           y: event.clientY,
           travelled: false,
+          point: null,
         }
         // Capture on the pressed entry itself: capturing the whole
         // grid retargets the release and eats its click (#126 review).
@@ -1480,7 +1619,7 @@
       const column = visibleDays.indexOf(splitWall(point).day)
       const pct = acrossPct(event.clientX)
       if (column >= 0 && laneDays.has(column) && pct !== null) {
-        const lane = laneBox(cols[column])
+        const lane = laneBox(cols[column], laneShare)
         if (pct >= lane.left && pct <= lane.left + lane.width) {
           laneDrag = {
             start: point,
@@ -1494,6 +1633,9 @@
         }
       }
     }
+    // The Time entries view draws no Events (#134): a press the lane
+    // above did not take (a needs-login lane) starts nothing there.
+    if (view === 'entries') return
     let kind: 'create' | 'move' | 'resize' = 'create'
     let origin = { start: point, end: shiftWall(point, SNAP), length: SNAP }
     if (occurrence) {
@@ -1507,6 +1649,19 @@
     const grip = wallMinutes(origin.start, point)
     drag = { kind, occurrence, x: event.clientX, y: event.clientY, grip, origin, travelled: false }
     grid?.setPointerCapture?.(event.pointerId)
+  }
+
+  /** Ends every pending press without applying it: a touch the browser
+   * took over (scroll, gesture) (#126 review), or a view change. */
+  function cancelGestures() {
+    entryDrag = null
+    laneDrag = null
+    suppressLaneClick = false
+    if (drag?.occurrence) {
+      unmove(drag.occurrence)
+      restoreStagedPreview(drag.occurrence)
+    } else if (drag) ghost = null
+    drag = null
   }
 
   /** Applies a dropped entry drag (#126): modifiers are read at the
@@ -1542,21 +1697,9 @@
     if (!fresh) return
     pending = { ...pending, entry: fresh }
     const { entry } = pending
-    const startWall = shiftWall(point, -pending.offset)
-    // Move by elapsed delta from the entry's own instant, not by
-    // rebuilding wall labels: in a repeated hour the labels cannot
-    // tell first from second pass, but the grab's pass is the entry's
-    // own (#126 review). An unchanged placement falls out as entry.start.
-    const startMs =
-      Date.parse(entry.start) +
-      (Date.parse(zonedInstant(startWall, zone)) -
-        Date.parse(zonedInstant(wallAt(entry.start, zone), zone)))
-    const start = new Date(startMs).toISOString().replace(/\.000Z$/, 'Z')
-    // Elapsed, not wall-clock, duration: across a DST transition the
-    // wall labels stretch or fold, the span of work must not (#126 review).
-    const elapsed = Date.parse(entry.end) - Date.parse(entry.start)
-    const end = new Date(Date.parse(start) + elapsed).toISOString().replace(/\.000Z$/, 'Z')
-    if (splitWall(wallAt(end, zone)).day !== splitWall(startWall).day) return
+    const placement = entryPlacement(entry, pending.offset, point)
+    if (!placement) return
+    const { startWall, start, end } = placement
     const span = { start, end }
     const placed = { ...entry, ...span }
     if (event.shiftKey) {
@@ -1635,6 +1778,8 @@
     if (entryDrag) {
       if (Math.hypot(event.clientX - entryDrag.x, event.clientY - entryDrag.y) >= 4) {
         entryDrag.travelled = true
+        const point = pointAt(event.clientX, event.clientY)
+        if (point) entryDrag.point = point
       }
       return
     }
@@ -1688,12 +1833,7 @@
     if (laneDrag) {
       const pending = laneDrag
       laneDrag = null
-      const from = pending.travelled && pending.end < pending.start ? pending.end : pending.start
-      const to = pending.travelled
-        ? pending.end < pending.start
-          ? pending.start
-          : pending.end
-        : shiftWall(pending.start, 60)
+      const { from, to } = laneSpan(pending)
       if (to > from) {
         bookManual({ start: zonedInstant(from, zone), end: zonedInstant(to, zone) }, grid ?? null)
       }
@@ -1733,6 +1873,7 @@
   }
 
   function onGridDouble(event: MouseEvent) {
+    if (view === 'entries') return
     if ((event.target as Element).closest('[data-key]')) return
     const point = pointAt(event.clientX, event.clientY)
     if (!point) return
@@ -1782,8 +1923,10 @@
     }
   }
 
-  /** Every Occurrence in time order, for Tab: only those on drawn days. */
+  /** Every Occurrence in time order, for Tab: only those on drawn days.
+   * The Time entries view draws none, so Tab is the lane's there (#134). */
   function step(by: 1 | -1) {
+    if (view === 'entries') return
     const tabbable = shown.filter((occurrence) =>
       touchesDays(occurrence, days, zone).some((day) => visibleDaySet.has(day)),
     )
@@ -1801,6 +1944,7 @@
 
   /** The selection's keys, for the status line and onkeydown. */
   function selectionKey(event: KeyboardEvent): boolean {
+    if (view === 'entries') return false
     const occurrence = selected
     if (!occurrence) return false
     const arrows: Record<string, [number, number]> = {
@@ -1904,9 +2048,13 @@
       },
     },
     ...(tracker
-      ? [{ label: laneOn ? 'Hide Time entries' : 'Show Time entries', key: 'w', run: toggleLane }]
+      ? [
+          { label: 'View: Calendar', run: () => setView('calendar') },
+          { label: 'View: Calendar + Time entries', run: () => setView('combined') },
+          { label: 'View: Time entries', run: () => setView('entries') },
+        ]
       : []),
-    ...(tracker && !tracker.needsLogin
+    ...(tracker && !tracker.needsLogin && view !== 'calendar'
       ? [{ label: 'Book a Time entry in Clockodo', key: 'b', run: bookManualNow }]
       : []),
     {
@@ -1988,8 +2136,11 @@
       if (event.key === 'Escape') laneOpen = null
       return
     }
-    // A focused run keeps a button's own keys; Escape leaves the lane.
-    const onRun = (event.target as Element | null)?.closest?.<HTMLElement>('button.run')
+    // A focused run or bookable "not tracked" span keeps a button's own
+    // keys; Escape leaves the lane (#134).
+    const onRun = (event.target as Element | null)?.closest?.<HTMLElement>(
+      'button.run, button.untracked',
+    )
     if (onRun && ['Enter', ' ', 'Tab'].includes(event.key)) return
     if (onRun && event.key === 'Escape') {
       onRun.blur()
@@ -2000,6 +2151,10 @@
       '.legend button, .allhidden button',
     )
     if (onToggle && ['Enter', ' '].includes(event.key)) return
+    // The view switch keeps Tab too: it moves on through the header
+    // (#134 review).
+    const onSwitch = (event.target as Element | null)?.closest?.('.viewswitch button')
+    if (onSwitch && ['Enter', ' ', 'Tab'].includes(event.key)) return
     // The popover and the scope prompt take their own keys.
     if (paused || palette || editing || asking || tracking || typing(event.target)) return
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -2022,7 +2177,22 @@
       else select(null)
       return
     }
+    // `c` on a focused bookable span books its Occurrence (#134).
+    const onSpan = (event.target as Element | null)?.closest?.<HTMLElement>(
+      'button.untracked[data-untracked]',
+    )
+    if (onSpan && event.key === 'c' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const span = notTracked[Number(onSpan.dataset.untracked)]
+      const under = span && spanOccurrence(span)
+      if (under) {
+        event.preventDefault()
+        void track(under, onSpan)
+      }
+      return
+    }
     if (event.key === 'Tab' && !picking) {
+      // No Events to step to in the Time entries view: Tab walks the lane.
+      if (view === 'entries') return
       event.preventDefault()
       step(event.shiftKey ? -1 : 1)
       return
@@ -2032,6 +2202,12 @@
       return
     }
     if (event.ctrlKey || event.metaKey || event.altKey) return
+    // `w` steps through the three views (#134); the palette jumps to one.
+    if (event.key === 'w' && tracker) {
+      event.preventDefault()
+      cycleView()
+      return
+    }
     const run =
       event.key === '/' ? openPalette : commands.find((command) => command.key === event.key)?.run
     if (!run) return
@@ -2044,8 +2220,17 @@
     staged = null
   })
 
+  // Open on the working day, and keep the same hour at the top when a
+  // resize changes the hour height.
+  let shownHour = 0
+  $effect(() => {
+    const hour = HOUR
+    if (!scroller || !viewHeight) return
+    scroller.scrollTop = shownHour ? (scroller.scrollTop * hour) / shownHour : hour * DAY_FROM
+    shownHour = hour
+  })
+
   onMount(() => {
-    if (scroller) scroller.scrollTop = HOUR * 7.5
     const clock = setInterval(() => (now = Date.now()), 30_000)
     // Until the user picks a theme, the label follows the system's.
     const system = window.matchMedia?.('(prefers-color-scheme: dark)')
@@ -2287,7 +2472,17 @@
          header so a sync never shifts the grid. -->
     <span class="syncing" role="status">{syncing ? 'Syncing…' : ''}</span>
     {#if tracker}
-      <button class="lanetoggle" aria-pressed={laneOn} onclick={toggleLane}>Time entries</button>
+      <span class="viewswitch" role="group" aria-label="Week view">
+        <button aria-pressed={view === 'calendar'} onclick={() => setView('calendar')}>
+          Calendar
+        </button>
+        <button aria-pressed={view === 'combined'} onclick={() => setView('combined')}>
+          Calendar + Time entries
+        </button>
+        <button aria-pressed={view === 'entries'} onclick={() => setView('entries')}>
+          Time entries
+        </button>
+      </span>
     {/if}
     <button class="cmd" onclick={openPalette}><kbd>Ctrl K</kbd> Commands</button>
   </header>
@@ -2340,7 +2535,7 @@
 
   <div class="allday">
     <div class="gutter"></div>
-    <div class="adrow" style="height:{allDayRows * 24 + 8}px">
+    <div class="adrow" style="height:{view === 'entries' ? 0 : allDayRows * 24 + 8}px">
       {#each bars as bar (key(bar.occurrence) + '/all-day')}
         {@const first = cols[bar.first]}
         {@const last = cols[bar.first + bar.span - 1]}
@@ -2366,7 +2561,7 @@
     </div>
   </div>
 
-  <div class="scroll" bind:this={scroller}>
+  <div class="scroll" bind:this={scroller} bind:clientHeight={viewHeight}>
     <div class="body">
       <div class="gutter hours" aria-hidden="true">
         {#each { length: 24 } as _, hour (hour)}
@@ -2376,23 +2571,13 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="grid"
+        class:entries={view === 'entries'}
         style="height:{24 * HOUR}px; --hour:{HOUR}px"
         bind:this={grid}
         onpointerdown={onGridDown}
         onpointermove={onGridMove}
         onpointerup={onGridUp}
-        onpointercancel={() => {
-          // A touch the browser took over (scroll, gesture) ends lane
-          // and entry drags without applying anything (#126 review).
-          entryDrag = null
-          laneDrag = null
-          suppressLaneClick = false
-          if (drag?.occurrence) {
-            unmove(drag.occurrence)
-            restoreStagedPreview(drag.occurrence)
-          } else if (drag) ghost = null
-          drag = null
-        }}
+        onpointercancel={cancelGestures}
         ondblclick={onGridDouble}
       >
         <!-- Columns are kept across weeks, so their widths slide. -->
@@ -2404,121 +2589,168 @@
           ></div>
         {/each}
         {#key days[0]}
-          <div class="cards" in:fade={{ duration: motion(120) }}>
-            {#each cards as card, i (`${key(card.occurrence)}/${card.day}`)}
-              {@const box = cardBox(card, eventColumn(card.day))}
-              {@const from = clockText(card.start)}
-              {@const to = clockText(card.endLabel)}
-              {@const ghostly = isGhost(card.occurrence)}
-              <article
-                class="ev"
-                class:ghost={ghostly}
-                class:selected={key(card.occurrence) === selectedKey}
-                class:movable={movable(card.occurrence)}
-                data-key={ghostly ? 'ghost' : key(card.occurrence)}
-                aria-current={key(card.occurrence) === selectedKey || undefined}
-                class:stacked={card.lane > 0 && card.lanes === 2}
-                class:short={card.end - card.start < 0.5}
-                class:pending={card.occurrence.pending}
-                class:conflict={card.occurrence.conflict}
-                aria-label="{card.occurrence.title}, {from}–{to}"
-                title={card.occurrence.conflict
-                  ? 'Not synced: a Conflict waits for you'
-                  : card.occurrence.pending
-                    ? 'Not synced yet'
-                    : undefined}
-                style="top:{card.start * HOUR + 1}px; height:{Math.max(
-                  card.end - card.start,
-                  MIN_CARD_HOURS,
-                ) *
-                  HOUR -
-                  3}px; left:calc({box.left}% + 3px); width:calc({box.width}% - 6px); z-index:{card.lane +
-                  1}; --c:{ghostly ? 'var(--accent)' : colorOf.get(card.occurrence.id.calendarId)}"
-                in:fly={{
-                  y: 10,
-                  duration: motion(260),
-                  delay: motion(Math.min(i, 30) * 10),
-                  easing: backOut,
-                }}
-              >
-                <div class="t">
-                  {#if card.occurrence.trackedEntryId !== null}<span
-                      class="check"
-                      title="Tracked in Clockodo"
-                    >
-                      ✓
-                    </span>{/if}{card.occurrence.title}
-                </div>
-                {#if card.end - card.start >= 0.75}
-                  <div class="m">{from} – {to}</div>
-                {/if}
-              </article>
-            {/each}
-          </div>
+          {#if view !== 'entries'}
+            <div class="cards" in:fade={{ duration: motion(120) }}>
+              {#each cards as card, i (`${key(card.occurrence)}/${card.day}`)}
+                {@const box = cardBox(card, eventColumn(card.day))}
+                {@const from = clockText(card.start)}
+                {@const to = clockText(card.endLabel)}
+                {@const ghostly = isGhost(card.occurrence)}
+                <article
+                  class="ev"
+                  class:ghost={ghostly}
+                  class:selected={key(card.occurrence) === selectedKey}
+                  class:movable={movable(card.occurrence)}
+                  data-key={ghostly ? 'ghost' : key(card.occurrence)}
+                  aria-current={key(card.occurrence) === selectedKey || undefined}
+                  class:stacked={card.lane > 0 && card.lanes === 2}
+                  class:short={card.end - card.start < 0.5}
+                  class:pending={card.occurrence.pending}
+                  class:conflict={card.occurrence.conflict}
+                  aria-label="{card.occurrence.title}, {from}–{to}"
+                  title={card.occurrence.conflict
+                    ? 'Not synced: a Conflict waits for you'
+                    : card.occurrence.pending
+                      ? 'Not synced yet'
+                      : undefined}
+                  style="top:{card.start * HOUR + 1}px; height:{Math.max(
+                    card.end - card.start,
+                    MIN_CARD_HOURS,
+                  ) *
+                    HOUR -
+                    3}px; left:calc({box.left}% + 3px); width:calc({box.width}% - 6px); z-index:{card.lane +
+                    1}; --c:{ghostly
+                    ? 'var(--accent)'
+                    : colorOf.get(card.occurrence.id.calendarId)}"
+                  in:fly={{
+                    y: 10,
+                    duration: motion(260),
+                    delay: motion(Math.min(i, 30) * 10),
+                    easing: backOut,
+                  }}
+                >
+                  <div class="t">
+                    {#if card.occurrence.trackedEntryId !== null}<span
+                        class="check"
+                        title="Tracked in Clockodo"
+                      >
+                        ✓
+                      </span>{/if}{card.occurrence.title}
+                  </div>
+                  {#if card.end - card.start >= 0.75}
+                    <div class="m">{from} – {to}</div>
+                  {/if}
+                </article>
+              {/each}
+            </div>
+          {/if}
         {/key}
-        {#each notTracked as span, i (i)}
-          {@const box = laneBox(cols[span.day])}
-          {@const under = spanOccurrence(span)}
-          <button
-            type="button"
-            class="untracked"
-            class:bookable={!!under}
-            title={under ? `Track “${under.title}” in Clockodo` : 'Planned, not tracked'}
-            tabindex="-1"
-            disabled={!under}
-            onclick={() => under && track(under)}
-            style="top:{span.start * HOUR}px; height:{(span.end - span.start) *
-              HOUR}px; left:{box.left}%; width:{box.width}%"
-          >
-            {#if span.end - span.start >= 0.5}<span>not tracked</span>{/if}
-          </button>
+        {#each laneItems as item (item.kind === 'run' ? `run/${item.run.day}/${item.run.ids[0]}` : `span/${item.i}`)}
+          {#if item.kind === 'span'}
+            {@const span = item.span}
+            {@const box = laneBox(cols[span.day], laneShare)}
+            {@const under = spanOccurrence(span)}
+            <button
+              type="button"
+              class="untracked"
+              class:bookable={!!under}
+              data-untracked={item.i}
+              title={under ? `Track “${under.title}” in Clockodo` : 'Planned, not tracked'}
+              disabled={!under}
+              onclick={(event) => under && track(under, event.currentTarget)}
+              style="top:{span.start * HOUR}px; height:{(span.end - span.start) *
+                HOUR}px; left:{box.left}%; width:{box.width}%"
+            >
+              {#if span.end - span.start >= 0.5}<span>not tracked</span>{/if}
+            </button>
+          {:else}
+            {@const run = item.run}
+            {@const box = laneBox(cols[run.day], laneShare)}
+            {@const label = [run.customer, run.project].filter(Boolean).join(' · ')}
+            {@const height = run.end - run.start}
+            <div
+              class="lane"
+              class:stale={tracker?.needsLogin}
+              style="top:{run.start * HOUR + 1}px; height:{Math.max(height, MIN_CARD_HOURS) * HOUR -
+                2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
+            >
+              {#each run.parts as part, pi (part.id)}
+                {@const partHeight = part.end - part.start}
+                {@const nextPart = run.parts[pi + 1]}
+                {@const targetHeight = nextPart
+                  ? Math.min(
+                      Math.max(partHeight, MIN_CARD_HOURS),
+                      Math.max(nextPart.start - part.start, partHeight),
+                    )
+                  : Math.max(partHeight, MIN_CARD_HOURS)}
+                {@const heading = part.text || label}
+                <button
+                  class="run part"
+                  class:unbillable={!run.billable}
+                  class:short={partHeight < 0.5}
+                  data-key="{LANE_PREFIX}{part.id}"
+                  style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR -
+                    (nextPart ? 0 : 2)}px"
+                  aria-label="{[part.text, label].filter(Boolean).join(', ')}, {clockText(
+                    part.startLabel,
+                  )}–{clockText(part.endLabel)}"
+                  title={tracker?.needsLogin
+                    ? 'Clockodo needs login: these Time entries may be out of date'
+                    : label}
+                  onclick={(event) => {
+                    if (suppressLaneClick) {
+                      suppressLaneClick = false
+                      return
+                    }
+                    const entry = entryById(part.id)
+                    if (entry) openEntry(entry, 'update', event.currentTarget)
+                  }}
+                >
+                  <span class="t">{heading}</span>
+                  {#if partHeight >= 0.5}
+                    <span class="m">
+                      {clockText(part.startLabel)} · {duration(part.to - part.from)}
+                    </span>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+          {/if}
         {/each}
-        {#each runs as run (`${run.day}/${run.ids[0]}`)}
-          {@const box = laneBox(cols[run.day])}
-          {@const label = [run.project, run.service].filter(Boolean).join(' · ')}
-          {@const height = run.end - run.start}
+        {#if lanePreview}
+          {@const box = laneBox(cols[lanePreview.column], laneShare)}
           <div
-            class="lane"
-            class:stale={tracker?.needsLogin}
-            style="top:{run.start * HOUR + 1}px; height:{Math.max(height, MIN_CARD_HOURS) * HOUR -
+            class="lane booking"
+            data-testid="lane-preview"
+            style="top:{lanePreview.start * HOUR + 1}px; height:{(lanePreview.end -
+              lanePreview.start) *
+              HOUR -
               2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
           >
-            {#each run.parts as part, pi (part.id)}
-              {@const partHeight = part.end - part.start}
-              {@const nextPart = run.parts[pi + 1]}
-              {@const targetHeight = nextPart
-                ? Math.min(
-                    Math.max(partHeight, MIN_CARD_HOURS),
-                    Math.max(nextPart.start - part.start, partHeight),
-                  )
-                : Math.max(partHeight, MIN_CARD_HOURS)}
-              <button
-                class="run part"
-                class:unbillable={!run.billable}
-                data-key="{LANE_PREFIX}{part.id}"
-                style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR}px"
-                aria-label="{label}, {clockText(part.startLabel)}–{clockText(part.endLabel)}"
-                title={tracker?.needsLogin
-                  ? 'Clockodo needs login: these Time entries may be out of date'
-                  : undefined}
-                onclick={(event) => {
-                  if (suppressLaneClick) {
-                    suppressLaneClick = false
-                    return
-                  }
-                  const entry = entryById(part.id)
-                  if (entry) openEntry(entry, 'update', event.currentTarget)
-                }}
-              >
-                <span class="t">{label || run.customer}</span>
-                {#if partHeight >= 0.75}
-                  <span class="m">{clockText(part.startLabel)} – {clockText(part.endLabel)}</span>
-                {/if}
-                {#if partHeight >= 0.5}<span class="m">{duration(part.to - part.from)}</span>{/if}
-              </button>
-            {/each}
+            {#if lanePreview.end - lanePreview.start >= 0.5}
+              <span>{clockText(lanePreview.start)} – {clockText(lanePreview.end)}</span>
+            {/if}
           </div>
-        {/each}
+        {/if}
+        {#if entryPreview && entryDrag}
+          {@const box = laneBox(cols[entryPreview.column], laneShare)}
+          {@const moving = entryDrag.entry}
+          <div
+            class="lane booking moving"
+            data-testid="entry-preview"
+            style="top:{entryPreview.start * HOUR + 1}px; height:{(entryPreview.end -
+              entryPreview.start) *
+              HOUR -
+              2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
+          >
+            <span class="t">
+              {moving.text || [moving.customer, moving.project].filter(Boolean).join(' · ')}
+            </span>
+            {#if entryPreview.end - entryPreview.start >= 0.5}
+              <span>{clockText(entryPreview.start)} – {clockText(entryPreview.end)}</span>
+            {/if}
+          </div>
+        {/if}
         {#if visibleDays.includes(nowAt.day)}
           {@const column = cols[visibleDays.indexOf(nowAt.day)]}
           <div class="nowall" style="top:{nowAt.hours * HOUR}px"></div>
@@ -3044,7 +3276,7 @@
     position: absolute;
     overflow: hidden;
     box-sizing: border-box;
-    border-radius: 10px;
+    border-radius: 4px;
     padding: 5px 9px;
     user-select: none;
     background: color-mix(in srgb, var(--c) 14%, var(--surface));
@@ -3228,7 +3460,38 @@
     opacity: 0.45;
     filter: grayscale(1);
   }
+  /* The span a lane press will book, drawn while dragging — the lane's
+   * counterpart to a new Event's ghost card (#126). */
+  .lane.booking {
+    box-sizing: border-box;
+    z-index: 3;
+    border: 1.5px dashed color-mix(in srgb, var(--accent) 60%, transparent);
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    color: var(--muted);
+    font-size: 0.72em;
+    font-variant-numeric: tabular-nums;
+    padding: 2px 5px;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .lane.booking.moving {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .lane.booking .t {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
   .run {
+    /* Explicit, as on .ev: the `button { all: unset }` reset leaves it
+     * content-box, growing every entry by its padding and border into
+     * the next one. */
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -3238,7 +3501,7 @@
     overflow: hidden;
     padding: 2px 5px;
     border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent);
-    border-radius: 6px;
+    border-radius: 4px;
     background: color-mix(in srgb, var(--muted) 16%, transparent);
     color: var(--fg);
     font: inherit;
@@ -3255,11 +3518,14 @@
     position: absolute;
     left: 0;
     width: 100%;
-    /* A short entry stays tappable; adjacent parts are absolutely
-     * placed, so the extra height overlaps its neighbours
-     * symmetrically instead of shifting them (#126 review). */
-    min-height: 24px;
     touch-action: none;
+  }
+  /* Drawn at its real length, like a short Event, so it never spills
+   * over the entry after it. */
+  .run.short {
+    flex-direction: row;
+    align-items: center;
+    padding-block: 0;
   }
   .run .t {
     font-weight: 600;
@@ -3273,13 +3539,14 @@
     font-variant-numeric: tabular-nums;
   }
   .untracked {
+    box-sizing: border-box;
     position: absolute;
     z-index: 1;
     margin: 0;
     border: 0;
     text-align: left;
     font-family: inherit;
-    border-radius: 6px;
+    border-radius: 4px;
     background: repeating-linear-gradient(
       135deg,
       color-mix(in srgb, #d97706 22%, transparent) 0 4px,
@@ -3299,8 +3566,37 @@
     color: var(--accent);
     font-weight: 700;
   }
-  .lanetoggle[aria-pressed='true'] {
+  .viewswitch {
+    flex: none;
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--line2);
+    border-radius: 9px;
+  }
+  .viewswitch button {
+    min-height: 24px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .viewswitch button:hover {
+    color: var(--fg);
+  }
+  .viewswitch button[aria-pressed='true'] {
     color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  /* Full-width runs read on one line in the Time entries view (#134). */
+  .grid.entries .run {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 0.5em;
+  }
+  .grid.entries .run .m {
+    white-space: nowrap;
   }
   .entry h2 {
     margin: 0 0 0.25rem;

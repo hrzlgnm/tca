@@ -8,6 +8,7 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../api'
+import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
@@ -94,6 +95,18 @@ function serve(served: Served) {
           return served.tracker ?? null
         case 'refresh_time_entries':
           return null
+        case 'get_occurrence': {
+          const { id } = args as { id: OccurrenceView['id'] }
+          return {
+            occurrence: (served.occurrences ?? []).find((one) => one.id.uid === id.uid),
+            calendarName: 'Work',
+            location: null,
+            originalZone: null,
+            organizer: null,
+            attendees: [],
+            replyState: null,
+          }
+        }
         case 'get_clockodo_pickers':
           return {
             customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [5] }],
@@ -144,14 +157,20 @@ test('Time entries run beside the day, merged back to back, with times, duration
   render(WeekView, { zone: 'UTC' })
 
   // Adjacent same-choice entries merge into one run of two targets,
-  // each showing its own span and duration (#126 review).
-  const parts = await screen.findAllByRole('button', { name: /Website · Design/ })
+  // each showing its own start and duration (#126 review).
+  const parts = await screen.findAllByRole('button', { name: /Acme · Website/ })
   expect(parts).toHaveLength(2)
-  expect(parts[0].getAttribute('aria-label')).toBe('Website · Design, 08:00–09:00')
-  expect(parts[0].textContent).toContain('1h')
-  expect(parts[1].getAttribute('aria-label')).toBe('Website · Design, 09:00–09:45')
-  // Planned 09:00–11:00, tracked until 09:45: the rest is not tracked.
+  // Each titled by its booking text, its customer and project on hover.
+  expect(parts[0].getAttribute('aria-label')).toBe('Mockups, Acme · Website, 08:00–09:00')
+  expect(parts[0].querySelector('.t')?.textContent).toBe('Mockups')
+  expect(parts[0].title).toBe('Acme · Website')
+  expect(parts[0].textContent).toContain('08:00 · 1h')
+  expect(parts[1].getAttribute('aria-label')).toBe('Review, Acme · Website, 09:00–09:45')
+  expect(parts[1].textContent).toContain('09:00 · 45m')
+  // Planned 09:00–11:00, tracked until 09:45: the rest is not tracked,
+  // and this bookable span is a Tab stop in the combined view too (#134).
   expect(screen.getAllByText('not tracked')).toHaveLength(1)
+  expect(screen.getByTitle('Track “Workshop” in Clockodo').tabIndex).toBe(0)
   const monday = screen.getAllByRole('columnheader')[0]
   expect(within(monday).getByTitle('Tracked 1h 45m, planned 2h').textContent).toContain(
     '1h 45m / 2h',
@@ -169,7 +188,7 @@ test('a run opens its editor, pre-filled from the entry (#126)', async () => {
   render(WeekView, { zone: 'UTC' })
   // The two entries merge into one run; each segment is its own target,
   // and the second opens the second entry (#126 review).
-  const runs = await screen.findAllByRole('button', { name: /Website · Design/ })
+  const runs = await screen.findAllByRole('button', { name: /Acme · Website/ })
   expect(runs).toHaveLength(2)
   await fireEvent.click(runs[1])
 
@@ -182,27 +201,79 @@ test('a run opens its editor, pre-filled from the entry (#126)', async () => {
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
-test('w hides the lane and the choice is remembered', async () => {
-  serve({ tracker: ada, entries: [mockups] })
+test('w cycles Calendar, combined and entries, and the choice is remembered', async () => {
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
+  })
   const { unmount } = render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('button', { name: /Website · Design/ })
+  await screen.findByRole('button', { name: /Acme · Website/ })
+  await screen.findByText('Workshop')
+  const pressed = (name: string) =>
+    screen.getByRole('button', { name }).getAttribute('aria-pressed')
 
+  // Default (no stored view): Calendar + Time entries, as the lane was.
+  expect(pressed('Calendar + Time entries')).toBe('true')
   await fireEvent.keyDown(window, { key: 'w' })
-  await waitFor(() => expect(screen.queryByRole('button', { name: /Website · Design/ })).toBeNull())
+  await waitFor(() => expect(pressed('Time entries')).toBe('true'))
+  expect(screen.queryByText('Workshop')).toBeNull()
+  expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'w' })
+  await waitFor(() => expect(pressed('Calendar')).toBe('true'))
+  expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
+  expect(screen.getByText('Workshop')).toBeTruthy()
   unmount()
 
   render(WeekView, { zone: 'UTC' })
-  const toggle = await screen.findByRole('button', { name: 'Time entries' })
-  expect(toggle.getAttribute('aria-pressed')).toBe('false')
-  expect(screen.queryByRole('button', { name: /Website · Design/ })).toBeNull()
-  await fireEvent.click(toggle)
-  expect(await screen.findByRole('button', { name: /Website · Design/ })).toBeTruthy()
+  await screen.findByText('Workshop')
+  expect(screen.getByRole('button', { name: 'Calendar' }).getAttribute('aria-pressed')).toBe('true')
+  expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Calendar + Time entries' }))
+  expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
+})
+
+test('the palette reaches each view (#134)', async () => {
+  serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Acme · Website/ })
+
+  for (const [query, view] of [
+    ['View: Calendar', 'Calendar'],
+    ['View: Time entries', 'Time entries'],
+    ['View: Calendar + Time entries', 'Calendar + Time entries'],
+  ] as const) {
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    await fireEvent.input(screen.getByRole('combobox'), { target: { value: query } })
+    await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: view }).getAttribute('aria-pressed')).toBe('true'),
+    )
+  }
+  expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
+})
+
+test('the old lane toggle off opens as Calendar, and on (or absent) as combined (#134)', async () => {
+  localStorage.setItem('tca.timeLane', 'off')
+  serve({ tracker: ada, entries: [mockups] })
+  const { unmount } = render(WeekView, { zone: 'UTC' })
+  const calendar = await screen.findByRole('button', { name: 'Calendar' })
+  expect(calendar.getAttribute('aria-pressed')).toBe('true')
+  expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
+  unmount()
+
+  localStorage.setItem('tca.timeLane', 'on')
+  render(WeekView, { zone: 'UTC' })
+  expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
+  expect(
+    screen.getByRole('button', { name: 'Calendar + Time entries' }).getAttribute('aria-pressed'),
+  ).toBe('true')
 })
 
 test('a tracker that needs login keeps the cached lane greyed and asks Clockodo nothing', async () => {
   const calls = serve({ tracker: { ...ada, needsLogin: true }, entries: [mockups] })
   render(WeekView, { zone: 'UTC' })
-  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
   expect(run.closest('.lane')?.classList.contains('stale')).toBe(true)
   expect(refreshes(calls)).toEqual([])
 })
@@ -239,10 +310,10 @@ test('timeEntriesChanged re-pulls the week, and clockodoChanged re-reads the tra
   expect(await screen.findByRole('button', { name: 'Time entries' })).toBeTruthy()
   entries = [mockups]
   await emit('timeEntriesChanged', null)
-  expect(await screen.findByRole('button', { name: /Website · Design/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
 })
 
-test('refused preference storage still shows the week, the lane on, and the toggle works', async () => {
+test('refused preference storage still shows the week, the lane on, and w works', async () => {
   const refuse = () => {
     throw new DOMException('refused', 'SecurityError')
   }
@@ -251,14 +322,148 @@ test('refused preference storage still shows the week, the lane on, and the togg
   try {
     serve({ tracker: ada, entries: [mockups] })
     render(WeekView, { zone: 'UTC' })
-    await screen.findByRole('button', { name: /Website · Design/ })
+    await screen.findByRole('button', { name: /Acme · Website/ })
     await fireEvent.keyDown(window, { key: 'w' })
     await waitFor(() =>
-      expect(screen.queryByRole('button', { name: /Website · Design/ })).toBeNull(),
+      expect(
+        screen.getByRole('button', { name: 'Time entries' }).getAttribute('aria-pressed'),
+      ).toBe('true'),
     )
+    await fireEvent.keyDown(window, { key: 'w' })
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull())
   } finally {
     vi.restoreAllMocks()
   }
+})
+
+test('the Time entries view draws the lane full width on every day, with hatching and totals', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    occurrences: [
+      timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z'),
+      timed('Planning', '2026-12-15T10:00:00Z', '2026-12-15T11:00:00Z'),
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(screen.queryByText('Workshop')).toBeNull()
+  expect(document.querySelector('.grid')?.classList.contains('entries')).toBe(true)
+  const monday = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+  expect(run.closest<HTMLElement>('.lane')?.style.left).toContain(`${monday.left}%`)
+  // Monday's uncovered planned time and Tuesday's (a day with no entries
+  // at all) both hatch, and Tuesday's header still totals the day.
+  expect(screen.getAllByText('not tracked')).toHaveLength(2)
+  const tuesday = screen.getAllByRole('columnheader')[1]
+  expect(within(tuesday).getByTitle('Tracked 0m, planned 1h').textContent).toContain('0m / 1h')
+})
+
+test('a press in the Time entries view books a Time entry, never an Event (#134, #126)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  const calls = serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Acme · Website/ })
+
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  // Tuesday has no Time entries, but the entries view's lane is every day.
+  const tuesday = columns(weekDays('2026-12-16'), '2026-12-16')[1]
+  const at = { clientX: ((tuesday.left + 2) / 100) * WIDTH, clientY: 12 * HOUR }
+  await fireEvent.pointerDown(grid, { ...at, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { ...at, clientY: 14 * HOUR, pointerId: 1 })
+  await fireEvent.pointerUp(grid, { ...at, clientY: 14 * HOUR, pointerId: 1 })
+
+  expect(await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeTruthy()
+  expect(calls.map(([cmd]) => cmd)).not.toContain('create_event')
+})
+
+test('clicking or pressing c on a bookable span in the Time entries view books its Event (#134)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Acme · Website/ })
+
+  const span = await screen.findByTitle('Track “Workshop” in Clockodo')
+  expect(span.tabIndex).toBe(0)
+  span.focus()
+  expect(document.activeElement).toBe(span)
+  span.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true }))
+  expect(await screen.findByRole('dialog', { name: /Track “Workshop”/ })).toBeTruthy()
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  await fireEvent.click(span)
+  expect(await screen.findByRole('dialog', { name: /Track “Workshop”/ })).toBeTruthy()
+})
+
+test('the Calendar view has no tracking actions, but keeps the tracked check (#134)', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  const calls = serve({
+    tracker: ada,
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
+    occurrences: [
+      {
+        ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
+        trackedEntryId: 1,
+      },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Planning/ })
+  expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
+  expect(refreshes(calls)).toEqual([])
+
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Planning' })
+  expect(within(popover).queryByRole('button', { name: /Track in Clockodo/ })).toBeNull()
+  expect(within(popover).queryByRole('button', { name: /show entry/ })).toBeNull()
+  await fireEvent.keyDown(within(popover).getByLabelText('Title'), { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'view:' } })
+  expect(screen.getByText('View: Calendar')).toBeTruthy()
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'track' } })
+  expect(screen.queryByText(/Track “Planning”/)).toBeNull()
+  expect(screen.queryByText(/Book a Time entry/)).toBeNull()
+})
+
+test('without a tracker a stored Time-entries view behaves as Calendar, with no switch (#134)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({ tracker: null, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Commands/ })
+  expect(screen.queryByRole('button', { name: 'Time entries' })).toBeNull()
+  expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
+})
+
+test('a tracker that needs login keeps a stored Time-entries view, greyed (#134)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({
+    tracker: { ...ada, needsLogin: true },
+    entries: [mockups],
+    occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(run.closest('.lane')?.classList.contains('stale')).toBe(true)
+  expect(screen.getByRole('button', { name: 'Time entries' }).getAttribute('aria-pressed')).toBe(
+    'true',
+  )
+  expect(screen.queryByText('Workshop')).toBeNull()
 })
 
 test('the keyboard reaches a run from the palette, and Enter there is the run’s, not the selected Event’s', async () => {
@@ -268,7 +473,7 @@ test('the keyboard reaches a run from the palette, and Enter there is the run’
     occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
   })
   render(WeekView, { zone: 'UTC' })
-  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
   await screen.findByText('Workshop')
   await fireEvent.keyDown(window, { key: 'Tab' })
 
@@ -282,4 +487,98 @@ test('the keyboard reaches a run from the palette, and Enter there is the run’
   run.dispatchEvent(enter)
   expect(enter.defaultPrevented).toBe(false)
   expect(screen.queryByRole('dialog', { name: /Workshop/ })).toBeNull()
+})
+
+test('leaving Calendar refreshes the Time entries it skipped (#134 review)', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByText('Workshop')
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('get_clockodo_status'))
+  expect(refreshes(calls)).toHaveLength(0)
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Calendar + Time entries' }))
+  await waitFor(() => expect(refreshes(calls)).toHaveLength(1))
+})
+
+test('switching to Calendar closes an open entry editor (#134 review)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  expect(await screen.findByRole('dialog')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Calendar' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
+test('the view switch buttons keep Tab, Enter and Space (#134 review)', async () => {
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByText('Workshop')
+
+  const button = screen.getByRole('button', { name: 'Calendar' })
+  button.focus()
+  for (const key of ['Tab', 'Enter', ' ']) {
+    const press = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    button.dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(false)
+  }
+  // Tab moved no Event selection.
+  expect(document.querySelector('.ev.selected')).toBeNull()
+})
+
+test('pressing a bookable span tracks its Event, never an empty-lane booking (#134 review)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    // Tuesday: no Time entries that day.
+    occurrences: [timed('Workshop', '2026-12-15T09:00:00Z', '2026-12-15T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  const span = await screen.findByTitle('Track “Workshop” in Clockodo')
+
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, 700, 24 * 60)
+  const tuesday = columns(weekDays('2026-12-16'), '2026-12-16')[1]
+  const at = {
+    clientX: ((tuesday.left + 2) / 100) * 700,
+    clientY: 10 * 60,
+    button: 0,
+    pointerId: 1,
+  }
+  await fireEvent.pointerDown(span, at)
+  await fireEvent.pointerUp(span, at)
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  await fireEvent.click(span)
+  expect(await screen.findByRole('dialog', { name: /Track “Workshop”/ })).toBeTruthy()
+})
+
+test('a view change cancels a pending lane press (#134 review)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Acme · Website/ })
+
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, 700, 24 * 60)
+  const tuesday = columns(weekDays('2026-12-16'), '2026-12-16')[1]
+  const at = { clientX: ((tuesday.left + 2) / 100) * 700, clientY: 12 * 60, pointerId: 1 }
+  await fireEvent.pointerDown(grid, { ...at, button: 0 })
+  await fireEvent.keyDown(window, { key: 'w' })
+  await fireEvent.pointerUp(grid, at)
+
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.queryByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeNull()
 })

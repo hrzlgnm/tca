@@ -224,7 +224,7 @@ test('a hidden Calendar counts in neither the lane’s untracked spans nor the d
   })
   render(WeekView, { zone: 'UTC' })
 
-  await screen.findByRole('button', { name: /Website · Design, 09:00–09:30/ })
+  await screen.findByRole('button', { name: /Acme · Website, 09:00–09:30/ })
   const monday = screen.getAllByRole('columnheader')[0]
   expect(within(monday).getByTitle('Tracked 30m, planned 30m')).toBeTruthy()
   expect(screen.queryByText('not tracked')).toBeNull()
