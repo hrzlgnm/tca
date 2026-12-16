@@ -30,13 +30,6 @@ pub fn effective_identifier() -> &'static str {
     resolve(is_dev_build())
 }
 
-/// The keyring service secrets are filed under: the effective app
-/// identifier itself, so development secrets land under the development
-/// identifier and are never stored where the release app reads.
-pub fn keyring_service() -> &'static str {
-    effective_identifier()
-}
-
 /// The app data directory for `identifier` under the platform data dir —
 /// the same join Tauri's `app_data_dir()` performs for the configured
 /// identifier, with the effective one substituted.
@@ -88,24 +81,13 @@ mod tests {
     }
 
     #[test]
-    fn keyring_service_is_the_effective_identifier() {
-        assert_eq!(keyring_service(), effective_identifier());
-        assert_eq!(resolve(cfg!(dev)), keyring_service());
-    }
-
-    #[test]
     fn configured_identifier_stays_the_release_identifier() {
         let config =
             std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"))
                 .expect("tauri.conf.json loads");
-        let after_key = config
-            .split("\"identifier\"")
-            .nth(1)
-            .expect("config declares an identifier");
-        let value = after_key
-            .split('"')
-            .nth(1)
-            .expect("identifier value is quoted");
-        assert_eq!(value, RELEASE_IDENTIFIER);
+        assert!(
+            config.contains(&format!("\"identifier\": \"{RELEASE_IDENTIFIER}\"")),
+            "tauri.conf.json must keep declaring the release identifier"
+        );
     }
 }

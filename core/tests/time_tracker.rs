@@ -55,7 +55,7 @@ fn setup(
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
-    let tracker = TimeTracker::new(Some(Arc::clone(&keyring)), base, APP_ID, APP_ID);
+    let tracker = TimeTracker::new(Some(Arc::clone(&keyring)), base, APP_ID);
     (tracker, keyring, dir, Mutex::new(store))
 }
 
@@ -66,7 +66,7 @@ fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
 /// Secrets are filed under the effective app identifier: a key stored for
 /// the development identifier is invisible to the release identifier.
 #[test]
-fn api_keys_are_read_only_from_the_trackers_own_keyring_service() {
+fn api_keys_are_read_only_from_the_trackers_own_app_identifier() {
     const DEV_ID: &str = "com.github.hrzlgnm.tca.dev";
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     keyring
@@ -76,14 +76,36 @@ fn api_keys_are_read_only_from_the_trackers_own_keyring_service() {
         .unwrap();
     let base = Url::parse("http://127.0.0.1:9/api/").unwrap();
 
-    let dev = TimeTracker::new(Some(Arc::clone(&keyring)), base.clone(), DEV_ID, DEV_ID);
+    let dev = TimeTracker::new(Some(Arc::clone(&keyring)), base.clone(), DEV_ID);
     assert_eq!(
         dev.api_key("ada@example.org").unwrap().as_deref(),
         Some("dev-key")
     );
 
-    let release = TimeTracker::new(Some(Arc::clone(&keyring)), base, APP_ID, APP_ID);
+    let release = TimeTracker::new(Some(Arc::clone(&keyring)), base, APP_ID);
     assert_eq!(release.api_key("ada@example.org").unwrap(), None);
+}
+
+/// A tracker configured with the development identifier sends it, not the
+/// release identifier, in the Clockodo identification header.
+#[test]
+fn the_development_identifier_is_sent_to_clockodo_verbatim() {
+    const DEV_ID: &str = "com.github.hrzlgnm.tca.dev";
+    let (base, requests) = fake_clockodo(vec![("200 OK", ME)]);
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
+    let tracker = TimeTracker::new(Some(keyring), base, DEV_ID);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+
+    let request = requests.recv().unwrap().to_lowercase();
+    assert!(
+        request.contains(
+            "x-clockodo-external-application: com.github.hrzlgnm.tca.dev;ada@example.org"
+        )
+    );
 }
 
 #[test]
@@ -191,12 +213,7 @@ fn disconnecting_removes_the_tracker_and_its_key() {
 fn without_a_keyring_nothing_connects() {
     let dir = tempfile::tempdir().unwrap();
     let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
-    let tracker = TimeTracker::new(
-        None,
-        Url::parse("http://127.0.0.1:9/api/").unwrap(),
-        APP_ID,
-        APP_ID,
-    );
+    let tracker = TimeTracker::new(None, Url::parse("http://127.0.0.1:9/api/").unwrap(), APP_ID);
     assert!(matches!(
         tracker.connect(&store, "ada@example.org", "key"),
         Err(TrackerError::NoKeyring)

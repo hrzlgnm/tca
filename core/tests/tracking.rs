@@ -169,7 +169,7 @@ fn fixture(replies: Vec<(&'static str, &'static str)>) -> Fixture {
     }
     let (base, requests) = fake_clockodo([vec![("200 OK", ME)], replies].concat());
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
-    let tracker = TimeTracker::new(Some(keyring), base, APP_ID, APP_ID);
+    let tracker = TimeTracker::new(Some(keyring), base, APP_ID);
     let store = Mutex::new(store);
     tracker
         .connect(&store, "ada@example.org", "secret-key")

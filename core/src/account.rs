@@ -142,28 +142,28 @@ pub struct Added {
 /// and only there (decision #13).
 pub struct AccountSetup {
     keyring: Option<Arc<CredentialStore>>,
-    /// The keyring service passwords are filed under, chosen by the caller
-    /// from the effective app identity: development builds file under a
-    /// service the release app never reads.
-    keyring_service: String,
+    /// The effective app identifier, used as the keyring service passwords
+    /// are filed under: development builds never store a password where
+    /// the release app reads.
+    app_id: String,
     client: Client,
 }
 
 impl AccountSetup {
     /// `keyring` is `None` when the platform has no credential store; every
     /// setup step then stops with [`SetupError::NoKeyring`].
-    pub fn new(keyring: Option<Arc<CredentialStore>>, keyring_service: &str) -> Self {
+    pub fn new(keyring: Option<Arc<CredentialStore>>, app_id: &str) -> Self {
         Self {
             keyring,
-            keyring_service: keyring_service.to_owned(),
+            app_id: app_id.to_owned(),
             client: dav::client(),
         }
     }
 
     /// Uses the platform keyring that `keyring` installed as the default
     /// store, if it could; [`SetupError::NoKeyring`] otherwise.
-    pub fn with_default_keyring(keyring_service: &str) -> Self {
-        Self::new(keyring_core::get_default_store(), keyring_service)
+    pub fn with_default_keyring(app_id: &str) -> Self {
+        Self::new(keyring_core::get_default_store(), app_id)
     }
 
     /// Phase one: resolves the server URL without a password.
@@ -211,7 +211,7 @@ impl AccountSetup {
             username: username.to_owned(),
             label: label(form, &url),
         };
-        let entry = entry(keyring, &self.keyring_service, &account)?;
+        let entry = entry(keyring, &self.app_id, &account)?;
         let pairs: Vec<_> = calendars
             .iter()
             .map(|cal| (cal.href.as_str(), cal.display_name.as_str(), cal.read_only))
@@ -248,7 +248,7 @@ impl AccountSetup {
 
     /// The Account's password, if the keyring still has it.
     pub fn password(&self, account: &NewAccount) -> Result<Option<String>, SetupError> {
-        match entry(self.keyring()?, &self.keyring_service, account)?.get_password() {
+        match entry(self.keyring()?, &self.app_id, account)?.get_password() {
             Ok(password) => Ok(Some(password)),
             Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(err) => Err(err.into()),
@@ -279,7 +279,7 @@ impl AccountSetup {
         if store.account(id)?.as_ref() != Some(&account) {
             return Err(SetupError::UnknownAccount);
         }
-        entry(keyring, &self.keyring_service, &account)?.set_password(password)?;
+        entry(keyring, &self.app_id, &account)?.set_password(password)?;
         store.set_needs_login(id, false)?;
         Ok(())
     }
@@ -292,7 +292,7 @@ impl AccountSetup {
         let account = store.account(id)?.ok_or(SetupError::UnknownAccount)?;
         // Without a keyring the password can't be deleted; the Account stays
         // so it can still be removed later, password and all.
-        match entry(self.keyring()?, &self.keyring_service, &account)?.delete_credential() {
+        match entry(self.keyring()?, &self.app_id, &account)?.delete_credential() {
             Ok(()) | Err(keyring_core::Error::NoEntry) => {}
             Err(err) => return Err(err.into()),
         }
@@ -327,11 +327,11 @@ fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
 /// One keyring entry per Account, keyed by its login and server.
 fn entry(
     keyring: &Arc<CredentialStore>,
-    service: &str,
+    app_id: &str,
     account: &NewAccount,
 ) -> Result<Entry, SetupError> {
     let user = format!("{}@{}", account.username, account.base_url);
-    Ok(keyring.build(service, &user, None)?)
+    Ok(keyring.build(app_id, &user, None)?)
 }
 
 /// The Account's name: the email address typed in, or else the server's host.

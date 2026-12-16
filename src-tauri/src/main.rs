@@ -66,13 +66,10 @@ fn main() {
                 eprintln!("tca: no keyring available: {err}");
             }
             let accounts = Arc::new(accounts::Accounts {
-                setup: AccountSetup::with_default_keyring(identity::keyring_service()),
+                setup: AccountSetup::with_default_keyring(identity::effective_identifier()),
                 // Names tca to Clockodo by the effective identifier:
                 // development builds send the `.dev` identifier.
-                tracker: TimeTracker::with_default_keyring(
-                    identity::effective_identifier(),
-                    identity::keyring_service(),
-                ),
+                tracker: TimeTracker::with_default_keyring(identity::effective_identifier()),
                 store,
             });
             app.manage(Arc::clone(&accounts));
