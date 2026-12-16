@@ -87,16 +87,13 @@ CREATE TABLE pending_changes (
 CREATE INDEX pending_changes_target ON pending_changes (calendar_id, href);
 "#,
     r#"
--- A push may have landed a write it could not confirm. Unlike attempts
--- (retry bookkeeping, reset when an intent is amended or retried), this
--- evidence is never reset while the change lives, so undo stays refused.
+-- Legacy flag used by V1 Undo to refuse rollback after an unconfirmed
+-- write. Retained for existing databases; the current runtime ignores it.
 ALTER TABLE pending_changes ADD COLUMN write_uncertain INTEGER NOT NULL DEFAULT 0;
 "#,
     r#"
--- When the change was queued, in Unix milliseconds: its first push waits
--- out the undo grace window from here (issue #110). Amending an intent
--- keeps it, so repeated amends never postpone the push. Rows queued
--- before this column existed have none and are never held.
+-- Legacy queue time used by the V1 Undo grace window (issue #110).
+-- Retained for existing databases; the current sync path ignores it.
 ALTER TABLE pending_changes ADD COLUMN queued_at_ms INTEGER;
 "#,
     r#"
@@ -113,7 +110,7 @@ ALTER TABLE calendars ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
 -- A push has claimed this change. Set in begin_push before any request
 -- goes out and cleared when the push's outcome is recorded (issue
 -- #94): a leftover claim means the previous run died mid-push, so the
--- write may have landed unrecorded and undo stays refused until a
+-- write may have landed unrecorded and discard stays blocked until a
 -- later push settles the change.
 ALTER TABLE pending_changes ADD COLUMN push_claimed_at_ms INTEGER;
 "#,
@@ -168,7 +165,7 @@ CREATE TABLE tracking_mappings (
 );
 -- The Time entry tca booked from an Occurrence (`recurrence_id` '' for a
 -- one-off Event). A link lives as long as its cached entry does: a refresh
--- that no longer finds the entry, or an Undo, takes the link with it.
+-- that no longer finds the entry, or a local deletion, takes the link with it.
 CREATE TABLE tracked_occurrences (
     calendar_id   INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
     uid           TEXT NOT NULL,
@@ -644,7 +641,7 @@ impl ChangeId {
 pub enum PushClaim {
     /// The push now owns the change until it records the outcome.
     Claimed,
-    /// The change was undone, discarded or settled since the push read it.
+    /// The change was discarded or settled since the push read it.
     Gone,
     /// Another push is sending it right now.
     Busy,
@@ -676,17 +673,9 @@ pub struct PendingChange {
     /// A push that lands the previous revision must not settle the new
     /// one: outcomes apply only to the revision that was sent.
     pub revision: u32,
-    /// A push may have landed a write it could not confirm. Unlike
-    /// `attempts` (retry bookkeeping, reset on amend/retry), this
-    /// evidence is never reset while the change lives.
-    pub write_uncertain: bool,
-    /// When the change was queued: its first push waits out the undo
-    /// grace window from here (issue #110). Amends keep it. `None` for a
-    /// change queued before tca recorded it, which is never held.
-    pub queued_at: Option<Timestamp>,
     /// When a push claimed this change, while its outcome is still
     /// unrecorded (issue #94). Cleared as the outcome is recorded;
-    /// a leftover from a dead run refuses undo until a push settles it.
+    /// a leftover from a dead run blocks discard until a push settles it.
     pub push_claimed_at: Option<Timestamp>,
 }
 
@@ -727,7 +716,7 @@ pub struct LocalEvent {
 pub struct Store {
     conn: Connection,
     /// Pending changes a push has picked up and not yet recorded an
-    /// outcome for (issue #80): undo and discard refuse them, since the
+    /// outcome for (issue #80): discard refuses them, since the
     /// write may be on the wire. Kept in memory only, so a crash
     /// mid-push leaves no stale marker behind.
     /// Changes a push is sending, by the claim timestamp this push
@@ -2119,7 +2108,7 @@ impl Store {
             // tombstone back holding the *pre-move* bytes, so the Move
             // change (targeted at the source) has its anchor and a
             // discard restores the Event as it was before the move —
-            // edits made with the move go with it when it is undone.
+            // edits made with the move go with it when it is discarded.
             insert_local_row_tx(&tx, target.calendar, &target.href, &uid, source_raw)?;
         }
         let tombstoned = tx.execute(
@@ -2218,15 +2207,14 @@ impl Store {
     ) -> Result<ChangeId, StoreError> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent, queued_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 target.calendar.0,
                 target.href,
                 target.recurrence_id,
                 kind,
-                intent.to_string(),
-                now_ms()
+                intent.to_string()
             ],
         )?;
         let id = ChangeId(tx.last_insert_rowid());
@@ -2264,7 +2252,7 @@ impl Store {
     }
 
     /// Removes a locally composed row whole: the Event never reached the
-    /// server, so nothing has to be undone there. Its Pending changes go
+    /// server, so nothing has to be cancelled there. Its Pending changes go
     /// with it. A row the server has confirmed is refused: its copy is
     /// the server's to delete, through a queued delete.
     pub fn remove_resource(&mut self, calendar: CalendarId, href: &str) -> Result<(), StoreError> {
@@ -2524,15 +2512,14 @@ impl Store {
         intent: &serde_json::Value,
     ) -> Result<ChangeId, StoreError> {
         self.conn.execute(
-            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent, queued_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 target.calendar.0,
                 target.href,
                 target.recurrence_id,
                 kind,
-                intent.to_string(),
-                now_ms()
+                intent.to_string()
             ],
         )?;
         Ok(ChangeId(self.conn.last_insert_rowid()))
@@ -2584,8 +2571,7 @@ impl Store {
     pub fn pending_changes(&self) -> Result<Vec<PendingChange>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT seq, calendar_id, href, recurrence_id, kind, intent, state,
-                    conflict_reason, attempts, next_attempt_at, revision, write_uncertain,
-                    queued_at_ms, push_claimed_at_ms
+                    conflict_reason, attempts, next_attempt_at, revision, push_claimed_at_ms
              FROM pending_changes ORDER BY seq",
         )?;
         let mut rows = stmt.query([])?;
@@ -2597,8 +2583,7 @@ impl Store {
                 _ => ChangeState::Pending,
             };
             let next_attempt_at: Option<i64> = row.get(9)?;
-            let queued_at_ms: Option<i64> = row.get(12)?;
-            let push_claimed_at_ms: Option<i64> = row.get(13)?;
+            let push_claimed_at_ms: Option<i64> = row.get(11)?;
             changes.push(PendingChange {
                 id: ChangeId(row.get(0)?),
                 target: Target {
@@ -2611,23 +2596,12 @@ impl Store {
                 state,
                 attempts: u32::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
                 revision: u32::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
-                write_uncertain: row.get::<_, i64>(11)? != 0,
-                queued_at: queued_at_ms
-                    .map(Timestamp::from_millisecond)
-                    .transpose()
-                    .map_err(|err| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            12,
-                            rusqlite::types::Type::Integer,
-                            Box::new(err),
-                        )
-                    })?,
                 push_claimed_at: push_claimed_at_ms
                     .map(Timestamp::from_millisecond)
                     .transpose()
                     .map_err(|err| {
                         rusqlite::Error::FromSqlConversionFailure(
-                            13,
+                            11,
                             rusqlite::types::Type::Integer,
                             Box::new(err),
                         )
@@ -2697,7 +2671,7 @@ impl Store {
     }
 
     /// Marks a change as being sent, if it is still a Pending change no
-    /// other push is sending: one undone or discarded since the push read
+    /// other push is sending: one discarded since the push read
     /// it is not sent, and neither is one already on the wire.
     pub fn begin_push(&self, change: ChangeId) -> Result<PushClaim, StoreError> {
         let pending: bool = self.conn.query_row(
@@ -2715,7 +2689,7 @@ impl Store {
         // The claim is durable before any request goes out (issue
         // #94): cleared when the outcome is recorded, so a crash
         // mid-push leaves evidence the write may have landed. A
-        // leftover claim refuses undo until a later push settles the
+        // leftover claim refuses discard until a later push settles the
         // change — and a push that finds one already there inherits
         // it: it must not clear evidence of a write it never sent.
         let inherited: Option<i64> = self.conn.query_row(
@@ -2783,17 +2757,16 @@ impl Store {
         Ok(())
     }
 
-    /// Counts one more failed push of a change whose write may have
-    /// landed unconfirmed, and marks the write-uncertain evidence that
-    /// amendments and retries never reset (see `write_uncertain`).
-    pub fn note_uncertain_attempt(
+    /// Counts one more failed push whose write may have landed
+    /// unconfirmed, even if the Pending intent was amended meanwhile.
+    pub fn note_unconfirmed_attempt(
         &self,
         change: ChangeId,
         next_attempt_at: Option<Timestamp>,
     ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE pending_changes
-              SET attempts = attempts + 1, write_uncertain = 1, next_attempt_at = ?2,
+              SET attempts = attempts + 1, next_attempt_at = ?2,
                   push_claimed_at_ms = NULL
               WHERE seq = ?1",
             params![change.0, next_attempt_at.map(|next| next.as_second())],
@@ -3068,7 +3041,7 @@ impl Store {
     }
 
     /// Drops a change: it reached the server, or the user discarded it.
-    /// Undoes a queued Delete whole: the tombstone lifts and the intent
+    /// Cancels a queued Delete whole: the tombstone lifts and the intent
     /// goes in one transaction. Splitting the two would let a crash
     /// between them leave the Delete queued over a live row — the
     /// next push would then delete the server Event the user kept.
@@ -3218,15 +3191,14 @@ fn insert_change_tx(
     intent: &serde_json::Value,
 ) -> Result<ChangeId, StoreError> {
     tx.execute(
-        "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent, queued_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO pending_changes (calendar_id, href, recurrence_id, kind, intent)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             target.calendar.0,
             target.href,
             target.recurrence_id,
             kind,
-            intent.to_string(),
-            now_ms()
+            intent.to_string()
         ],
     )?;
     Ok(ChangeId(tx.last_insert_rowid()))
@@ -3247,20 +3219,6 @@ fn apply_cancellation_tx(
         )
         .optional()?
         .unwrap_or(false);
-    // A preserved tail keeps its Split's queue time along with its
-    // seq: cancelling the head must not start (or skip) its grace.
-    let mut queued_at = Vec::with_capacity(creates.len());
-    for (_, seq, _) in creates {
-        queued_at.push(
-            tx.query_row(
-                "SELECT queued_at_ms FROM pending_changes WHERE seq = ?1",
-                [seq],
-                |row| row.get::<_, Option<i64>>(0),
-            )
-            .optional()?
-            .flatten(),
-        );
-    }
     for href in delete_rows {
         tx.execute(
             "DELETE FROM resources WHERE calendar_id = ?1 AND href = ?2",
@@ -3270,21 +3228,20 @@ fn apply_cancellation_tx(
     if let Some(change) = also_delete_change {
         tx.execute("DELETE FROM pending_changes WHERE seq = ?1", [change.0])?;
     }
-    for ((href, seq, payload), queued_at) in creates.iter().zip(queued_at) {
+    for (href, seq, payload) in creates {
         tx.execute(
-                "INSERT INTO pending_changes
-                     (seq, calendar_id, href, recurrence_id, kind, intent, queued_at_ms, state, conflict_reason)
-                 VALUES (?1, ?2, ?3, '', 'create', ?4, ?5, ?6, ?7)",
-                params![
-                    seq,
-                    calendar.0,
-                    href,
-                    payload.to_string(),
-                    queued_at,
-                    if calendar_gone { "conflict" } else { "pending" },
-                    calendar_gone.then_some("calendar-gone"),
-                ],
-            )?;
+            "INSERT INTO pending_changes
+                     (seq, calendar_id, href, recurrence_id, kind, intent, state, conflict_reason)
+                 VALUES (?1, ?2, ?3, '', 'create', ?4, ?5, ?6)",
+            params![
+                seq,
+                calendar.0,
+                href,
+                payload.to_string(),
+                if calendar_gone { "conflict" } else { "pending" },
+                calendar_gone.then_some("calendar-gone"),
+            ],
+        )?;
     }
     purge_unreferenced_tombstones(tx)?;
     Ok(())
@@ -3610,9 +3567,6 @@ impl fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
-/// The current time in Unix milliseconds, the precision of a Pending
-/// change's queue time: whole seconds would cut its undo grace window
-/// short by up to one.
 fn now_ms() -> i64 {
     Timestamp::now().as_millisecond()
 }

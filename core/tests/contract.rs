@@ -501,7 +501,6 @@ fn update_event_queues_a_pending_change_and_returns_the_changed_occurrence() {
         )
         .unwrap(),
     );
-    assert!(result["changeId"].is_i64());
     assert_eq!(result["removed"], json!([]));
     assert_eq!(result["upserted"][0]["title"], "Daily");
     assert_eq!(result["upserted"][0]["pending"], true);
@@ -580,7 +579,6 @@ fn delete_event_removes_every_occurrence_of_the_event() {
     let mut f = fixture();
     let weekly = id(f.cal, "weekly@tca", Some("20261222T100000Z"));
     let result = json_of(contract::delete_event(&mut f.store, &weekly, Scope::All, "UTC").unwrap());
-    assert!(result["changeId"].is_i64());
     assert_eq!(result["upserted"], json!([]));
     assert_eq!(
         result["removed"],
@@ -597,10 +595,10 @@ fn delete_event_removes_every_occurrence_of_the_event() {
 }
 
 #[test]
-fn undo_drops_a_change_while_it_is_still_pending() {
+fn a_conflict_can_only_be_discarded_or_retried() {
     let mut f = fixture();
     let standup = id(f.cal, "standup@tca", None);
-    let result = contract::update_event(
+    contract::update_event(
         &mut f.store,
         &standup,
         &fields(Some("Daily"), None, None),
@@ -608,48 +606,9 @@ fn undo_drops_a_change_while_it_is_still_pending() {
         "UTC",
     )
     .unwrap();
-    let change = result.change_id.unwrap();
-
-    let touched = contract::undo_change(&mut f.store, change).unwrap();
-    assert_eq!(touched, f.cal.raw(), "the Calendar to announce as changed");
-    let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
-    assert_eq!(titles(&range)[0], "Standup");
-    assert_eq!(range["occurrences"][0]["pending"], false);
-
-    // Gone from the queue (here: undone; in life: pushed) — too late.
-    let err = contract::undo_change(&mut f.store, change).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::AlreadySynced);
-}
-
-#[test]
-fn undo_restores_a_deleted_event() {
-    let mut f = fixture();
-    let standup = id(f.cal, "standup@tca", None);
-    let result = contract::delete_event(&mut f.store, &standup, Scope::All, "UTC").unwrap();
-    contract::undo_change(&mut f.store, result.change_id.unwrap()).unwrap();
-    let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
-    assert!(titles(&range).contains(&"Standup"));
-}
-
-#[test]
-fn a_conflict_cannot_be_undone_only_discarded_or_retried() {
-    let mut f = fixture();
-    let standup = id(f.cal, "standup@tca", None);
-    let change = contract::update_event(
-        &mut f.store,
-        &standup,
-        &fields(Some("Daily"), None, None),
-        Scope::All,
-        "UTC",
-    )
-    .unwrap()
-    .change_id
-    .unwrap();
+    let change = contract::list_pending_changes(&f.store).unwrap()[0].change_id;
     let stored = f.store.pending_changes().unwrap()[0].id;
     f.store.mark_conflict(stored, "event-gone").unwrap();
-
-    let err = contract::undo_change(&mut f.store, change).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::AlreadySynced);
 
     let listed = json_of(contract::list_pending_changes(&f.store).unwrap());
     assert_eq!(
@@ -767,7 +726,6 @@ fn create_event_refuses_a_gone_calendar() {
             all_day: false,
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
-            uid: None,
             reminders: None,
         },
         "Europe/Berlin",
@@ -904,7 +862,6 @@ fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
             all_day: false,
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
-            uid: None,
             reminders: None,
         },
         "Europe/Berlin",
@@ -934,7 +891,6 @@ fn held_changes_on_a_disabled_calendar_leave_status_but_not_the_removal_count() 
             all_day: false,
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
-            uid: None,
             reminders: None,
         },
         "Europe/Berlin",
@@ -970,29 +926,6 @@ fn occurrence_ids_round_trip_through_json() {
     assert_eq!(json_of(&id), wire);
     let scope: Scope = serde_json::from_value(json!("thisAndFollowing")).unwrap();
     assert_eq!(scope, Scope::ThisAndFollowing);
-}
-
-#[test]
-fn undo_refuses_a_change_a_push_already_tried() {
-    let mut f = fixture();
-    let standup = id(f.cal, "standup@tca", None);
-    let change = contract::update_event(
-        &mut f.store,
-        &standup,
-        &fields(Some("Daily"), None, None),
-        Scope::All,
-        "UTC",
-    )
-    .unwrap()
-    .change_id
-    .unwrap();
-    // A push that got no verdict may still have landed on the server.
-    let stored = f.store.pending_changes().unwrap()[0].id;
-    f.store
-        .note_attempt(stored, Some("2026-12-14T10:00:00Z".parse().unwrap()))
-        .unwrap();
-    let err = contract::undo_change(&mut f.store, change).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::AlreadySynced);
 }
 
 const SOGO_SERIES_HREF: &str = "/dav/calendars/me/work/sogo-weekly.ics";
@@ -1346,7 +1279,6 @@ fn update_event_moves_an_event_and_keeps_its_own_clock() {
     let result = json_of(
         contract::update_event(&mut f.store, &standup, &changes, Scope::All, "UTC").unwrap(),
     );
-    assert!(result["changeId"].is_i64());
     let moved = &result["upserted"][0];
     assert_eq!(moved["start"]["local"], "2026-12-15T11:30:00");
     assert_eq!(moved["start"]["zoneId"], "Europe/Berlin");
@@ -1559,26 +1491,21 @@ fn a_series_cannot_be_shifted_to_an_unrepresentable_second_pass_start() {
 }
 
 #[test]
-fn update_all_day_end_preserves_dates_across_display_zones_and_undo() {
+fn update_all_day_end_preserves_dates_across_display_zones() {
     let mut f = fixture();
     let event = id(f.cal, "allday@tca", None);
     let changes = fields(None, None, Some(("2026-12-17", "2026-12-20")));
-    let result = json_of(
-        contract::update_event(
-            &mut f.store,
-            &event,
-            &changes,
-            Scope::All,
-            "America/New_York",
-        )
-        .unwrap(),
-    );
+    contract::update_event(
+        &mut f.store,
+        &event,
+        &changes,
+        Scope::All,
+        "America/New_York",
+    )
+    .unwrap();
     let detail = json_of(contract::get_occurrence(&f.store, &event, "Pacific/Auckland").unwrap());
     assert_eq!(detail["occurrence"]["start"], "2026-12-17");
     assert_eq!(detail["occurrence"]["end"], "2026-12-20");
-    contract::undo_change(&mut f.store, result["changeId"].as_i64().unwrap()).unwrap();
-    let detail = json_of(contract::get_occurrence(&f.store, &event, "Europe/Berlin").unwrap());
-    assert_eq!(detail["occurrence"]["end"], "2026-12-18");
 }
 
 #[test]
@@ -1834,11 +1761,10 @@ fn create_event_queues_a_new_event_that_shows_at_once() {
         all_day: false,
         start: "2026-12-18T13:00".into(),
         end: "2026-12-18T14:00".into(),
-        uid: None,
         reminders: None,
     };
     let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
-    assert!(result["changeId"].is_i64());
+    assert!(result.get("changeId").is_none());
     let lunch = &result["upserted"][0];
     assert_eq!(lunch["title"], "Lunch, with Ana");
     assert_eq!(lunch["start"]["instantUtc"], "2026-12-18T12:00:00Z");
@@ -1850,11 +1776,6 @@ fn create_event_queues_a_new_event_that_shows_at_once() {
     assert_eq!(detail["location"], "Café Lotte");
     let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
     assert!(titles(&range).contains(&"Lunch, with Ana"));
-
-    // Undo cancels the create.
-    contract::undo_change(&mut f.store, result["changeId"].as_i64().unwrap()).unwrap();
-    let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
-    assert!(!titles(&range).contains(&"Lunch, with Ana"));
 }
 
 #[test]
@@ -1867,7 +1788,6 @@ fn create_event_validates_before_queueing_anything() {
         all_day: false,
         start: start.into(),
         end: end.into(),
-        uid: None,
         reminders: None,
     };
     let cal = f.cal.raw();
@@ -2099,35 +2019,6 @@ fn resizing_only_the_end_keeps_a_start_in_the_repeated_hour() {
 }
 
 #[test]
-fn a_create_redone_under_its_old_uid_is_found_again() {
-    let mut f = fixture();
-    let new = |uid: Option<&str>| NewEvent {
-        calendar_id: f.cal.raw(),
-        title: "Lunch".into(),
-        location: None,
-        all_day: false,
-        start: "2026-12-18T13:00".into(),
-        end: "2026-12-18T14:00".into(),
-        uid: uid.map(Into::into),
-        reminders: None,
-    };
-    let first = json_of(contract::create_event(&mut f.store, &new(None), "UTC").unwrap());
-    let uid = first["upserted"][0]["id"]["uid"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    // While it exists, its UID can't be taken again.
-    let err = contract::create_event(&mut f.store, &new(Some(&uid)), "UTC").unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Validation);
-    contract::undo_change(&mut f.store, first["changeId"].as_i64().unwrap()).unwrap();
-    let again = json_of(contract::create_event(&mut f.store, &new(Some(&uid)), "UTC").unwrap());
-    assert_eq!(again["upserted"][0]["id"]["uid"], uid.as_str());
-    // A UID tca didn't make is refused: it would name the resource.
-    let err = contract::create_event(&mut f.store, &new(Some("../x@tca")), "UTC").unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Validation);
-}
-
-#[test]
 fn list_calendars_marks_a_read_only_calendar() {
     let f = fixture();
     let calendars = json_of(contract::list_calendars(&f.store).unwrap());
@@ -2181,7 +2072,6 @@ fn writes_to_a_read_only_calendar_are_refused_and_queue_nothing() {
             all_day: false,
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
-            uid: None,
             reminders: None,
         },
         "UTC",
@@ -2209,31 +2099,29 @@ fn writes_to_a_read_only_calendar_are_refused_and_queue_nothing() {
 }
 
 #[test]
-fn changes_queued_before_a_calendar_turned_read_only_can_still_be_undone_or_discarded() {
+fn changes_queued_before_a_calendar_turns_read_only_can_still_be_discarded() {
     let mut f = fixture();
     let standup = id(f.cal, "standup@tca", None);
-    let retitled = contract::update_event(
+    contract::update_event(
         &mut f.store,
         &standup,
         &fields(Some("Daily"), None, None),
         Scope::All,
         "UTC",
     )
-    .unwrap()
-    .change_id
     .unwrap();
-    let removed = contract::delete_event(
+    let retitled = contract::list_pending_changes(&f.store).unwrap()[0].change_id;
+    contract::delete_event(
         &mut f.store,
         &id(f.cal, "allday@tca", None),
         Scope::All,
         "UTC",
     )
-    .unwrap()
-    .change_id
     .unwrap();
+    let removed = contract::list_pending_changes(&f.store).unwrap()[1].change_id;
     f.store.set_calendar_read_only(f.cal, true).unwrap();
 
-    contract::undo_change(&mut f.store, retitled).unwrap();
+    contract::discard_pending_change(&mut f.store, retitled).unwrap();
     contract::discard_pending_change(&mut f.store, removed).unwrap();
     assert!(contract::list_pending_changes(&f.store).unwrap().is_empty());
     let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
@@ -2347,7 +2235,7 @@ fn this_and_following_delete_ends_the_series_before_the_occurrence() {
 }
 
 #[test]
-fn moving_to_another_calendar_shows_the_event_there_and_undoes_as_one() {
+fn moving_to_another_calendar_shows_the_event_and_can_be_discarded() {
     let mut f = fixture();
     let other = f
         .store
@@ -2356,7 +2244,7 @@ fn moving_to_another_calendar_shows_the_event_there_and_undoes_as_one() {
     let standup = id(f.cal, "standup@tca", None);
     let mut move_fields = fields(None, None, None);
     move_fields.calendar_id = Some(other.raw());
-    let result = contract::update_event(
+    contract::update_event(
         &mut f.store,
         &standup,
         &move_fields,
@@ -2375,7 +2263,8 @@ fn moving_to_another_calendar_shows_the_event_there_and_undoes_as_one() {
             .iter()
             .any(|occurrence| occurrence["title"] == "Standup")
     );
-    contract::undo_change(&mut f.store, result.change_id.unwrap()).unwrap();
+    let change = contract::list_pending_changes(&f.store).unwrap()[0].change_id;
+    contract::discard_pending_change(&mut f.store, change).unwrap();
     let in_source = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
     assert!(
         in_source["occurrences"]
@@ -2438,7 +2327,7 @@ fn moving_to_another_calendar_is_refused_across_accounts_and_scopes() {
 }
 
 #[test]
-fn moving_a_not_yet_synced_event_still_moves_and_undoes() {
+fn moving_a_not_yet_synced_event_can_be_discarded() {
     let mut f = fixture();
     let other = f
         .store
@@ -2453,28 +2342,27 @@ fn moving_a_not_yet_synced_event_still_moves_and_undoes() {
             all_day: false,
             start: "2026-12-17T13:00".into(),
             end: "2026-12-17T14:00".into(),
-            uid: Some("abc123@tca".into()),
             reminders: None,
         },
         "UTC",
     )
     .unwrap();
-    let draft = id(f.cal, "abc123@tca", None);
+    let uid = created.upserted[0].id.uid.clone();
+    let draft = id(f.cal, &uid, None);
     let mut move_fields = fields(None, None, None);
     move_fields.calendar_id = Some(other.raw());
     contract::update_event(&mut f.store, &draft, &move_fields, Scope::All, "UTC").unwrap();
-    assert!(f.store.local_event(other, "abc123@tca").unwrap().is_some());
-    assert!(f.store.local_event(f.cal, "abc123@tca").unwrap().is_none());
+    assert!(f.store.local_event(other, &uid).unwrap().is_some());
+    assert!(f.store.local_event(f.cal, &uid).unwrap().is_none());
     let pending = f.store.pending_changes().unwrap();
     assert_eq!(pending.len(), 1, "{pending:?}");
     assert_eq!(pending[0].kind, "move");
 
-    contract::undo_change(&mut f.store, created.change_id.unwrap()).unwrap_err();
     let move_change = pending[0].id;
-    contract::undo_change(&mut f.store, move_change.raw()).unwrap();
-    // Restored as the local Create it was cancelled from.
-    assert!(f.store.local_event(f.cal, "abc123@tca").unwrap().is_some());
-    assert!(f.store.local_event(other, "abc123@tca").unwrap().is_none());
+    contract::discard_pending_change(&mut f.store, move_change.raw()).unwrap();
+    // Discarding the move restores the local Create it was based on.
+    assert!(f.store.local_event(f.cal, &uid).unwrap().is_some());
+    assert!(f.store.local_event(other, &uid).unwrap().is_none());
     assert_eq!(f.store.pending_changes().unwrap().len(), 1);
     assert_eq!(f.store.pending_changes().unwrap()[0].kind, "create");
 }
@@ -2553,19 +2441,21 @@ fn discarding_a_move_whose_destination_feeds_a_later_move_is_refused_until_rever
     let standup = id(f.cal, "standup@tca", None);
     let mut to_b = fields(None, None, None);
     to_b.calendar_id = Some(b.raw());
-    let first = contract::update_event(&mut f.store, &standup, &to_b, Scope::All, "UTC").unwrap();
+    contract::update_event(&mut f.store, &standup, &to_b, Scope::All, "UTC").unwrap();
+    let first = contract::list_pending_changes(&f.store).unwrap()[0].change_id;
     let in_b = id(b, "standup@tca", None);
     let mut to_c = fields(None, None, None);
     to_c.calendar_id = Some(c.raw());
-    let second = contract::update_event(&mut f.store, &in_b, &to_c, Scope::All, "UTC").unwrap();
+    contract::update_event(&mut f.store, &in_b, &to_c, Scope::All, "UTC").unwrap();
+    let second = contract::list_pending_changes(&f.store).unwrap()[1].change_id;
 
     // A->B cannot be discarded while B->C stands on it.
-    let err = contract::discard_pending_change(&mut f.store, first.change_id.unwrap()).unwrap_err();
+    let err = contract::discard_pending_change(&mut f.store, first).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Validation);
 
     // Reverse order works: discard B->C, then A->B restores the source.
-    contract::discard_pending_change(&mut f.store, second.change_id.unwrap()).unwrap();
-    contract::discard_pending_change(&mut f.store, first.change_id.unwrap()).unwrap();
+    contract::discard_pending_change(&mut f.store, second).unwrap();
+    contract::discard_pending_change(&mut f.store, first).unwrap();
     assert!(f.store.local_event(f.cal, "standup@tca").unwrap().is_some());
     assert!(f.store.local_event(b, "standup@tca").unwrap().is_none());
     assert!(f.store.local_event(c, "standup@tca").unwrap().is_none());

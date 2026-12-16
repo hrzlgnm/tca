@@ -55,15 +55,9 @@ fn creds(account: AccountId) -> Credentials {
     }
 }
 
-/// When the tests push: past the undo grace window (issue #110) of any
-/// change queued just before, so a push sends it as it would after the
-/// window. The tests of the hold itself push at explicit times instead.
+/// The test clock for a push.
 fn now() -> Timestamp {
     Timestamp::now()
-        .checked_add(jiff::SignedDuration::from_secs(
-            tca_core::pending::UNDO_GRACE_SECS,
-        ))
-        .unwrap()
 }
 
 fn event(uid: &str) -> Vec<u8> {
@@ -3987,12 +3981,10 @@ fn a_create_colliding_with_a_foreign_event_releases_its_claim() {
 }
 
 #[test]
-fn undo_and_discard_refuse_a_change_while_its_push_is_in_flight() {
+fn discard_refuses_a_change_while_its_push_is_in_flight() {
     // Issue #80: the push's GET is held, so the retitle is picked up
     // but has no outcome yet (attempts still 0). The write may land, so
-    // undo and discard both refuse. Once the failed attempt is recorded
-    // the marker is gone: undo refuses on the attempt as before, and
-    // discard goes through.
+    // discard refuses until the failed attempt is recorded.
     let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
         expect: "GET /cal/a.ics",
         status: "500 Internal Server Error",
@@ -4018,8 +4010,6 @@ fn undo_and_discard_refuse_a_change_while_its_push_is_in_flight() {
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
 
-    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::AlreadySynced, "undo mid-push");
     let err = contract::discard_pending_change(&mut lock(&store), change.raw()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::AlreadySynced, "discard mid-push");
     assert!(matches!(
@@ -4033,20 +4023,17 @@ fn undo_and_discard_refuse_a_change_while_its_push_is_in_flight() {
     assert_eq!((report.pushed, report.deferred), (0, 1));
     assert!(!lock(&store).is_in_flight(change), "the outcome clears it");
 
-    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::AlreadySynced, "tried once: as before");
     contract::discard_pending_change(&mut lock(&store), change.raw()).unwrap();
     assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
 
 #[test]
-fn a_push_claim_left_behind_by_a_crash_still_refuses_undo_after_reopen() {
+fn a_push_claim_left_behind_by_a_crash_can_be_discarded_after_reopen() {
     // Issue #94: the claim is recorded durably before the request goes
     // out. A crash after the server accepted the write but before the
     // outcome was recorded leaves it behind; the restarted app has no
-    // in-memory claim and no recorded attempt, yet undo must still
-    // refuse — the edit may be live on the server. Discard, the
-    // explicit choice, behaves as it does after a recorded attempt.
+    // in-memory claim and no recorded attempt. Discard remains an
+    // explicit choice if the user decides not to keep the change.
     let (base, _requests, _extra, _guard) = scripted(vec![]);
     let (dir, store, _creds, cal) = fake_store(&base);
     pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
@@ -4065,12 +4052,6 @@ fn a_push_claim_left_behind_by_a_crash_still_refuses_undo_after_reopen() {
     drop(store);
 
     let mut reopened = Store::open(&dir.path().join("tca.db")).unwrap();
-    let err = contract::undo_change(&mut reopened, change.raw()).unwrap_err();
-    assert_eq!(
-        err.kind,
-        ErrorKind::AlreadySynced,
-        "undo after a crash mid-push"
-    );
     contract::discard_pending_change(&mut reopened, change.raw()).unwrap();
     assert!(reopened.pending_changes().unwrap().is_empty());
 }
@@ -4079,8 +4060,7 @@ fn a_push_claim_left_behind_by_a_crash_still_refuses_undo_after_reopen() {
 fn a_settled_push_claim_does_not_leak_into_the_next_launch() {
     // Issue #94: once a push settles without a write (its claim
     // released, as on a refused login), the durable claim goes with
-    // it — a later reopen must not resurrect a refusal, and undo
-    // works as it did before the push.
+    // it — a later reopen must not resurrect a claim.
     let (base, _requests, _extra, _guard) = scripted(vec![]);
     let (dir, store, _creds, cal) = fake_store(&base);
     pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
@@ -4096,21 +4076,19 @@ fn a_settled_push_claim_does_not_leak_into_the_next_launch() {
     );
     drop(store);
 
-    let mut reopened = Store::open(&dir.path().join("tca.db")).unwrap();
+    let reopened = Store::open(&dir.path().join("tca.db")).unwrap();
     let stored = reopened.pending_changes().unwrap()[0].clone();
     assert!(stored.push_claimed_at.is_none());
     assert_eq!(stored.attempts, 0);
-    contract::undo_change(&mut reopened, change.raw()).unwrap();
-    assert!(reopened.pending_changes().unwrap().is_empty());
+    assert_eq!(reopened.pending_changes().unwrap().len(), 1);
 }
 
 #[test]
 fn a_push_after_reopen_settles_a_claim_left_by_a_crash() {
     // Issue #94, spec test (2) end to end: a claim left by a crashed
-    // run refuses undo until the next push settles the change. The
+    // run leaves its claim until the next push settles the change. The
     // settling push's read fails (500, nothing written): the claim
-    // clears, the attempt counts as today, undo refuses on the
-    // attempt, and discard is the user's explicit way out.
+    // clears and the attempt counts as today.
     let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/a.ics",
@@ -4128,13 +4106,6 @@ fn a_push_after_reopen_settles_a_claim_left_by_a_crash() {
     drop(store);
 
     let reopened = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
-    let err = contract::undo_change(&mut lock(&reopened), change.raw()).unwrap_err();
-    assert_eq!(
-        err.kind,
-        ErrorKind::AlreadySynced,
-        "leftover claim refuses undo"
-    );
-
     Sync::new().push_pending(&reopened, &creds, now()).unwrap();
     let stored = lock(&reopened).pending_changes().unwrap()[0].clone();
     assert!(
@@ -4142,14 +4113,7 @@ fn a_push_after_reopen_settles_a_claim_left_by_a_crash() {
         "the settling push clears the claim"
     );
     assert_eq!(stored.attempts, 1);
-    assert!(!stored.write_uncertain);
 
-    let err = contract::undo_change(&mut lock(&reopened), change.raw()).unwrap_err();
-    assert_eq!(
-        err.kind,
-        ErrorKind::AlreadySynced,
-        "undo refuses on the recorded attempt, as today"
-    );
     contract::discard_pending_change(&mut lock(&reopened), change.raw()).unwrap();
     assert!(lock(&reopened).pending_changes().unwrap().is_empty());
 }
@@ -4158,8 +4122,8 @@ fn a_push_after_reopen_settles_a_claim_left_by_a_crash() {
 fn a_refused_login_preserves_a_claim_left_by_a_crash() {
     // The 401 proves this push wrote nothing — not that the crashed
     // push left by the previous run wrote nothing. Its inherited
-    // claim survives the settled release, and undo stays refused
-    // until a push records an outcome for the change.
+    // claim survives the settled release until a push records an
+    // outcome for the change.
     let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/a.ics",
@@ -4188,12 +4152,6 @@ fn a_refused_login_preserves_a_claim_left_by_a_crash() {
         "the inherited claim survives"
     );
     assert_eq!(stored.attempts, 0);
-    let err = contract::undo_change(&mut lock(&reopened), change.raw()).unwrap_err();
-    assert_eq!(
-        err.kind,
-        ErrorKind::AlreadySynced,
-        "undo still refuses on the inherited claim"
-    );
     contract::discard_pending_change(&mut lock(&reopened), change.raw()).unwrap();
     assert!(lock(&reopened).pending_changes().unwrap().is_empty());
 }
@@ -4202,7 +4160,7 @@ fn a_refused_login_preserves_a_claim_left_by_a_crash() {
 fn retry_preserves_a_claim_left_by_a_crash() {
     // Retry sends no request, so it settles nothing: the calendar-gone
     // path can put a claimed change into Conflict without clearing
-    // its claim, and retrying that Conflict must not hand undo back
+    // its claim, and retrying that Conflict must preserve the claim
     // before a push records an outcome.
     let (base, _requests, _extra, _guard) = scripted(vec![]);
     let (dir, store, _creds, cal) = fake_store(&base);
@@ -4224,18 +4182,12 @@ fn retry_preserves_a_claim_left_by_a_crash() {
         "retry keeps the outstanding claim"
     );
     assert_eq!(stored.attempts, 0);
-    let err = contract::undo_change(&mut reopened, change.raw()).unwrap_err();
-    assert_eq!(
-        err.kind,
-        ErrorKind::AlreadySynced,
-        "undo still refuses after retry"
-    );
 }
 
 #[test]
 fn a_refused_login_releases_the_claim() {
     // A 401 proves the write never landed: the claim goes, nothing is
-    // counted, and undo works as before.
+    // counted.
     let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/a.ics",
@@ -4250,8 +4202,7 @@ fn a_refused_login_releases_the_claim() {
     let err = Sync::new().push_pending(&store, &creds, now()).unwrap_err();
     assert!(matches!(err, SyncError::Unauthorized));
     assert!(!lock(&store).is_in_flight(change));
-    contract::undo_change(&mut lock(&store), change.raw()).unwrap();
-    assert!(lock(&store).pending_changes().unwrap().is_empty());
+    assert_eq!(lock(&store).pending_changes().unwrap().len(), 1);
 }
 
 #[test]
@@ -4300,9 +4251,6 @@ fn overlapping_runs_on_one_calendar_take_turns() {
     }
     assert!(!second.is_finished(), "B waits while A holds the Calendar");
     assert!(lock(&store).is_in_flight(change), "A still owns the claim");
-    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::AlreadySynced);
-
     let _ = release_tx.send(());
     let first = first.join().unwrap().unwrap();
     let second = second.join().unwrap().unwrap();
@@ -4402,7 +4350,7 @@ fn dismissing_a_reverted_change_refuses_while_it_is_being_sent() {
 #[test]
 fn a_refused_login_on_the_read_back_releases_the_claim_keeps_the_attempt() {
     // The retitle's PUT lands; its read-back answers 401. The write may
-    // be live, so the attempt is counted (undo refuses, now and after a
+    // be live, so the attempt is counted (and persisted across a
     // restart), but the claim is released once the push has ended: a
     // later push can retry instead of deferring forever.
     let body: &'static str = Box::leak(FAKE_EVENT.into());
@@ -4443,16 +4391,12 @@ fn a_refused_login_on_the_read_back_releases_the_claim_keeps_the_attempt() {
         tca_core::store::PushClaim::Claimed
     ));
     lock(&store).end_push(change).unwrap();
-    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::AlreadySynced);
 }
 
 #[test]
-fn a_retryable_read_back_failure_keeps_uncertain_write_evidence() {
+fn a_retryable_read_back_failure_records_backoff() {
     // The retitle's PUT lands; its read-back answers 500, classified
-    // RetryLater. The attempt bookkeeping alone would be reset by a
-    // later retry, re-enabling undo on a write that may have landed:
-    // the write-uncertain evidence must survive that reset.
+    // RetryLater. The next attempt waits for the recorded backoff.
     let body: &'static str = Box::leak(FAKE_EVENT.into());
     let (base, _requests, _extra, _guard) = scripted(vec![
         Exchange {
@@ -4485,27 +4429,22 @@ fn a_retryable_read_back_failure_keeps_uncertain_write_evidence() {
     assert_eq!(report.deferred, 1);
     let stored = lock(&store).pending_changes().unwrap()[0].clone();
     assert_eq!(stored.attempts, 1);
-    assert!(stored.write_uncertain, "the uncertain write is evidenced");
     assert!(
         stored.next_attempt_at.is_some(),
         "the retry deadline stands"
     );
 
-    // The reset a Conflict retry performs (mark_pending): attempts and
-    // the deadline clear, the write-uncertain evidence must not.
+    // A Conflict retry clears the attempt bookkeeping.
     lock(&store).mark_pending(change).unwrap();
     assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 0);
-    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::AlreadySynced);
 }
 
 #[test]
-fn a_revision_mismatch_recording_the_attempt_keeps_the_evidence() {
+fn a_revision_mismatch_still_records_an_unconfirmed_attempt() {
     // The retitle's read-back is held; meanwhile the intent is amended
     // (revision bumped). The 401 records the attempt unconditionally,
-    // so the claim can release for a retry while undo still refuses —
-    // durably, across a store reopen, even though the write that may
-    // have landed was the old revision's.
+    // so the claim can release for a retry while still counting the
+    // unconfirmed write against the amended intent.
     let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
         HeldStep {
             expect: "GET /cal/a.ics",
@@ -4558,19 +4497,16 @@ fn a_revision_mismatch_recording_the_attempt_keeps_the_evidence() {
         "the claim is released: the attempt was recorded"
     );
     assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 1);
-    assert!(lock(&store).pending_changes().unwrap()[0].write_uncertain);
-    // Amending again and retrying both reset the attempt bookkeeping;
-    // the write-uncertain evidence must survive both, across a reopen.
-    let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
-    lock(&store)
-        .set_intent_bumping_revision(change, &intent)
-        .unwrap();
-    lock(&store).mark_pending(change).unwrap();
-    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 0);
+    assert!(
+        lock(&store).pending_changes().unwrap()[0]
+            .next_attempt_at
+            .is_none()
+    );
     drop(store);
-    let mut reopened = Store::open(&dir.path().join("tca.db")).unwrap();
-    let err = contract::undo_change(&mut reopened, change.raw()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::AlreadySynced);
+    let reopened = Store::open(&dir.path().join("tca.db")).unwrap();
+    let stored = reopened.pending_changes().unwrap()[0].clone();
+    assert_eq!(stored.attempts, 1);
+    assert!(stored.next_attempt_at.is_none());
 }
 
 #[test]
@@ -4579,8 +4515,8 @@ fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
     // read-back 401 is held. Push B, on the same Sync, starts a change
     // on the first Calendar meanwhile (its GET held too, so it has
     // begun before A hears back). A must still know its own write went
-    // out: undo refuses once A's 401 comes back, on the recorded
-    // attempt, once A's claim is released.
+    // out after A's 401 comes back, with the recorded attempt, even
+    // once A's claim is released.
     let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
         held_step("GET /cal2/a.ics", "200 OK", FAKE_EVENT, "\"1\""),
         held_step("PUT /cal2/a.ics", "204 No Content", "", "\"2\""),
@@ -4644,75 +4580,12 @@ fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
         !lock(&store).is_in_flight(change),
         "A's claim is released once its push ended"
     );
-    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::AlreadySynced);
     let _ = release_tx.send(());
     let _ = second.join().unwrap();
 }
 
-/// The end of a change's undo grace window (issue #110): the first push
-/// may go out from here on, not a moment before.
-fn grace_ends(store: &Mutex<Store>, change: tca_core::store::ChangeId) -> Timestamp {
-    let queued = lock(store)
-        .pending_changes()
-        .unwrap()
-        .into_iter()
-        .find(|stored| stored.id == change)
-        .unwrap()
-        .queued_at
-        .expect("a change queued now carries its queue time");
-    queued
-        .checked_add(jiff::SignedDuration::from_secs(pending::UNDO_GRACE_SECS))
-        .unwrap()
-}
-
 #[test]
-fn a_new_change_is_held_for_the_undo_grace_window() {
-    // Issue #110: inside the window no push sends the change, whatever
-    // triggered it; it counts as deferred, and undo still drops it
-    // before anything reached the server.
-    let (base, _requests, extra, _guard) = scripted(vec![]);
-    let (_dir, store, creds, cal) = fake_store(&base);
-    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
-    let change = lock(&store).pending_changes().unwrap()[0].id;
-    let deadline = grace_ends(&store, change);
-    // A second short of it: a push advances `now` by the real time it
-    // takes, so a narrower margin would race the scheduler. The exact
-    // boundary is a unit test of the window itself.
-    let just_before = deadline
-        .checked_sub(jiff::SignedDuration::from_secs(1))
-        .unwrap();
-
-    let report = Sync::new()
-        .push_pending(&store, &creds, just_before)
-        .unwrap();
-    assert_eq!((report.pushed, report.deferred), (0, 1));
-    assert!(
-        extra
-            .recv_timeout(std::time::Duration::from_millis(200))
-            .is_err(),
-        "the server was never asked"
-    );
-    contract::undo_change(&mut lock(&store), change.raw()).unwrap();
-    assert!(lock(&store).pending_changes().unwrap().is_empty());
-
-    // Past the window there is nothing left to send: the undone change
-    // never reaches the server at all.
-    let report = Sync::new().push_pending(&store, &creds, deadline).unwrap();
-    assert_eq!((report.pushed, report.deferred), (0, 0));
-    assert!(
-        extra
-            .recv_timeout(std::time::Duration::from_millis(200))
-            .is_err(),
-        "the server was never asked, even after the window"
-    );
-}
-
-#[test]
-fn the_first_push_goes_out_when_the_grace_window_ends_and_retries_back_off_as_before() {
-    // Issue #110: at the deadline the change is sent like any other. A
-    // failed attempt then backs off as before (no second grace), and
-    // undo refuses it from then on, as it did before the window existed.
+fn a_new_change_is_eligible_for_immediate_push() {
     let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/a.ics",
@@ -4722,10 +4595,27 @@ fn the_first_push_goes_out_when_the_grace_window_ends_and_retries_back_off_as_be
     }]);
     let (_dir, store, creds, cal) = fake_store(&base);
     pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
-    let change = lock(&store).pending_changes().unwrap()[0].id;
-    let deadline = grace_ends(&store, change);
+    let report = Sync::new()
+        .push_pending(&store, &creds, Timestamp::now())
+        .unwrap();
+    assert_eq!((report.pushed, report.deferred), (0, 1));
+    assert_eq!(lock(&store).pending_changes().unwrap()[0].attempts, 1);
+}
 
-    let report = Sync::new().push_pending(&store, &creds, deadline).unwrap();
+#[test]
+fn an_unsuccessful_first_push_backs_off_as_before() {
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "500 Internal Server Error",
+        body: "",
+        headers: vec![],
+    }]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
+    let pushed_at = Timestamp::now();
+
+    let report = Sync::new().push_pending(&store, &creds, pushed_at).unwrap();
     assert_eq!(
         (report.pushed, report.deferred),
         (0, 1),
@@ -4736,44 +4626,15 @@ fn the_first_push_goes_out_when_the_grace_window_ends_and_retries_back_off_as_be
     // The backoff is stored to the second, as it always was, and counted
     // from the attempt, which the push's own run time can carry past
     // the next second.
-    let backoff = stored.next_attempt_at.unwrap().as_second() - deadline.as_second();
+    let backoff = stored.next_attempt_at.unwrap().as_second() - pushed_at.as_second();
     assert!(
         (30..=31).contains(&backoff),
         "the usual first backoff, counted from the attempt: {backoff} s"
     );
-    let err = contract::undo_change(&mut lock(&store), change.raw()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::AlreadySynced);
 }
 
 #[test]
-fn the_hold_outlasts_a_restart_inside_the_window() {
-    // Issue #110: the queue time is stored, so a store reopened inside
-    // the window still holds the change, and undo still drops it.
-    let (base, _requests, extra, _guard) = scripted(vec![]);
-    let (dir, store, creds, cal) = fake_store(&base);
-    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
-    let change = lock(&store).pending_changes().unwrap()[0].id;
-    let inside = grace_ends(&store, change)
-        .checked_sub(jiff::SignedDuration::from_secs(1))
-        .unwrap();
-    drop(store);
-
-    let reopened = other_process(&dir);
-    let report = Sync::new().push_pending(&reopened, &creds, inside).unwrap();
-    assert_eq!((report.pushed, report.deferred), (0, 1));
-    assert!(
-        extra
-            .recv_timeout(std::time::Duration::from_millis(200))
-            .is_err(),
-        "the server was never asked"
-    );
-    contract::undo_change(&mut lock(&reopened), change.raw()).unwrap();
-}
-
-#[test]
-fn a_store_reopened_after_the_window_pushes_the_change() {
-    // Issue #110: once the window has passed, the next sync after a
-    // restart sends the change like any other.
+fn a_reopened_pending_change_is_eligible_for_immediate_push() {
     let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/a.ics",
@@ -4783,13 +4644,31 @@ fn a_store_reopened_after_the_window_pushes_the_change() {
     }]);
     let (dir, store, creds, cal) = fake_store(&base);
     pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
-    let change = lock(&store).pending_changes().unwrap()[0].id;
-    let deadline = grace_ends(&store, change);
+    let old = Timestamp::from_second(0).unwrap();
+    drop(store);
+
+    let reopened = other_process(&dir);
+    let report = Sync::new().push_pending(&reopened, &creds, old).unwrap();
+    assert_eq!((report.pushed, report.deferred), (0, 1));
+    assert_eq!(lock(&reopened).pending_changes().unwrap()[0].attempts, 1);
+}
+
+#[test]
+fn a_store_reopened_with_a_pending_change_pushes_it_immediately() {
+    let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
+        method: "GET",
+        path: "/cal/a.ics",
+        status: "500 Internal Server Error",
+        body: "",
+        headers: vec![],
+    }]);
+    let (dir, store, creds, cal) = fake_store(&base);
+    pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
     drop(store);
 
     let reopened = other_process(&dir);
     Sync::new()
-        .push_pending(&reopened, &creds, deadline)
+        .push_pending(&reopened, &creds, Timestamp::now())
         .unwrap();
     assert_eq!(
         lock(&reopened).pending_changes().unwrap()[0].attempts,
@@ -4799,10 +4678,7 @@ fn a_store_reopened_after_the_window_pushes_the_change() {
 }
 
 #[test]
-fn amending_a_held_change_keeps_its_deadline() {
-    // Issue #110: an offline Reply changing its mind replaces the intent
-    // in place, but the window still runs from the first queueing:
-    // repeated amends must not postpone the push forever.
+fn amending_a_pending_change_keeps_its_identity() {
     let (base, _requests, _extra, _guard) = scripted(vec![]);
     let (_dir, store, _creds, cal) = fake_store(&base);
     let invite = target(cal, "/cal/a.ics");
@@ -4813,9 +4689,6 @@ fn amending_a_held_change_keeps_its_deadline() {
             &serde_json::json!({"v": 1, "partstat": "ACCEPTED"}),
         )
         .unwrap();
-    let deadline = grace_ends(&store, first);
-    std::thread::sleep(std::time::Duration::from_millis(20));
-
     let amended = lock(&store)
         .queue_change_amending(
             &invite,
@@ -4824,13 +4697,10 @@ fn amending_a_held_change_keeps_its_deadline() {
         )
         .unwrap();
     assert_eq!(amended, first, "the amend replaced the change in place");
-    assert_eq!(grace_ends(&store, amended), deadline);
 }
 
 #[test]
-fn a_held_change_leaves_other_events_free() {
-    // Issue #110: holding one Event's new change holds back nothing
-    // else; an older change to another Event goes out on its own time.
+fn changes_are_not_held_while_other_events_retry() {
     let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/b.ics",
@@ -4843,31 +4713,23 @@ fn a_held_change_leaves_other_events_free() {
         .record_server_copy(cal, "/cal/b.ics", Some("\"1\""), &event("b@tca"))
         .unwrap();
     pending::queue_retitle(&lock(&store), &target(cal, "/cal/b.ics"), "Old enough").unwrap();
-    let older = lock(&store).pending_changes().unwrap()[0].id;
-    let push_at = grace_ends(&store, older);
-    // Queued later, so still inside its window at `push_at` plus the
-    // push's own run time, which this margin must outlast.
-    std::thread::sleep(std::time::Duration::from_secs(1));
     pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "New").unwrap();
 
-    let report = Sync::new().push_pending(&store, &creds, push_at).unwrap();
-    assert_eq!(report.deferred, 2, "b backing off, a held");
+    let report = Sync::new()
+        .push_pending(&store, &creds, Timestamp::now())
+        .unwrap();
+    assert_eq!(report.deferred, 2, "both attempts failed and are deferred");
     let attempts: Vec<u32> = lock(&store)
         .pending_changes()
         .unwrap()
         .iter()
         .map(|change| change.attempts)
         .collect();
-    assert_eq!(attempts, vec![1, 0], "only b was sent");
+    assert_eq!(attempts, vec![1, 1], "both Pending changes were attempted");
 }
 
 #[test]
-fn a_change_queued_while_an_earlier_calendar_syncs_is_still_held() {
-    // CodeAnt on #112: a run gives each Calendar its time as of now, not
-    // as of the run's start. A change made in the second Calendar while
-    // the first one is still pushing has a queue time after the run's
-    // start; it must still be held, not taken for a clock set back and
-    // pushed at once.
+fn a_change_queued_while_an_earlier_calendar_syncs_is_not_delayed() {
     let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
         expect: "GET /cal/a.ics",
         status: "500 Internal Server Error",
@@ -4901,27 +4763,22 @@ fn a_change_queued_while_an_earlier_calendar_syncs_is_still_held() {
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
     // Made while the first Calendar's push is on the wire.
-    std::thread::sleep(std::time::Duration::from_millis(20));
     pending::queue_retitle(&lock(&store), &target(second, "/cal2/b.ics"), "New").unwrap();
     let _ = release_tx.send(());
 
     let report = run.join().unwrap().unwrap();
-    assert_eq!(report.deferred, 2, "a backing off, b held");
+    assert_eq!(report.deferred, 2, "both failed attempts are deferred");
     let fresh = lock(&store)
         .pending_changes()
         .unwrap()
         .into_iter()
         .find(|change| change.target.calendar == second)
         .unwrap();
-    assert_eq!(fresh.attempts, 0, "b was never sent");
-    contract::undo_change(&mut lock(&store), fresh.id.raw()).unwrap();
+    assert_eq!(fresh.attempts, 1, "b was attempted by the same run");
 }
 
 #[test]
-fn a_clock_set_back_past_the_window_holds_nothing() {
-    // A queue time more than a window ahead of `now` means the clock was
-    // set back: the change goes out instead of waiting for the clock to
-    // catch up.
+fn a_pending_change_is_not_delayed_by_a_future_queue_timestamp() {
     let (base, _requests, _extra, _guard) = scripted(vec![Exchange {
         method: "GET",
         path: "/cal/a.ics",
@@ -4931,14 +4788,8 @@ fn a_clock_set_back_past_the_window_holds_nothing() {
     }]);
     let (_dir, store, creds, cal) = fake_store(&base);
     pending::queue_retitle(&lock(&store), &target(cal, "/cal/a.ics"), "Mine").unwrap();
-    let change = lock(&store).pending_changes().unwrap()[0].id;
-    let set_back = grace_ends(&store, change)
-        .checked_sub(jiff::SignedDuration::from_secs(
-            3 * pending::UNDO_GRACE_SECS,
-        ))
-        .unwrap();
-
-    Sync::new().push_pending(&store, &creds, set_back).unwrap();
+    let old = Timestamp::from_second(0).unwrap();
+    Sync::new().push_pending(&store, &creds, old).unwrap();
     assert_eq!(
         lock(&store).pending_changes().unwrap()[0].attempts,
         1,

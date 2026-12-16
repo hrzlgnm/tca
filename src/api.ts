@@ -169,7 +169,7 @@ export interface Booking {
 export interface Booked {
   entry: TimeEntryView
   occurrenceId: OccurrenceId | null
-  /** Booking it stopped the user's running clock; Undo won't restart it. */
+  /** Booking it stopped the user's running clock. */
   stoppedClock: boolean
 }
 
@@ -183,19 +183,11 @@ export const getTrackingSuggestion = (occurrenceId: OccurrenceId) =>
 export const getLastUsedChoice = () => invoke<Choice | null>('get_last_used_choice')
 /** Books once; `timeEntriesChanged` follows. */
 export const bookTracking = (booking: Booking) => invoke<Booked>('book_tracking', { booking })
-/** Recreates a deleted Time entry on Undo; `timeEntriesChanged` follows. */
-export const restoreDeletedTimeEntry = (booking: Booking) =>
-  invoke<Booked>('restore_deleted_time_entry', { booking })
-/** Deletes an entry just booked; `timeEntriesChanged` follows. */
-export const undoTracking = (entryId: number) =>
-  invoke<{ occurrenceId: OccurrenceId | null }>('undo_tracking', { entryId })
 /** Replaces a Time entry's fields (#126); `timeEntriesChanged` follows every attempt. */
 export const updateTimeEntry = (edit: EntryEdit) => invoke<Booked>('update_time_entry', { edit })
-/** Restores a Time entry's fields on Undo; `timeEntriesChanged` follows. */
-export const restoreTimeEntry = (edit: EntryEdit) => invoke<Booked>('restore_time_entry', { edit })
 /** Deletes a Time entry being edited (#126); `timeEntriesChanged` follows. */
 export const deleteTimeEntry = (entryId: number, zone: string) =>
-  invoke<{ occurrenceId: OccurrenceId | null }>('delete_time_entry', { entryId, zone })
+  invoke<null>('delete_time_entry', { entryId, zone })
 
 /** A rejected command's Failure, or one made from whatever else was thrown. */
 export function failure(err: unknown): Failure {
@@ -353,8 +345,6 @@ export interface OccurrenceDetail {
 }
 
 export interface MutationResult {
-  /** `null` when nothing is left to undo. */
-  changeId: number | null
   upserted: OccurrenceView[]
   removed: OccurrenceId[]
 }
@@ -476,8 +466,6 @@ export interface NewEvent {
   allDay?: boolean
   start: WallTime | ZonedTime
   end: WallTime | ZonedTime
-  /** Only to redo an undone create under its old UID. */
-  uid?: string
   reminders?: number[]
 }
 
@@ -491,8 +479,6 @@ export const updateEvent = (
 ) => invoke<MutationResult>('update_event', { id, fields, scope, displayZone: zone })
 export const deleteEvent = (id: OccurrenceId, scope: Scope, zone = displayZone()) =>
   invoke<MutationResult>('delete_event', { id, scope, displayZone: zone })
-/** Valid only while the change is pending; rejects with `alreadySynced` after. */
-export const undoChange = (changeId: number) => invoke<null>('undo_change', { changeId })
 export const listPendingChanges = () => invoke<PendingChangeView[]>('list_pending_changes')
 export const discardPendingChange = (changeId: number) =>
   invoke<null>('discard_pending_change', { changeId })

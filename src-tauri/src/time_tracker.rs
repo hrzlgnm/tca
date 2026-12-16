@@ -4,7 +4,7 @@
 //! Time tracker commands (ADR 0007): connect, status and disconnect for
 //! Clockodo, and booking Time entries from Events. The API key crosses IPC
 //! once, as an input, and is never returned. Each connection change is
-//! announced with `clockodoChanged`; a booking, edit attempt or Undo with
+//! announced with `clockodoChanged`; a booking or edit attempt with
 //! `timeEntriesChanged`.
 
 use std::sync::Arc;
@@ -15,9 +15,7 @@ use tca_core::{
     clockodo::{Pickers, Refresh, TrackerError},
     contract::{self, ApiError, ErrorKind, OccurrenceId, TimeCustomerColorView, events},
     store::StoredTimeTracker,
-    tracking::{
-        self, Booked, Booking, Choice, CustomerBookingPreference, EntryEdit, Suggestion, Undone,
-    },
+    tracking::{self, Booked, Booking, Choice, CustomerBookingPreference, EntryEdit, Suggestion},
 };
 
 use crate::accounts::{Accounts, Failure};
@@ -368,26 +366,6 @@ pub async fn book_tracking(
     Ok(booked)
 }
 
-/// Recreates a deleted Time entry on Undo, including a Customer disabled
-/// since the original booking.
-#[tauri::command]
-pub async fn restore_deleted_time_entry(
-    app: AppHandle,
-    accounts: Shared<'_>,
-    booking: Booking,
-) -> Result<Booked, ApiError> {
-    let restored = tracking(&app, &accounts, move |a| {
-        tracking::restore_deleted_time_entry(&a.tracker, store_of(a)?, &booking)
-    })
-    .await;
-    if matches!(&restored, Err(err) if err.kind == ErrorKind::BookingUncertain) {
-        let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
-    }
-    let restored = restored?;
-    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
-    Ok(restored)
-}
-
 /// Replaces a Time entry's fields (#126 editing): awaited, with the
 /// same lost-answer resync as booking. No Occurrence link, Tracking
 /// mapping or last-used choice is written.
@@ -406,51 +384,19 @@ pub async fn update_time_entry(
     edited
 }
 
-/// Restores a Time entry edit on Undo, including a Customer disabled
-/// since the original booking.
-#[tauri::command]
-pub async fn restore_time_entry(
-    app: AppHandle,
-    accounts: Shared<'_>,
-    edit: EntryEdit,
-) -> Result<Booked, ApiError> {
-    let restored = tracking(&app, &accounts, move |a| {
-        tracking::restore_time_entry(&a.tracker, store_of(a)?, &edit)
-    })
-    .await;
-    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
-    restored
-}
-
-/// Deletes a Time entry the user is editing (#126), as opposed to
-/// [`undo_tracking`], which retracts a just-booked Time entry: multi-day
-/// and edit-locked entries refuse here, core-side.
+/// Deletes a Time entry the user is editing (#126); multi-day and
+/// edit-locked entries refuse here, core-side.
 #[tauri::command]
 pub async fn delete_time_entry(
     app: AppHandle,
     accounts: Shared<'_>,
     entry_id: i64,
     zone: String,
-) -> Result<Undone, ApiError> {
-    let undone = tracking(&app, &accounts, move |a| {
+) -> Result<(), ApiError> {
+    tracking(&app, &accounts, move |a| {
         tracking::delete_time_entry(&a.tracker, store_of(a)?, entry_id, &zone)
     })
     .await?;
     let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
-    Ok(undone)
-}
-
-/// Deletes a Time entry tca just booked: the Undo of [`book_tracking`].
-#[tauri::command]
-pub async fn undo_tracking(
-    app: AppHandle,
-    accounts: Shared<'_>,
-    entry_id: i64,
-) -> Result<Undone, ApiError> {
-    let undone = tracking(&app, &accounts, move |a| {
-        tracking::undo(&a.tracker, store_of(a)?, entry_id)
-    })
-    .await?;
-    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
-    Ok(undone)
+    Ok(())
 }

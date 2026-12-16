@@ -550,8 +550,7 @@ pub struct Created {
     pub id: i64,
     /// As Clockodo stored it, which may differ from what was asked.
     pub billable: bool,
-    /// Booking it stopped the user's running clock, which Undo can't
-    /// restart.
+    /// Whether booking stopped the user's running clock.
     pub stopped_clock: bool,
 }
 
@@ -634,7 +633,7 @@ pub struct TimeTracker {
     pub(crate) api: Api,
     /// Held for a whole refresh, request and write: refreshes run one at a
     /// time, so the one written last also read Clockodo last.
-    /// Also held for a whole booking or Undo, check to link: one
+    /// Also held for a whole booking or deletion, to link: one
     /// Occurrence can't be booked twice by two quick requests, and a refresh
     /// read before a booking can't write over it (dropping its entry, and
     /// with it the Occurrence's link).

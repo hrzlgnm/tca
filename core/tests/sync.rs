@@ -51,15 +51,9 @@ fn creds(account: AccountId) -> Credentials {
     }
 }
 
-/// When the tests push: past the undo grace window (issue #110) of any
-/// change queued just before, so a push sends it as it would after the
-/// window. The tests of the hold itself push at explicit times instead.
+/// The test clock for a push.
 fn now() -> Timestamp {
     Timestamp::now()
-        .checked_add(jiff::SignedDuration::from_secs(
-            tca_core::pending::UNDO_GRACE_SECS,
-        ))
-        .unwrap()
 }
 
 fn event(uid: &str) -> Vec<u8> {

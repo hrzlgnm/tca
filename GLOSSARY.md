@@ -72,10 +72,6 @@ _Avoid_: Outbox item, unsynced edit, dirty
 A proposed replacement for a flagged span in an editable **Event** or **Time entry** field, applied only when the user accepts it.
 _Avoid_: Correction, autocorrect
 
-**Undo grace window**:
-The short time after a Pending change is made during which tca holds it back from the server, so Undo can still drop it before anyone else sees it.
-_Avoid_: Undo delay, send delay, cooldown
-
 **Conflict**:
 A Pending change that can't be applied to the server's current version and waits for the user to decide.
 _Avoid_: Sync error, collision

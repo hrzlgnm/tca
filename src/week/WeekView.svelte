@@ -10,8 +10,8 @@
      line names its keys; Enter or a click opens its popover, the only
      form. Dragging on the grid creates, dragging a card moves or resizes
      it, and Alt+arrows nudge the selection. A Series asks the scope after
-     a save or a delete; it can't be moved until Series editing (#37). Every change shows a toast
-     with Undo; Ctrl Z and Ctrl Shift Z step through them. -->
+     a save or a delete; it can't be moved until Series editing (#37).
+     Every change reports its result without a recovery action. -->
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { backOut, cubicOut } from 'svelte/easing'
@@ -22,8 +22,6 @@
     CoreEvent,
     createEvent,
     deleteEvent,
-    restoreDeletedTimeEntry,
-    restoreTimeEntry,
     getOccurrence,
     getClockodoStatus,
     acknowledgeSyncOutcome,
@@ -38,8 +36,6 @@
     setCalendarHidden,
     syncNow,
     timeEntrySnapshot,
-    undoChange,
-    undoTracking,
     updateTimeEntry,
     updateEvent,
     type CalendarView,
@@ -55,7 +51,6 @@
     type TimeEntryView,
     type TimeTrackerStatus,
     type Booked,
-    type Booking,
     type Choice,
     type EntryEdit,
   } from '../api'
@@ -240,16 +235,7 @@
   const defaultCalendars = $derived(writableCalendars.filter((calendar) => !calendar.hidden))
   let occurrences = $state<OccurrenceView[]>([])
   let timeEntries = $state<TimeEntryView[]>([])
-  let pendingTimeEntryUndo = $state<{ id: number; entry: TimeEntryView | undefined } | null>(null)
-  const shownTimeEntries = $derived(
-    timeEntries.filter((entry) => entry.id !== pendingTimeEntryUndo?.id),
-  )
-  const overlapEntries = $derived(
-    pendingTimeEntryUndo?.entry &&
-      !timeEntries.some((entry) => entry.id === pendingTimeEntryUndo?.id)
-      ? [...timeEntries, pendingTimeEntryUndo.entry]
-      : timeEntries,
-  )
+  const shownTimeEntries = $derived(timeEntries)
   /** The Clockodo Time tracker, `null` when none is connected. */
   let tracker = $state<TimeTrackerStatus | null>(null)
   // The week view (`w` cycles it), remembered across starts (#134):
@@ -390,15 +376,9 @@
       if (current !== loads) return
       calendars = listed
       calendarsLoaded = true
-      let shownOccurrences = range.occurrences
-      const projection = pendingUndoProjection
-      if (projection && projection.from === week[0] && projection.to === week[6]) {
-        projection.latestRange = range.occurrences
-        shownOccurrences = projectedUndoOccurrences(range.occurrences, projection, week)
-      }
-      occurrences = shownOccurrences
+      occurrences = range.occurrences
       timeEntries = range.timeEntries ?? []
-      refreshOpen(shownOccurrences)
+      refreshOpen(range.occurrences)
       error = null
     } catch (err) {
       if (current === loads) error = apiError(err).message
@@ -750,29 +730,18 @@
   const select = (occurrence: OccurrenceView | null) =>
     (selectedKey = occurrence ? key(occurrence) : null)
 
-  /** How long a toast, and so its Undo button, stays up: a second less
-   * than the core's undo grace window (`UNDO_GRACE_SECS` in
-   * `core/src/pending.rs`, issue #110), during which a new change is held
-   * back from the server so Undo can still drop it. The hold starts when
-   * the change is queued, before this timer does, so the margin takes the
-   * Undo button away before the hold ends. */
+  /** How long successful-action and error toasts stay visible. */
   const TOAST_MS = 9_000
   const ERROR_TOAST_MS = 12_000
-  type ToastContent =
-    | { message: string; undo: Entry | null; kind: 'ordinary' }
-    | { message: string; undo: null; kind: 'error' }
-  type Toast = ToastContent & { id: number }
+  type ToastContent = { message: string; kind: 'ordinary' | 'error' }
+  type Toast = ToastContent
   let toast = $state<Toast | null>(null)
-  let toastId = 0
   let toastRemaining = $state(TOAST_MS)
   let toastExpiresAt = 0
   let toastTimer: ReturnType<typeof setTimeout> | undefined
-  let toastProgressTimer: ReturnType<typeof setInterval> | undefined
   function dismissToast() {
     clearTimeout(toastTimer)
-    clearInterval(toastProgressTimer)
     toastTimer = undefined
-    toastProgressTimer = undefined
     toastExpiresAt = 0
     toast = null
   }
@@ -805,160 +774,20 @@
     const duration = content.kind === 'error' ? ERROR_TOAST_MS : TOAST_MS
     toastRemaining = duration
     toastExpiresAt = startedAt + duration
-    const nextToast = { ...content, id: ++toastId }
-    toast = nextToast
-    if (nextToast.kind === 'ordinary' && nextToast.undo) {
-      toastProgressTimer = setInterval(
-        () => (toastRemaining = Math.max(0, duration - (Date.now() - startedAt))),
-        motion(250) || 1_000,
-      )
-    }
+    toast = content
     toastTimer = setTimeout(dismissToast, duration)
   }
-  const say = (message: string, undo: Entry | null = null) =>
-    showToast({ message, kind: 'ordinary', undo })
-  const sayError = (message: string) => showToast({ message, kind: 'error', undo: null })
+  const say = (message: string) => showToast({ message, kind: 'ordinary' })
+  const sayError = (message: string) => showToast({ message, kind: 'error' })
   const fail = (err: unknown) => sayError(apiError(err).message)
-
-  /** One change in the history: how to make it again, and what Undo
-   * takes back while it is pending. */
-  interface Entry {
-    label: string
-    /** How to make it again; a booking has none, as Clockodo's POST is
-     * never repeated blindly. */
-    apply?: () => Promise<MutationResult>
-    changeId: number | null
-    /** The Time entry a booking made, which its Undo deletes. */
-    bookedEntryId?: number
-    /** The entry this history step deleted or edited, so Undoing a
-     * recreation can remap older steps onto the new id (#126 review). */
-    entryId?: number
-    /** An edit or move's previous fields, which its Undo writes back
-     * (#126). */
-    restoreEdit?: EntryEdit
-    /** A deletion's fields, which its Undo re-books under a new id. */
-    recreate?: Booking
-    /** Occurrences removed by a deletion, for immediate Undo display. */
-    restoreOccurrences?: OccurrenceView[]
-    /** Occurrences introduced by a creation, for immediate Undo display. */
-    removeOccurrences?: OccurrenceView[]
-  }
-  interface UndoProjection {
-    entry: Entry
-    from: IsoDate
-    to: IsoDate
-    before: OccurrenceView[]
-    changedKeys: Set<string>
-    latestRange: OccurrenceView[] | null
-  }
-  let pendingUndoProjection: UndoProjection | null = null
-  const undoable = (entry: Entry | undefined) =>
-    !!entry &&
-    (entry.changeId !== null ||
-      entry.bookedEntryId !== undefined ||
-      entry.restoreEdit !== undefined ||
-      entry.recreate !== undefined)
-  let done = $state<Entry[]>([])
-  let undone = $state<Entry[]>([])
-  /** Entry ids whose recreation outcome is uncertain, keyed outside
-   * the history entries: the same entry reached via the toast and via
-   * Ctrl-Z is wrapped in separate $state proxies, so a flag on the
-   * object would not carry between them (#126 review). */
-  const uncertainRecreations = new Set<number>()
 
   const removedBy = (id: OccurrenceId, occurrence: OccurrenceView) =>
     occurrence.id.calendarId === id.calendarId &&
     occurrence.id.uid === id.uid &&
     (id.recurrenceId === null || occurrence.id.recurrenceId === id.recurrenceId)
 
-  function projectedUndoOccurrences(
-    source: OccurrenceView[],
-    projection: UndoProjection,
-    week: IsoDate[],
-  ) {
-    const { entry, changedKeys } = projection
-    let next = source
-    if (entry.restoreOccurrences) {
-      const restore = entry.restoreOccurrences.filter(
-        (occurrence) =>
-          !changedKeys.has(key(occurrence)) &&
-          touchesDays(occurrence, week, zone).length > 0 &&
-          !next.some((current) => key(current) === key(occurrence)),
-      )
-      next = [...next, ...restore]
-    }
-    if (entry.removeOccurrences?.length) {
-      const remove = new Set(
-        entry.removeOccurrences.map(key).filter((identity) => !changedKeys.has(identity)),
-      )
-      next = next.filter((occurrence) => !remove.has(key(occurrence)))
-    }
-    return next
-  }
-
-  /** Applies a calendar change's inverse before awaiting core Undo. */
-  function optimisticUndo(entry: Entry) {
-    if (entry.restoreOccurrences === undefined && entry.removeOccurrences === undefined) return null
-    const projection: UndoProjection = {
-      entry,
-      from: days[0],
-      to: days[6],
-      before: occurrences,
-      changedKeys: new Set(),
-      latestRange: null,
-    }
-    const next = projectedUndoOccurrences(occurrences, projection, days)
-    pendingUndoProjection = projection
-    if (next.length !== occurrences.length) {
-      ++loads
-      occurrences = next
-    }
-    return projection
-  }
-
-  function optimisticUndoTimeEntry(entry: Entry) {
-    const entryId = entry.bookedEntryId
-    if (entryId === undefined) return null
-    pendingTimeEntryUndo = { id: entryId, entry: timeEntries.find((one) => one.id === entryId) }
-    return entryId
-  }
-
-  function clearPendingTimeEntryUndo(entryId: number | null) {
-    if (entryId !== null && pendingTimeEntryUndo?.id === entryId) pendingTimeEntryUndo = null
-  }
-
-  function rollbackUndo(projection: UndoProjection) {
-    if (projection.from !== days[0] || projection.to !== days[6]) return
-    const source = projection.latestRange ?? projection.before
-    const identities = new Set(
-      [
-        ...(projection.entry.restoreOccurrences ?? []),
-        ...(projection.entry.removeOccurrences ?? []),
-      ]
-        .map(key)
-        .filter((identity) => !projection.changedKeys.has(identity)),
-    )
-    let next = occurrences
-    for (const identity of identities) {
-      next = next.filter((occurrence) => key(occurrence) !== identity)
-      const authoritative = source.find((occurrence) => key(occurrence) === identity)
-      if (authoritative) next = [...next, authoritative]
-    }
-    occurrences = next
-  }
-
   /** The core's answer, shown until the next pull brings the same. */
   function absorb(result: MutationResult, selectStart?: string) {
-    if (pendingUndoProjection) {
-      for (const occurrence of occurrences) {
-        if (result.removed.some((id) => removedBy(id, occurrence))) {
-          pendingUndoProjection.changedKeys.add(key(occurrence))
-        }
-      }
-      for (const occurrence of result.upserted) {
-        pendingUndoProjection.changedKeys.add(key(occurrence))
-      }
-    }
     let next = occurrences.filter(
       (occurrence) => !result.removed.some((id) => removedBy(id, occurrence)),
     )
@@ -1007,22 +836,12 @@
     load()
   }
 
-  /** Runs a change, records it for Undo and says what it did. */
-  async function change(
-    label: string,
-    apply: () => Promise<MutationResult>,
-    selectStart?: string,
-    rememberUndo?: (
-      result: MutationResult,
-    ) => Partial<Pick<Entry, 'restoreOccurrences' | 'removeOccurrences'>>,
-  ) {
+  /** Applies a core mutation and reports its result. */
+  async function change(label: string, apply: () => Promise<MutationResult>, selectStart?: string) {
     try {
       const result = await apply()
-      const entry: Entry = { label, apply, changeId: result.changeId, ...rememberUndo?.(result) }
-      done = [...done, entry]
-      undone = []
       absorb(result, selectStart)
-      say(label, result.changeId === null ? null : entry)
+      say(label)
       return result
     } catch (err) {
       fail(err)
@@ -1031,129 +850,9 @@
     }
   }
 
-  // One history step at a time: two quick redos must not both replay
-  // the same entry.
-  let stepping = false
-
-  async function undo(entry = done.at(-1), fromShortcut = false) {
-    if (!entry || !undoable(entry) || stepping) return
-    // An uncertain recreation is never POSTed twice: resync first and
-    // let the lane show what Clockodo actually holds (#126 review).
-    if (
-      entry.recreate !== undefined &&
-      entry.entryId !== undefined &&
-      uncertainRecreations.has(entry.entryId)
-    ) {
-      say('That recreation\u2019s outcome is uncertain — resyncing instead of booking again')
-      await resync()
-      return
-    }
-    // Starting Undo retires its toast and countdown at once; only the
-    // shortcut also skips the follow-up "Undone" message.
-    const dismissingUndoToast = fromShortcut && Boolean(toast?.undo)
-    if (toast?.undo) dismissToast()
-    const optimistic = optimisticUndo(entry)
-    const optimisticTimeEntryId = optimisticUndoTimeEntry(entry)
-    stepping = true
-    try {
-      if (entry.restoreEdit !== undefined) await restoreTimeEntry(entry.restoreEdit)
-      else if (entry.recreate !== undefined) {
-        const recreated = await restoreDeletedTimeEntry(entry.recreate)
-        // The recreation has a new id: older history steps that edited
-        // or booked the deleted entry must aim at it (#126 review).
-        if (entry.entryId !== undefined && recreated.entry.id !== entry.entryId) {
-          for (const step of [...done, ...undone]) {
-            if (step.restoreEdit?.entryId === entry.entryId) {
-              step.restoreEdit = { ...step.restoreEdit, entryId: recreated.entry.id }
-            }
-            if (step.bookedEntryId === entry.entryId) step.bookedEntryId = recreated.entry.id
-            if (step.entryId === entry.entryId) step.entryId = recreated.entry.id
-          }
-        }
-      } else if (entry.bookedEntryId !== undefined) await undoTracking(entry.bookedEntryId)
-      else await undoChange(entry.changeId!)
-      if (pendingUndoProjection === optimistic) pendingUndoProjection = null
-      if (optimisticTimeEntryId !== null) {
-        timeEntries = timeEntries.filter((one) => one.id !== optimisticTimeEntryId)
-      }
-      clearPendingTimeEntryUndo(optimisticTimeEntryId)
-      done = done.filter((other) => other !== entry)
-      if (entry.apply) undone = [...undone, entry]
-      if (!dismissingUndoToast) say(`Undone: ${entry.label}`)
-      load()
-    } catch (err) {
-      fail(err)
-      const failed = apiError(err)
-      // A recreation whose POST may have landed must not repeat (#126 review).
-      if (
-        entry.recreate !== undefined &&
-        failed.kind === 'bookingUncertain' &&
-        entry.entryId !== undefined
-      ) {
-        uncertainRecreations.add(entry.entryId)
-      }
-      // A failed Time entry Undo may have landed without an answer:
-      // resync from Clockodo before showing the lane again (#126 review).
-      if (
-        entry.bookedEntryId !== undefined ||
-        entry.restoreEdit !== undefined ||
-        entry.recreate !== undefined
-      ) {
-        await resync()
-        clearPendingTimeEntryUndo(optimisticTimeEntryId)
-      } else if (entry.restoreOccurrences !== undefined || entry.removeOccurrences !== undefined) {
-        if (optimistic && pendingUndoProjection === optimistic) {
-          rollbackUndo(optimistic)
-          pendingUndoProjection = null
-        }
-        await load()
-      }
-    } finally {
-      stepping = false
-    }
-  }
-
-  async function redo() {
-    const entry = undone.at(-1)
-    if (!entry?.apply || stepping) return
-    stepping = true
-    try {
-      const before = occurrences.slice()
-      const result = await entry.apply()
-      // Off the redo list only once it is done again: a refused redo
-      // stays to try later.
-      undone = undone.filter((other) => other !== entry)
-      const again: Entry = { ...entry, changeId: result.changeId }
-      if (entry.restoreOccurrences !== undefined) {
-        again.restoreOccurrences = before.filter((occurrence) =>
-          result.removed.some((id) => removedBy(id, occurrence)),
-        )
-      }
-      if (entry.removeOccurrences !== undefined) again.removeOccurrences = result.upserted
-      done = [...done, again]
-      absorb(result)
-      say(entry.label, again)
-    } catch (err) {
-      fail(err)
-    } finally {
-      stepping = false
-    }
-  }
-
-  /** Creates an Event. A redo after its Undo makes it again under the
-   * same UID, so later changes in the history still find it. */
+  /** Creates an Event. */
   function create(label: string, event: NewEvent) {
-    let uid: string | undefined
-    return change(
-      label,
-      async () => {
-        const result = await createEvent(uid ? { ...event, uid } : event, zone)
-        uid ??= result.upserted[0]?.id.uid
-        return result
-      },
-      undefined,
-      (result) => ({ removeOccurrences: result.upserted }),
-    )
+    return change(label, () => createEvent(event, zone))
   }
 
   // Booking a Time entry from an Event (#44): the dialog at its card.
@@ -1227,14 +926,7 @@
   function booked(result: Booked) {
     tracking = null
     timeEntries = [...timeEntries.filter((entry) => entry.id !== result.entry.id), result.entry]
-    const label = result.occurrenceId
-      ? `Track “${result.entry.text ?? 'Event'}”`
-      : 'Book a Time entry'
-    const entry: Entry = { label, changeId: null, bookedEntryId: result.entry.id }
-    done = [...done, entry]
-    // A new action: what was undone before can't be redone over it.
-    undone = []
-    say(bookedText(result), entry)
+    say(bookedText(result))
     load()
   }
 
@@ -1286,32 +978,17 @@
     }
   }
 
-  /** An edit landed (#126): Undo writes the previous fields back. */
-  function edited(result: Booked, prior: EntryEdit | null) {
+  /** An edit landed (#126). */
+  function edited(result: Booked) {
     tracking = null
-    const entry: Entry = {
-      label: `Edit “${result.entry.text ?? 'Time entry'}”`,
-      changeId: null,
-      ...(prior ? { restoreEdit: { ...prior, expected: timeEntrySnapshot(result.entry) } } : {}),
-    }
-    done = [...done, entry]
-    undone = []
-    say(bookedText(result), undoable(entry) ? entry : null)
+    say(bookedText(result))
     load()
   }
 
-  /** An entry was deleted (#126): Undo re-books its fields (new id). */
-  function deleted(prior: Booking | null, entryId: number) {
+  /** An entry was deleted (#126). */
+  function deleted() {
     tracking = null
-    const entry: Entry = {
-      label: 'Delete a Time entry',
-      changeId: null,
-      entryId,
-      ...(prior ? { recreate: prior } : {}),
-    }
-    done = [...done, entry]
-    undone = []
-    say('Deleted the Time entry', undoable(entry) ? entry : null)
+    say('Deleted the Time entry')
     load()
   }
 
@@ -1570,17 +1247,7 @@
       staged = null
     }
     const run = (scope: Scope) => {
-      const before = occurrences.slice()
-      return change(
-        `Deleted “${occurrence.title}”`,
-        () => deleteEvent(occurrence.id, scope, zone),
-        undefined,
-        (result) => ({
-          restoreOccurrences: before.filter((one) =>
-            result.removed.some((id) => removedBy(id, one)),
-          ),
-        }),
-      )
+      return change(`Deleted “${occurrence.title}”`, () => deleteEvent(occurrence.id, scope, zone))
     }
     closePopover()
     if (!occurrence.isSeries) return run('all')
@@ -1904,9 +1571,8 @@
    * drop — plain moves, `Ctrl` copies, either with `Shift` opens the
    * editor on the pending placement instead. A drop ending after
    * midnight, or an immediate one onto the edit lock, applies nothing. */
-  /** Entry mutations applied one at a time, in drop order: a second
-   * drop's prior fields are captured only after the first settles, so
-   * Undo of the latest restores the intermediate state (#126 review). */
+  /** Entry mutations apply one at a time, in drop order, so each drop
+   * reads the fields left by the preceding one (#126 review). */
   let entryDrops: Promise<unknown> = Promise.resolve()
   /** Entries with a drop still applying: a fresh press on one waits
    * for the editor path instead of capturing stale fields. */
@@ -1962,15 +1628,10 @@
     }
     const overlapNote = (excludeId?: number) =>
       overlapText(
-        overlapEntries.filter((one) => one.id !== excludeId),
+        timeEntries.filter((one) => one.id !== excludeId),
         span.start,
         span.end,
       )
-    const finish = (message: string, doneEntry: Entry) => {
-      done = [...done, doneEntry]
-      undone = []
-      say(message, doneEntry)
-    }
     try {
       if (event.ctrlKey) {
         const result = await bookTracking({
@@ -1982,22 +1643,14 @@
           zone,
         })
         timeEntries = [...timeEntries, result.entry]
-        finish(bookedText(result) + (overlapNote() ? ` · ${overlapNote()}` : ''), {
-          label: 'Copy a Time entry',
-          changeId: null,
-          bookedEntryId: result.entry.id,
-        })
+        say(bookedText(result) + (overlapNote() ? ` · ${overlapNote()}` : ''))
       } else {
         const result = await updateTimeEntry({ ...prior, start: span.start, end: span.end })
         // Patch the lane from the returned entry at once: the reload
         // below may lag, and a queued drop re-reads from here (#126 review).
         timeEntries = timeEntries.map((one) => (one.id === result.entry.id ? result.entry : one))
         const note = overlapNote(entry.id)
-        finish(bookedText(result) + (note ? ` · ${note}` : ''), {
-          label: `Move “${result.entry.text ?? 'Time entry'}”`,
-          changeId: null,
-          restoreEdit: { ...prior, expected: timeEntrySnapshot(result.entry) },
-        })
+        say(bookedText(result) + (note ? ` · ${note}` : ''))
       }
     } catch (err) {
       fail(err)
@@ -2333,7 +1986,6 @@
           }
         },
       })),
-    ...(undoable(done.at(-1)) ? [{ label: `Undo: ${done.at(-1)?.label}`, run: () => undo() }] : []),
   ])
 
   /** A weekday's long name, from the week of Monday, December 14th, 2026. */
@@ -2399,12 +2051,6 @@
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault()
       openPalette()
-      return
-    }
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
-      event.preventDefault()
-      if (event.shiftKey) redo()
-      else undo(done.at(-1), true)
       return
     }
     if (event.key === 'Escape') {
@@ -2628,7 +2274,6 @@
       stopEntries.then((unlisten) => unlisten())
       stopTracker.then((unlisten) => unlisten())
       clearTimeout(toastTimer)
-      clearInterval(toastProgressTimer)
       clearTimeout(outcomeTimer)
       system?.removeEventListener?.('change', followSystem)
       stopOpen.then((unlisten) => unlisten())
@@ -3072,27 +2717,6 @@
       {#if toast.kind === 'error'}
         <button onclick={dismissToast}>Dismiss</button>
       {/if}
-      {#if toast.undo}
-        {@const entry = toast.undo}
-        <button onclick={() => undo(entry)}>Undo <kbd>Ctrl Z</kbd></button>
-        {#key toast.id}
-          <div
-            class="toast-progress"
-            role="progressbar"
-            aria-label="Undo time remaining"
-            aria-live="off"
-            aria-valuemin="0"
-            aria-valuemax={TOAST_MS}
-            aria-valuenow={toastRemaining}
-            aria-valuetext="{Math.ceil(toastRemaining / 1_000)} {toastRemaining <= 1_000
-              ? 'second'
-              : 'seconds'} remaining"
-          >
-            <span class="toast-progress-fill" style="--remaining: {toastRemaining / TOAST_MS}"
-            ></span>
-          </div>
-        {/key}
-      {/if}
     </div>
   {/if}
 
@@ -3140,7 +2764,7 @@
       <TrackDialog
         anchor={tracking.anchor}
         target={tracking.target}
-        entries={overlapEntries}
+        entries={timeEntries}
         {zone}
         onbooked={booked}
         onedited={edited}
@@ -3675,21 +3299,6 @@
     color: var(--danger);
     font-weight: 700;
   }
-  .toast-progress {
-    grid-column: 1 / -1;
-    height: 3px;
-    overflow: hidden;
-    border-radius: 999px;
-  }
-  .toast-progress-fill {
-    display: block;
-    width: 100%;
-    height: 100%;
-    transform: scaleX(var(--remaining));
-    transform-origin: left center;
-    background: color-mix(in srgb, var(--accent) 75%, var(--bg));
-    transition: transform 250ms linear;
-  }
   .toast button {
     border: 0;
     background: transparent;
@@ -3697,10 +3306,6 @@
     font: inherit;
     font-weight: 600;
     cursor: pointer;
-  }
-  .toast kbd {
-    color: inherit;
-    opacity: 0.7;
   }
   .ev.pending::after,
   .ev.conflict::after {

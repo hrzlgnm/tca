@@ -16,8 +16,7 @@ export type TrackTarget =
   | {
       kind: 'entry'
       entry: TimeEntryView
-      /** The entry as it stands, for Undo's prior fields when `entry`
-       * is a pending placement (#126 review). */
+      /** The entry snapshot used to detect concurrent edits (#126 review). */
       prior: TimeEntryView
       apply: 'update' | 'create'
       reason: string | null

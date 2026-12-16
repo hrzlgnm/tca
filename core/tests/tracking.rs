@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-//! Booking Time entries from Events and undoing them (issue #44, decisions
+//! Booking Time entries from Events (issue #44, decisions
 //! #17, #18, #26, #27) against a fake Clockodo on this machine, asserted on
 //! the JSON the UI receives.
 
@@ -435,80 +435,6 @@ fn booking_a_disabled_customer_is_refused_with_an_actionable_error() {
 }
 
 #[test]
-fn undo_can_recreate_an_entry_for_a_customer_disabled_after_booking() {
-    let picker_round = PICKERS[..4].to_vec();
-    let f = fixture(
-        [
-            picker_round.clone(),
-            PICKERS.to_vec(),
-            vec![("200 OK", CREATED)],
-        ]
-        .concat(),
-    );
-    tracking::set_customer_booking_disabled(&f.tracker, &f.store, 1, true).unwrap();
-
-    let mut booking = standup_booking(f.cal);
-    booking.occurrence_id = None;
-    let restored = tracking::restore_deleted_time_entry(&f.tracker, &f.store, &booking).unwrap();
-
-    assert_eq!(restored.entry.customer_id, Some(1));
-    assert_eq!(restored.entry.id, 900);
-}
-
-#[test]
-fn undo_can_restore_an_edit_to_a_customer_disabled_after_booking() {
-    let picker_round = PICKERS[..4].to_vec();
-    let f = fixture(
-        [
-            picker_round.clone(),
-            picker_round.clone(),
-            picker_round,
-            vec![("200 OK", CURRENT_GLOBEX_ENTRY), ("200 OK", UPDATED)],
-        ]
-        .concat(),
-    );
-    tracking::set_customer_booking_disabled(&f.tracker, &f.store, 1, true).unwrap();
-
-    let current = StoredTimeEntry {
-        id: 900,
-        since: "2026-12-14T08:00:00Z"
-            .parse::<Timestamp>()
-            .unwrap()
-            .as_second(),
-        until: "2026-12-14T08:15:00Z"
-            .parse::<Timestamp>()
-            .unwrap()
-            .as_second(),
-        customer: "Globex".into(),
-        project: None,
-        service: "Meetings".into(),
-        text: Some("Standup".into()),
-        billable: false,
-        customer_id: Some(2),
-        project_id: None,
-        subproject_id: None,
-        service_id: Some(5),
-    };
-    let expected = snapshot(&current);
-    f.store
-        .lock()
-        .unwrap()
-        .replace_time_entries(i64::MIN..i64::MAX, std::slice::from_ref(&current))
-        .unwrap();
-    let edit = EntryEdit {
-        expected,
-        ..standup_edit()
-    };
-
-    let ordinary_edit = tracking::update_time_entry(&f.tracker, &f.store, &edit).unwrap_err();
-    assert_eq!(ordinary_edit.kind, ErrorKind::StaleMapping);
-
-    let restored = tracking::restore_time_entry(&f.tracker, &f.store, &edit).unwrap();
-    assert_eq!(restored.entry.customer_id, Some(1));
-    assert_eq!(restored.entry.text.as_deref(), Some("Standup notes"));
-}
-
-#[test]
 fn a_preference_save_cannot_commit_after_reconnecting_as_the_same_login() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
@@ -769,12 +695,6 @@ const ONE_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"co
 const CURRENT_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
 "entries":[{"id":900,"customers_name":"Acme","projects_name":"tca","services_name":"Meetings",
 "customers_id":1,"projects_id":10,"services_id":5,"billable":0,
-"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z","duration":900,
-"text":"Standup","time_insert":"2026-12-14T08:20:00Z"}]}"#;
-
-const CURRENT_GLOBEX_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
-"entries":[{"id":900,"customers_name":"Globex","services_name":"Meetings",
-"customers_id":2,"services_id":5,"billable":0,
 "time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z","duration":900,
 "text":"Standup","time_insert":"2026-12-14T08:20:00Z"}]}"#;
 
@@ -1061,8 +981,7 @@ fn deleting_a_time_entry_removes_it_and_the_marker() {
     );
     tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
 
-    let undone = tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
-    assert_eq!(undone.occurrence_id, Some(standup(f.cal)));
+    tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
     let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
     assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
     assert_eq!(
@@ -1090,8 +1009,7 @@ fn a_lost_delete_answer_resyncs_against_clockodo() {
         .concat(),
     );
     tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
-    let undone = tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
-    assert_eq!(undone.occurrence_id, Some(standup(f.cal)));
+    tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
     let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
     assert_eq!(
         occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
@@ -1407,63 +1325,6 @@ fn a_lost_answer_that_cant_be_checked_is_uncertain() {
         error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
     assert_eq!(kind, ErrorKind::BookingUncertain);
     assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
-}
-
-#[test]
-fn undo_deletes_the_entry_and_untracks_its_occurrence() {
-    let f = fixture(
-        [
-            PICKERS.to_vec(),
-            vec![("200 OK", CREATED), ("200 OK", r#"{"success":true}"#)],
-        ]
-        .concat(),
-    );
-    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
-    for _ in 0..6 {
-        f.requests.recv().unwrap();
-    }
-
-    let undone = tracking::undo(&f.tracker, &f.store, 900).unwrap();
-    assert_eq!(
-        json_of(undone),
-        json!({ "occurrenceId": json_of(standup(f.cal)) })
-    );
-    assert!(
-        f.requests
-            .recv()
-            .unwrap()
-            .starts_with("DELETE /api/v2/entries/900 ")
-    );
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
-    assert_eq!(
-        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
-        Value::Null
-    );
-    assert_eq!(range["timeEntries"], json!([]));
-    // The mapping stays: tracking it again books the same way.
-    assert!(
-        tracking::suggestion(&f.store.lock().unwrap(), &standup(f.cal))
-            .unwrap()
-            .is_some()
-    );
-}
-
-#[test]
-fn a_refused_undo_keeps_the_entry_and_says_why() {
-    let billed: &str = r#"{"error":{"message":"The entry has already been billed."}}"#;
-    let f = fixture(
-        [
-            PICKERS.to_vec(),
-            vec![("200 OK", CREATED), ("400 Bad Request", billed)],
-        ]
-        .concat(),
-    );
-    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
-
-    let (kind, message) = error_of(tracking::undo(&f.tracker, &f.store, 900).unwrap_err());
-    assert_eq!(kind, ErrorKind::Validation);
-    assert_eq!(message, "The entry has already been billed.");
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), 900);
 }
 
 #[test]

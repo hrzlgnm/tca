@@ -219,8 +219,8 @@ impl From<dav::Fetched> for Resource {
 }
 
 /// A push's claim on one Pending change. Dropped once `settled` (its
-/// outcome recorded — an error after a write still records the attempt,
-/// which is what stops undo durably), it releases the claim so the next
+/// outcome recorded — an error after a write still records the attempt),
+/// it releases the claim so the next
 /// push can retry. Unsettled it stays claimed: a push that stops without
 /// recording anything, maybe after its write landed.
 struct InFlight<'a> {
@@ -341,8 +341,7 @@ impl Sync {
                         reconciled: false,
                     });
                 }
-                // A change queued during a slow probe still gets its Undo
-                // window: the push judges it against the time after.
+                // Account for probe time when calculating retry eligibility.
                 let now = elapsed_since(now, probed);
                 // Only the privilege set decides the flag (a 403 can also
                 // be a trashed href). A Read-only Calendar's changes revert
@@ -651,12 +650,12 @@ impl Sync {
                 }
                 continue;
             }
-            if change.next_attempt_at.is_some_and(|next| next > now) || in_undo_grace(change, now) {
+            if change.next_attempt_at.is_some_and(|next| next > now) {
                 report.deferred += 1;
                 blocked.extend(hrefs);
                 continue;
             }
-            // Claimed under the lock, so undo refuses it from here until
+            // Claimed under the lock, so discard refuses it from here until
             // the outcome is recorded; the guard clears the claim once
             // the match settles it. The Calendar lock keeps a second
             // push of this Store out meanwhile; should one still meet a
@@ -664,7 +663,7 @@ impl Sync {
             // one backing off: nothing later on its resource may pass.
             match lock(store).begin_push(change.id)? {
                 PushClaim::Claimed => {}
-                // Undone since the push read it, or settled meanwhile by
+                // Removed since the push read it, or settled meanwhile by
                 // another push — as a Conflict, maybe: nothing later on
                 // its resource may pass it this run.
                 PushClaim::Gone => {
@@ -730,10 +729,9 @@ impl Sync {
                     if wrote.get() {
                         // A write went out but no verdict came back (a
                         // 500 read-back, a missing validator): durable
-                        // uncertain-write evidence, not just the
-                        // resettable attempt bookkeeping — a later
-                        // retry reset must not re-enable undo.
-                        lock(store).note_uncertain_attempt(change.id, Some(next))?;
+                        // retry bookkeeping, even if the intent was
+                        // amended while its write was in flight.
+                        lock(store).note_unconfirmed_attempt(change.id, Some(next))?;
                     } else {
                         lock(store).note_attempt_at_revision(change.id, outcome_rev, Some(next))?;
                     }
@@ -750,15 +748,15 @@ impl Sync {
                     if wrote.get() {
                         // Refused after a write went out (on its
                         // read-back): the write may have landed. Record
-                        // the attempt unconditionally — undo refuses
-                        // durably on it even across a restart, and even
-                        // if the intent was amended mid-push (a
-                        // revision-checked record would miss then) —
+                        // the attempt unconditionally, even if the intent
+                        // was amended mid-push (a revision-checked record
+                        // would miss then) —
                         // then release the claim so a later push can
-                        // retry. If recording fails the claim stays, as
-                        // undo would otherwise allow discarding a
-                        // landed write.
-                        claim.settled = lock(store).note_uncertain_attempt(change.id, None).is_ok();
+                        // retry. If recording fails the claim stays to
+                        // prevent discarding a possibly landed write.
+                        claim.settled = lock(store)
+                            .note_unconfirmed_attempt(change.id, None)
+                            .is_ok();
                     } else {
                         // Refused before anything was written.
                         claim.settled = true;
@@ -768,11 +766,12 @@ impl Sync {
                 Err(err) => {
                     // The push stopped without a verdict, maybe after its
                     // write landed (a store failure saving the read-back,
-                    // say). Record the attempt unconditionally so undo
-                    // refuses after a restart too, then release the claim
+                    // say). Record the attempt unconditionally, then release the claim
                     // for a retry — unless recording failed, when the
                     // claim stays.
-                    claim.settled = lock(store).note_uncertain_attempt(change.id, None).is_ok();
+                    claim.settled = lock(store)
+                        .note_unconfirmed_attempt(change.id, None)
+                        .is_ok();
                     return Err(err);
                 }
             }
@@ -2637,32 +2636,6 @@ fn classify(err: SyncError) -> Result<Outcome, SyncError> {
     })
 }
 
-/// Whether a change still waits out its undo grace window (issue #110):
-/// never attempted, never possibly written, and queued less than
-/// [`pending::UNDO_GRACE_SECS`] before `now`. Every trigger pushes
-/// through here, so none of them can send it early. A queue time a
-/// little ahead of `now` still holds — a run's `now` can trail a change
-/// queued as it started (#112) — but one more than a window ahead (the
-/// clock was set back) holds nothing, so no change ever waits more than
-/// about two windows.
-fn in_undo_grace(change: &PendingChange, now: Timestamp) -> bool {
-    if change.attempts > 0 || change.write_uncertain || change.push_claimed_at.is_some() {
-        return false;
-    }
-    change
-        .queued_at
-        .is_some_and(|queued| grace_holds(queued, now))
-}
-
-/// The window itself, for a change queued at `queued`: held until
-/// exactly one window later, and while the queue time is at most one
-/// window ahead of `now`.
-fn grace_holds(queued: Timestamp, now: Timestamp) -> bool {
-    let grace = jiff::SignedDuration::from_secs(pending::UNDO_GRACE_SECS);
-    queued.checked_add(grace).is_ok_and(|ends| now < ends)
-        && now.checked_add(grace).is_ok_and(|soon| queued <= soon)
-}
-
 /// The wait before a change's next attempt: 30 s, doubling, capped at
 /// 5 minutes. `attempts` counts the failures so far.
 fn backoff(attempts: u32) -> jiff::SignedDuration {
@@ -2794,8 +2767,8 @@ fn calendar_exists(
 
 /// `now` moved on by the time since `started`: a run that began at
 /// `now` gives each Calendar the time it reaches it, not the run's start.
-/// A change queued while an earlier Calendar synced must not look queued
-/// in the future, which would end its undo grace window early (#112).
+/// A retry's `next_attempt_at` must be compared with the time this
+/// Calendar actually starts.
 fn elapsed_since(now: Timestamp, started: std::time::Instant) -> Timestamp {
     let elapsed =
         jiff::SignedDuration::try_from(started.elapsed()).unwrap_or(jiff::SignedDuration::MAX);
@@ -2939,34 +2912,4 @@ fn resource_url(calendar: &Url, path: &str) -> Result<Url, SyncError> {
     calendar
         .join(path)
         .map_err(|_| SyncError::Setup(format!("the resource path {path:?} does not resolve")))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const GRACE: jiff::SignedDuration = jiff::SignedDuration::from_secs(pending::UNDO_GRACE_SECS);
-    const MS: jiff::SignedDuration = jiff::SignedDuration::from_millis(1);
-
-    fn queued() -> Timestamp {
-        Timestamp::from_second(1_800_000_000).unwrap()
-    }
-
-    #[test]
-    fn the_undo_grace_window_ends_exactly_one_window_after_queueing() {
-        let queued = queued();
-        assert!(grace_holds(queued, queued));
-        assert!(grace_holds(queued, queued + GRACE - MS));
-        assert!(!grace_holds(queued, queued + GRACE));
-    }
-
-    #[test]
-    fn a_queue_time_up_to_one_window_ahead_still_holds() {
-        // A run's `now` can trail a change queued as it started; only a
-        // queue time farther ahead means the clock was set back.
-        let queued = queued();
-        assert!(grace_holds(queued, queued - MS));
-        assert!(grace_holds(queued, queued - GRACE));
-        assert!(!grace_holds(queued, queued - GRACE - MS));
-    }
 }
