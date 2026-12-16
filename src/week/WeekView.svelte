@@ -905,9 +905,9 @@
     if (day(entry.start) !== day(entry.end)) {
       return 'Multi-day Time entries are read-only in tca — edit them in Clockodo.'
     }
-    // The lock compares UTC days, exactly as core pre-flights it: a
-    // display-zone day here would disagree near midnight (#126 review).
-    if (tracker?.editLock && entry.start.slice(0, 10) < tracker.editLock) {
+    // The lock compares Display-zone days; core pre-flights the same
+    // days from the zone every write carries (#126 review).
+    if (tracker?.editLock && day(entry.start) < tracker.editLock) {
       return `This entry is before the edit lock (${tracker.editLock}) and cannot be changed in tca.`
     }
     return null
@@ -1472,7 +1472,7 @@
       openEntry(placed, event.ctrlKey ? 'create' : 'update', grid ?? null, entry)
       return
     }
-    if (tracker?.editLock && span.start.slice(0, 10) < tracker.editLock) {
+    if (tracker?.editLock && splitWall(startWall).day < tracker.editLock) {
       say(`Entries before ${tracker.editLock} are locked by the edit lock`)
       return
     }
@@ -1482,6 +1482,7 @@
       start: entry.start,
       end: entry.end,
       text: entry.text ?? '',
+      zone,
     }
     const overlapNote = (excludeId?: number) =>
       overlapText(
@@ -1502,6 +1503,7 @@
           start: span.start,
           end: span.end,
           text: entry.text ?? '',
+          zone,
         })
         finish(bookedText(result) + (overlapNote() ? ` · ${overlapNote()}` : ''), {
           label: 'Copy a Time entry',
@@ -1571,6 +1573,9 @@
   function onGridUp(event: PointerEvent) {
     if (entryDrag?.travelled) {
       void dropEntry(event)
+      // The trailing click may never reach the captured button; the
+      // suppression is time-boxed so it cannot swallow a later click.
+      setTimeout(() => (suppressLaneClick = false), 350)
       return
     }
     if (entryDrag) entryDrag = null
@@ -2366,10 +2371,10 @@
                 }}
               >
                 <span class="t">{label || run.customer}</span>
-                {#if height >= 0.75}
+                {#if partHeight >= 0.75}
                   <span class="m">{clockText(part.start)} – {clockText(part.endLabel)}</span>
                 {/if}
-                {#if height >= 0.5}<span class="m">{duration(part.to - part.from)}</span>{/if}
+                {#if partHeight >= 0.5}<span class="m">{duration(part.to - part.from)}</span>{/if}
               </button>
             {/each}
           </div>

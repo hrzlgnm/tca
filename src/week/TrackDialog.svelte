@@ -138,11 +138,9 @@
     title: occurrence?.title ?? entryTarget?.entry.text ?? '',
   }))
   const { startWall, endWall } = seed
-  // An entry's span is its elapsed length, not its wall labels: across
-  // a DST fold the labels shrink while the work does not (#126 review).
-  const span = entryTarget
-    ? Math.round((Date.parse(entryTarget.entry.end) - Date.parse(entryTarget.entry.start)) / 60000)
-    : wallMinutes(startWall, endWall)
+  // An entry's seed end-to-start is its elapsed length, not its wall
+  // labels: across a DST fold the labels shrink while the work does
+  // not. The entered times, not this span, place the end (#126 review).
   /** The Day the times sit on (the stepper's Day field): moving it
    * shifts start and end together, which is how an entry is edited
    * onto another day (#126); seeded from the span or entry. */
@@ -457,6 +455,7 @@
                 start: prior.start,
                 end: prior.end,
                 text: prior.text ?? '',
+                zone,
               }
             : null
         })()
@@ -472,6 +471,7 @@
           start: edit.start,
           end: edit.end,
           text: edit.text,
+          zone: edit.zone,
         }
       : null
   }
@@ -485,7 +485,7 @@
     busy = true
     error = null
     try {
-      const undone = await deleteTimeEntry(entryTarget.entry.id)
+      const undone = await deleteTimeEntry(entryTarget.entry.id, zone)
       ondeleted?.(priorBooking(undone.occurrenceId), entryTarget.entry.id)
     } catch (err) {
       error = apiError(err).message
@@ -508,6 +508,7 @@
             start: times.start,
             end: times.end,
             text: text.trim(),
+            zone,
           }),
           priorEdit(),
         )
@@ -519,6 +520,7 @@
             start: times.start,
             end: times.end,
             text: text.trim(),
+            zone,
           }),
         )
       }
@@ -651,6 +653,9 @@
           : 'not billable'} · {text}
       </p>
       {#if confirmNote}<p class="muted">{confirmNote}</p>{/if}
+      {#if entryTarget?.reason && entryTarget.apply === 'create'}<p class="warn" role="note">
+          {entryTarget.reason} Copying it here will be refused.
+        </p>{/if}
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
       <div class="actions">
         {@render deleteEntryButton()}
@@ -718,6 +723,9 @@
               : `Mapping from ${suggestion.via === 'series' ? 'this series' : 'same title'}`}
           </p>
         {/if}
+        {#if entryTarget?.reason && entryTarget.apply === 'create'}<p class="warn" role="note">
+            {entryTarget.reason} Copying it here will be refused.
+          </p>{/if}
         {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
         <div class="actions">
           {@render deleteEntryButton()}

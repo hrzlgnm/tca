@@ -271,9 +271,10 @@ pub async fn delete_time_entry(
     app: AppHandle,
     accounts: Shared<'_>,
     entry_id: i64,
+    zone: String,
 ) -> Result<Undone, ApiError> {
     let undone = tracking(&app, &accounts, move |a| {
-        tracking::delete_time_entry(&a.tracker, store_of(a)?, entry_id)
+        tracking::delete_time_entry(&a.tracker, store_of(a)?, entry_id, &zone)
     })
     .await?;
     let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());

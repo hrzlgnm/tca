@@ -123,6 +123,8 @@ export interface Booking {
   start: string
   end: string
   text: string
+  /** The Display zone: lock and single-day days are the user's (#126 review). */
+  zone: string
 }
 
 /** The Time entry Clockodo stored, billable as it decided. */
@@ -147,8 +149,8 @@ export const undoTracking = (entryId: number) =>
 /** Replaces a Time entry's fields (#126); `timeEntriesChanged` follows. */
 export const updateTimeEntry = (edit: EntryEdit) => invoke<Booked>('update_time_entry', { edit })
 /** Deletes a Time entry being edited (#126); `timeEntriesChanged` follows. */
-export const deleteTimeEntry = (entryId: number) =>
-  invoke<{ occurrenceId: OccurrenceId | null }>('delete_time_entry', { entryId })
+export const deleteTimeEntry = (entryId: number, zone: string) =>
+  invoke<{ occurrenceId: OccurrenceId | null }>('delete_time_entry', { entryId, zone })
 
 /** A rejected command's Failure, or one made from whatever else was thrown. */
 export function failure(err: unknown): Failure {
@@ -248,6 +250,7 @@ export interface EntryEdit {
   start: string
   end: string
   text: string
+  zone: string
 }
 
 export interface RangeView {

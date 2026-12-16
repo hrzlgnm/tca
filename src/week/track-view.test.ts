@@ -401,7 +401,9 @@ test('deleting from the editor removes the entry, and Undo re-books it (#126)', 
 
   await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
-  await waitFor(() => expect(calls).toContainEqual(['delete_time_entry', { entryId: 1 }]))
+  await waitFor(() =>
+    expect(calls).toContainEqual(['delete_time_entry', { entryId: 1, zone: 'UTC' }]),
+  )
 
   await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))

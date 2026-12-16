@@ -44,6 +44,14 @@ pub struct Booking {
     /// The entry's description; the Event title unless edited, empty
     /// for a manual booking.
     pub text: String,
+    /// The Display zone (`tzdata` name): day boundaries for the lock
+    /// and single-day checks are the user's days, not UTC's (#126 review).
+    #[serde(default = "utc_zone")]
+    pub zone: String,
+}
+
+fn utc_zone() -> String {
+    "UTC".to_owned()
 }
 
 /// One edit to a booked Time entry (#126): the entry's id and its new
@@ -58,6 +66,9 @@ pub struct EntryEdit {
     pub start: String,
     pub end: String,
     pub text: String,
+    /// The Display zone: day boundaries are the user's days (#126 review).
+    #[serde(default = "utc_zone")]
+    pub zone: String,
 }
 
 /// [`book`]'s answer: the Time entry as Clockodo stored it.
@@ -221,7 +232,9 @@ pub fn book(
     // A manual Time entry is single-day: never created into a span of
     // a day or more (#126). An Event's own overnight span books as it
     // always has.
-    if booking.occurrence_id.is_none() && (until - since).as_secs() >= 86_400 {
+    if booking.occurrence_id.is_none()
+        && day_in(since.as_second(), &booking.zone) != day_in(until.as_second(), &booking.zone)
+    {
         return Err(ApiError::validation(
             "a Time entry cannot span more than a day",
         ));
@@ -237,7 +250,7 @@ pub fn book(
     // Entries before the edit lock refuse writes before any request
     // goes out (#126); the lock as last read at connect lives in the
     // store, so pre-flight needs no extra call.
-    locked_out(store, since)?;
+    locked_out(store, since, &booking.zone)?;
     // The recheck bypasses the picker cache with a fresh fetch (#127),
     // which also reseeds it with what Clockodo offers now.
     let mapping = named(&booking.choice, &tracker.fresh_pickers(store)?)?;
@@ -338,11 +351,13 @@ fn span_of(start: &str, end: &str) -> Result<(Timestamp, Timestamp), ApiError> {
     Ok((since, until))
 }
 
-/// The UTC day (`YYYY-MM-DD`) an instant falls on; ISO dates compare
-/// lexicographically, which is all the lock checks need.
-fn day_of(seconds: i64) -> String {
+/// The day (`YYYY-MM-DD`) an instant falls on in `zone`; ISO dates
+/// compare lexicographically, which is all the lock checks need. An
+/// unknown zone name falls back to UTC rather than refusing the write.
+fn day_in(seconds: i64, zone: &str) -> String {
+    let tz = jiff::tz::TimeZone::get(zone).unwrap_or(jiff::tz::TimeZone::UTC);
     Timestamp::from_second(seconds)
-        .map(|at| at.strftime("%Y-%m-%d").to_string())
+        .map(|at| at.to_zoned_datetime(tz).strftime("%Y-%m-%d").to_string())
         .unwrap_or_default()
 }
 
@@ -352,11 +367,10 @@ fn before_lock(day: &str, lock: Option<&str>) -> bool {
 }
 
 /// Refuses a write starting before the edit lock, when one is known.
-fn locked_out(store: &Mutex<Store>, at: Timestamp) -> Result<(), ApiError> {
+fn locked_out(store: &Mutex<Store>, at: Timestamp, zone: &str) -> Result<(), ApiError> {
     let lock = lock(store).edit_lock()?;
-    if let Some(lock) =
-        lock.filter(|lock| before_lock(&at.strftime("%Y-%m-%d").to_string(), Some(lock)))
-    {
+    let day = day_in(at.as_second(), zone);
+    if let Some(lock) = lock.filter(|lock| before_lock(&day, Some(lock))) {
         return Err(ApiError::validation(format!(
             "entries before {lock} are locked by the edit lock"
         )));
@@ -365,19 +379,17 @@ fn locked_out(store: &Mutex<Store>, at: Timestamp) -> Result<(), ApiError> {
 }
 
 /// The core-side half of the single-day invariant (#126): a cached
-/// entry spanning two UTC days, or starting before the edit lock, is
-/// refused edits and deletes alike — the UI shows the same reasons
-/// read-only, but the invariant must not depend on the popover.
-fn editable(entry: &StoredTimeEntry, edit_lock: Option<&str>) -> Result<(), ApiError> {
-    // A span of a day or more is multi-day wherever midnight falls;
-    // shorter spans that straddle a *local* midnight are read-only in
-    // the UI's zone-aware check, which is stricter than this core one.
-    if entry.until - entry.since >= 86_400 {
+/// entry spanning two days in the Display zone, or starting before
+/// the edit lock, is refused edits and deletes alike — the UI shows
+/// the same reasons read-only, but the invariant must not depend on
+/// the popover.
+fn editable(entry: &StoredTimeEntry, edit_lock: Option<&str>, zone: &str) -> Result<(), ApiError> {
+    if day_in(entry.since, zone) != day_in(entry.until, zone) {
         return Err(ApiError::validation(
             "multi-day Time entries cannot be edited or deleted in tca",
         ));
     }
-    if before_lock(&day_of(entry.since), edit_lock) {
+    if before_lock(&day_in(entry.since, zone), edit_lock) {
         return Err(ApiError::validation(format!(
             "this entry is before the edit lock ({})",
             edit_lock.unwrap_or_default()
@@ -429,7 +441,7 @@ pub fn update_time_entry(
     let (since, until) = span_of(&edit.start, &edit.end)?;
     // The single-day invariant binds the new span, not only the entry
     // being edited: an edit never creates a multi-day entry (#126).
-    if (until - since).as_secs() >= 86_400 {
+    if day_in(since.as_second(), &edit.zone) != day_in(until.as_second(), &edit.zone) {
         return Err(ApiError::validation(
             "a Time entry cannot span more than a day",
         ));
@@ -437,9 +449,39 @@ pub fn update_time_entry(
     let current = cached(store, edit.entry_id)?
         .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
     let edit_lock = lock(store).edit_lock()?;
-    editable(&current, edit_lock.as_deref())?;
-    locked_out(store, since)?;
-    let mapping = named(&edit.choice, &tracker.fresh_pickers(store)?)?;
+    editable(&current, edit_lock.as_deref(), &edit.zone)?;
+    locked_out(store, since, &edit.zone)?;
+    let pickers = tracker.fresh_pickers(store)?;
+    let mapping = match named(&edit.choice, &pickers) {
+        Ok(mapping) => mapping,
+        // Undoing an edit replays the saved choice: if Clockodo has
+        // since archived its project or service, the entry's own
+        // current ids and names are the only honest fallback — the
+        // edit being undone changed fields, not identity (#126 review).
+        Err(err) if err.kind == ErrorKind::StaleMapping => {
+            match (current.customer_id, current.service_id) {
+                (Some(customer_id), Some(service_id)) => StoredMapping {
+                    customer_id,
+                    customer: current.customer.clone(),
+                    project_id: current.project_id,
+                    project: current.project.clone(),
+                    subproject_id: current.subproject_id,
+                    subproject: current.subproject_id.and_then(|id| {
+                        pickers
+                            .subprojects
+                            .iter()
+                            .find(|sub| sub.id == id)
+                            .map(|sub| sub.name.clone())
+                    }),
+                    service_id,
+                    service: current.service.clone(),
+                    billable: edit.choice.billable,
+                },
+                _ => return Err(err),
+            }
+        }
+        Err(err) => return Err(err),
+    };
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (time_since, time_until) = (utc(since), utc(until));
     let text = Some(edit.text.trim()).filter(|text| !text.is_empty());
@@ -498,12 +540,13 @@ pub fn delete_time_entry(
     tracker: &TimeTracker,
     store: &Mutex<Store>,
     entry_id: i64,
+    zone: &str,
 ) -> Result<Undone, ApiError> {
     let _one_at_a_time = lock(&tracker.refreshing);
     let current = cached(store, entry_id)?
         .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
     let edit_lock = lock(store).edit_lock()?;
-    editable(&current, edit_lock.as_deref())?;
+    editable(&current, edit_lock.as_deref(), zone)?;
     let user = lock(store).time_tracker()?.map(|tracker| tracker.user_id);
     match tracker.delete(store, entry_id) {
         Ok(()) => {}

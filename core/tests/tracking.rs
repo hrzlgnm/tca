@@ -211,6 +211,7 @@ fn standup_booking(cal: CalendarId) -> Booking {
         start: "2026-12-14T08:00:00Z".into(),
         end: "2026-12-14T08:15:00Z".into(),
         text: "Standup".into(),
+        zone: "UTC".into(),
     }
 }
 
@@ -342,6 +343,7 @@ fn booking_without_an_event_posts_an_unlinked_entry_and_remembers_the_choice() {
         start: "2026-12-14T08:00:00Z".into(),
         end: "2026-12-14T08:15:00Z".into(),
         text: String::new(),
+        zone: "UTC".into(),
     };
     let booked = tracking::book(&f.tracker, &f.store, &manual).unwrap();
     assert_eq!(booked.occurrence_id, None);
@@ -444,6 +446,7 @@ fn standup_edit() -> EntryEdit {
         start: "2026-12-14T09:00:00Z".into(),
         end: "2026-12-14T09:45:00Z".into(),
         text: "Standup notes".into(),
+        zone: "UTC".into(),
     }
 }
 
@@ -535,7 +538,7 @@ fn deleting_a_time_entry_removes_it_and_the_marker() {
     );
     tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
 
-    let undone = tracking::delete_time_entry(&f.tracker, &f.store, 900).unwrap();
+    let undone = tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
     assert_eq!(undone.occurrence_id, Some(standup(f.cal)));
     let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
     assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
@@ -561,7 +564,7 @@ fn a_lost_delete_answer_resyncs_against_clockodo() {
         .concat(),
     );
     tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
-    let undone = tracking::delete_time_entry(&f.tracker, &f.store, 900).unwrap();
+    let undone = tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
     assert_eq!(undone.occurrence_id, Some(standup(f.cal)));
     let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
     assert_eq!(
@@ -603,7 +606,8 @@ fn a_multi_day_entry_cannot_be_edited_or_deleted() {
         error_of(tracking::update_time_entry(&f.tracker, &f.store, &edit).unwrap_err());
     assert_eq!(kind, ErrorKind::Validation);
     assert!(message.contains("multi-day"), "{message}");
-    let (kind, _) = error_of(tracking::delete_time_entry(&f.tracker, &f.store, 901).unwrap_err());
+    let (kind, _) =
+        error_of(tracking::delete_time_entry(&f.tracker, &f.store, 901, "UTC").unwrap_err());
     assert_eq!(kind, ErrorKind::Validation);
 }
 
@@ -618,7 +622,8 @@ fn an_entry_before_the_edit_lock_cannot_be_edited_or_deleted() {
         error_of(tracking::update_time_entry(&f.tracker, &f.store, &standup_edit()).unwrap_err());
     assert_eq!(kind, ErrorKind::Validation);
     assert!(message.contains("edit lock"), "{message}");
-    let (kind, _) = error_of(tracking::delete_time_entry(&f.tracker, &f.store, 900).unwrap_err());
+    let (kind, _) =
+        error_of(tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap_err());
     assert_eq!(kind, ErrorKind::Validation);
 }
 
@@ -726,6 +731,7 @@ fn a_booking_becomes_the_mapping_suggested_by_series_first_then_by_title() {
             start: "2026-12-15T10:00:00Z".into(),
             end: "2026-12-15T11:00:00Z".into(),
             text: "Weekly".into(),
+            zone: "UTC".into(),
         },
     )
     .unwrap();
