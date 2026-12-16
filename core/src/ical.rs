@@ -2984,9 +2984,12 @@ fn set_reminders(component: &mut IcalCst<'static>, offsets: &[i64]) {
             .unwrap_or_else(|| "DISPLAY".to_owned());
         !(action == "DISPLAY" || action == "AUDIO")
     });
-    for offset in offsets {
+    for &offset in offsets {
+        // Offsets count minutes before the start; a negative one is after it.
+        let sign = if offset < 0 { "" } else { "-" };
+        let minutes = offset.unsigned_abs();
         let raw = format!(
-            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nTRIGGER:-PT{offset}M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nTRIGGER:{sign}PT{minutes}M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         );
         let Ok(calendar) = IcalCst::parse(raw.as_bytes()) else {
             continue;

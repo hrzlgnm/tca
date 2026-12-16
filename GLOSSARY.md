@@ -81,7 +81,7 @@ A Pending change that can't be applied to the server's current version and waits
 _Avoid_: Sync error, collision
 
 **Reminder**:
-An alert the user asked to receive at a set time before an Occurrence.
+An alert the user asked to receive at a set time relative to an Occurrence's start: before it, or for an All-day Occurrence also at a clock time on its first day.
 _Avoid_: Alarm, notification
 
 **Invitation**:

@@ -1385,6 +1385,48 @@ fn create_event_accepts_an_all_day_date_span() {
 }
 
 #[test]
+fn all_day_reminders_fire_at_a_clock_time_before_or_on_the_day() {
+    let mut f = fixture();
+    // On the day at 09:00 is after the start; 1 day before at 09:00 is before it.
+    let new: NewEvent = serde_json::from_value(json!({
+        "calendarId": f.cal.raw(),
+        "title": "Trip",
+        "allDay": true,
+        "start": "2026-12-18",
+        "end": "2026-12-21",
+        "reminders": [-540, 900]
+    }))
+    .unwrap();
+    let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
+    let uid = result["upserted"][0]["id"]["uid"].as_str().unwrap();
+    let raw = String::from_utf8(
+        f.store
+            .local_event(f.cal, uid)
+            .unwrap()
+            .unwrap()
+            .event
+            .to_bytes(),
+    )
+    .unwrap();
+    assert!(raw.contains("TRIGGER:PT540M\r\n"), "{raw}");
+    assert!(raw.contains("TRIGGER:-PT900M\r\n"), "{raw}");
+    let id: OccurrenceId = serde_json::from_value(result["upserted"][0]["id"].clone()).unwrap();
+    let detail = json_of(contract::get_occurrence(&f.store, &id, "Europe/Berlin").unwrap());
+    assert_eq!(detail["reminders"], json!([-540, 900]));
+
+    let due = contract::get_due_reminders(
+        &f.store,
+        "2026-12-16T00:00:00Z",
+        "2026-12-19T00:00:00Z",
+        "Europe/Berlin",
+    )
+    .unwrap();
+    let at: Vec<&str> = due.iter().map(|one| one.trigger_at.as_str()).collect();
+    // 09:00 in Berlin is 08:00 UTC in December.
+    assert_eq!(at, ["2026-12-17T08:00:00Z", "2026-12-18T08:00:00Z"]);
+}
+
+#[test]
 fn create_event_rejects_a_blank_all_day_title() {
     let mut f = fixture();
     let new: NewEvent = serde_json::from_value(json!({

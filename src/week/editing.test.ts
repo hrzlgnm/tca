@@ -578,7 +578,7 @@ test('a new all-day Event accepts an inclusive end date', async () => {
   const title = within(popover).getByRole('textbox', { name: 'Title' })
   await fireEvent.input(title, { target: { value: 'Trip' } })
   await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
-  await fireEvent.click(within(popover).getByRole('button', { name: '15 min' }))
+  await fireEvent.click(within(popover).getByRole('button', { name: '1 day before, 09:00' }))
   const end = within(popover).getByLabelText('End date') as HTMLInputElement
   expect(end.value).toBe('2026-12-17')
   await fireEvent.input(end, { target: { value: '2026-12-18' } })
@@ -593,12 +593,83 @@ test('a new all-day Event accepts an inclusive end date', async () => {
           start: '2026-12-17',
           end: '2026-12-19',
           allDay: true,
-          reminders: [15],
+          reminders: [900],
         },
         displayZone: 'UTC',
       },
     ]),
   )
+})
+
+test('an all-day Event offers Reminders by day and clock time', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Trip' } })
+  await fireEvent.click(within(popover).getByRole('button', { name: '15 min' }))
+  await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+  const group = within(popover).getByRole('group', { name: 'Reminders' })
+  expect(
+    within(group)
+      .getAllByRole('button')
+      .map((button) => button.textContent?.trim()),
+  ).toEqual(['On the day, 09:00', '1 day before, 09:00', '1 week before, 09:00', 'Add custom'])
+  // A timed choice does not carry over to fire at 23:45 the night before.
+  expect(within(group).queryByRole('button', { pressed: true })).toBeNull()
+  await fireEvent.click(within(popover).getByRole('button', { name: 'On the day, 09:00' }))
+  await fireEvent.input(within(popover).getByLabelText('Custom reminder days before'), {
+    target: { value: '2' },
+  })
+  await fireEvent.input(within(popover).getByLabelText('Custom reminder time'), {
+    target: { value: '18:00' },
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Add custom' }))
+  expect(
+    within(popover)
+      .getByRole('button', { name: '2 days before, 18:00' })
+      .getAttribute('aria-pressed'),
+  ).toBe('true')
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() => expect(sent[0][1].event).toHaveProperty('reminders', [1800, -540]))
+})
+
+test("an existing all-day Event labels other apps' Reminders by when they fire", async () => {
+  const occurrence = timed('Trip', '2026-12-15T00:00:00Z', '2026-12-17T00:00:00Z', {
+    allDay: true,
+    start: '2026-12-15',
+    end: '2026-12-17',
+  })
+  serve([occurrence], {
+    get_occurrence: () => detailOf(occurrence, { reminders: [15, -1980] }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('article', { name: 'Trip, all day' }))
+  const popover = await screen.findByRole('dialog', { name: 'Trip' })
+  expect(
+    (await within(popover).findByRole('button', { name: '1 day before, 23:45' })).getAttribute(
+      'aria-pressed',
+    ),
+  ).toBe('true')
+  expect(
+    within(popover)
+      .getByRole('button', { name: '1 day after start, 09:00' })
+      .getAttribute('aria-pressed'),
+  ).toBe('true')
+})
+
+test('a timed Reminder after the start is labelled as such', async () => {
+  const occurrence = standup()
+  serve([occurrence], {
+    get_occurrence: () => detailOf(occurrence, { reminders: [-10] }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  expect(await within(popover).findByRole('button', { name: '10 min after start' })).toBeTruthy()
 })
 
 test.each([
