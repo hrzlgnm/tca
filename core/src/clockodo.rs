@@ -646,10 +646,9 @@ pub struct TimeTracker {
     /// rejection of a stale choice remains the backstop. Cleared when the
     /// tracker connects or disconnects.
     picker_cache: Mutex<Option<(i64, Pickers)>>,
-    /// Bumped whenever the cache is cleared (connect/disconnect): a fetch
-    /// that started before the clear must not reseed the cache after it,
-    /// or a same-user reconnect would serve those pre-connect lists.
-    picker_cache_generation: Mutex<u64>,
+    /// Bumped on connect/disconnect so in-flight reads from an earlier
+    /// connection cannot repopulate its caches or invalidate the new login.
+    connection_generation: Mutex<u64>,
 }
 
 impl TimeTracker {
@@ -663,7 +662,7 @@ impl TimeTracker {
             api: Api::new(base, app_id),
             refreshing: Mutex::new(()),
             picker_cache: Mutex::new(None),
-            picker_cache_generation: Mutex::new(0),
+            connection_generation: Mutex::new(0),
         }
     }
 
@@ -756,8 +755,12 @@ impl TimeTracker {
         to: Timestamp,
     ) -> Result<Refresh, TrackerError> {
         let _one_at_a_time = lock(&self.refreshing);
-        let Some(tracker) = lock(store).time_tracker()? else {
-            return Ok(Refresh::Skipped);
+        let (tracker, generation) = {
+            let store = lock(store);
+            let Some(tracker) = store.time_tracker()? else {
+                return Ok(Refresh::Skipped);
+            };
+            (tracker, *lock(&self.connection_generation))
         };
         if tracker.needs_login {
             return Ok(Refresh::Skipped);
@@ -777,11 +780,13 @@ impl TimeTracker {
             .map_err(|err| TrackerError::Server(err.to_string()))?;
         let entries = match self.api.entries(login, tracker.user_id, since, until) {
             Err(TrackerError::WrongLogin) => {
-                return Ok(if self.refused(store, &tracker, &api_key)? {
-                    Refresh::LoggedOut
-                } else {
-                    Refresh::Skipped
-                });
+                return Ok(
+                    if self.refused(store, &tracker, &api_key, Some(generation))? {
+                        Refresh::LoggedOut
+                    } else {
+                        Refresh::Skipped
+                    },
+                );
             }
             other => other?,
         };
@@ -797,7 +802,9 @@ impl TimeTracker {
         let mut store = lock(store);
         // Connected anew while Clockodo answered: that answer is someone
         // else's, or older than the new connection.
-        if store.time_tracker()?.map(|now| now.user_id) != Some(tracker.user_id) {
+        if *lock(&self.connection_generation) != generation
+            || store.time_tracker()?.map(|now| now.user_id) != Some(tracker.user_id)
+        {
             return Ok(Refresh::Skipped);
         }
         let mut changed =
@@ -820,9 +827,11 @@ impl TimeTracker {
         store: &Mutex<Store>,
         tracker: &StoredTimeTracker,
         api_key: &str,
+        generation: Option<u64>,
     ) -> Result<bool, TrackerError> {
         let store = lock(store);
-        if store.time_tracker()?.as_ref() == Some(tracker)
+        if generation.is_none_or(|generation| *lock(&self.connection_generation) == generation)
+            && store.time_tracker()?.as_ref() == Some(tracker)
             && self.api_key(&tracker.email)?.as_deref() == Some(api_key)
         {
             store.set_time_tracker_needs_login(true)?;
@@ -851,7 +860,7 @@ impl TimeTracker {
         };
         match call(login, &tracker) {
             Err(TrackerError::WrongLogin) => {
-                self.refused(store, &tracker, &api_key)?;
+                self.refused(store, &tracker, &api_key, None)?;
                 Err(TrackerError::NeedsLogin)
             }
             other => other,
@@ -878,13 +887,13 @@ impl TimeTracker {
     /// unless the cache was cleared while the fetch was in flight, in
     /// which case what was fetched belongs to the previous connection.
     pub fn fresh_pickers(&self, store: &Mutex<Store>) -> Result<Pickers, TrackerError> {
-        let generation = *lock(&self.picker_cache_generation);
+        let generation = *lock(&self.connection_generation);
         let fetched = self.with_login(store, |login, tracker| {
             self.api
                 .pickers(login)
                 .map(|lists| (tracker.user_id, lists))
         })?;
-        if *lock(&self.picker_cache_generation) == generation {
+        if *lock(&self.connection_generation) == generation {
             *lock(&self.picker_cache) = Some(fetched.clone());
         }
         Ok(fetched.1)
@@ -893,7 +902,7 @@ impl TimeTracker {
     /// Drops the cached picker lists and invalidates fetches in flight.
     fn invalidate_picker_cache(&self) {
         *lock(&self.picker_cache) = None;
-        *lock(&self.picker_cache_generation) += 1;
+        *lock(&self.connection_generation) += 1;
     }
 
     /// Populates the picker cache if it is empty, so the booking dialog

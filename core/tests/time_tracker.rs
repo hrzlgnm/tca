@@ -746,3 +746,126 @@ fn a_refusal_of_the_key_replaced_meanwhile_leaves_the_new_login_alone() {
     });
     assert!(!tracker.status(&store).unwrap().unwrap().needs_login);
 }
+
+#[test]
+fn an_in_flight_refresh_cannot_write_after_the_connection_changes() {
+    for (disconnect, email) in [
+        (false, "ada@example.org"),
+        (true, "ada@example.org"),
+        (false, "ada@work.example"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
+        let (colors_asked, wait_for_colors) = channel();
+        let (connected_again, wait_for_reconnect) = channel::<()>();
+        let server = std::thread::spawn(move || {
+            let reply = |conn: &mut std::net::TcpStream, body: &str| {
+                let mut buf = vec![0; 16384];
+                assert!(conn.read(&mut buf).unwrap() > 0);
+                write!(
+                    conn,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            };
+            let (mut first, _) = listener.accept().unwrap();
+            reply(&mut first, ME);
+            let (mut entries, _) = listener.accept().unwrap();
+            reply(&mut entries, COLORED_ENTRY);
+            let (mut colors, _) = listener.accept().unwrap();
+            let mut buf = vec![0; 16384];
+            assert!(colors.read(&mut buf).unwrap() > 0);
+            colors_asked.send(()).unwrap();
+            let (mut second, _) = listener.accept().unwrap();
+            reply(&mut second, ME);
+            wait_for_reconnect.recv().unwrap();
+            write!(
+                colors,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{COLORED_CUSTOMERS}",
+                COLORED_CUSTOMERS.len()
+            )
+            .unwrap();
+        });
+        let (tracker, _keyring, _dir, store) = setup(base);
+        tracker.connect(&store, "ada@example.org", "key").unwrap();
+        std::thread::scope(|scope| {
+            let refreshing = scope.spawn(|| {
+                tracker.refresh(
+                    &store,
+                    at("2026-12-14T00:00:00Z"),
+                    at("2026-12-16T00:00:00Z"),
+                )
+            });
+            wait_for_colors.recv().unwrap();
+            if disconnect {
+                tracker.disconnect(&store).unwrap();
+            }
+
+            tracker.connect(&store, email, "key").unwrap();
+            connected_again.send(()).unwrap();
+            assert_eq!(refreshing.join().unwrap().unwrap(), Refresh::Skipped);
+        });
+        server.join().unwrap();
+        assert!(
+            contract::get_range(&lock(&store), &week("UTC"))
+                .unwrap()
+                .time_entries
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            contract::get_time_customer_colors(&lock(&store))
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn an_old_refusal_cannot_log_out_a_reconnected_login_with_the_same_key() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
+    let (refresh_asked, wait_for_refresh) = channel();
+    let (reconnected, wait_for_reconnect) = channel::<()>();
+    let server = std::thread::spawn(move || {
+        let reply = |conn: &mut std::net::TcpStream, status: &str, body: &str| {
+            let mut buf = vec![0; 16384];
+            assert!(conn.read(&mut buf).unwrap() > 0);
+            write!(
+                conn,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        };
+        let (mut first, _) = listener.accept().unwrap();
+        reply(&mut first, "200 OK", ME);
+        let (mut refresh, _) = listener.accept().unwrap();
+        refresh_asked.send(()).unwrap();
+        let (mut second, _) = listener.accept().unwrap();
+        reply(&mut second, "200 OK", ME);
+        wait_for_reconnect.recv().unwrap();
+        reply(&mut refresh, "401 Unauthorized", "{}");
+    });
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker.connect(&store, "ada@example.org", "key").unwrap();
+    std::thread::scope(|scope| {
+        let refreshing = scope.spawn(|| {
+            tracker.refresh(
+                &store,
+                at("2026-12-14T00:00:00Z"),
+                at("2026-12-16T00:00:00Z"),
+            )
+        });
+        wait_for_refresh.recv().unwrap();
+        tracker.connect(&store, "ada@example.org", "key").unwrap();
+        reconnected.send(()).unwrap();
+        assert_eq!(refreshing.join().unwrap().unwrap(), Refresh::Skipped);
+    });
+    server.join().unwrap();
+    assert!(!tracker.status(&store).unwrap().unwrap().needs_login);
+}
