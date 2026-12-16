@@ -59,6 +59,7 @@ function serve(
       }
       if (cmd === 'sync_activity' && !more[cmd]) return false
       if (cmd === 'sync_outcomes' && !more[cmd]) return []
+      if (cmd === 'acknowledge_sync_outcome' && !more[cmd]) return true
       const handler = more[cmd]
       if (!handler) throw new Error(`unexpected command ${cmd}`)
       return handler(args as Args)
@@ -636,7 +637,10 @@ test('a mounted outcome and its earlier query result are shown once', async () =
       },
     ],
   }
-  serve(() => [], { sync_outcomes: () => [outcome] })
+  serve(() => [], {
+    sync_outcomes: () => [outcome],
+    acknowledge_sync_outcome: () => false,
+  })
   render(WeekView, { zone: 'UTC' })
 
   expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()

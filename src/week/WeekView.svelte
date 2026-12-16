@@ -24,6 +24,7 @@
     deleteEvent,
     getOccurrence,
     getClockodoStatus,
+    acknowledgeSyncOutcome,
     getRange,
     getSyncActivity,
     getSyncOutcomes,
@@ -2107,7 +2108,18 @@
     // before this view mounted turned the note on before we could hear it.
     // An event arriving in between wins over the fetched value.
     let syncEventSeen = false
-    const seenQueryOutcomes = new Set<string>()
+    const outcomeKey = (outcome: SyncOutcome) =>
+      outcome.accounts
+        .map(
+          (account) =>
+            `${account.account}:${account.calendars
+              .map(
+                (change) =>
+                  `${change.calendarId}:${change.name}:${change.change}:${change.message ?? ''}`,
+              )
+              .join(';')}`,
+        )
+        .join('~')
     const showOutcomes = (outcomes: SyncOutcome[]) => {
       const changes = outcomes.flatMap((outcome) =>
         outcome.accounts.flatMap((account) => account.calendars),
@@ -2134,28 +2146,18 @@
           }, 8000)
         : undefined
     }
-    let queryPending = true
     const stopOutcome = onCoreEvent<SyncOutcome>(CoreEvent.syncOutcome, (outcome) => {
-      const key = JSON.stringify(outcome.accounts)
-      if (seenQueryOutcomes.delete(key)) return
-      if (queryPending) seenQueryOutcomes.add(key)
-      showOutcomes([outcome])
+      const key = outcomeKey(outcome)
+      void acknowledgeSyncOutcome(key)
+        .then((queued) => {
+          if (queued) showOutcomes([outcome])
+        })
+        .catch(() => {})
     })
     // Subscribe first, then drain outcomes missed before this view mounted.
-    // An event and the drain that returns the same payload is shown once.
     void stopOutcome
       .then(() => getSyncOutcomes())
-      .then((outcomes) => {
-        const missed = outcomes.filter((outcome) => {
-          const key = JSON.stringify(outcome.accounts)
-          if (seenQueryOutcomes.has(key)) return false
-          seenQueryOutcomes.add(key)
-          return true
-        })
-        showOutcomes(missed)
-        queryPending = false
-        setTimeout(() => seenQueryOutcomes.clear(), 8000)
-      })
+      .then((outcomes) => showOutcomes(outcomes))
       .catch(() => {})
     const stopSync = onCoreEvent<SyncStatusChanged>(CoreEvent.syncStatusChanged, (status) => {
       syncEventSeen = true

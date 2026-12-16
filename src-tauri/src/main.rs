@@ -112,6 +112,7 @@ fn main() {
             sync::sync_now,
             sync::sync_activity,
             sync::sync_outcomes,
+            sync::acknowledge_sync_outcome,
             time_tracker::get_clockodo_status,
             time_tracker::connect_clockodo,
             time_tracker::disconnect_clockodo,

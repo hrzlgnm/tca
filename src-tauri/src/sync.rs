@@ -145,6 +145,44 @@ impl PendingOutcomes {
     fn take_all(&mut self) -> Vec<SyncOutcome> {
         std::mem::take(&mut self.outcomes)
     }
+
+    fn acknowledge(&mut self, key: &str) -> bool {
+        if let Some(index) = self
+            .outcomes
+            .iter()
+            .position(|outcome| outcome_key(outcome) == key)
+        {
+            self.outcomes.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn outcome_key(outcome: &SyncOutcome) -> String {
+    outcome
+        .accounts
+        .iter()
+        .map(|account| {
+            let calendars = account
+                .calendars
+                .iter()
+                .map(|change| {
+                    format!(
+                        "{}:{}:{:?}:{}",
+                        change.calendar_id,
+                        change.name,
+                        change.change,
+                        change.message.as_deref().unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(";");
+            format!("{}:{}", account.account, calendars)
+        })
+        .collect::<Vec<_>>()
+        .join("~")
 }
 
 impl BackgroundSync {
@@ -458,6 +496,10 @@ impl BackgroundSync {
         lock(&self.outcomes).take_all()
     }
 
+    fn acknowledge_outcome(&self, key: &str) -> bool {
+        lock(&self.outcomes).acknowledge(key)
+    }
+
     /// Emits the activity flag while holding the lock, so read and emit are
     /// atomic against other workers' emits: a worker ending cannot emit
     /// `false` after a new worker already emitted `true`.
@@ -510,6 +552,12 @@ pub fn sync_activity(background: SharedSync<'_>) -> bool {
 #[tauri::command]
 pub fn sync_outcomes(background: SharedSync<'_>) -> Vec<SyncOutcome> {
     background.take_outcomes()
+}
+
+/// Marks a live `syncOutcome` event as displayed, removing its queued copy.
+#[tauri::command]
+pub fn acknowledge_sync_outcome(background: SharedSync<'_>, key: String) -> bool {
+    background.acknowledge_outcome(&key)
 }
 
 #[cfg(test)]
@@ -597,6 +645,26 @@ mod tests {
         assert_eq!(drained.len(), 2);
         assert_eq!(drained[0].accounts[0].account, 1);
         assert_eq!(drained[1].accounts[0].account, 2);
+        assert!(pending.take_all().is_empty());
+    }
+
+    #[test]
+    fn acknowledging_a_live_outcome_removes_its_queue_copy() {
+        let mut pending = PendingOutcomes::default();
+        let outcome = SyncOutcome {
+            accounts: vec![AccountSyncReport {
+                account: 1,
+                calendars: vec![CalendarChangeView {
+                    calendar_id: 1,
+                    name: "Work".into(),
+                    change: CalendarChange::Removed,
+                    message: None,
+                }],
+            }],
+        };
+        pending.push(outcome.clone());
+
+        assert!(pending.acknowledge(&super::outcome_key(&outcome)));
         assert!(pending.take_all().is_empty());
     }
 

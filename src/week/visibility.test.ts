@@ -93,6 +93,8 @@ function serve(served: Served) {
           return false
         case 'sync_outcomes':
           return []
+        case 'acknowledge_sync_outcome':
+          return true
         case 'get_clockodo_status':
           return served.tracked
             ? { email: 'ada@example.org', userName: 'Ada', needsLogin: false, editLock: null }
