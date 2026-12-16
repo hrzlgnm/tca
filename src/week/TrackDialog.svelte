@@ -39,6 +39,8 @@
     addDays,
     shiftWall,
     splitWall,
+    timeCustomerColorHex,
+    timeCustomerColorName,
     wallAt,
     wallMinutes,
     zonedInstant,
@@ -609,6 +611,8 @@
     element.focus()
   }
   const clock = (instant: string) => wallAt(instant, zone).slice(11, 16)
+  const colorName = (code: number | null | undefined) =>
+    timeCustomerColorName(code) ?? 'No color known'
 </script>
 
 {#snippet deleteEntryButton()}
@@ -631,6 +635,16 @@
 >
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="track" {onkeydown} tabindex="-1" {@attach focus}>
+    {#if entryTarget}
+      <p class="customer-color">
+        <span
+          class="swatch"
+          aria-hidden="true"
+          style:background={timeCustomerColorHex(entryTarget.entry.colorCode) ?? 'var(--muted)'}
+        ></span>
+        {entryTarget.entry.customer} · {colorName(entryTarget.entry.colorCode)}
+      </p>
+    {/if}
     {#if entryTarget?.reason && entryTarget.apply === 'update'}
       <p class="path">
         {entryTarget.entry.customer} › <b>{entryTarget.entry.project ?? 'No project'}</b> ›
@@ -758,6 +772,20 @@
   }
   .path {
     font-size: 13.5px;
+  }
+  .customer-color {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .swatch {
+    flex: 0 0 0.75rem;
+    width: 0.75rem;
+    height: 0.75rem;
+    border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+    border-radius: 50%;
   }
   .muted {
     color: var(--muted);

@@ -1155,7 +1155,11 @@ fn an_entry_deleted_in_clockodo_untracks_its_occurrence_on_the_next_refresh() {
     let f = fixture(
         [
             PICKERS.to_vec(),
-            vec![("200 OK", CREATED), ("200 OK", NOTHING)],
+            vec![
+                ("200 OK", CREATED),
+                ("200 OK", NOTHING),
+                ("200 OK", CUSTOMERS),
+            ],
         ]
         .concat(),
     );

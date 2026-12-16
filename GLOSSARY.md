@@ -109,7 +109,7 @@ A period of time off requested for the connected login in the Time tracker (e.g.
 _Avoid_: Holiday, day off
 
 **Customer**:
-One of the active customers in the Time tracker's picker lists, scoped to what the connected login may book; its service assignment narrows the **Services** a booking for it may use.
+One Clockodo customer, identified by its stable id, to which a **Time entry** belongs. New bookings use the active customers in the Time tracker's picker lists, scoped to what the connected login may book; a customer's service assignment narrows the **Services** a booking for it may use. Its color identifies its Time entries in the lane, including historical entries after it becomes inactive.
 _Avoid_: Client
 
 **Project**:

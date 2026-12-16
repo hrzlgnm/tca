@@ -231,6 +231,30 @@ ALTER TABLE time_tracker ADD COLUMN edit_lock TEXT;
 -- editable day is recomputed on every read.
 ALTER TABLE time_tracker ADD COLUMN edit_lock_dyn INTEGER;
 "#,
+    r#"
+-- Clockodo's customer colors and tca-local overrides, keyed by customer id.
+-- Customers absent from later lists stay cached for historical Time entries.
+CREATE TABLE time_customer_colors (
+    customer_id    INTEGER PRIMARY KEY,
+    customer       TEXT NOT NULL,
+    clockodo_color INTEGER CHECK (clockodo_color BETWEEN 1 AND 9),
+    override_color INTEGER CHECK (override_color BETWEEN 1 AND 9)
+) STRICT;
+"#,
+    r#"
+-- Preserve existing overrides while allowing tagged 24-bit RGB colors.
+CREATE TABLE time_customer_colors_new (
+    customer_id    INTEGER PRIMARY KEY,
+    customer       TEXT NOT NULL,
+    clockodo_color INTEGER CHECK (clockodo_color BETWEEN 1 AND 9),
+    override_color INTEGER CHECK (
+        override_color BETWEEN 1 AND 9 OR override_color BETWEEN 16777216 AND 33554431
+    )
+) STRICT;
+INSERT INTO time_customer_colors_new SELECT * FROM time_customer_colors;
+DROP TABLE time_customer_colors;
+ALTER TABLE time_customer_colors_new RENAME TO time_customer_colors;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -375,6 +399,15 @@ pub struct StoredTimeEntry {
     pub project_id: Option<i64>,
     pub subproject_id: Option<i64>,
     pub service_id: Option<i64>,
+}
+
+/// A customer's Clockodo color and optional tca-local override.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredTimeCustomerColor {
+    pub customer_id: i64,
+    pub customer: String,
+    pub clockodo_color: Option<i64>,
+    pub override_color: Option<i64>,
 }
 
 /// The connected Time tracker's row. It holds no secrets: the API key
@@ -812,9 +845,9 @@ impl Store {
     }
 
     /// Connects the Time tracker, replacing any connected before, and
-    /// forgets the cached Time entries when `clear_entries`. Both commit
-    /// only once `then` (storing its key) succeeds; its failure leaves the
-    /// tracker and cache as they were.
+    /// forgets cached Time entries and customer colors when `clear_entries`.
+    /// Both commit only once `then` (storing its key) succeeds; its failure
+    /// leaves the tracker and cache as they were.
     pub fn set_time_tracker_then<E: From<StoreError>>(
         &mut self,
         tracker: &StoredTimeTracker,
@@ -839,6 +872,8 @@ impl Store {
         if clear_entries {
             tx.execute("DELETE FROM time_entries", [])
                 .map_err(StoreError::from)?;
+            tx.execute("DELETE FROM time_customer_colors", [])
+                .map_err(StoreError::from)?;
         }
         then()?;
         tx.commit().map_err(StoreError::from)?;
@@ -853,13 +888,98 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets the Time tracker and its cached Time entries, together.
+    /// Forgets the Time tracker, its cached Time entries and customer colors.
     pub fn remove_time_tracker(&mut self) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM time_tracker", [])?;
         tx.execute("DELETE FROM time_entries", [])?;
+        tx.execute("DELETE FROM time_customer_colors", [])?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Updates colors for customers Clockodo returned. Unlisted customers
+    /// remain cached so historical Time entries keep their last-known color.
+    pub fn replace_time_customer_colors(
+        &mut self,
+        customers: &[StoredTimeCustomerColor],
+    ) -> Result<bool, StoreError> {
+        let tx = self.conn.transaction()?;
+        let mut changed = false;
+        for customer in customers {
+            changed |= tx.execute(
+                "INSERT INTO time_customer_colors
+                     (customer_id, customer, clockodo_color)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT (customer_id) DO UPDATE SET
+                     customer = excluded.customer,
+                     clockodo_color = excluded.clockodo_color
+                 WHERE (customer, clockodo_color)
+                     IS NOT (excluded.customer, excluded.clockodo_color)",
+                params![
+                    customer.customer_id,
+                    customer.customer,
+                    customer.clockodo_color
+                ],
+            )? > 0;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// The cached colors for all customers this Time tracker has returned,
+    /// including inactive or subsequently removed customers.
+    pub fn time_customer_colors(&self) -> Result<Vec<StoredTimeCustomerColor>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT customer_id, customer, clockodo_color, override_color
+             FROM time_customer_colors ORDER BY customer COLLATE NOCASE, customer_id",
+        )?;
+        let customers = stmt
+            .query_map([], |row| {
+                Ok(StoredTimeCustomerColor {
+                    customer_id: row.get(0)?,
+                    customer: row.get(1)?,
+                    clockodo_color: row.get(2)?,
+                    override_color: row.get(3)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(customers)
+    }
+
+    /// The effective color for one cached customer: local override first.
+    pub fn effective_time_customer_color(
+        &self,
+        customer_id: Option<i64>,
+    ) -> Result<Option<i64>, StoreError> {
+        let Some(customer_id) = customer_id else {
+            return Ok(None);
+        };
+        let color = self
+            .conn
+            .query_row(
+                "SELECT coalesce(override_color, clockodo_color)
+                 FROM time_customer_colors WHERE customer_id = ?1",
+                [customer_id],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?;
+        Ok(color.flatten())
+    }
+
+    /// Sets or clears a known customer's local color override.
+    pub fn set_time_customer_color_override(
+        &self,
+        customer_id: i64,
+        color: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE time_customer_colors
+             SET override_color = ?2
+             WHERE customer_id = ?1 AND override_color IS NOT ?2",
+            params![customer_id, color],
+        )?;
+        Ok(changed == 1)
     }
 
     /// Replaces the cache with what Clockodo answered for `window`: the
@@ -3256,6 +3376,35 @@ mod tests {
         let mut late = Connection::open(&path).unwrap();
         migrate(&mut late, MIGRATIONS).unwrap();
         assert_eq!(store.pending_changes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upgrading_customer_colors_preserves_existing_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        {
+            let mut store = Store::open_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
+            store
+                .replace_time_customer_colors(&[StoredTimeCustomerColor {
+                    customer_id: 1,
+                    customer: "Acme".into(),
+                    clockodo_color: Some(3),
+                    override_color: None,
+                }])
+                .unwrap();
+            store.set_time_customer_color_override(1, Some(7)).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let customers = store.time_customer_colors().unwrap();
+        assert_eq!(customers[0].clockodo_color, Some(3));
+        assert_eq!(customers[0].override_color, Some(7));
+        store
+            .set_time_customer_color_override(1, Some(0x1123456))
+            .unwrap();
+        assert_eq!(
+            store.time_customer_colors().unwrap()[0].override_color,
+            Some(0x1123456)
+        );
     }
 
     #[test]

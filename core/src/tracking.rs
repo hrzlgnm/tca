@@ -335,8 +335,9 @@ pub fn book(
                 )
             })?;
     }
+    let color = lock(store).effective_time_customer_color(entry.customer_id)?;
     Ok(Booked {
-        entry: contract::time_entry_view(entry, i64::MIN..i64::MAX)?,
+        entry: contract::time_entry_view(entry, i64::MIN..i64::MAX, color)?,
         occurrence_id: booking.occurrence_id.clone(),
         stopped_clock: created.stopped_clock,
     })
@@ -561,8 +562,9 @@ pub fn update_time_entry(
     }
     store.record_update(&entry)?;
     let occurrence_id = occurrence_of(&store, edit.entry_id)?;
+    let color = store.effective_time_customer_color(entry.customer_id)?;
     Ok(Booked {
-        entry: contract::time_entry_view(entry, i64::MIN..i64::MAX)?,
+        entry: contract::time_entry_view(entry, i64::MIN..i64::MAX, color)?,
         occurrence_id,
         stopped_clock: false,
     })

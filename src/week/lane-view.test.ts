@@ -160,12 +160,15 @@ test('Time entries run beside the day, merged back to back, with times, duration
   // each showing its own start and duration (#126 review).
   const parts = await screen.findAllByRole('button', { name: /Acme · Website/ })
   expect(parts).toHaveLength(2)
+  expect(parts[0].closest<HTMLElement>('.lane')?.style.getPropertyValue('--customer-color')).toBe(
+    '',
+  )
   // Each titled by its booking text, its customer and project on hover.
-  expect(parts[0].getAttribute('aria-label')).toBe('Mockups, Acme · Website, 08:00–09:00')
+  expect(parts[0].getAttribute('aria-label')).toBe('Mockups, Acme · Website, Design, 08:00–09:00')
   expect(parts[0].querySelector('.t')?.textContent).toBe('Mockups')
   expect(parts[0].title).toBe('Acme · Website')
   expect(parts[0].textContent).toContain('08:00 · 1h')
-  expect(parts[1].getAttribute('aria-label')).toBe('Review, Acme · Website, 09:00–09:45')
+  expect(parts[1].getAttribute('aria-label')).toBe('Review, Acme · Website, Design, 09:00–09:45')
   expect(parts[1].textContent).toContain('09:00 · 45m')
   // Planned 09:00–11:00, tracked until 09:45: the rest is not tracked,
   // and this bookable span is a Tab stop in the combined view too (#134).
@@ -183,8 +186,102 @@ test('Time entries run beside the day, merged back to back, with times, duration
   )
 })
 
+test('one customer keeps the same tint across day boundaries', async () => {
+  const overnight: TimeEntryView = {
+    ...mockups,
+    start: '2026-12-15T23:00:00Z',
+    end: '2026-12-16T01:00:00Z',
+    colorCode: 3,
+  }
+  serve({ tracker: ada, entries: [overnight] })
+  render(WeekView, { zone: 'UTC' })
+
+  const parts = await screen.findAllByRole('button', { name: /Acme · Website/ })
+  expect(parts).toHaveLength(2)
+  expect(
+    parts.map((part) =>
+      part.closest<HTMLElement>('.lane')?.style.getPropertyValue('--customer-color'),
+    ),
+  ).toEqual(['#9de34a', '#9de34a'])
+})
+
+test('customers have distinct quiet tints while run labels and accessible names stay intact', async () => {
+  const second: TimeEntryView = {
+    ...mockups,
+    id: 3,
+    start: '2026-12-14T09:00:00Z',
+    end: '2026-12-14T10:00:00Z',
+    customerId: 2,
+    colorCode: 4,
+    billable: false,
+  }
+  serve({
+    tracker: ada,
+    entries: [{ ...mockups, colorCode: 3 }, second],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const runs = await screen.findAllByRole('button', { name: /Acme · Website/ })
+  expect(runs).toHaveLength(2)
+  expect(runs.map((run) => run.closest('.lane')?.getAttribute('style'))).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining('--customer-color: #9de34a'),
+      expect.stringContaining('--customer-color: #39e6ca'),
+    ]),
+  )
+  expect(runs[0].getAttribute('aria-label')).toBe('Mockups, Acme · Website, Design, 08:00–09:00')
+  expect(runs[0].querySelector('.t')?.textContent).toBe('Mockups')
+  expect(runs[1].classList.contains('unbillable')).toBe(true)
+})
+
+test('a custom customer color appears in the lane and entry editor', async () => {
+  serve({ tracker: ada, entries: [{ ...mockups, colorCode: 0x1123456 }] })
+  render(WeekView, { zone: 'UTC' })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(run.closest<HTMLElement>('.lane')?.style.getPropertyValue('--customer-color')).toBe(
+    '#123456',
+  )
+  await fireEvent.click(run)
+  const editor = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(editor.textContent).toContain('Acme · #123456')
+})
+
+test('Time entries distinguish known and unknown customer colors', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({
+    tracker: ada,
+    entries: [
+      { ...mockups, colorCode: 0x1ffffff },
+      { ...review, customerId: 2, colorCode: 0x1000000 },
+      {
+        ...mockups,
+        id: 3,
+        customerId: 3,
+        start: '2026-12-14T10:00:00Z',
+        end: '2026-12-14T11:00:00Z',
+      },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const runs = await screen.findAllByRole('button', { name: /Acme · Website/ })
+  const lanes = runs.map((run) => run.closest<HTMLElement>('.lane')!)
+  expect(lanes.map((lane) => lane.style.getPropertyValue('--customer-color'))).toEqual([
+    '#ffffff',
+    '#000000',
+    '',
+  ])
+  expect(lanes.map((lane) => lane.classList.contains('colored'))).toEqual([true, true, false])
+})
+
 test('a run opens its editor, pre-filled from the entry (#126)', async () => {
-  serve({ tracker: ada, entries: [mockups, review] })
+  serve({
+    tracker: ada,
+    entries: [
+      { ...mockups, colorCode: 3 },
+      { ...review, colorCode: 3 },
+    ],
+  })
   render(WeekView, { zone: 'UTC' })
   // The two entries merge into one run; each segment is its own target,
   // and the second opens the second entry (#126 review).
@@ -196,6 +293,7 @@ test('a run opens its editor, pre-filled from the entry (#126)', async () => {
   for (const text of ['Acme', 'Website', 'Design', '09:00–09:45', 'Review']) {
     expect(editor.textContent).toContain(text)
   }
+  expect(editor.textContent).toContain('Acme · Light green')
   expect(within(editor).getByRole('button', { name: /^Save/ })).toBeTruthy()
   await fireEvent.keyDown(editor.querySelector('.track')!, { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -271,10 +369,14 @@ test('the old lane toggle off opens as Calendar, and on (or absent) as combined 
 })
 
 test('a tracker that needs login keeps the cached lane greyed and asks Clockodo nothing', async () => {
-  const calls = serve({ tracker: { ...ada, needsLogin: true }, entries: [mockups] })
+  const calls = serve({
+    tracker: { ...ada, needsLogin: true },
+    entries: [{ ...mockups, colorCode: 3 }],
+  })
   render(WeekView, { zone: 'UTC' })
   const run = await screen.findByRole('button', { name: /Acme · Website/ })
   expect(run.closest('.lane')?.classList.contains('stale')).toBe(true)
+  expect(run.closest('.lane')?.getAttribute('style')).toContain('--customer-color: #9de34a')
   expect(refreshes(calls)).toEqual([])
 })
 

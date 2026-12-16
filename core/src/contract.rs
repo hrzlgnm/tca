@@ -23,7 +23,7 @@ use crate::{
     pending::{self, PendingError},
     store::{
         CALENDAR_COLORS, CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError,
-        StoredCalendar, StoredTimeEntry, Target,
+        StoredCalendar, StoredTimeCustomerColor, StoredTimeEntry, Target,
     },
 };
 
@@ -238,6 +238,20 @@ pub struct TimeEntryView {
     pub project_id: Option<i64>,
     pub subproject_id: Option<i64>,
     pub service_id: Option<i64>,
+    /// The local override, else Clockodo's customer color; absent when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_code: Option<i64>,
+}
+
+/// One known customer's Clockodo and tca-local color settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeCustomerColorView {
+    pub customer_id: i64,
+    pub customer: String,
+    pub clockodo_color: Option<i64>,
+    pub override_color: Option<i64>,
+    pub color_code: Option<i64>,
 }
 
 /// An un-clipped snapshot the UI opened before editing a Time entry.
@@ -471,10 +485,23 @@ fn time_entries(
     window: &std::ops::Range<Timestamp>,
 ) -> Result<Vec<TimeEntryView>, ApiError> {
     let (from, to) = (window.start.as_second(), window.end.as_second());
+    let colors: HashMap<i64, i64> = store
+        .time_customer_colors()?
+        .into_iter()
+        .filter_map(|customer| {
+            customer
+                .override_color
+                .or(customer.clockodo_color)
+                .map(|color| (customer.customer_id, color))
+        })
+        .collect();
     store
         .time_entries_overlapping(from, to)?
         .into_iter()
-        .map(|entry| time_entry_view(entry, from..to))
+        .map(|entry| {
+            let color = entry.customer_id.and_then(|id| colors.get(&id).copied());
+            time_entry_view(entry, from..to, color)
+        })
         .collect()
 }
 
@@ -482,6 +509,7 @@ fn time_entries(
 pub(crate) fn time_entry_view(
     entry: StoredTimeEntry,
     clip: std::ops::Range<i64>,
+    color_code: Option<i64>,
 ) -> Result<TimeEntryView, ApiError> {
     let utc = |seconds: i64| {
         Timestamp::from_second(seconds)
@@ -502,7 +530,52 @@ pub(crate) fn time_entry_view(
         project_id: entry.project_id,
         subproject_id: entry.subproject_id,
         service_id: entry.service_id,
+        color_code,
     })
+}
+
+/// Customers whose colors Clockodo has supplied for this Time tracker.
+pub fn get_time_customer_colors(store: &Store) -> Result<Vec<TimeCustomerColorView>, ApiError> {
+    Ok(store
+        .time_customer_colors()?
+        .into_iter()
+        .map(time_customer_color_view)
+        .collect())
+}
+
+fn time_customer_color_view(customer: StoredTimeCustomerColor) -> TimeCustomerColorView {
+    TimeCustomerColorView {
+        customer_id: customer.customer_id,
+        customer: customer.customer,
+        color_code: customer.override_color.or(customer.clockodo_color),
+        clockodo_color: customer.clockodo_color,
+        override_color: customer.override_color,
+    }
+}
+
+/// Sets or resets a local override; tagged 24-bit RGB codes start at 0x1000000.
+/// Overrides never write back to Clockodo.
+pub fn set_time_customer_color(
+    store: &Store,
+    customer_id: i64,
+    color_code: Option<i64>,
+) -> Result<(), ApiError> {
+    if color_code
+        .is_some_and(|code| !(1..=9).contains(&code) && !(0x1000000..=0x1ffffff).contains(&code))
+    {
+        return Err(ApiError::validation(
+            "that color is not a valid Time tracker customer color",
+        ));
+    }
+    if !store
+        .time_customer_colors()?
+        .iter()
+        .any(|customer| customer.customer_id == customer_id)
+    {
+        return Err(ApiError::not_found("that Time tracker customer is unknown"));
+    }
+    store.set_time_customer_color_override(customer_id, color_code)?;
+    Ok(())
 }
 
 /// One Occurrence in detail, wherever it lies in time: for the popover
