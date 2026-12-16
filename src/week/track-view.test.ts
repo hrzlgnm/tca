@@ -465,6 +465,35 @@ test('b with a today Event selected preserves the repeated-hour instant (#126 re
   })
 })
 
+test('a multi-day Event keeps its seeded end day when booked (#126 review)', async () => {
+  const calls = serve({
+    tracker: ada,
+    occurrences: [timed('Retreat', '2026-12-18T09:00:00Z', '2026-12-21T10:00:00Z')],
+    booked,
+    suggestion: {
+      choice: { customerId: 1, projectId: null, subprojectId: null, serviceId: 5, billable: true },
+      customer: 'Acme',
+      project: null,
+      subproject: null,
+      service: 'Meetings',
+      via: 'series',
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findAllByRole('article', { name: /Retreat/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({
+    start: '2026-12-18T09:00:00Z',
+    end: '2026-12-21T10:00:00Z',
+  })
+})
+
 test('with several services available the picker still lists them all (#127)', async () => {
   serve({
     tracker: ada,

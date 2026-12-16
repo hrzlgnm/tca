@@ -120,13 +120,13 @@
     // Occurrence-free, the end stays on the start day (00:00 alone
     // means the coming midnight): an entered End before Start is a
     // negative length the dialog refuses, never a near-24h span.
+    // An Event keeps its seeded end day (a multi-day Event whose end
+    // clock is later than its start must not shrink to one day).
     const endDay = !occurrence
       ? to < from
         ? splitWall(shiftWall(`${startWall.slice(0, 10)}T00:00`, 1440)).day
         : startWall.slice(0, 10)
-      : to >= from
-        ? startWall.slice(0, 10)
-        : splitWall(shiftWall(`${startWall.slice(0, 10)}T00:00`, 1440)).day
+      : splitWall(shiftWall(startWall, span)).day
     let end: WallTime = `${endDay}T${to}`
     // An Event's end at or before its start rolls to the next day, as
     // before; a manual Time entry is single-day and simply does not

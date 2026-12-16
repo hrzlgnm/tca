@@ -261,6 +261,19 @@ pub fn book(
         store.record_booking(&entry, occurrence.as_ref(), &keys, &mapping)
     };
     if recorded.is_err() {
+        // Reconnected meanwhile: adopt and the retry would run under
+        // the new login and cache the old user's entry there — surface
+        // the uncertain outcome instead, naming the created entry.
+        if lock(store).time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+            return Err(ApiError::new(
+                ErrorKind::BookingUncertain,
+                format!(
+                    "Clockodo created entry #{} but the account changed before it could be \
+                     recorded locally; refresh the lane instead of booking again",
+                    created.id
+                ),
+            ));
+        }
         // Clockodo confirmed the entry but the local write failed:
         // resync the span into the cache and record once more — never
         // surface a retryable failure that invites a duplicate POST.

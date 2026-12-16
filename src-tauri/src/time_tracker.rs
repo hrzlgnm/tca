@@ -230,7 +230,14 @@ pub async fn book_tracking(
     let booked = tracking(&app, &accounts, move |a| {
         tracking::book(&a.tracker, store_of(a)?, &booking)
     })
-    .await?;
+    .await;
+    // An uncertain outcome may already have adopted the entry into
+    // the cache: the lane must hear about it even though booking did
+    // not succeed (#126 review).
+    if matches!(&booked, Err(err) if err.kind == ErrorKind::BookingUncertain) {
+        let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    }
+    let booked = booked?;
     let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
     Ok(booked)
 }
