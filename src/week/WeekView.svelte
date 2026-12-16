@@ -2618,7 +2618,7 @@
           {:else}
             {@const run = item.run}
             {@const box = laneBox(cols[run.day], laneShare)}
-            {@const label = [run.project, run.service].filter(Boolean).join(' · ')}
+            {@const label = [run.customer, run.project].filter(Boolean).join(' · ')}
             {@const height = run.end - run.start}
             <div
               class="lane"
@@ -2638,8 +2638,10 @@
                 <button
                   class="run part"
                   class:unbillable={!run.billable}
+                  class:short={partHeight < 0.5}
                   data-key="{LANE_PREFIX}{part.id}"
-                  style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR}px"
+                  style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR -
+                    (nextPart ? 0 : 2)}px"
                   aria-label="{label}, {clockText(part.startLabel)}–{clockText(part.endLabel)}"
                   title={tracker?.needsLogin
                     ? 'Clockodo needs login: these Time entries may be out of date'
@@ -2653,11 +2655,12 @@
                     if (entry) openEntry(entry, 'update', event.currentTarget)
                   }}
                 >
-                  <span class="t">{label || run.customer}</span>
-                  {#if partHeight >= 0.75}
-                    <span class="m">{clockText(part.startLabel)} – {clockText(part.endLabel)}</span>
+                  <span class="t">{label}</span>
+                  {#if partHeight >= 0.5}
+                    <span class="m">
+                      {clockText(part.startLabel)} · {duration(part.to - part.from)}
+                    </span>
                   {/if}
-                  {#if partHeight >= 0.5}<span class="m">{duration(part.to - part.from)}</span>{/if}
                 </button>
               {/each}
             </div>
@@ -2690,7 +2693,7 @@
               2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
           >
             <span class="t">
-              {[moving.project, moving.service].filter(Boolean).join(' · ') || moving.customer}
+              {[moving.customer, moving.project].filter(Boolean).join(' · ')}
             </span>
             {#if entryPreview.end - entryPreview.start >= 0.5}
               <span>{clockText(entryPreview.start)} – {clockText(entryPreview.end)}</span>
@@ -3222,7 +3225,7 @@
     position: absolute;
     overflow: hidden;
     box-sizing: border-box;
-    border-radius: 10px;
+    border-radius: 4px;
     padding: 5px 9px;
     user-select: none;
     background: color-mix(in srgb, var(--c) 14%, var(--surface));
@@ -3409,9 +3412,10 @@
   /* The span a lane press will book, drawn while dragging — the lane's
    * counterpart to a new Event's ghost card (#126). */
   .lane.booking {
+    box-sizing: border-box;
     z-index: 3;
     border: 1.5px dashed color-mix(in srgb, var(--accent) 60%, transparent);
-    border-radius: 6px;
+    border-radius: 4px;
     background: color-mix(in srgb, var(--accent) 8%, transparent);
     color: var(--muted);
     font-size: 0.72em;
@@ -3433,6 +3437,10 @@
     max-width: 100%;
   }
   .run {
+    /* Explicit, as on .ev: the `button { all: unset }` reset leaves it
+     * content-box, growing every entry by its padding and border into
+     * the next one. */
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -3442,7 +3450,7 @@
     overflow: hidden;
     padding: 2px 5px;
     border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent);
-    border-radius: 6px;
+    border-radius: 4px;
     background: color-mix(in srgb, var(--muted) 16%, transparent);
     color: var(--fg);
     font: inherit;
@@ -3459,11 +3467,14 @@
     position: absolute;
     left: 0;
     width: 100%;
-    /* A short entry stays tappable; adjacent parts are absolutely
-     * placed, so the extra height overlaps its neighbours
-     * symmetrically instead of shifting them (#126 review). */
-    min-height: 24px;
     touch-action: none;
+  }
+  /* Drawn at its real length, like a short Event, so it never spills
+   * over the entry after it. */
+  .run.short {
+    flex-direction: row;
+    align-items: center;
+    padding-block: 0;
   }
   .run .t {
     font-weight: 600;
@@ -3477,13 +3488,14 @@
     font-variant-numeric: tabular-nums;
   }
   .untracked {
+    box-sizing: border-box;
     position: absolute;
     z-index: 1;
     margin: 0;
     border: 0;
     text-align: left;
     font-family: inherit;
-    border-radius: 6px;
+    border-radius: 4px;
     background: repeating-linear-gradient(
       135deg,
       color-mix(in srgb, #d97706 22%, transparent) 0 4px,
