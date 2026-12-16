@@ -268,6 +268,173 @@ fn occurrence<'a>(range: &'a Value, title: &str, date: &str) -> &'a Value {
 }
 
 #[test]
+fn customer_booking_preferences_keep_project_and_service_defaults_independent() {
+    let picker_round = PICKERS[..4].to_vec();
+    let f = fixture([picker_round.clone(), picker_round.clone(), picker_round].concat());
+
+    tracking::set_customer_project_default(&f.tracker, &f.store, 1, Some(10)).unwrap();
+    tracking::set_customer_service_default(&f.tracker, &f.store, 1, 6).unwrap();
+    tracking::set_customer_booking_disabled(&f.tracker, &f.store, 1, true).unwrap();
+
+    let preference = tracking::customer_booking_preferences(&f.store)
+        .unwrap()
+        .into_iter()
+        .find(|one| one.customer_id == 1)
+        .unwrap();
+    assert_eq!(preference.customer, "Acme");
+    assert!(preference.project_default_set);
+    assert_eq!(preference.project_id, Some(10));
+    assert_eq!(preference.project.as_deref(), Some("tca"));
+    assert_eq!(preference.service_id, Some(6));
+    assert_eq!(preference.service.as_deref(), Some("Development"));
+    assert!(preference.disabled);
+
+    tracking::set_customer_project_default(&f.tracker, &f.store, 1, None).unwrap();
+    let preference = tracking::customer_booking_preferences(&f.store)
+        .unwrap()
+        .into_iter()
+        .find(|one| one.customer_id == 1)
+        .unwrap();
+    assert!(preference.project_default_set);
+    assert_eq!(preference.project_id, None);
+    assert_eq!(preference.service_id, Some(6));
+    assert!(preference.disabled);
+
+    tracking::clear_customer_project_default(&f.store, 1).unwrap();
+    let preference = tracking::customer_booking_preferences(&f.store)
+        .unwrap()
+        .into_iter()
+        .find(|one| one.customer_id == 1)
+        .unwrap();
+    assert!(!preference.project_default_set);
+    assert_eq!(preference.service_id, Some(6));
+    assert!(preference.disabled);
+    assert!(
+        f.requests
+            .try_iter()
+            .all(|request| request.starts_with("GET ")),
+        "local preferences must never be written to Clockodo"
+    );
+}
+
+#[test]
+fn customer_booking_defaults_reject_projects_from_another_customer_and_unknown_services() {
+    let picker_round = PICKERS[..4].to_vec();
+    let f = fixture([picker_round.clone(), picker_round].concat());
+
+    let project_error =
+        tracking::set_customer_project_default(&f.tracker, &f.store, 2, Some(10)).unwrap_err();
+    assert_eq!(project_error.kind, ErrorKind::Validation);
+    let service_error =
+        tracking::set_customer_service_default(&f.tracker, &f.store, 1, 999).unwrap_err();
+    assert_eq!(service_error.kind, ErrorKind::Validation);
+    assert!(
+        tracking::customer_booking_preferences(&f.store)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn customer_booking_preferences_are_login_scoped_and_disabled_customers_leave_booking_pickers() {
+    let picker_round = PICKERS[..4].to_vec();
+    let f = fixture([picker_round, vec![("200 OK", ME), ("200 OK", ME)]].concat());
+    tracking::set_customer_project_default(&f.tracker, &f.store, 1, Some(10)).unwrap();
+    tracking::set_customer_booking_disabled(&f.tracker, &f.store, 1, true).unwrap();
+
+    let booking_pickers = tracking::booking_pickers(&f.tracker, &f.store).unwrap();
+    assert_eq!(
+        booking_pickers
+            .customers
+            .iter()
+            .map(|customer| customer.id)
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    assert!(booking_pickers.projects.is_empty());
+    assert_eq!(
+        tracking::customer_booking_preferences(&f.store)
+            .unwrap()
+            .iter()
+            .find(|preference| preference.customer_id == 1)
+            .unwrap()
+            .project_id,
+        Some(10)
+    );
+
+    f.tracker
+        .connect(&f.store, "ada@example.org", "reauthenticated")
+        .unwrap();
+    assert_eq!(
+        tracking::customer_booking_preferences(&f.store)
+            .unwrap()
+            .len(),
+        1,
+        "same-login reauthentication preserves its local preferences"
+    );
+
+    f.tracker
+        .connect(&f.store, "ada@work.example", "replacement")
+        .unwrap();
+    assert!(
+        tracking::customer_booking_preferences(&f.store)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn disconnecting_discards_customer_booking_preferences_even_after_same_login_reconnects() {
+    let f = fixture([PICKERS[..4].to_vec(), vec![("200 OK", ME)]].concat());
+    tracking::set_customer_booking_disabled(&f.tracker, &f.store, 1, true).unwrap();
+    f.tracker.disconnect(&f.store).unwrap();
+    assert_eq!(
+        tracking::customer_booking_preferences(&f.store)
+            .unwrap_err()
+            .kind,
+        ErrorKind::NeedsLogin
+    );
+
+    f.tracker
+        .connect(&f.store, "ada@example.org", "reconnected")
+        .unwrap();
+    assert!(
+        tracking::customer_booking_preferences(&f.store)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn customer_booking_preferences_survive_reopening_the_local_store() {
+    let f = fixture(PICKERS[..4].to_vec());
+    tracking::set_customer_project_default(&f.tracker, &f.store, 1, None).unwrap();
+    let Fixture { _dir, store, .. } = f;
+    drop(store);
+
+    let reopened = Mutex::new(Store::open(&_dir.path().join("tca.db")).unwrap());
+    let preference = tracking::customer_booking_preferences(&reopened)
+        .unwrap()
+        .into_iter()
+        .find(|one| one.customer_id == 1)
+        .unwrap();
+    assert!(preference.project_default_set);
+    assert_eq!(preference.project_id, None);
+}
+
+#[test]
+fn booking_a_disabled_customer_is_refused_with_an_actionable_error() {
+    let picker_round = PICKERS[..4].to_vec();
+    let f = fixture([picker_round.clone(), picker_round].concat());
+    tracking::set_customer_booking_disabled(&f.tracker, &f.store, 1, true).unwrap();
+
+    let err = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::StaleMapping);
+    assert!(err.message.contains("disabled"));
+    assert!(err.message.contains("re-enable"));
+}
+
+#[test]
 fn booking_an_event_posts_one_entry_and_marks_the_occurrence_tracked() {
     let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
 

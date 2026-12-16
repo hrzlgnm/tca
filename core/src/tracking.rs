@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     clockodo::{NewEntry, Pickers, TimeTracker, TrackerError},
     contract::{self, ApiError, ErrorKind, OccurrenceId, TimeEntrySnapshot, TimeEntryView},
-    store::{CalendarId, MappingKey, Store, StoredMapping, StoredTimeEntry, TrackedOccurrence},
+    store::{
+        CalendarId, MappingKey, Store, StoredCustomerBookingPreference, StoredMapping,
+        StoredTimeEntry, TrackedOccurrence,
+    },
 };
 
 /// What to book on: the ids a Tracking mapping stores.
@@ -112,6 +115,35 @@ pub struct Suggestion {
     pub via: Via,
 }
 
+/// Locally configured customer defaults and booking visibility.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomerBookingPreference {
+    pub customer_id: i64,
+    pub customer: String,
+    pub project_default_set: bool,
+    pub project_id: Option<i64>,
+    pub project: Option<String>,
+    pub service_id: Option<i64>,
+    pub service: Option<String>,
+    pub disabled: bool,
+}
+
+impl From<StoredCustomerBookingPreference> for CustomerBookingPreference {
+    fn from(preference: StoredCustomerBookingPreference) -> Self {
+        Self {
+            customer_id: preference.customer_id,
+            customer: preference.customer,
+            project_default_set: preference.project_default_set,
+            project_id: preference.project_id,
+            project: preference.project,
+            service_id: preference.service_id,
+            service: preference.service,
+            disabled: preference.disabled,
+        }
+    }
+}
+
 impl From<TrackerError> for ApiError {
     fn from(err: TrackerError) -> Self {
         let kind = match err {
@@ -136,6 +168,211 @@ impl From<TrackerError> for ApiError {
 /// cache when it holds lists for the connected user (#127).
 pub fn pickers(tracker: &TimeTracker, store: &Mutex<Store>) -> Result<Pickers, ApiError> {
     Ok(tracker.pickers(store)?)
+}
+
+/// The picker lists available to new bookings, excluding locally disabled
+/// Customers. Settings use [`pickers`] so disabled Customers remain manageable.
+pub fn booking_pickers(tracker: &TimeTracker, store: &Mutex<Store>) -> Result<Pickers, ApiError> {
+    let snapshot = lock(store)
+        .time_tracker()?
+        .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
+    let mut pickers = tracker.pickers(store)?;
+    let store = lock(store);
+    ensure_same_tracker(&store, &snapshot)?;
+    let disabled: std::collections::HashSet<_> = store
+        .time_customer_booking_preferences(snapshot.user_id)?
+        .into_iter()
+        .filter_map(|preference| preference.disabled.then_some(preference.customer_id))
+        .collect();
+    pickers
+        .customers
+        .retain(|customer| !disabled.contains(&customer.id));
+    pickers
+        .projects
+        .retain(|project| !disabled.contains(&project.customer_id));
+    let projects: std::collections::HashSet<_> =
+        pickers.projects.iter().map(|project| project.id).collect();
+    pickers
+        .subprojects
+        .retain(|subproject| projects.contains(&subproject.project_id));
+    Ok(pickers)
+}
+
+/// Saved local preferences for the connected login; no Clockodo request is
+/// needed, so stale values can still be cleared when picker data is unavailable.
+pub fn customer_booking_preferences(
+    store: &Mutex<Store>,
+) -> Result<Vec<CustomerBookingPreference>, ApiError> {
+    let store = lock(store);
+    let user_id = store
+        .time_tracker()?
+        .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?
+        .user_id;
+    Ok(store
+        .time_customer_booking_preferences(user_id)?
+        .into_iter()
+        .map(CustomerBookingPreference::from)
+        .collect())
+}
+
+/// Sets a Project default. `None` explicitly means No project.
+pub fn set_customer_project_default(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    customer_id: i64,
+    project_id: Option<i64>,
+) -> Result<(), ApiError> {
+    let (snapshot, pickers) = fresh_preference_pickers(tracker, store)?;
+    let customer = pickers
+        .customers
+        .iter()
+        .find(|customer| customer.id == customer_id)
+        .ok_or_else(|| ApiError::validation("that Customer is not currently bookable"))?;
+    let project = project_id
+        .map(|id| {
+            pickers
+                .projects
+                .iter()
+                .find(|project| project.id == id && project.customer_id == customer_id)
+                .ok_or_else(|| {
+                    ApiError::validation("that Project is not bookable for this Customer")
+                })
+        })
+        .transpose()?;
+    let store = lock(store);
+    ensure_same_tracker(&store, &snapshot)?;
+    store.set_time_customer_project_default(
+        snapshot.user_id,
+        customer_id,
+        &customer.name,
+        project_id,
+        project.map(|project| project.name.as_str()),
+    )?;
+    Ok(())
+}
+
+/// Clears a Project default without requiring fresh picker data, so stale
+/// saved values remain recoverable while Clockodo is unavailable.
+pub fn clear_customer_project_default(
+    store: &Mutex<Store>,
+    customer_id: i64,
+) -> Result<(), ApiError> {
+    let store = lock(store);
+    let user_id = store
+        .time_tracker()?
+        .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?
+        .user_id;
+    store.clear_time_customer_project_default(user_id, customer_id)?;
+    Ok(())
+}
+
+pub fn set_customer_service_default(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    customer_id: i64,
+    service_id: i64,
+) -> Result<(), ApiError> {
+    let (snapshot, pickers) = fresh_preference_pickers(tracker, store)?;
+    let customer = pickers
+        .customers
+        .iter()
+        .find(|customer| customer.id == customer_id)
+        .ok_or_else(|| ApiError::validation("that Customer is not currently bookable"))?;
+    let service = pickers
+        .services
+        .iter()
+        .find(|service| service.id == service_id)
+        .ok_or_else(|| ApiError::validation("that Service is not currently bookable"))?;
+    let store = lock(store);
+    ensure_same_tracker(&store, &snapshot)?;
+    store.set_time_customer_service_default(
+        snapshot.user_id,
+        customer_id,
+        &customer.name,
+        service_id,
+        &service.name,
+    )?;
+    Ok(())
+}
+
+pub fn clear_customer_service_default(
+    store: &Mutex<Store>,
+    customer_id: i64,
+) -> Result<(), ApiError> {
+    let store = lock(store);
+    let user_id = store
+        .time_tracker()?
+        .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?
+        .user_id;
+    store.clear_time_customer_service_default(user_id, customer_id)?;
+    Ok(())
+}
+
+pub fn set_customer_booking_disabled(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    customer_id: i64,
+    disabled: bool,
+) -> Result<(), ApiError> {
+    let (snapshot, existing) = {
+        let store = lock(store);
+        let snapshot = store
+            .time_tracker()?
+            .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
+        let existing = store.time_customer_booking_preference(snapshot.user_id, customer_id)?;
+        (snapshot, existing)
+    };
+    if let Some(existing) = existing {
+        let store = lock(store);
+        ensure_same_tracker(&store, &snapshot)?;
+        store.set_time_customer_booking_disabled(
+            snapshot.user_id,
+            customer_id,
+            &existing.customer,
+            disabled,
+        )?;
+        return Ok(());
+    }
+
+    let (snapshot, pickers) = fresh_preference_pickers(tracker, store)?;
+    let customer = pickers
+        .customers
+        .iter()
+        .find(|customer| customer.id == customer_id)
+        .ok_or_else(|| ApiError::validation("that Customer is not currently bookable"))?;
+    let store = lock(store);
+    ensure_same_tracker(&store, &snapshot)?;
+    store.set_time_customer_booking_disabled(
+        snapshot.user_id,
+        customer_id,
+        &customer.name,
+        disabled,
+    )?;
+    Ok(())
+}
+
+fn fresh_preference_pickers(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+) -> Result<(crate::store::StoredTimeTracker, Pickers), ApiError> {
+    let snapshot = lock(store)
+        .time_tracker()?
+        .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
+    let pickers = tracker.fresh_pickers(store)?;
+    Ok((snapshot, pickers))
+}
+
+fn ensure_same_tracker(
+    store: &Store,
+    snapshot: &crate::store::StoredTimeTracker,
+) -> Result<(), ApiError> {
+    if store.time_tracker()?.as_ref() != Some(snapshot) {
+        return Err(ApiError::new(
+            ErrorKind::NeedsLogin,
+            "the connected Time tracker changed; reload settings and try again",
+        ));
+    }
+    Ok(())
 }
 
 /// The Tracking mapping to pre-fill the dialog with: the Series' first,
@@ -258,7 +495,13 @@ pub fn book(
     locked_out(store, since, &booking.zone)?;
     // The recheck bypasses the picker cache with a fresh fetch (#127),
     // which also reseeds it with what Clockodo offers now.
-    let mapping = named(&booking.choice, &tracker.fresh_pickers(store)?)?;
+    let picker_tracker = lock(store)
+        .time_tracker()?
+        .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
+    let pickers = tracker.fresh_pickers(store)?;
+    ensure_same_tracker(&lock(store), &picker_tracker)?;
+    ensure_customer_enabled(store, booking.choice.customer_id, false)?;
+    let mapping = named(&booking.choice, &pickers)?;
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (time_since, time_until) = (utc(since), utc(until));
     let text = Some(booking.text.trim()).filter(|text| !text.is_empty());
@@ -275,6 +518,16 @@ pub fn book(
             text,
         },
     )?;
+    if booked_as != picker_tracker.user_id {
+        return Err(ApiError::new(
+            ErrorKind::BookingUncertain,
+            format!(
+                "Clockodo created entry #{} under a different login than the booking choices; \
+                 check the entry in Clockodo before retrying",
+                created.id
+            ),
+        ));
+    }
     let entry = StoredTimeEntry {
         id: created.id,
         since: since.as_second(),
@@ -479,6 +732,11 @@ pub fn update_time_entry(
             "Clockodo was reconnected while saving: pick the entry up again",
         ));
     }
+    ensure_customer_enabled(
+        store,
+        edit.choice.customer_id,
+        current.customer_id == Some(edit.choice.customer_id),
+    )?;
     let mapping = match named(&edit.choice, &pickers) {
         Ok(mapping) => mapping,
         // Undoing an edit replays the saved choice: if Clockodo has
@@ -691,6 +949,7 @@ fn named(choice: &Choice, pickers: &Pickers) -> Result<StoredMapping, ApiError> 
     if assigned.is_some_and(|allowed| !allowed.contains(&choice.service_id)) {
         return Err(stale("service"));
     }
+
     let service = pickers
         .services
         .iter()
@@ -707,6 +966,27 @@ fn named(choice: &Choice, pickers: &Pickers) -> Result<StoredMapping, ApiError> 
         service: service.name.clone(),
         billable: choice.billable,
     })
+}
+
+fn ensure_customer_enabled(
+    store: &Mutex<Store>,
+    customer_id: i64,
+    allow_existing_disabled: bool,
+) -> Result<(), ApiError> {
+    let store = lock(store);
+    let tracker = store
+        .time_tracker()?
+        .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
+    let disabled = store
+        .time_customer_booking_preference(tracker.user_id, customer_id)?
+        .is_some_and(|preference| preference.disabled);
+    if disabled && !allow_existing_disabled {
+        return Err(ApiError::new(
+            ErrorKind::StaleMapping,
+            "this Customer is disabled in tca; re-enable it in Time tracker settings or choose another Customer",
+        ));
+    }
+    Ok(())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

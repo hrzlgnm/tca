@@ -1,0 +1,118 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
+import { afterEach, expect, test } from 'vitest'
+import TimeCustomerBookingPreferences from './TimeCustomerBookingPreferences.svelte'
+
+afterEach(async () => {
+  cleanup()
+  await new Promise((resolve) => setTimeout(resolve))
+  clearMocks()
+})
+
+test('settings show current names, stale saved values and an accessible disabled control', async () => {
+  const calls: [string, Record<string, unknown>][] = []
+  mockIPC(
+    (cmd, args) => {
+      calls.push([cmd, args as Record<string, unknown>])
+      switch (cmd) {
+        case 'get_customer_booking_preferences':
+          return [
+            {
+              customerId: 1,
+              customer: 'Old Acme name',
+              projectDefaultSet: true,
+              projectId: 10,
+              project: 'Old project name',
+              serviceId: 99,
+              service: 'Archived service',
+              disabled: true,
+            },
+          ]
+        case 'get_clockodo_pickers':
+          return {
+            customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+            projects: [
+              {
+                id: 10,
+                customerId: 1,
+                name: 'Website',
+                billableDefault: true,
+                serviceAssignments: [],
+              },
+            ],
+            subprojects: [],
+            services: [{ id: 5, name: 'Meetings' }],
+          }
+        case 'set_customer_booking_disabled':
+          return null
+      }
+      throw new Error(`unexpected command ${cmd}`)
+    },
+    { shouldMockEvents: true },
+  )
+
+  render(TimeCustomerBookingPreferences)
+  expect(await screen.findByText('Acme')).toBeTruthy()
+  const project = await screen.findByRole('combobox', { name: 'Default Project for Acme' })
+  expect((project as HTMLSelectElement).value).toBe('project:10')
+  expect(screen.getByRole('option', { name: 'Website' })).toBeTruthy()
+  const service = screen.getByRole('combobox', { name: 'Default Service for Acme' })
+  expect((service as HTMLSelectElement).value).toBe('service:99')
+  expect(screen.getByRole('option', { name: 'Unavailable: Archived service' })).toBeTruthy()
+
+  const disabled = screen.getByRole('checkbox', { name: 'Hide Acme from booking choices' })
+  expect((disabled as HTMLInputElement).checked).toBe(true)
+  await fireEvent.click(disabled)
+  await waitFor(() => {
+    expect(calls).toContainEqual([
+      'set_customer_booking_disabled',
+      { customerId: 1, disabled: false },
+    ])
+  })
+})
+
+test('stale defaults can be cleared when current Clockodo picker data is unavailable', async () => {
+  const calls: string[] = []
+  let projectDefaultSet = true
+  mockIPC(
+    (cmd) => {
+      calls.push(cmd)
+      switch (cmd) {
+        case 'get_customer_booking_preferences':
+          return [
+            {
+              customerId: 7,
+              customer: 'Former customer',
+              projectDefaultSet,
+              projectId: projectDefaultSet ? 88 : null,
+              project: projectDefaultSet ? 'Archived project' : null,
+              serviceId: null,
+              service: null,
+              disabled: false,
+            },
+          ]
+        case 'get_clockodo_pickers':
+          throw { kind: 'network', message: 'Clockodo is offline' }
+        case 'clear_customer_booking_project_default':
+          projectDefaultSet = false
+          return null
+      }
+      throw new Error(`unexpected command ${cmd}`)
+    },
+    { shouldMockEvents: true },
+  )
+
+  render(TimeCustomerBookingPreferences)
+  expect(await screen.findByText(/Clockodo is offline/)).toBeTruthy()
+  expect(screen.getByText('Unavailable: Archived project')).toBeTruthy()
+  const clear = screen.getByRole('button', {
+    name: 'Clear Project default for Former customer',
+  }) as HTMLButtonElement
+  await waitFor(() => expect(clear.disabled).toBe(false))
+  await fireEvent.click(clear)
+
+  await waitFor(() => expect(calls).toContain('clear_customer_booking_project_default'))
+})

@@ -108,6 +108,31 @@ export interface Pickers {
   services: PickService[]
 }
 
+/** A saved customer default, with its last-known name if no longer offered. */
+export interface CustomerBookingPreference {
+  customerId: number
+  customer: string
+  projectDefaultSet: boolean
+  projectId: number | null
+  project: string | null
+  serviceId: number | null
+  service: string | null
+  disabled: boolean
+}
+
+export const getCustomerBookingPreferences = () =>
+  invoke<CustomerBookingPreference[]>('get_customer_booking_preferences')
+export const setCustomerBookingProjectDefault = (customerId: number, projectId: number | null) =>
+  invoke<null>('set_customer_booking_project_default', { customerId, projectId })
+export const clearCustomerBookingProjectDefault = (customerId: number) =>
+  invoke<null>('clear_customer_booking_project_default', { customerId })
+export const setCustomerBookingServiceDefault = (customerId: number, serviceId: number) =>
+  invoke<null>('set_customer_booking_service_default', { customerId, serviceId })
+export const clearCustomerBookingServiceDefault = (customerId: number) =>
+  invoke<null>('clear_customer_booking_service_default', { customerId })
+export const setCustomerBookingDisabled = (customerId: number, disabled: boolean) =>
+  invoke<null>('set_customer_booking_disabled', { customerId, disabled })
+
 /** What to book on: the ids a Tracking mapping stores. `billable` is asked
  * for; Clockodo may decide otherwise. */
 export interface Choice {
@@ -150,6 +175,8 @@ export interface Booked {
 
 /** These reject with an ApiError. */
 export const getClockodoPickers = () => invoke<Pickers>('get_clockodo_pickers')
+/** The customer list for a new booking, excluding locally disabled Customers. */
+export const getClockodoBookingPickers = () => invoke<Pickers>('get_clockodo_booking_pickers')
 export const getTrackingSuggestion = (occurrenceId: OccurrenceId) =>
   invoke<Suggestion | null>('get_tracking_suggestion', { occurrenceId })
 /** The most recent successful booking's choice (#126); null before the first. */

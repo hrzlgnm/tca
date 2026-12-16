@@ -25,6 +25,7 @@
     timeCustomerColorHex,
     timeCustomerColorName,
   } from './week/layout'
+  import TimeCustomerBookingPreferences from './TimeCustomerBookingPreferences.svelte'
 
   let tracker = $state<TimeTrackerStatus | null>(null)
   let customerColors = $state<TimeCustomerColorView[]>([])
@@ -198,6 +199,7 @@
     {:else if !colorsLoading && !statusError}
       <p class="hint">Customer colors appear after the first Time-entry refresh.</p>
     {/if}
+    <TimeCustomerBookingPreferences />
     {#if tracker.needsLogin}
       <form
         class="row"

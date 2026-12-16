@@ -112,6 +112,14 @@ _Avoid_: Holiday, day off
 One Clockodo customer, identified by its stable id, to which a **Time entry** belongs. New bookings use the active customers in the Time tracker's picker lists, scoped to what the connected login may book; a customer's service assignment narrows the **Services** a booking for it may use. Its color identifies its Time entries in the lane, including historical entries after it becomes inactive.
 _Avoid_: Client
 
+**Disabled Customer**:
+A Customer the user has hidden locally from new booking choices for the connected Time tracker login. Its booking defaults and historical Time entries remain; existing entries can still be edited.
+_Avoid_: Inactive Customer
+
+**Customer booking preference**:
+A local default Project and/or Service, and optional Disabled Customer state, for one Customer and Time tracker login. It affects new choices only and is never sent to Clockodo.
+_Avoid_: Tracking mapping
+
 **Project**:
 One of the active, still-open projects in the Time tracker's picker lists for a **Customer**, likewise scoped to the connected login; a **Subproject** is such a project-level entry under one Project. A project's (or subproject's) service assignment overrides the Customer's outright when it names any.
 _Avoid_: Job

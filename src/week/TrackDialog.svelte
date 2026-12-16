@@ -18,7 +18,9 @@
     apiError,
     bookTracking,
     deleteTimeEntry,
+    getClockodoBookingPickers,
     getClockodoPickers,
+    getCustomerBookingPreferences,
     getLastUsedChoice,
     getTrackingSuggestion,
     timeEntrySnapshot,
@@ -26,6 +28,7 @@
     type Booked,
     type Booking,
     type Choice,
+    type CustomerBookingPreference,
     type EntryEdit,
     type OccurrenceId,
     type OccurrenceView,
@@ -97,6 +100,7 @@
   const entryChoice = untrack(() => (entryTarget ? choiceOfEntry(entryTarget.entry) : null))
 
   let pickers = $state<Pickers | null>(null)
+  let preferences = $state<CustomerBookingPreference[]>([])
   let suggestion = $state<Suggestion | null>(null)
   /** Manual booking's pre-fill: the most recent successful booking's
    * choice (#126), never a Tracking mapping. */
@@ -107,6 +111,9 @@
   let changing = $state(false)
   let busy = $state(false)
   let error = $state<string | null>(null)
+  let disabledRememberedCustomer = $state(false)
+  let disabledRememberedName = $state('')
+  let preferenceNotices = $state<string[]>([])
 
   // The choice so far; `undefined` is not chosen yet.
   let customerId = $state<number | undefined>()
@@ -235,15 +242,19 @@
 
   void (async () => {
     try {
-      const [suggested, lastChoice, lists] = await Promise.all([
+      const listsPromise =
+        entryTarget?.apply === 'update' ? getClockodoPickers() : getClockodoBookingPickers()
+      const [suggested, lastChoice, lists, savedPreferences] = await Promise.all([
         occurrence ? getTrackingSuggestion(occurrence.id) : Promise.resolve(null),
         occurrence || entryTarget ? Promise.resolve(null) : getLastUsedChoice(),
-        getClockodoPickers(),
+        listsPromise,
+        getCustomerBookingPreferences(),
       ])
       suggestion = suggested
       lastUsed = lastChoice
       entrySeed = entryChoice
       pickers = lists
+      preferences = savedPreferences
       if (suggested) seedFrom(suggested.choice)
       else if (lastChoice) seedFrom(lastChoice)
       else if (entryChoice) seedFrom(entryChoice)
@@ -290,6 +301,14 @@
    * or, when nothing is missing, as the one-line confirm. */
   function seedFrom(remembered: Choice) {
     const usable = pickers ? usableChoice(pickers, remembered) : {}
+    const disabledPreference =
+      entryTarget?.apply === 'update'
+        ? undefined
+        : preferences.find(
+            (preference) => preference.customerId === remembered.customerId && preference.disabled,
+          )
+    disabledRememberedCustomer = !!disabledPreference
+    disabledRememberedName = disabledPreference ? disabledPreference.customer : ''
     customerId = usable.customerId
     projectId = usable.projectId
     subprojectId = usable.subprojectId
@@ -345,7 +364,17 @@
     if (!pickers) return []
     const all: { id: number | null; name: string }[] =
       step === 'customer'
-        ? pickers.customers
+        ? pickers.customers.filter(
+            (customer) =>
+              !preferences.some(
+                (preference) =>
+                  preference.customerId === customer.id &&
+                  preference.disabled &&
+                  !(
+                    entryTarget?.apply === 'update' && entryTarget.entry.customerId === customer.id
+                  ),
+              ),
+          )
         : step === 'project'
           ? [
               ...pickers.projects.filter((one) => one.customerId === customerId),
@@ -412,6 +441,10 @@
     if (step === 'customer') {
       customerId = id!
       projectId = subprojectId = serviceId = undefined
+      disabledRememberedCustomer = false
+      disabledRememberedName = ''
+      preferenceNotices = []
+      applyCustomerProjectDefault(id!)
     } else if (step === 'project') {
       projectId = id
       subprojectId = serviceId = undefined
@@ -421,17 +454,76 @@
     } else if (step === 'service') {
       serviceId = id!
       billable = defaultBillable()
+      stepAt = firstMissingStep()
+      return
     }
-    stepAt++
-    // Forward arrival at the service step (#127): a singleton service is
-    // selected and the dialog advances straight to confirm.
-    if (from !== 'service' && pickers && customerId !== undefined) {
-      const seq = stepsFor(pickers, projectId ?? null)
-      if (seq[stepAt] === 'service') {
-        preselectSingleton()
-        if (serviceId !== undefined) stepAt++
-      }
+    if (from !== 'service') advanceAfterChoice()
+  }
+
+  function applyCustomerProjectDefault(id: number) {
+    if (entryTarget?.apply === 'update') return
+    const preference = preferences.find((one) => one.customerId === id)
+    if (!preference?.projectDefaultSet) return
+    if (preference.projectId === null) {
+      projectId = null
+      return
     }
+    const project = pickers?.projects.find(
+      (one) => one.id === preference.projectId && one.customerId === id,
+    )
+    if (project) {
+      projectId = project.id
+    } else {
+      notePreference(
+        `Saved Project ${preference.project ?? 'unknown'} is unavailable; choose a Project.`,
+      )
+    }
+  }
+
+  function notePreference(message: string) {
+    if (!preferenceNotices.includes(message)) preferenceNotices = [...preferenceNotices, message]
+  }
+
+  function applyCustomerServiceDefault() {
+    if (
+      entryTarget?.apply === 'update' ||
+      !pickers ||
+      customerId === undefined ||
+      projectId === undefined
+    ) {
+      return
+    }
+    if (
+      projectId !== null &&
+      pickers.subprojects.some((one) => one.projectId === projectId) &&
+      subprojectId === undefined
+    ) {
+      return
+    }
+    const preference = preferences.find((one) => one.customerId === customerId)
+    if (preference?.serviceId === null || preference?.serviceId === undefined) return
+    const service = allowedServices(pickers, customerId, projectId, subprojectId ?? null).find(
+      (one) => one.id === preference.serviceId,
+    )
+    if (service) {
+      serviceId = service.id
+      billable = defaultBillable()
+    } else {
+      notePreference(
+        `Saved Service ${preference.service ?? 'unknown'} is unavailable for this Customer, Project and Subproject.`,
+      )
+    }
+  }
+
+  function advanceAfterChoice() {
+    if (!pickers || customerId === undefined) return
+    let next = firstMissingStep()
+    if (stepsFor(pickers, projectId ?? null)[next] === 'service') {
+      applyCustomerServiceDefault()
+      if (serviceId === undefined) preselectSingleton()
+      next = firstMissingStep()
+    }
+    stepAt = next
   }
 
   function jump(to: number) {
@@ -545,7 +637,11 @@
       if (failed.kind === 'staleMapping') {
         const remembered = choice
         try {
-          pickers = await getClockodoPickers()
+          pickers =
+            entryTarget?.apply === 'update'
+              ? await getClockodoPickers()
+              : await getClockodoBookingPickers()
+          preferences = await getCustomerBookingPreferences()
         } catch {
           // Keep the lists already shown; the stepper re-asks from the top.
         }
@@ -701,6 +797,15 @@
         {/each}
       </div>
       {#if step !== 'confirm'}
+        {#if disabledRememberedCustomer}
+          <p class="warn" role="note">
+            The remembered Customer {disabledRememberedName} is disabled in tca. Choose an enabled Customer
+            or re-enable it in Time tracker settings.
+          </p>
+        {/if}
+        {#each preferenceNotices as notice (notice)}
+          <p class="warn" role="note">{notice}</p>
+        {/each}
         <input
           bind:value={query}
           placeholder="Search {step}…"
@@ -726,6 +831,15 @@
           {/each}
         </ul>
       {:else}
+        {#if disabledRememberedCustomer}
+          <p class="warn" role="note">
+            The remembered Customer {disabledRememberedName} is disabled in tca. Choose an enabled Customer
+            or re-enable it in Time tracker settings.
+          </p>
+        {/if}
+        {#each preferenceNotices as notice (notice)}
+          <p class="warn" role="note">{notice}</p>
+        {/each}
         <div class="when">
           <input type="date" bind:value={day} aria-label="Day" />
           <input type="time" bind:value={from} aria-label="Start" {@attach focus} />

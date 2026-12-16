@@ -12,10 +12,19 @@ type Args = Record<string, unknown>
 
 function serve(handlers: Record<string, (args: Args) => unknown>) {
   const calls: [string, Args][] = []
+  const defaults: Record<string, (args: Args) => unknown> = {
+    get_customer_booking_preferences: () => [],
+    get_clockodo_pickers: () => ({
+      customers: [],
+      projects: [],
+      subprojects: [],
+      services: [],
+    }),
+  }
   mockIPC(
     (cmd, args) => {
       calls.push([cmd, args as Args])
-      const handler = handlers[cmd]
+      const handler = handlers[cmd] ?? defaults[cmd]
       if (!handler) throw new Error(`unexpected command ${cmd}`)
       return handler(args as Args)
     },
