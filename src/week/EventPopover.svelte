@@ -320,6 +320,11 @@
       day: 'numeric',
       month: 'short',
     })
+  const allDayDates = $derived(
+    extraDays > 1
+      ? `${dayText(draft.start)} – ${dayText(addDays(draft.end.slice(0, 10), -1))}`
+      : dayText(draft.start),
+  )
   const PARTSTAT: Record<string, string> = {
     accepted: 'accepted',
     declined: 'declined',
@@ -352,7 +357,11 @@
     <div class="details" role="document" tabindex="-1" {onkeydown} {@attach focus}>
       <h2>{occurrence?.title}</h2>
       <p>
-        {dayText(draft.start)}{#if !allDay}, {time(draft.start)}–{time(draft.end)}{/if}
+        {#if allDay}
+          {allDayDates}
+        {:else}
+          {dayText(draft.start)}, {time(draft.start)}–{time(draft.end)}
+        {/if}
       </p>
       {#if detail?.location}<p>{detail.location}</p>{/if}
       <p class="muted">{calendarName}</p>
@@ -450,7 +459,7 @@
         </label>
       {/if}
       {#if allDay}
-        <p class="muted">All day, {dayText(draft.start)}</p>
+        <p class="muted">All day, {allDayDates}</p>
       {:else}
         <div class="when">
           <input type="date" aria-label="Day" bind:value={day} required />

@@ -141,6 +141,29 @@ afterEach(async () => {
   clearMocks()
 })
 
+test.each([
+  { title: 'Two-day trip', end: '2026-12-17', readOnly: false, dates: 'Tue 15 Dec – Wed 16 Dec' },
+  { title: 'Read-only trip', end: '2026-12-17', readOnly: true, dates: 'Tue 15 Dec – Wed 16 Dec' },
+  { title: 'Long trip', end: '2026-12-19', readOnly: false, dates: 'Tue 15 Dec – Fri 18 Dec' },
+  { title: 'One-day trip', end: '2026-12-16', readOnly: false, dates: 'Tue 15 Dec' },
+])(
+  'an all-day popover shows the inclusive dates for $title',
+  async ({ title, end, readOnly, dates }) => {
+    const occurrence = timed(title, '2026-12-15T00:00:00Z', `${end}T00:00:00Z`, {
+      allDay: true,
+      start: '2026-12-15',
+      end,
+      readOnly,
+    })
+    serve([occurrence])
+    render(WeekView, { zone: 'UTC' })
+
+    await fireEvent.click(await screen.findByRole('article', { name: `${title}, all day` }))
+    const popover = await screen.findByRole('dialog', { name: title })
+    expect(popover.textContent).toContain(dates)
+  },
+)
+
 test('a click opens the popover, Enter saves what changed, and the toast undoes it', async () => {
   const sent = serve([standup()], {
     get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
