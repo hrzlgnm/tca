@@ -5,7 +5,24 @@
 // offers at each step, and how the overlap warning and the booked toast
 // read.
 
-import type { Choice, OccurrenceView, PickService, Pickers, TimeEntryView } from '../api'
+import type {
+  Choice,
+  OccurrenceView,
+  PickService,
+  Pickers,
+  TimeEntrySnapshot,
+  TimeEntryView,
+} from '../api'
+
+/** The fields of a Time entry the lane projects while Clockodo books it: a
+ * snapshot but for the id, which the operation supplies. */
+export type RequestedEntry = Omit<TimeEntrySnapshot, 'id'>
+
+/** Which in-flight Time-entry write failed (#221), so only its own projection
+ * settles: a booking by its operation key, a deletion by the entry's id.
+ * `null` for a write that was never projected (an edit of an existing entry). */
+export type PendingFailure =
+  { kind: 'booking'; key: number } | { kind: 'deletion'; entryId: number } | null
 
 /** What saving the tracking dialog does, by target kind: track an
  * Event, book a manual span, or apply an existing Time entry

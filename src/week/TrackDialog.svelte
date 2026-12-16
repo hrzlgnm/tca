@@ -56,6 +56,8 @@
     singletonService,
     stepsFor,
     usableChoice,
+    type PendingFailure,
+    type RequestedEntry,
     type Step,
     type TrackTarget,
   } from './track'
@@ -65,8 +67,10 @@
     target,
     entries,
     zone,
+    onpending,
     onbooked,
     onedited,
+    ondeleting,
     ondeleted,
     onfailed,
     onclose,
@@ -78,12 +82,17 @@
     /** The lane's Time entries, for the overlap warning. */
     entries: TimeEntryView[]
     zone: string
-    onbooked: (booked: Booked) => void
+    /** Projects a booking the lane draws until Clockodo answers (#221):
+     * returns the operation's key, which `onbooked` settles. */
+    onpending?: (entry: RequestedEntry) => number
+    onbooked: (booked: Booked, pendingKey: number | null) => void
     onedited?: (booked: Booked) => void
-    ondeleted?: () => void
-    /** A save failed in a way the lane must resync for (#126): an
-     * uncertain update, or an entry deleted elsewhere meanwhile. */
-    onfailed?: () => void
+    /** Hides an entry while Clockodo deletes it (#221). */
+    ondeleting?: (entryId: number) => void
+    ondeleted?: (entryId: number) => void
+    /** A save failed in a way the lane must resync for (#126, #221); the
+     * failure names the projection to settle, if one was drawn. */
+    onfailed?: (failed: PendingFailure) => void
     onclose: () => void
   } = $props()
 
@@ -584,15 +593,19 @@
     // Defense in depth (#126 review): a read-only entry never saves
     // or deletes, by keyboard paths the hidden buttons would miss.
     if (entryTarget.reason && entryTarget.apply === 'update') return
+    const entryId = entryTarget.entry.id
     busy = true
     error = null
+    // It disappears at once; a failure brings it back through the lane's
+    // resync (#221).
+    ondeleting?.(entryId)
     try {
-      await deleteTimeEntry(entryTarget.entry.id, zone)
-      ondeleted?.()
+      await deleteTimeEntry(entryId, zone)
+      ondeleted?.(entryId)
     } catch (err) {
       error = apiError(err).message
       busy = false
-      onfailed?.()
+      onfailed?.({ kind: 'deletion', entryId })
     }
   }
 
@@ -601,6 +614,24 @@
     if (entryTarget?.reason && entryTarget.apply === 'update') return
     busy = true
     error = null
+    // A new Time entry is drawn as a temporary one while Clockodo books it;
+    // an edit replaces the entry it already has (#221).
+    const pendingKey =
+      entryTarget?.apply === 'update'
+        ? null
+        : (onpending?.({
+            start: times.start,
+            end: times.end,
+            customer: names.customer ?? '',
+            project: names.project ?? null,
+            service: names.service ?? '',
+            text: text.trim() || null,
+            billable,
+            customerId: choice.customerId,
+            projectId: choice.projectId,
+            subprojectId: choice.subprojectId,
+            serviceId: choice.serviceId,
+          }) ?? null)
     try {
       if (entryTarget?.apply === 'update') {
         onedited?.(
@@ -624,15 +655,16 @@
             text: text.trim(),
             zone,
           }),
+          pendingKey,
         )
       }
     } catch (err) {
       const failed = apiError(err)
       error = failed.message
       if (failed.kind === 'bookingUncertain') uncertain = true
-      // An uncertain outcome, or an entry edited here that was deleted
-      // elsewhere meanwhile: the lane behind must resync (#126).
-      if (failed.kind === 'bookingUncertain' || entryTarget) onfailed?.()
+      // Never keep claiming a write that failed: the lane reconciles from
+      // Clockodo, which may still have landed it (#221).
+      onfailed?.(pendingKey === null ? null : { kind: 'booking', key: pendingKey })
       // A mapping Clockodo no longer offers: refetch the pickers and refill
       // from what remains (#127), opening at the first step still missing.
       if (failed.kind === 'staleMapping') {
