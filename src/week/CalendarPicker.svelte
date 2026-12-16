@@ -45,6 +45,11 @@
   let typedAt = 0
   const chosenIndex = $derived(choices.findIndex((choice) => choice.id === value))
   const chosen = $derived(chosenIndex >= 0 ? choices[chosenIndex] : undefined)
+  // A Calendar can leave the list while it is open (it turned read-only):
+  // the active row must stay on one that is still there.
+  $effect(() => {
+    if (active >= choices.length) setActive(choices.length - 1)
+  })
 
   // The list is fixed to the window, so the popover's own scrolling
   // cannot clip it; it flips above the field when there is no room below.
@@ -65,7 +70,8 @@
     const roomBelow = innerHeight - box.bottom - gap - margin
     const roomAbove = box.top - gap - margin
     const below = !(roomBelow < 160 && roomAbove > roomBelow)
-    const maxHeight = Math.max(96, Math.min(240, below ? roomBelow : roomAbove))
+    // Never taller than the room it has, so no row is cut off by the window.
+    const maxHeight = Math.max(0, Math.min(240, below ? roomBelow : roomAbove))
     place = {
       left: Math.max(8, Math.min(box.left, innerWidth - box.width - 8)),
       width: box.width,
@@ -77,8 +83,8 @@
   }
 
   function show() {
-    active = Math.max(chosenIndex, 0)
     open = true
+    setActive(Math.max(chosenIndex, 0))
     measure()
   }
 
@@ -101,10 +107,19 @@
     value = choices[next].id
   }
 
+  /** Moves the highlight, keeping the row in view. */
+  function setActive(index: number) {
+    if (choices.length === 0) {
+      active = 0
+      return
+    }
+    active = Math.max(0, Math.min(index, choices.length - 1))
+    document.getElementById(optionId(active))?.scrollIntoView?.({ block: 'nearest' })
+  }
+
   function move(by: 1 | -1) {
     if (choices.length === 0) return
-    active = (active + by + choices.length) % choices.length
-    document.getElementById(optionId(active))?.scrollIntoView?.({ block: 'nearest' })
+    setActive((active + by + choices.length) % choices.length)
   }
 
   /** Typeahead over Calendar names, from the current one and wrapping. */
@@ -119,7 +134,7 @@
     const found =
       matches(typed.toLowerCase()) ?? (typed.length > 1 ? matches(key.toLowerCase()) : undefined)
     if (!found) return
-    if (open) active = choices.findIndex((choice) => choice.id === found.id)
+    if (open) setActive(choices.findIndex((choice) => choice.id === found.id))
     else value = found.id
   }
 
@@ -143,11 +158,11 @@
         event.preventDefault()
         event.stopPropagation()
       } else if (key === 'Home') {
-        active = 0
+        setActive(0)
         event.preventDefault()
         event.stopPropagation()
       } else if (key === 'End') {
-        active = choices.length - 1
+        setActive(choices.length - 1)
         event.preventDefault()
         event.stopPropagation()
       } else if (key === 'Enter' || key === ' ') {
@@ -184,15 +199,21 @@
     if (!open) return
     if (trigger && !trigger.parentElement?.contains(event.target as Node)) hide()
   }
+
+  // The popover follows its anchor on a scroll in the same event, and the
+  // DOM moves a moment later: measure after that update, not during it.
+  let frame = 0
+  function follow() {
+    if (!open) return
+    cancelAnimationFrame(frame)
+    frame = requestAnimationFrame(measure)
+  }
+  $effect(() => () => cancelAnimationFrame(frame))
 </script>
 
-<svelte:window
-  onpointerdown={outside}
-  onresize={() => open && measure()}
-  onscrollcapture={() => open && measure()}
-/>
+<svelte:window onpointerdown={outside} onresize={follow} onscrollcapture={follow} />
 
-<span class="picker">
+<div class="picker">
   <button
     bind:this={trigger}
     type="button"
@@ -202,11 +223,11 @@
     aria-haspopup="listbox"
     aria-expanded={open}
     aria-controls={open ? listId : undefined}
-    aria-activedescendant={open ? optionId(active) : undefined}
+    aria-activedescendant={open && choices[active] ? optionId(active) : undefined}
     onclick={() => (open ? hide() : show())}
     {onkeydown}
   >
-    <span class="dot" style="--c:{chosen?.color}" aria-hidden="true"></span>
+    <span class="dot" style="--c:{chosen?.color ?? 'var(--muted)'}" aria-hidden="true"></span>
     <span class="name">{chosen?.name ?? ''}</span>
     <span class="chevron" aria-hidden="true">▾</span>
   </button>
@@ -232,13 +253,13 @@
           onclick={() => pick(index)}
           onkeydown={() => {}}
         >
-          <span class="dot" style="--c:{choice.color}" aria-hidden="true"></span>
+          <span class="dot" style="--c:{choice.color ?? 'var(--muted)'}" aria-hidden="true"></span>
           <span class="name">{choice.name}</span>
         </li>
       {/each}
     </ul>
   {/if}
-</span>
+</div>
 
 <style>
   .picker {
