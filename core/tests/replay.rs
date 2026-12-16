@@ -4541,7 +4541,8 @@ fn an_amended_intent_backs_off_from_its_own_first_attempt() {
     let invite = target(cal, "/cal/a.ics");
     let change =
         pending::queue_reply(&lock(&store), &invite, "mailto:me@example.com", "ACCEPTED").unwrap();
-    // Earlier failures leave the claimed revision backing off for minutes.
+    // Earlier failures: the claimed revision's count would derive a
+    // minutes-long backoff, while the amended row starts over at zero.
     for _ in 0..4 {
         lock(&store).note_attempt(change, None).unwrap();
     }
