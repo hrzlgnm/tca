@@ -93,9 +93,35 @@
   let calendarId = $state(-1)
   let reminderOffsets = $state<number[]>([])
   let customReminder = $state('')
+  let customReminderTime = $state('09:00')
+  // An All-day Event starts at midnight, so its Reminders are offered by
+  // day and clock time: on the day, 1 day before, and 1 week before, at
+  // 09:00. They stay plain offsets from that midnight in the iCalendar.
+  const allDayReminders = [-540, 900, 9540]
+  const timedReminders = [0, 5, 10, 15, 30, 60, 1440]
   const reminderChoices = $derived(
-    [...new Set([0, 5, 10, 15, 30, 60, 1440, ...reminderOffsets])].sort((a, b) => a - b),
+    [...new Set([...(allDay ? allDayReminders : timedReminders), ...reminderOffsets])].sort(
+      (a, b) => a - b,
+    ),
   )
+  const hhmm = (minutes: number) =>
+    `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+  /** What a Reminder `minutes` before the start reads as. */
+  function reminderLabel(minutes: number): string {
+    if (allDay) {
+      const days = Math.ceil(minutes / 1440) || 0
+      const at = hhmm(days * 1440 - minutes)
+      if (days === 0) return `On the day, ${at}`
+      if (days === 7) return `1 week before, ${at}`
+      if (days > 0) return `${days} ${days === 1 ? 'day' : 'days'} before, ${at}`
+      return `${-days} ${days === -1 ? 'day' : 'days'} after start, ${at}`
+    }
+    if (minutes === 0) return 'At start'
+    if (minutes < 0) return `${-minutes} min after start`
+    if (minutes === 60) return '1 h'
+    if (minutes === 1440) return '1 day'
+    return `${minutes} min`
+  }
   const originalPass = (wall: WallTime, original: ZonedTime | string | undefined) =>
     typeof original === 'object'
       ? Math.max(0, zonedInstants(wall, zone).indexOf(original.instantUtc))
@@ -228,8 +254,14 @@
 
   function addCustomReminder() {
     if (customReminder === '') return
-    const minutes = Number(customReminder)
-    if (!Number.isInteger(minutes) || minutes < 0) return
+    const count = Number(customReminder)
+    if (!Number.isInteger(count) || count < 0) return
+    let minutes = count
+    if (allDay) {
+      const [hours, mins] = customReminderTime.split(':').map(Number)
+      if (!Number.isInteger(hours) || !Number.isInteger(mins)) return
+      minutes = count * 1440 - (hours * 60 + mins)
+    }
     reminderOffsets = [...new Set([...reminderOffsets, minutes])].sort((a, b) => b - a)
     customReminder = ''
   }
@@ -469,13 +501,7 @@
               aria-pressed={reminderOffsets.includes(minutes)}
               onclick={() => toggleReminder(minutes)}
             >
-              {minutes === 0
-                ? 'At start'
-                : minutes === 60
-                  ? '1 h'
-                  : minutes === 1440
-                    ? '1 day'
-                    : `${minutes} min`}
+              {reminderLabel(minutes)}
             </button>
           {/each}
         </div>
@@ -526,6 +552,10 @@
                 from = '09:00'
                 to = '10:00'
               }
+              // Offsets just chosen for one kind would fire at unintended
+              // times on the other, so a new Event starts them over. An
+              // existing Event keeps its own, labelled by when they fire.
+              if (isNew) reminderOffsets = []
               if (event.currentTarget.checked) {
                 const end = endWall ? splitWall(endWall) : null
                 endDay =
@@ -595,20 +625,14 @@
             aria-pressed={reminderOffsets.includes(minutes)}
             onclick={() => toggleReminder(minutes)}
           >
-            {minutes === 0
-              ? 'At start'
-              : minutes === 60
-                ? '1 h'
-                : minutes === 1440
-                  ? '1 day'
-                  : `${minutes} min`}
+            {reminderLabel(minutes)}
           </button>
         {/each}
         <input
           class="custom-reminder"
           type="number"
           min="0"
-          aria-label="Custom reminder minutes"
+          aria-label={allDay ? 'Custom reminder days before' : 'Custom reminder minutes'}
           bind:value={customReminder}
           onkeydown={(event) => {
             if (event.key === 'Enter') {
@@ -618,6 +642,9 @@
             }
           }}
         />
+        {#if allDay}
+          <input type="time" aria-label="Custom reminder time" bind:value={customReminderTime} />
+        {/if}
         <button type="button" onclick={addCustomReminder}>Add custom</button>
       </div>
       <select aria-label="Calendar" bind:value={calendarId}>
