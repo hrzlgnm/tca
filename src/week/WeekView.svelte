@@ -384,7 +384,13 @@
     }
   }
   function refreshEntries() {
-    if (!tracker || tracker.needsLogin) return
+    // A failed status read nulls the tracker; retry it here or the
+    // guard below would never read status again (#126 review).
+    if (!tracker) {
+      void readTracker()
+      return
+    }
+    if (tracker.needsLogin) return
     // Status too: the rolling edit-lock boundary moves with the day,
     // and a cached status would keep yesterday's answer (#126 review).
     void readTracker()

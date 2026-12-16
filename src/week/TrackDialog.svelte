@@ -199,7 +199,11 @@
     // only the other endpoint was edited (#126 review).
     const keepStart =
       entryTarget && day === startWall.slice(0, 10) && from === startWall.slice(11, 16)
-    const keepEnd = entryTarget && to === endWall.slice(11, 16) && endDay === endWall.slice(0, 10)
+    // End untouched means Day and its clock field still show the seeded
+    // values: across a DST fold the end label can precede the start
+    // label, which the endDay derivation above would misread as
+    // tomorrow — the original instant is the only sane value then.
+    const keepEnd = entryTarget && to === endWall.slice(11, 16) && day === startWall.slice(0, 10)
     return {
       start: keepStart ? entryTarget!.entry.start : zonedInstant(start, zone),
       end: keepEnd ? entryTarget!.entry.end : zonedInstant(end, zone),

@@ -77,6 +77,8 @@ interface Served {
   suggestion?: unknown
   /** What `get_last_used_choice` answers (#126). */
   lastUsed?: unknown
+  /** How many initial `get_clockodo_status` reads fail (#126 review). */
+  statusFailures?: number
   /** What `get_clockodo_pickers` answers, instead of the one-service lists. */
   pickers?: unknown
   /** What `book_tracking` rejects with, instead of answering. */
@@ -98,6 +100,10 @@ function serve(served: Served) {
         case 'sync_activity':
           return false
         case 'get_clockodo_status':
+          if (served.statusFailures) {
+            served.statusFailures--
+            throw { kind: 'internal', message: 'status boom' }
+          }
           return served.tracker ?? null
         case 'refresh_time_entries':
           return null
@@ -549,6 +555,54 @@ test('Shift+drop opens the editor on the pending move; Esc applies nothing (#126
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
   expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+})
+
+test('Escape on the focused lane button mid-drag cancels the pending move (#126 review)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(12)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.keyDown(run, { key: 'Escape' })
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+
+  expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+})
+
+test('a failed tracker-status read is retried on the next refresh (#126 review)', async () => {
+  serve({ tracker: ada, statusFailures: 1 })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Time entries' })).toBeNull())
+  await fireEvent.focus(window)
+  expect(await screen.findByRole('button', { name: 'Time entries' })).toBeTruthy()
+})
+
+test('saving a DST-fold entry unchanged keeps both original instants (#126 review)', async () => {
+  vi.setSystemTime(new Date('2026-10-21T10:00:00Z'))
+  const fold = {
+    ...mockups,
+    id: 7,
+    start: '2026-10-25T00:30:00Z',
+    end: '2026-10-25T01:15:00Z',
+    text: 'Fold',
+  }
+  const calls = serve({ tracker: ada, entries: [fold], pickers: entryPickers })
+  render(WeekView, { zone: 'Europe/Berlin' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 7,
+    start: '2026-10-25T00:30:00Z',
+    end: '2026-10-25T01:15:00Z',
+  })
 })
 
 test('editing a 23:30 manual span times stays on the same day (#126 review)', async () => {
