@@ -24,8 +24,10 @@
     deleteEvent,
     getOccurrence,
     getClockodoStatus,
+    acknowledgeSyncOutcome,
     getRange,
     getSyncActivity,
+    getSyncOutcomes,
     listCalendars,
     onCoreEvent,
     refreshTimeEntries,
@@ -2291,8 +2293,22 @@
     // before this view mounted turned the note on before we could hear it.
     // An event arriving in between wins over the fetched value.
     let syncEventSeen = false
-    const stopOutcome = onCoreEvent<SyncOutcome>(CoreEvent.syncOutcome, (outcome) => {
-      const changes = outcome.accounts.flatMap((account) => account.calendars)
+    const outcomeKey = (outcome: SyncOutcome) =>
+      outcome.accounts
+        .map(
+          (account) =>
+            `${account.account}:${account.calendars
+              .map(
+                (change) =>
+                  `${change.calendarId}:${change.name}:${change.change}:${change.message ?? ''}`,
+              )
+              .join(';')}`,
+        )
+        .join('~')
+    const showOutcomes = (outcomes: SyncOutcome[]) => {
+      const changes = outcomes.flatMap((outcome) =>
+        outcome.accounts.flatMap((account) => account.calendars),
+      )
       const removed = changes.filter(
         (change) => change.change === 'removed' || change.change === 'gone',
       )
@@ -2314,7 +2330,33 @@
             outcomeStatus = null
           }, 8000)
         : undefined
+    }
+    let drainingOutcomes = true
+    let liveDuringDrain: SyncOutcome[] = []
+    const stopOutcome = onCoreEvent<SyncOutcome>(CoreEvent.syncOutcome, (outcome) => {
+      const key = outcomeKey(outcome)
+      void acknowledgeSyncOutcome(key).catch(() => {})
+      if (drainingOutcomes) liveDuringDrain.push(outcome)
+      showOutcomes([outcome])
     })
+    // Subscribe first, then drain outcomes missed before this view mounted.
+    // Buffer live outcomes while the query is in flight: a late drain must
+    // not replace the newer notification.
+    void stopOutcome
+      .then(() => getSyncOutcomes())
+      .then((outcomes) => {
+        const combined = [...outcomes, ...liveDuringDrain].filter(
+          (outcome, index, all) =>
+            all.findIndex((other) => outcomeKey(other) === outcomeKey(outcome)) === index,
+        )
+        liveDuringDrain = []
+        drainingOutcomes = false
+        showOutcomes(combined)
+      })
+      .catch(() => {
+        drainingOutcomes = false
+        liveDuringDrain = []
+      })
     const stopSync = onCoreEvent<SyncStatusChanged>(CoreEvent.syncStatusChanged, (status) => {
       syncEventSeen = true
       syncing = status.active

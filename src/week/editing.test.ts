@@ -79,6 +79,8 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
       if (cmd === 'get_range') return more.get_range?.(args as Args) ?? { occurrences }
       // The syncing note's mount-time activity ask is not a mutation.
       if (cmd === 'sync_activity') return false
+      if (cmd === 'sync_outcomes') return []
+      if (cmd === 'acknowledge_sync_outcome') return true
       // No Time tracker: these tests are about Events.
       if (cmd === 'get_clockodo_status') return null
       if (cmd === 'get_occurrence') {

@@ -102,6 +102,10 @@ function serve(served: Served) {
           return { occurrences: served.occurrences ?? [], timeEntries: live }
         case 'sync_activity':
           return false
+        case 'sync_outcomes':
+          return []
+        case 'acknowledge_sync_outcome':
+          return true
         case 'get_clockodo_status':
           if (served.statusFailures) {
             served.statusFailures--

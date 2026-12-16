@@ -128,7 +128,68 @@ pub struct BackgroundSync {
     engine: Sync,
     schedule: Mutex<Schedule>,
     activity: Mutex<Activity>,
+    outcomes: Mutex<PendingOutcomes>,
     last_focus: Mutex<Option<Instant>>,
+}
+
+#[derive(Default)]
+struct PendingOutcomes {
+    outcomes: Vec<SyncOutcome>,
+}
+
+impl PendingOutcomes {
+    fn push(&mut self, outcome: SyncOutcome) {
+        self.outcomes.push(outcome)
+    }
+
+    fn take_all(&mut self) -> Vec<SyncOutcome> {
+        std::mem::take(&mut self.outcomes)
+    }
+
+    fn acknowledge(&mut self, key: &str) -> bool {
+        if let Some(index) = self
+            .outcomes
+            .iter()
+            .position(|outcome| outcome_key(outcome) == key)
+        {
+            self.outcomes.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn outcome_key(outcome: &SyncOutcome) -> String {
+    outcome
+        .accounts
+        .iter()
+        .map(|account| {
+            let calendars = account
+                .calendars
+                .iter()
+                .map(|change| {
+                    let change_name = match change.change {
+                        CalendarChange::Added => "added",
+                        CalendarChange::Renamed => "renamed",
+                        CalendarChange::Removed => "removed",
+                        CalendarChange::Gone => "gone",
+                        CalendarChange::Failed => "failed",
+                    };
+                    format!(
+                        "{}:{}:{}:{}",
+                        change.calendar_id,
+                        change.name,
+                        change_name,
+                        change.message.as_deref().unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(";");
+            format!("{}:{}", account.account, calendars)
+        })
+        .collect::<Vec<_>>()
+        .join("~")
 }
 
 impl BackgroundSync {
@@ -139,6 +200,7 @@ impl BackgroundSync {
             engine: Sync::new(),
             schedule: Mutex::new(Schedule::default()),
             activity: Mutex::new(Activity::default()),
+            outcomes: Mutex::new(PendingOutcomes::default()),
             last_focus: Mutex::new(None),
         })
     }
@@ -431,10 +493,18 @@ impl BackgroundSync {
 
     fn emit_outcome(&self, accounts: Vec<AccountSyncReport>) {
         if accounts.iter().any(|account| !account.calendars.is_empty()) {
-            let _ = self
-                .app
-                .emit(events::SYNC_OUTCOME, SyncOutcome { accounts });
+            let outcome = SyncOutcome { accounts };
+            lock(&self.outcomes).push(outcome.clone());
+            let _ = self.app.emit(events::SYNC_OUTCOME, outcome);
         }
+    }
+
+    fn take_outcomes(&self) -> Vec<SyncOutcome> {
+        lock(&self.outcomes).take_all()
+    }
+
+    fn acknowledge_outcome(&self, key: &str) -> bool {
+        lock(&self.outcomes).acknowledge(key)
     }
 
     /// Emits the activity flag while holding the lock, so read and emit are
@@ -484,11 +554,28 @@ pub fn sync_activity(background: SharedSync<'_>) -> bool {
     background.is_active()
 }
 
+/// Outcomes missed while no Week view was listening. Each view mount drains
+/// the queue once, after its listener is registered.
+#[tauri::command]
+pub fn sync_outcomes(background: SharedSync<'_>) -> Vec<SyncOutcome> {
+    background.take_outcomes()
+}
+
+/// Marks a live `syncOutcome` event as displayed, removing its queued copy.
+#[tauri::command]
+pub fn acknowledge_sync_outcome(background: SharedSync<'_>, key: String) {
+    background.acknowledge_outcome(&key);
+}
+
 #[cfg(test)]
 mod tests {
-    use tca_core::store::AccountId;
+    use tca_core::{
+        contract::SyncOutcome,
+        store::AccountId,
+        sync::{AccountSyncReport, CalendarChange, CalendarChangeView},
+    };
 
-    use super::{Activity, Schedule, Trigger};
+    use super::{Activity, PendingOutcomes, Schedule, Trigger};
 
     fn account(raw: i64) -> AccountId {
         AccountId::from_raw(raw)
@@ -538,6 +625,54 @@ mod tests {
         assert_eq!(schedule.begin(account(2), forced), Some(forced));
         assert_eq!(schedule.finish(account(2)), None);
         assert_eq!(schedule.finish(account(1)), None);
+    }
+
+    #[test]
+    fn pending_outcomes_keep_every_account_and_drain_once() {
+        let mut pending = PendingOutcomes::default();
+        for account_id in [1, 2] {
+            pending.push(SyncOutcome {
+                accounts: vec![AccountSyncReport {
+                    account: account_id,
+                    calendars: vec![CalendarChangeView {
+                        calendar_id: account_id,
+                        name: format!("Calendar {account_id}"),
+                        change: if account_id == 1 {
+                            CalendarChange::Removed
+                        } else {
+                            CalendarChange::Failed
+                        },
+                        message: None,
+                    }],
+                }],
+            });
+        }
+
+        let drained = pending.take_all();
+        assert_eq!(drained.len(), 2);
+        assert_eq!(drained[0].accounts[0].account, 1);
+        assert_eq!(drained[1].accounts[0].account, 2);
+        assert!(pending.take_all().is_empty());
+    }
+
+    #[test]
+    fn acknowledging_a_live_outcome_removes_its_queue_copy() {
+        let mut pending = PendingOutcomes::default();
+        let outcome = SyncOutcome {
+            accounts: vec![AccountSyncReport {
+                account: 1,
+                calendars: vec![CalendarChangeView {
+                    calendar_id: 1,
+                    name: "Work".into(),
+                    change: CalendarChange::Removed,
+                    message: None,
+                }],
+            }],
+        };
+        pending.push(outcome.clone());
+
+        assert!(pending.acknowledge("1:1:Work:removed:"));
+        assert!(pending.take_all().is_empty());
     }
 
     #[test]

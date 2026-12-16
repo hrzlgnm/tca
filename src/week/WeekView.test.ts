@@ -58,6 +58,8 @@ function serve(
         return { occurrences: occurrences(query) }
       }
       if (cmd === 'sync_activity' && !more[cmd]) return false
+      if (cmd === 'sync_outcomes' && !more[cmd]) return []
+      if (cmd === 'acknowledge_sync_outcome' && !more[cmd]) return true
       const handler = more[cmd]
       if (!handler) throw new Error(`unexpected command ${cmd}`)
       return handler(args as Args)
@@ -575,6 +577,30 @@ test('a syncStatusChanged event shows and clears the syncing note in the header'
   expect(screen.queryByText('Syncing…')).toBeNull()
 })
 
+test('a live sync outcome acknowledges with the serialized lowercase change key', async () => {
+  let acknowledged: unknown
+  serve(() => [], {
+    acknowledge_sync_outcome: (args) => {
+      acknowledged = (args as { key: string }).key
+      return true
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await emit('syncOutcome', {
+    accounts: [
+      {
+        account: 1,
+        calendars: [{ calendarId: 2, name: 'Home', change: 'failed', message: 'offline' }],
+      },
+    ],
+  })
+
+  expect(acknowledged).toBe('1:2:Home:failed:offline')
+  expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
+})
+
 test('a sync outcome reports both a deleted Calendar and a failed Calendar', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })
@@ -591,6 +617,92 @@ test('a sync outcome reports both a deleted Calendar and a failed Calendar', asy
       },
     ],
   })
+
+  expect(
+    await screen.findByText(/Calendar “Work” was deleted on the server; 1 Calendar could not sync/),
+  ).toBeTruthy()
+})
+
+test('an outcome produced before mounting is shown once and every missed Account is kept', async () => {
+  serve(() => [], {
+    sync_outcomes: () => [
+      {
+        accounts: [
+          {
+            account: 1,
+            calendars: [{ calendarId: 1, name: 'Work', change: 'removed', message: null }],
+          },
+        ],
+      },
+      {
+        accounts: [
+          {
+            account: 2,
+            calendars: [{ calendarId: 2, name: 'Home', change: 'failed', message: 'offline' }],
+          },
+        ],
+      },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /W51/ })
+  expect(
+    await screen.findByText(/Calendar “Work” was deleted on the server; 1 Calendar could not sync/),
+  ).toBeTruthy()
+})
+
+test('a mounted outcome and its earlier query result are shown once', async () => {
+  const outcome = {
+    accounts: [
+      {
+        account: 1,
+        calendars: [{ calendarId: 1, name: 'Work', change: 'failed', message: 'offline' }],
+      },
+    ],
+  }
+  serve(() => [], {
+    sync_outcomes: () => [outcome],
+    acknowledge_sync_outcome: () => false,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
+  await emit('syncOutcome', outcome)
+  expect(screen.getByText(/1 Calendar could not sync/)).toBeTruthy()
+})
+
+test('a live outcome arriving during the initial drain is kept with drained outcomes', async () => {
+  let settleDrain: ((outcomes: unknown[]) => void) | undefined
+  serve(() => [], {
+    sync_outcomes: () =>
+      new Promise((resolve) => {
+        settleDrain = resolve as (outcomes: unknown[]) => void
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await emit('syncOutcome', {
+    accounts: [
+      {
+        account: 1,
+        calendars: [{ calendarId: 1, name: 'Work', change: 'removed', message: null }],
+      },
+    ],
+  })
+  expect(await screen.findByText(/Calendar “Work” was deleted on the server/)).toBeTruthy()
+
+  settleDrain?.([
+    {
+      accounts: [
+        {
+          account: 2,
+          calendars: [{ calendarId: 2, name: 'Home', change: 'failed', message: 'offline' }],
+        },
+      ],
+    },
+  ])
 
   expect(
     await screen.findByText(/Calendar “Work” was deleted on the server; 1 Calendar could not sync/),

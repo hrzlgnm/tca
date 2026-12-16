@@ -87,6 +87,10 @@ function serve(served: Served) {
           return { occurrences: served.occurrences ?? [], timeEntries: served.entries ?? [] }
         case 'sync_activity':
           return false
+        case 'sync_outcomes':
+          return []
+        case 'acknowledge_sync_outcome':
+          return true
         case 'get_clockodo_status':
           return served.tracker ?? null
         case 'refresh_time_entries':
@@ -290,6 +294,8 @@ test('timeEntriesChanged re-pulls the week, and clockodoChanged re-reads the tra
       if (cmd === 'list_calendars') return calendars
       if (cmd === 'get_range') return { occurrences: [], timeEntries: entries }
       if (cmd === 'sync_activity') return false
+      if (cmd === 'sync_outcomes') return []
+      if (cmd === 'acknowledge_sync_outcome') return true
       if (cmd === 'get_clockodo_status') return tracker
       if (cmd === 'refresh_time_entries') return null
       throw new Error(`unexpected command ${cmd}`)
