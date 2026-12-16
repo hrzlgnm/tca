@@ -494,3 +494,12 @@ export const timeCustomerColorName = (code: number | null | undefined) =>
   TIME_CUSTOMER_COLORS.find((color) => color.code === code)?.name ?? timeCustomerColorHex(code)
 
 export const customTimeCustomerColorCode = (hex: string) => 0x1000000 + parseInt(hex.slice(1), 16)
+
+export function timeCustomerColorInk(hex: string | undefined) {
+  if (!hex) return undefined
+  const [red, green, blue] = [1, 3, 5].map((offset) => {
+    const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.179 ? '#000000' : '#ffffff'
+}

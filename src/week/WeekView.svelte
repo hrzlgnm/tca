@@ -74,6 +74,7 @@
     splitWall,
     shownWeekTitle,
     timeCustomerColorHex,
+    timeCustomerColorInk,
     wallAt,
     wallClock,
     wallMinutes,
@@ -2888,10 +2889,13 @@
             {@const box = laneBox(cols[run.day], laneShare)}
             {@const label = [run.customer, run.project].filter(Boolean).join(' · ')}
             {@const height = run.end - run.start}
+            {@const customerColor = timeCustomerColorHex(run.colorCode)}
             <div
               class="lane"
               class:stale={tracker?.needsLogin}
-              style:--customer-color={timeCustomerColorHex(run.colorCode)}
+              class:colored={!!customerColor}
+              style:--customer-color={customerColor}
+              style:--customer-ink={timeCustomerColorInk(customerColor)}
               style="top:{run.start * HOUR + 1}px; height:{Math.max(height, MIN_CARD_HOURS) * HOUR -
                 2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
             >
@@ -3865,6 +3869,13 @@
     flex-direction: row;
     align-items: baseline;
     gap: 0.5em;
+  }
+  .grid.entries .lane.colored .run {
+    background: var(--customer-color);
+    color: var(--customer-ink);
+  }
+  .grid.entries .lane.colored .run .m {
+    color: inherit;
   }
   .grid.entries .run .m {
     white-space: nowrap;
