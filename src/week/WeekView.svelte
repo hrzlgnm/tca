@@ -2651,6 +2651,7 @@
                       Math.max(nextPart.start - part.start, partHeight),
                     )
                   : Math.max(partHeight, MIN_CARD_HOURS)}
+                {@const heading = part.text || label}
                 <button
                   class="run part"
                   class:unbillable={!run.billable}
@@ -2658,10 +2659,12 @@
                   data-key="{LANE_PREFIX}{part.id}"
                   style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR -
                     (nextPart ? 0 : 2)}px"
-                  aria-label="{label}, {clockText(part.startLabel)}–{clockText(part.endLabel)}"
+                  aria-label="{[part.text, label].filter(Boolean).join(', ')}, {clockText(
+                    part.startLabel,
+                  )}–{clockText(part.endLabel)}"
                   title={tracker?.needsLogin
                     ? 'Clockodo needs login: these Time entries may be out of date'
-                    : undefined}
+                    : label}
                   onclick={(event) => {
                     if (suppressLaneClick) {
                       suppressLaneClick = false
@@ -2671,7 +2674,7 @@
                     if (entry) openEntry(entry, 'update', event.currentTarget)
                   }}
                 >
-                  <span class="t">{label}</span>
+                  <span class="t">{heading}</span>
                   {#if partHeight >= 0.5}
                     <span class="m">
                       {clockText(part.startLabel)} · {duration(part.to - part.from)}
@@ -2709,7 +2712,7 @@
               2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
           >
             <span class="t">
-              {[moving.customer, moving.project].filter(Boolean).join(' · ')}
+              {moving.text || [moving.customer, moving.project].filter(Boolean).join(' · ')}
             </span>
             {#if entryPreview.end - entryPreview.start >= 0.5}
               <span>{clockText(entryPreview.start)} – {clockText(entryPreview.end)}</span>

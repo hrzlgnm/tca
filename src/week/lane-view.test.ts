@@ -156,9 +156,12 @@ test('Time entries run beside the day, merged back to back, with times, duration
   // each showing its own start and duration (#126 review).
   const parts = await screen.findAllByRole('button', { name: /Acme · Website/ })
   expect(parts).toHaveLength(2)
-  expect(parts[0].getAttribute('aria-label')).toBe('Acme · Website, 08:00–09:00')
+  // Each titled by its booking text, its customer and project on hover.
+  expect(parts[0].getAttribute('aria-label')).toBe('Mockups, Acme · Website, 08:00–09:00')
+  expect(parts[0].querySelector('.t')?.textContent).toBe('Mockups')
+  expect(parts[0].title).toBe('Acme · Website')
   expect(parts[0].textContent).toContain('08:00 · 1h')
-  expect(parts[1].getAttribute('aria-label')).toBe('Acme · Website, 09:00–09:45')
+  expect(parts[1].getAttribute('aria-label')).toBe('Review, Acme · Website, 09:00–09:45')
   expect(parts[1].textContent).toContain('09:00 · 45m')
   // Planned 09:00–11:00, tracked until 09:45: the rest is not tracked,
   // and this bookable span is a Tab stop in the combined view too (#134).

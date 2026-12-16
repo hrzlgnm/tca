@@ -495,7 +495,7 @@ test('dragging a lane entry moves it on drop, keeping its span (#126)', async ()
   await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
   // While dragging, the destination span previews in the lane.
   const preview = await screen.findByTestId('entry-preview')
-  expect(preview.textContent).toContain('Acme · Website')
+  expect(preview.textContent).toContain('Mockups')
   expect(preview.textContent).toContain('09:30 – 10:30')
   await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
   await waitFor(() => expect(screen.queryByTestId('entry-preview')).toBeNull())
