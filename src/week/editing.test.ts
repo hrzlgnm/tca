@@ -588,6 +588,205 @@ test('Delete on a one-off deletes it, and Ctrl Z undoes the last change', async 
   await waitFor(() => expect(sent.at(-1)).toEqual(['undo_change', { changeId: 9 }]))
 })
 
+test('Undo restores a deleted Event while the core command is still running', async () => {
+  let current = [standup()]
+  let finishUndo: () => void = () => {}
+  const sent = serve(current, {
+    get_range: () => ({ occurrences: current }),
+    delete_event: () => {
+      current = []
+      return { changeId: 9, upserted: [], removed: [standup().id] }
+    },
+    undo_change: () =>
+      new Promise((resolve) => {
+        finishUndo = () => {
+          current = [standup()]
+          resolve(1)
+        }
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  await waitFor(() => expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull())
+  await fireEvent.click(within(await findToast()).getByRole('button', { name: /Undo/ }))
+  await waitFor(() => expect(sent.at(-1)?.[0]).toBe('undo_change'))
+
+  expect(screen.getByRole('article', { name: /Standup/ })).toBeTruthy()
+  finishUndo()
+  await waitFor(() => expect(screen.getAllByRole('article', { name: /Standup/ })).toHaveLength(1))
+})
+
+test('Undo of a one-Occurrence Series deletion restores only that Occurrence', async () => {
+  const first = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  const next = timed('Weekly', '2026-12-18T09:00:00Z', '2026-12-18T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261218T090000Z' },
+    isSeries: true,
+  })
+  let current = [first, next]
+  let finishUndo: () => void = () => {}
+  const sent = serve(current, {
+    get_range: () => ({ occurrences: current }),
+    delete_event: () => {
+      current = [next]
+      return { changeId: 12, upserted: [], removed: [first.id] }
+    },
+    undo_change: () =>
+      new Promise((resolve) => {
+        finishUndo = () => {
+          current = [first, next]
+          resolve(1)
+        }
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findAllByRole('article', { name: /Weekly/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  await fireEvent.keyDown(await screen.findByRole('listbox', { name: /Delete/ }), { key: '1' })
+  await waitFor(() => expect(screen.getAllByRole('article', { name: /Weekly/ })).toHaveLength(1))
+  await fireEvent.click(within(await findToast()).getByRole('button', { name: /Undo/ }))
+  await waitFor(() => expect(sent.at(-1)?.[0]).toBe('undo_change'))
+
+  expect(screen.getAllByRole('article', { name: /Weekly/ })).toHaveLength(2)
+  finishUndo()
+  await waitFor(() => expect(screen.getAllByRole('article', { name: /Weekly/ })).toHaveLength(2))
+})
+
+test('a pending Undo does not show its Event in a newly selected week', async () => {
+  let current = [standup()]
+  let finishUndo: () => void = () => {}
+  const sent = serve(current, {
+    get_range: (args) => ({
+      occurrences:
+        (args as { query: { fromDate: string } }).query.fromDate <= '2026-12-16' ? current : [],
+    }),
+    delete_event: () => {
+      current = []
+      return { changeId: 9, upserted: [], removed: [standup().id] }
+    },
+    undo_change: () =>
+      new Promise((resolve) => {
+        finishUndo = () => {
+          current = [standup()]
+          resolve(1)
+        }
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  await waitFor(() => expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull())
+  await fireEvent.click(within(await findToast()).getByRole('button', { name: /Undo/ }))
+  await waitFor(() => expect(sent.at(-1)?.[0]).toBe('undo_change'))
+  expect(screen.getByRole('article', { name: /Standup/ })).toBeTruthy()
+
+  await fireEvent.keyDown(window, { key: 'l' })
+  await screen.findByRole('button', { name: /W52/ })
+  expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull()
+  finishUndo()
+  await waitFor(() => expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull())
+})
+
+test('Undo removes a created Event while the core command is still running', async () => {
+  const neighbor = timed('Lunch with team', '2026-12-16T14:00:00Z', '2026-12-16T15:00:00Z')
+  const created = timed('Lunch', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    id: { calendarId: 1, uid: 'new-lunch', recurrenceId: null },
+    pending: true,
+  })
+  let current = [neighbor]
+  let finishUndo: () => void = () => {}
+  const sent = serve(current, {
+    get_range: () => ({ occurrences: current }),
+    create_event: () => {
+      current = [...current, created]
+      return result(11, [created])
+    },
+    undo_change: () =>
+      new Promise((resolve) => {
+        finishUndo = () => {
+          current = [neighbor]
+          resolve(1)
+        }
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await fireEvent.keyDown(window, { key: 'n' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'Lunch today 13-14' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  await screen.findByRole('article', { name: /^Lunch,/ })
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+  await waitFor(() => expect(sent.at(-1)?.[0]).toBe('undo_change'))
+
+  expect(screen.queryByRole('article', { name: /^Lunch,/ })).toBeNull()
+  expect(screen.getByRole('article', { name: /Lunch with team/ })).toBeTruthy()
+  finishUndo()
+  await waitFor(() =>
+    expect(screen.getAllByRole('article', { name: /Lunch with team/ })).toHaveLength(1),
+  )
+})
+
+test('a failed deletion Undo reloads the still-deleted Event state', async () => {
+  let current = [standup()]
+  const sent = serve(current, {
+    get_range: () => ({ occurrences: current }),
+    delete_event: () => {
+      current = []
+      return { changeId: 9, upserted: [], removed: [standup().id] }
+    },
+    undo_change: () => {
+      throw { kind: 'network', message: 'offline' }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  await waitFor(() => expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull())
+  await fireEvent.click(within(await findToast()).getByRole('button', { name: /Undo/ }))
+
+  await waitFor(() => expect(screen.getByTestId('toast').textContent).toContain('offline'))
+  await waitFor(() => expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull())
+  expect(sent.at(-1)?.[0]).toBe('undo_change')
+})
+
+test('a failed creation Undo reloads the still-created Event state', async () => {
+  const created = timed('Lunch', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    id: { calendarId: 1, uid: 'new-lunch', recurrenceId: null },
+    pending: true,
+  })
+  let current: OccurrenceView[] = []
+  const sent = serve(current, {
+    get_range: () => ({ occurrences: current }),
+    create_event: () => {
+      current = [created]
+      return result(11, [created])
+    },
+    undo_change: () => {
+      throw { kind: 'network', message: 'offline' }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await fireEvent.keyDown(window, { key: 'n' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'Lunch today 13-14' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  await screen.findByRole('article', { name: /^Lunch,/ })
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+
+  await waitFor(() => expect(screen.getByTestId('toast').textContent).toContain('offline'))
+  await screen.findByRole('article', { name: /^Lunch,/ })
+  expect(sent.at(-1)?.[0]).toBe('undo_change')
+})
+
 /** Clicks a card: a press and release on the sized grid without travel. */
 async function click(card: Element, at: { clientX: number; clientY: number }) {
   const grid = document.querySelector('.grid')!
