@@ -298,6 +298,7 @@ fn an_edit_replays_its_new_times_onto_a_concurrent_server_edit() {
         summary: Some("Moved".into()),
         location: Some("Room 2".into()),
         times: Some((at("2026-12-15T10:00:00Z"), at("2026-12-15T10:45:00Z"))),
+        reminders: None,
     };
     pending::queue_edit(&lock(&store), &target, changes).unwrap();
     rig_edit(&format!("{}{href}", rig_url()), |body| {

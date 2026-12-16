@@ -1367,7 +1367,11 @@
       editing = {
         occurrence: editing?.occurrence ?? occurrence,
         detail,
-        draft: { ...draft, location: detail.location ?? '' },
+        draft: {
+          ...draft,
+          location: detail.location ?? '',
+          reminders: detail.reminders,
+        },
       }
     } catch (err) {
       // An older request failing must not close a newer popover.
@@ -1429,12 +1433,13 @@
     closePopover()
     if (!current) return
     if (!current.occurrence) {
-      const { title = '', location, start = '', end = '' } = saved.fields
+      const { title = '', location, start = '', end = '', reminders } = saved.fields
       const event = {
         calendarId: saved.calendarId,
         title,
         start,
         end,
+        ...(reminders ? { reminders } : {}),
         ...(location ? { location } : {}),
       }
       const result = await create(`Created “${title}”`, event)
@@ -2504,6 +2509,13 @@
       if (mine !== openRequests) return
       void openPopover(target)
     })
+    const stopPalette = onCoreEvent(CoreEvent.openPalette, openPalette)
+    const stopJoin = onCoreEvent<string>(CoreEvent.joinMeeting, (url) => {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    })
+    const stopCopy = onCoreEvent<string>(CoreEvent.copyMeeting, (url) => {
+      void navigator.clipboard?.writeText(url)
+    })
     const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, () => load())
     const stopEntries = onCoreEvent(CoreEvent.timeEntriesChanged, () => load())
     const stopTracker = onCoreEvent(CoreEvent.clockodoChanged, async () => {
@@ -2616,6 +2628,9 @@
       clearTimeout(outcomeTimer)
       system?.removeEventListener?.('change', followSystem)
       stopOpen.then((unlisten) => unlisten())
+      stopPalette.then((unlisten) => unlisten())
+      stopJoin.then((unlisten) => unlisten())
+      stopCopy.then((unlisten) => unlisten())
       stopCalendar.then((unlisten) => unlisten())
       stopSync.then((unlisten) => unlisten())
       stopOutcome.then((unlisten) => unlisten())

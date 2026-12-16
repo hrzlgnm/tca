@@ -206,6 +206,17 @@ fn reminder(at: &str, summary: &str) -> Reminder {
     Reminder {
         at: ts(at),
         summary: summary.into(),
+        recurrence_id: None,
+        acknowledged: None,
+    }
+}
+
+fn recurring_reminder(at: &str, summary: &str, recurrence_id: &str) -> Reminder {
+    Reminder {
+        at: ts(at),
+        summary: summary.into(),
+        recurrence_id: Some(recurrence_id.into()),
+        acknowledged: None,
     }
 }
 
@@ -218,9 +229,9 @@ fn reminders_fire_before_each_occurrence_and_follow_overrides() {
     assert_eq!(
         series.reminders(window, &zone("America/New_York")),
         vec![
-            reminder("2027-03-01T07:45Z", "Standup"),
-            reminder("2027-03-08T13:55Z", "Moved standup"),
-            reminder("2027-03-15T07:45Z", "Standup"),
+            recurring_reminder("2027-03-01T07:45Z", "Standup", "20270301T090000"),
+            recurring_reminder("2027-03-08T13:55Z", "Moved standup", "20270308T090000",),
+            recurring_reminder("2027-03-15T07:45Z", "Standup", "20270315T090000"),
         ]
     );
 }
@@ -231,7 +242,11 @@ fn reminders_outside_the_window_are_left_out() {
     let window = ts("2027-03-07T00:00Z")..ts("2027-03-15T07:45Z");
     assert_eq!(
         series.reminders(window, &zone("Europe/Berlin")),
-        vec![reminder("2027-03-08T13:55Z", "Moved standup")]
+        vec![recurring_reminder(
+            "2027-03-08T13:55Z",
+            "Moved standup",
+            "20270308T090000",
+        )]
     );
 }
 
@@ -662,6 +677,23 @@ fn nextcloud_all_day_series_with_moved_renamed_and_excluded_occurrences() {
 }
 
 #[test]
+fn reminder_offsets_replace_existing_valarms() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:reminders@tca\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Planning\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Old\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let mut event = EventResource::parse(raw).unwrap();
+    event
+        .try_apply(&Edit::Update(Changes {
+            reminders: Some(vec![15, 60]),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let bytes = String::from_utf8(event.to_bytes()).unwrap();
+    assert_eq!(bytes.matches("BEGIN:VALARM").count(), 2);
+    assert!(bytes.contains("TRIGGER:-PT15M"));
+    assert!(bytes.contains("TRIGGER:-PT60M"));
+    assert!(!bytes.contains("Old"));
+}
+
+#[test]
 fn sogo_timed_series_with_utc_exdate_and_override() {
     let series = fixture("sogo-weekly-timed-series.ics");
     let window = ts("2026-12-14T00:00Z")..ts("2027-01-12T00:00Z");
@@ -685,8 +717,15 @@ fn sogo_timed_series_with_utc_exdate_and_override() {
     // The Series and its Override each carry a five-minute VALARM.
     assert_eq!(
         series.reminders(window, &zone("Europe/Berlin")),
-        ["2026-12-14", "2026-12-22", "2027-01-04", "2027-01-11"]
-            .map(|day| reminder(&format!("{day}T07:55Z"), "Weekly"))
+        [
+            ("2026-12-14", "20261214T090000"),
+            ("2026-12-22", "20261221T090000"),
+            ("2027-01-04", "20270104T090000"),
+            ("2027-01-11", "20270111T090000"),
+        ]
+        .map(|(day, recurrence)| {
+            recurring_reminder(&format!("{day}T07:55Z"), "Weekly", recurrence)
+        })
     );
 }
 
@@ -1523,6 +1562,7 @@ fn a_composed_event_is_written_in_utc_with_its_text_escaped() {
                 ts("2026-12-18T12:00Z").as_second(),
                 ts("2026-12-18T13:00Z").as_second(),
             )),
+            reminders: None,
         },
     )
     .unwrap();

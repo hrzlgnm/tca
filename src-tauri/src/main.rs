@@ -8,6 +8,7 @@ mod accounts;
 mod calendar;
 mod identity;
 mod navigation;
+mod reminders;
 mod sync;
 mod time_tracker;
 
@@ -52,6 +53,7 @@ fn main() {
                 .dbus_id(identity::effective_identifier().to_string())
                 .build(),
         )
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // A store that can't be opened (no data folder, corrupt, or from
             // a newer tca) is reported in the window rather than aborting.
@@ -69,6 +71,7 @@ fn main() {
                 store,
             });
             app.manage(Arc::clone(&accounts));
+            reminders::start(app.handle().clone(), Arc::clone(&accounts))?;
             // Background sync (issue #104): a full reconcile on start, then
             // every five minutes; commands queue runs as changes land.
             let background = sync::BackgroundSync::new(app.handle().clone(), accounts);
@@ -135,6 +138,9 @@ fn main() {
             time_tracker::update_time_entry,
             time_tracker::restore_time_entry,
             time_tracker::delete_time_entry,
+            reminders::get_due_reminders,
+            reminders::snooze_reminder,
+            reminders::dismiss_reminder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tca");

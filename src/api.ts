@@ -348,6 +348,8 @@ export interface OccurrenceDetail {
   organizer: PersonView | null
   attendees: AttendeeView[]
   replyState: ReplyState | null
+  reminders?: number[]
+  meetingUrl?: string | null
 }
 
 export interface MutationResult {
@@ -460,6 +462,8 @@ export interface EventFields {
   location?: string
   start?: WallTime
   end?: WallTime
+  /** Relative Reminder offsets in minutes; negative or zero are before start. */
+  reminders?: number[]
 }
 
 export interface NewEvent {
@@ -470,6 +474,7 @@ export interface NewEvent {
   end: WallTime
   /** Only to redo an undone create under its old UID. */
   uid?: string
+  reminders?: number[]
 }
 
 export const createEvent = (event: NewEvent, zone = displayZone()) =>
@@ -500,6 +505,51 @@ export const getSyncOutcomes = () => invoke<SyncOutcome[]>('sync_outcomes')
 export const acknowledgeSyncOutcome = (key: string) =>
   invoke<null>('acknowledge_sync_outcome', { key })
 
+export interface ReminderView {
+  calendarId: number
+  uid: string
+  recurrenceId: string | null
+  triggerAt: string
+  title: string
+  location: string | null
+  meetingUrl: string | null
+  startAt: string | null
+  endAt: string | null
+}
+
+export const getDueReminders = (fromInstant: string, toInstant: string, zoneName: string) =>
+  invoke<ReminderView[]>('get_due_reminders', {
+    fromInstant,
+    toInstant,
+    zoneName,
+  })
+export const snoozeReminder = (
+  calendarId: number,
+  uid: string,
+  recurrenceId: string | null,
+  triggerAt: string,
+  snoozeUntil: string,
+) =>
+  invoke<null>('snooze_reminder', {
+    calendarId,
+    uid,
+    recurrenceId,
+    triggerAt,
+    snoozeUntil,
+  })
+export const dismissReminder = (
+  calendarId: number,
+  uid: string,
+  recurrenceId: string | null,
+  triggerAt: string,
+) =>
+  invoke<null>('dismiss_reminder', {
+    calendarId,
+    uid,
+    recurrenceId,
+    triggerAt,
+  })
+
 /** The core's events. Each says only what changed; re-pull after it. */
 export const CoreEvent = {
   calendarChanged: 'calendarChanged',
@@ -510,6 +560,9 @@ export const CoreEvent = {
   clockodoChanged: 'clockodoChanged',
   reminderFired: 'reminderFired',
   openOccurrence: 'openOccurrence',
+  openPalette: 'openPalette',
+  joinMeeting: 'joinMeeting',
+  copyMeeting: 'copyMeeting',
   displayZoneChanged: 'displayZoneChanged',
 } as const
 

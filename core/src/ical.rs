@@ -109,6 +109,70 @@ pub struct Reminder {
     pub at: Timestamp,
     /// The summary of the Occurrence it is for.
     pub summary: String,
+    /// The occurrence identity on the Series clock.
+    pub recurrence_id: Option<String>,
+    /// Dismissed acknowledgement instant, if recorded by the alarm.
+    pub acknowledged: Option<Timestamp>,
+}
+
+impl EventResource {
+    /// Relative Reminder offsets in minutes for the named occurrence.
+    pub fn reminder_offsets(&self, recurrence_id: &str) -> Vec<i64> {
+        let mut offsets = Vec::new();
+        let component = self.vevents().find(|event| {
+            let written = prop_line(event, "RECURRENCE-ID")
+                .map(|line| line.raw_value_str().trim_end_matches('Z').to_owned());
+            match written {
+                None => recurrence_id.is_empty(),
+                Some(written) => written == recurrence_id.trim_end_matches('Z'),
+            }
+        });
+        let Some(component) = component else {
+            return offsets;
+        };
+        for item in &component.items {
+            let IcalItem::Component(alarm) = item else {
+                continue;
+            };
+            if !alarm
+                .begin
+                .as_ref()
+                .is_some_and(|begin| begin.raw_value_str().eq_ignore_ascii_case("VALARM"))
+            {
+                continue;
+            }
+            if let Some(action) = prop_line(alarm, "ACTION") {
+                let value = action.raw_value_str();
+                if !value.eq_ignore_ascii_case("DISPLAY") && !value.eq_ignore_ascii_case("AUDIO") {
+                    continue;
+                }
+            }
+            let Some(trigger) = prop_line(alarm, "TRIGGER") else {
+                continue;
+            };
+            let text = trigger.raw_value_str();
+            if let Some(offset) = parse_relative_trigger(&text) {
+                offsets.push(offset);
+            }
+        }
+        offsets.sort_unstable();
+        offsets
+    }
+
+    /// Whether the named Occurrence has STATUS:CANCELLED.
+    pub fn occurrence_cancelled(&self, recurrence_id: &str) -> bool {
+        self.vevents().any(|event| {
+            let written = prop_line(event, "RECURRENCE-ID")
+                .map(|line| line.raw_value_str().trim_end_matches('Z').to_owned());
+            let is_target = match written {
+                None => recurrence_id.is_empty(),
+                Some(written) => written == recurrence_id.trim_end_matches('Z'),
+            };
+            is_target
+                && prop_line(event, "STATUS")
+                    .is_some_and(|line| line.raw_value_str().eq_ignore_ascii_case("CANCELLED"))
+        })
+    }
 }
 
 /// A change to an Event. Applied to a Series it changes the Series' own
@@ -147,6 +211,8 @@ pub struct Changes {
     /// Start and end as instants (Unix seconds), written back on each
     /// line's own clock.
     pub times: Option<(i64, i64)>,
+    /// Relative Reminder offsets in minutes. `None` leaves VALARMs unchanged.
+    pub reminders: Option<Vec<i64>>,
 }
 
 /// Why an [`Edit`] could not be applied. The bytes are then left alone: a
@@ -459,6 +525,7 @@ impl EventResource {
             .iana_name()
             .and_then(|name| tzdb::zone(name, through));
 
+        let moz_ack = moz_lastack(&self.to_bytes());
         IcalAlarms::of_uid(&cal.components, &self.uid, &zones)
             .firings(
                 window.start.as_second(),
@@ -467,9 +534,43 @@ impl EventResource {
             )
             .into_iter()
             .filter_map(|firing| {
+                if firing.repeat != 0 {
+                    return None;
+                }
+                if firing.action.as_deref().is_some_and(|action| {
+                    !action.eq_ignore_ascii_case("DISPLAY") && !action.eq_ignore_ascii_case("AUDIO")
+                }) {
+                    return None;
+                }
+                if firing.acknowledged.is_some_and(|ack| ack >= firing.instant) {
+                    return None;
+                }
+                if moz_ack.is_some_and(|ack| ack >= firing.instant) {
+                    return None;
+                }
+                let recurrence_id = firing.occurrence.map(|occurrence| {
+                    if occurrence.hour == 0 && occurrence.minute == 0 && occurrence.second == 0 {
+                        format!(
+                            "{:04}{:02}{:02}",
+                            occurrence.year, occurrence.month, occurrence.day
+                        )
+                    } else {
+                        format!(
+                            "{:04}{:02}{:02}T{:02}{:02}{:02}",
+                            occurrence.year,
+                            occurrence.month,
+                            occurrence.day,
+                            occurrence.hour,
+                            occurrence.minute,
+                            occurrence.second
+                        )
+                    }
+                });
                 Some(Reminder {
                     at: timestamp(firing.instant)?,
                     summary: summaries.summary(firing.over),
+                    recurrence_id,
+                    acknowledged: firing.acknowledged.and_then(timestamp),
                 })
             })
             .collect()
@@ -1018,6 +1119,9 @@ impl EventResource {
             }
             None => {}
         }
+        if let Some(reminders) = changes.reminders.as_deref() {
+            set_reminders(primary, reminders);
+        }
         if let Some(((start, drop_start_zone), end)) = times {
             set_prop(primary, "DTSTART", &start);
             if drop_start_zone {
@@ -1429,6 +1533,9 @@ impl EventResource {
                     .set_text(location);
             }
             None => {}
+        }
+        if let Some(reminders) = changes.reminders.as_deref() {
+            set_reminders(component, reminders);
         }
         if let Some((start, end)) = changes.times {
             let ((start_text, drop_start_zone), end_text) =
@@ -2540,6 +2647,52 @@ fn remove_prop(component: &mut IcalCst<'_>, name: &str) {
     );
 }
 
+/// Replaces a component's VALARM children with relative DISPLAY alarms.
+fn set_reminders(component: &mut IcalCst<'static>, offsets: &[i64]) {
+    component.items.retain(|item| {
+        let IcalItem::Component(child) = item else {
+            return true;
+        };
+        if !child
+            .begin
+            .as_ref()
+            .is_some_and(|begin| begin.raw_value_str().eq_ignore_ascii_case("VALARM"))
+        {
+            return true;
+        }
+        let action = prop_line(child, "ACTION")
+            .map(|line| line.raw_value_str().to_ascii_uppercase())
+            .unwrap_or_else(|| "DISPLAY".to_owned());
+        !(action == "DISPLAY" || action == "AUDIO")
+    });
+    for offset in offsets {
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nTRIGGER:-PT{offset}M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let Ok(calendar) = IcalCst::parse(raw.as_bytes()) else {
+            continue;
+        };
+        let alarm = calendar.items.iter().find_map(|item| {
+            let IcalItem::Component(event) = item else {
+                return None;
+            };
+            event.items.iter().find_map(|item| {
+                let IcalItem::Component(alarm) = item else {
+                    return None;
+                };
+                alarm
+                    .begin
+                    .as_ref()
+                    .is_some_and(|begin| begin.raw_value_str().eq_ignore_ascii_case("VALARM"))
+                    .then(|| alarm.clone().into_static())
+            })
+        });
+        if let Some(alarm) = alarm {
+            component.push_component(alarm);
+        }
+    }
+}
+
 /// The value of the first `name` property, read as the civil date or
 /// date-time as written.
 fn civil_of(component: &IcalCst<'_>, name: &str) -> Option<IcalRecurDateTime> {
@@ -2679,6 +2832,52 @@ fn when_of(instant: &IcalRecurInstant, display: &TimeZone) -> Option<When> {
 }
 
 /// The crate reaches the year 10000, one past jiff's range.
+fn moz_lastack(raw: &[u8]) -> Option<i64> {
+    String::from_utf8_lossy(raw)
+        .lines()
+        .filter_map(|line| {
+            let value = line
+                .trim()
+                .strip_prefix("X-MOZ-LASTACK:")
+                .or_else(|| line.trim().strip_prefix("X-MOZ-LASTACK;"))?;
+            let value = value.trim().strip_suffix('Z').unwrap_or(value.trim());
+            jiff::civil::DateTime::strptime("%Y%m%dT%H%M%S", value)
+                .ok()
+                .and_then(|civil| civil.to_zoned_datetime(TimeZone::UTC).ok())
+                .map(|zoned| zoned.timestamp().as_second())
+        })
+        .max()
+}
+
+fn parse_relative_trigger(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let before = text.starts_with('-');
+    let body = text.trim_start_matches(['-', '+']);
+    let body = body.strip_prefix("PT").or_else(|| body.strip_prefix("P"))?;
+    let mut minutes = 0i64;
+    let mut number = String::new();
+    for ch in body.chars() {
+        if ch.is_ascii_digit() {
+            number.push(ch);
+            continue;
+        }
+        let value = number.parse::<i64>().ok()?;
+        number.clear();
+        match ch {
+            'D' => minutes += value * 1440,
+            'H' => minutes += value * 60,
+            'M' => minutes += value,
+            'S' => minutes += value / 60,
+            _ => return None,
+        }
+    }
+    if before {
+        Some(minutes)
+    } else {
+        Some(-minutes)
+    }
+}
+
 fn timestamp(seconds: i64) -> Option<Timestamp> {
     Timestamp::from_second(seconds).ok()
 }

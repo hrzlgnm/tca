@@ -1,0 +1,444 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! The tray-resident wall-clock Reminder planner (#40).
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use jiff::Timestamp;
+use tauri::{Emitter, Manager, State};
+use tauri_plugin_notification::{Action, ActionPerformed, ActionType, NotificationExt};
+use tca_core::contract::{self, ApiError, ErrorKind, OccurrenceId, ReminderView};
+
+use crate::accounts::{Accounts, lock};
+
+#[derive(Clone)]
+struct Identity {
+    calendar_id: i64,
+    uid: String,
+    recurrence_id: Option<String>,
+    trigger_at: String,
+    meeting_url: Option<String>,
+    start_at: Option<String>,
+}
+
+pub struct ReminderRuntime {
+    next_id: Mutex<i32>,
+    identities: Mutex<HashMap<i32, Identity>>,
+    summaries: Mutex<HashSet<i32>>,
+    previous: Mutex<Timestamp>,
+}
+
+impl ReminderRuntime {
+    fn new() -> Self {
+        Self {
+            next_id: Mutex::new(1),
+            identities: Mutex::new(HashMap::new()),
+            summaries: Mutex::new(HashSet::new()),
+            previous: Mutex::new(Timestamp::now()),
+        }
+    }
+
+    fn id(&self) -> i32 {
+        let mut next = lock(&self.next_id);
+        let id = *next;
+        *next = next.saturating_add(1);
+        id
+    }
+
+    fn remember(&self, id: i32, identity: Identity) {
+        lock(&self.identities).insert(id, identity);
+    }
+
+    fn identity(&self, id: i32) -> Option<Identity> {
+        lock(&self.identities).get(&id).cloned()
+    }
+
+    fn remember_summary(&self, id: i32) {
+        lock(&self.summaries).insert(id);
+    }
+
+    fn is_summary(&self, id: i32) -> bool {
+        lock(&self.summaries).contains(&id)
+    }
+
+    fn take_previous(&self, now: Timestamp) -> Timestamp {
+        let mut previous = lock(&self.previous);
+        let from = *previous;
+        *previous = now;
+        from
+    }
+}
+
+fn display_zone() -> String {
+    if let Ok(zone) = std::env::var("TZ")
+        && !zone.is_empty()
+    {
+        return zone.trim_start_matches(':').to_owned();
+    }
+    if let Ok(zone) = std::fs::read_to_string("/etc/timezone") {
+        let zone = zone.trim();
+        if !zone.is_empty() {
+            return zone.to_owned();
+        }
+    }
+    if let Ok(link) = std::fs::read_link("/etc/localtime") {
+        let path = link.to_string_lossy();
+        if let Some(zone) = path.rsplit_once("/zoneinfo/").map(|(_, zone)| zone)
+            && !zone.is_empty()
+        {
+            return zone.to_owned();
+        }
+    }
+    "UTC".to_owned()
+}
+
+fn format_instant(timestamp: Timestamp) -> String {
+    timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+fn display_time(text: &str, zone_name: &str) -> String {
+    let Ok(timestamp) = text.parse::<Timestamp>() else {
+        return text.get(11..16).unwrap_or(text).to_owned();
+    };
+    jiff::tz::TimeZone::get(zone_name)
+        .ok()
+        .map(|zone| timestamp.to_zoned_datetime(zone))
+        .map(|zoned| zoned.strftime("%H:%M").to_string())
+        .unwrap_or_else(|| text.get(11..16).unwrap_or(text).to_owned())
+}
+
+fn relative_start(start: Timestamp, now: Timestamp) -> String {
+    let seconds = start.as_second() - now.as_second();
+    if seconds > 0 {
+        format!("in {} min", (seconds + 59) / 60)
+    } else if seconds == 0 {
+        "starting now".to_owned()
+    } else if seconds > -60 {
+        "started just now".to_owned()
+    } else {
+        format!("started {} min ago", -seconds / 60)
+    }
+}
+
+fn plan(
+    app: &tauri::AppHandle,
+    accounts: &Arc<Accounts>,
+    runtime: &ReminderRuntime,
+    from: Timestamp,
+    to: Timestamp,
+) {
+    let Ok(store) = accounts.store.as_ref() else {
+        return;
+    };
+    let store = lock(store);
+    let Ok(reminders) = contract::get_due_reminders(
+        &store,
+        &format_instant(from),
+        &format_instant(to),
+        &display_zone(),
+    ) else {
+        return;
+    };
+    drop(store);
+
+    if reminders.len() > 3 {
+        let Ok(store) = accounts.store.as_ref() else {
+            return;
+        };
+        let store = lock(store);
+        let id = runtime.id();
+        runtime.remember_summary(id);
+        if app
+            .notification()
+            .builder()
+            .id(id)
+            .title(format!("{} Reminders", reminders.len()))
+            .body("Open the palette")
+            .show()
+            .is_ok()
+        {
+            for reminder in &reminders {
+                let _ = contract::mark_reminder_fired(
+                    &store,
+                    reminder.calendar_id,
+                    &reminder.uid,
+                    reminder.recurrence_id.as_deref(),
+                    &reminder.trigger_at,
+                );
+            }
+        }
+        return;
+    }
+
+    let Ok(store) = accounts.store.as_ref() else {
+        return;
+    };
+    let store = lock(store);
+    for reminder in reminders {
+        let id = runtime.id();
+        runtime.remember(
+            id,
+            Identity {
+                calendar_id: reminder.calendar_id,
+                uid: reminder.uid.clone(),
+                recurrence_id: reminder.recurrence_id.clone(),
+                trigger_at: reminder.trigger_at.clone(),
+                meeting_url: reminder.meeting_url.clone(),
+                start_at: reminder.start_at.clone(),
+            },
+        );
+        let mut parts = Vec::new();
+        if let (Some(start), Some(end)) = (&reminder.start_at, &reminder.end_at) {
+            let zone_name = display_zone();
+            let start_time = display_time(start, &zone_name);
+            let end_time = display_time(end, &zone_name);
+            let relative = start
+                .parse::<Timestamp>()
+                .ok()
+                .map(|start| relative_start(start, Timestamp::now()));
+            if let Some(relative) = relative {
+                parts.push(relative);
+            }
+            parts.push(format!("{start_time}–{end_time}"));
+        }
+        if let Some(location) = &reminder.location {
+            parts.push(location.clone());
+        }
+        let body = parts.join(" · ");
+        let mut builder = app
+            .notification()
+            .builder()
+            .id(id)
+            .title(reminder.title)
+            .action_type_id(if reminder.meeting_url.is_some() {
+                "tca-reminder-meeting"
+            } else {
+                "tca-reminder"
+            });
+        if !body.is_empty() {
+            builder = builder.body(body);
+        }
+        if builder.show().is_ok() {
+            let _ = contract::mark_reminder_fired(
+                &store,
+                reminder.calendar_id,
+                &reminder.uid,
+                reminder.recurrence_id.as_deref(),
+                &reminder.trigger_at,
+            );
+        }
+    }
+}
+
+pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), String> {
+    let runtime = Arc::new(ReminderRuntime::new());
+    app.manage(Arc::clone(&runtime));
+
+    app.notification()
+        .register_action_types(vec![
+            ActionType::builder("tca-reminder")
+                .actions(vec![
+                    Action::builder("snooze", "Snooze").build(),
+                    Action::builder("dismiss", "Dismiss").build(),
+                ])
+                .build(),
+            ActionType::builder("tca-reminder-meeting")
+                .actions(vec![
+                    Action::builder("join", "Join").build(),
+                    Action::builder("copy", "Copy").build(),
+                    Action::builder("snooze", "Snooze").build(),
+                    Action::builder("dismiss", "Dismiss").build(),
+                ])
+                .build(),
+        ])
+        .map_err(|err| err.to_string())?;
+
+    let action_app = app.clone();
+    let action_accounts = Arc::clone(&accounts);
+    let action_runtime = Arc::clone(&runtime);
+    app.notification()
+        .on_action(move |action: &ActionPerformed| {
+            let Some(notification) = action.notification() else {
+                return;
+            };
+            if action.action_id() == "tap" && action_runtime.is_summary(notification.id()) {
+                if let Some(window) = action_app.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                let _ = action_app.emit("openPalette", ());
+                return;
+            }
+            let Some(identity) = action_runtime.identity(notification.id()) else {
+                return;
+            };
+            match action.action_id() {
+                "join" => {
+                    if let Some(url) = identity.meeting_url.as_deref() {
+                        let _ = action_app.emit("joinMeeting", url);
+                    }
+                }
+                "copy" => {
+                    if let Some(url) = identity.meeting_url.as_deref() {
+                        let _ = action_app.emit("copyMeeting", url);
+                    }
+                }
+                "tap" => {
+                    let id = OccurrenceId {
+                        calendar_id: identity.calendar_id,
+                        uid: identity.uid,
+                        recurrence_id: identity.recurrence_id,
+                    };
+                    if let Some(window) = action_app.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                    let _ = action_app.emit("openOccurrence", id);
+                }
+                "snooze" => {
+                    if let Ok(store) = action_accounts.store.as_ref() {
+                        let store = lock(store);
+                        let now = Timestamp::now();
+                        let five = now + jiff::SignedDuration::from_mins(5);
+                        let until = match identity
+                            .start_at
+                            .as_deref()
+                            .and_then(|start| start.parse().ok())
+                        {
+                            Some(start) if start > now => format_instant(five.min(start)),
+                            _ => format_instant(five),
+                        };
+                        let _ = contract::snooze_reminder(
+                            &store,
+                            identity.calendar_id,
+                            &identity.uid,
+                            identity.recurrence_id.as_deref(),
+                            &identity.trigger_at,
+                            &until,
+                        );
+                    }
+                }
+                "dismiss" => {
+                    if let Ok(store) = action_accounts.store.as_ref() {
+                        let store = lock(store);
+                        let _ = contract::dismiss_reminder(
+                            &store,
+                            identity.calendar_id,
+                            &identity.uid,
+                            identity.recurrence_id.as_deref(),
+                            &identity.trigger_at,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        })
+        .map_err(|err| err.to_string())?;
+
+    let tick_app = app.clone();
+    let tick_accounts = Arc::clone(&accounts);
+    let tick_runtime = Arc::clone(&runtime);
+    tauri::async_runtime::spawn_blocking(move || {
+        let now = Timestamp::now();
+        plan(
+            &tick_app,
+            &tick_accounts,
+            &tick_runtime,
+            now - jiff::SignedDuration::from_secs(366 * 24 * 60 * 60),
+            now,
+        );
+        loop {
+            std::thread::sleep(Duration::from_secs(15));
+            let to = Timestamp::now();
+            let from = tick_runtime.take_previous(to);
+            plan(&tick_app, &tick_accounts, &tick_runtime, from, to);
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_due_reminders(
+    accounts: State<'_, Arc<Accounts>>,
+    from_instant: String,
+    to_instant: String,
+    zone_name: String,
+) -> Result<Vec<ReminderView>, ApiError> {
+    let store = accounts
+        .store()
+        .map_err(|err| ApiError::new(ErrorKind::Internal, err.message))?;
+    let store = lock(store);
+    contract::get_due_reminders(&store, &from_instant, &to_instant, &zone_name)
+}
+
+#[tauri::command]
+pub fn snooze_reminder(
+    accounts: State<'_, Arc<Accounts>>,
+    calendar_id: i64,
+    uid: String,
+    recurrence_id: Option<String>,
+    trigger_at: String,
+    snooze_until: String,
+) -> Result<(), ApiError> {
+    let store = accounts
+        .store()
+        .map_err(|err| ApiError::new(ErrorKind::Internal, err.message))?;
+    let store = lock(store);
+    contract::snooze_reminder(
+        &store,
+        calendar_id,
+        &uid,
+        recurrence_id.as_deref(),
+        &trigger_at,
+        &snooze_until,
+    )
+}
+
+#[tauri::command]
+pub fn dismiss_reminder(
+    accounts: State<'_, Arc<Accounts>>,
+    calendar_id: i64,
+    uid: String,
+    recurrence_id: Option<String>,
+    trigger_at: String,
+) -> Result<(), ApiError> {
+    let store = accounts
+        .store()
+        .map_err(|err| ApiError::new(ErrorKind::Internal, err.message))?;
+    let store = lock(store);
+    contract::dismiss_reminder(
+        &store,
+        calendar_id,
+        &uid,
+        recurrence_id.as_deref(),
+        &trigger_at,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reminder_describes_time_relative_to_event_start() {
+        let start = "2026-12-16T18:00:00Z".parse::<Timestamp>().unwrap();
+        let cases = [
+            ("2026-12-16T17:50:00Z", "in 10 min"),
+            ("2026-12-16T18:00:00Z", "starting now"),
+            ("2026-12-16T18:00:15Z", "started just now"),
+            ("2026-12-16T18:00:59Z", "started just now"),
+            ("2026-12-16T18:01:00Z", "started 1 min ago"),
+            ("2026-12-16T18:01:59Z", "started 1 min ago"),
+        ];
+        for (now, expected) in cases {
+            assert_eq!(relative_start(start, now.parse().unwrap()), expected);
+        }
+    }
+}

@@ -15,6 +15,7 @@
     start: WallTime
     end: WallTime
     location: string
+    reminders?: number[]
     calendarId: number
     /** How long it really lasts, in minutes: across a fall-back the
      * shown end can read before the start. */
@@ -73,6 +74,11 @@
   let from = $state('')
   let to = $state('')
   let calendarId = $state(-1)
+  let reminderOffsets = $state<number[]>([])
+  let customReminder = $state('')
+  const reminderChoices = $derived(
+    [...new Set([0, 5, 10, 15, 30, 60, 1440, ...reminderOffsets])].sort((a, b) => a - b),
+  )
   let filled: Draft | null = null
   $effect.pre(() => {
     const next = draft
@@ -85,6 +91,9 @@
       from = keep(from, filled ? time(filled.start) : undefined, time(next.start))
       to = keep(to, filled ? time(filled.end) : undefined, time(next.end))
       calendarId = keep(calendarId, filled?.calendarId, next.calendarId)
+      if (!filled || reminderOffsets.join(',') === (filled.reminders ?? []).join(',')) {
+        reminderOffsets = next.reminders ?? []
+      }
       filled = next
     })
   })
@@ -95,6 +104,11 @@
   const readOnly = $derived(occurrence?.readOnly ?? false)
   const choices = $derived(
     calendars.filter((calendar) => !calendar.gone && !calendar.readOnly && !calendar.disabled),
+  )
+  const canEditReminders = $derived(
+    !occurrence?.calendarReadOnly &&
+      !occurrence?.calendarDisabled &&
+      choices.some((calendar) => calendar.id === occurrence?.id.calendarId),
   )
   // Moving an Event reaches only its own Account's Calendars: the move
   // is one change, created and deleted under one Account's sync.
@@ -120,6 +134,20 @@
     }
     return onGrid(from) && onGrid(to) ? 300 : 'any'
   })
+
+  function toggleReminder(minutes: number) {
+    reminderOffsets = reminderOffsets.includes(minutes)
+      ? reminderOffsets.filter((offset) => offset !== minutes)
+      : [...reminderOffsets, minutes].sort((a, b) => b - a)
+  }
+
+  function addCustomReminder() {
+    if (customReminder === '') return
+    const minutes = Number(customReminder)
+    if (!Number.isInteger(minutes) || minutes < 0) return
+    reminderOffsets = [...new Set([...reminderOffsets, minutes])].sort((a, b) => b - a)
+    customReminder = ''
+  }
 
   function fields(): Saved | null {
     if (isNew && !choices.some((calendar) => calendar.id === calendarId)) {
@@ -157,6 +185,12 @@
     if (!allDay && (isNew || timesTouched)) {
       changed.start = start
       changed.end = end
+    }
+    if (
+      (isNew && reminderOffsets.length > 0) ||
+      (!isNew && reminderOffsets.join(',') !== (draft.reminders ?? []).join(','))
+    ) {
+      changed.reminders = reminderOffsets
     }
     if (!isNew && occurrence && calendarId !== occurrence.id.calendarId) {
       changed.calendarId = calendarId
@@ -271,6 +305,52 @@
             ? 'Its Calendar is read-only.'
             : 'Only a Reply can change it.'}
       </p>
+      {#if detail?.meetingUrl}
+        <div class="actions">
+          <button
+            type="button"
+            onclick={() => window.open(detail.meetingUrl!, '_blank', 'noopener,noreferrer')}
+          >
+            Join
+          </button>
+          <button type="button" onclick={() => navigator.clipboard?.writeText(detail.meetingUrl!)}>
+            Copy
+          </button>
+        </div>
+      {/if}
+      {#if canEditReminders}
+        <div class="reminders" role="group" aria-label="Reminders">
+          {#each reminderChoices as minutes}
+            <button
+              type="button"
+              class:chosen={reminderOffsets.includes(minutes)}
+              aria-pressed={reminderOffsets.includes(minutes)}
+              onclick={() => toggleReminder(minutes)}
+            >
+              {minutes === 0
+                ? 'At start'
+                : minutes === 60
+                  ? '1 h'
+                  : minutes === 1440
+                    ? '1 day'
+                    : `${minutes} min`}
+            </button>
+          {/each}
+        </div>
+        <div class="actions">
+          <button
+            type="button"
+            onclick={() =>
+              onsave({
+                fields: { reminders: reminderOffsets },
+                calendarId,
+                scope: 'all',
+              })}
+          >
+            Save reminders
+          </button>
+        </div>
+      {/if}
       {#if ontrack}
         <div class="actions">{@render trackButton(ontrack)}</div>
       {/if}
@@ -306,6 +386,52 @@
         {/if}
       {/if}
       <input aria-label="Location" placeholder="Location" bind:value={location} />
+      {#if detail?.meetingUrl}
+        <div class="actions">
+          <button
+            type="button"
+            onclick={() => window.open(detail.meetingUrl!, '_blank', 'noopener,noreferrer')}
+          >
+            Join
+          </button>
+          <button type="button" onclick={() => navigator.clipboard?.writeText(detail.meetingUrl!)}>
+            Copy
+          </button>
+        </div>
+      {/if}
+      <div class="reminders" role="group" aria-label="Reminders">
+        {#each reminderChoices as minutes}
+          <button
+            type="button"
+            class:chosen={reminderOffsets.includes(minutes)}
+            aria-pressed={reminderOffsets.includes(minutes)}
+            onclick={() => toggleReminder(minutes)}
+          >
+            {minutes === 0
+              ? 'At start'
+              : minutes === 60
+                ? '1 h'
+                : minutes === 1440
+                  ? '1 day'
+                  : `${minutes} min`}
+          </button>
+        {/each}
+        <input
+          class="custom-reminder"
+          type="number"
+          min="0"
+          aria-label="Custom reminder minutes"
+          bind:value={customReminder}
+          onkeydown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              event.stopPropagation()
+              addCustomReminder()
+            }
+          }}
+        />
+        <button type="button" onclick={addCustomReminder}>Add custom</button>
+      </div>
       <select aria-label="Calendar" bind:value={calendarId}>
         {#each isNew ? choices : moveChoices as calendar (calendar.id)}
           <option value={calendar.id}>{calendar.name}</option>
@@ -373,6 +499,27 @@
   }
   .muted {
     color: var(--muted);
+  }
+  .reminders {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .reminders button {
+    border: 1px solid var(--line2);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--fg);
+    padding: 4px 8px;
+    font: inherit;
+    font-size: 12px;
+  }
+  .reminders button.chosen {
+    border-color: var(--accent);
+    color: var(--fg);
+  }
+  .custom-reminder {
+    width: 5rem;
   }
   .error {
     color: var(--danger);

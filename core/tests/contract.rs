@@ -128,6 +128,85 @@ fn week(cal: CalendarId, zone: &str) -> RangeQuery {
     }
 }
 
+#[test]
+fn due_reminders_include_pending_edits_but_skip_hidden_and_cancelled_events() {
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\n\
+    VERSION:2.0\r\n\
+    PRODID:-//tca//tests//EN\r\n\
+    BEGIN:VEVENT\r\n\
+    UID:reminder@tca\r\n\
+    DTSTAMP:20261201T000000Z\r\n\
+    DTSTART:20261214T100000Z\r\n\
+    DTEND:20261214T110000Z\r\n\
+    SUMMARY:Planning\r\n\
+    BEGIN:VALARM\r\n\
+    ACTION:DISPLAY\r\n\
+    DESCRIPTION:Reminder\r\n\
+    TRIGGER:-PT10M\r\n\
+    END:VALARM\r\n\
+    END:VEVENT\r\n\
+    END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/reminder.ics",
+            Some("\"2\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+
+    let view = contract::get_due_reminders(
+        &f.store,
+        "2026-12-14T09:49:59Z",
+        "2026-12-14T09:50:01Z",
+        "UTC",
+    )
+    .unwrap();
+
+    assert_eq!(view.len(), 1);
+    assert_eq!(view[0].title, "Planning");
+    assert_eq!(view[0].calendar_id, f.cal.raw());
+    assert_eq!(view[0].uid, "reminder@tca");
+
+    contract::snooze_reminder(
+        &f.store,
+        f.cal.raw(),
+        "reminder@tca",
+        None,
+        "2026-12-14T09:50:00Z",
+        "2026-12-14T09:55:00Z",
+    )
+    .unwrap();
+    let view = contract::get_due_reminders(
+        &f.store,
+        "2026-12-14T09:49:59Z",
+        "2026-12-14T09:50:01Z",
+        "UTC",
+    )
+    .unwrap();
+    assert!(view.is_empty());
+}
+
+#[test]
+fn reminder_only_edits_are_refused_on_a_read_only_calendar() {
+    let mut f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    let id = id(f.cal, "standup@tca", None);
+    let err = contract::update_event(
+        &mut f.store,
+        &id,
+        &EventFields {
+            reminders: Some(vec![15, 60]),
+            ..EventFields::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+}
+
 fn json_of(value: impl serde::Serialize) -> Value {
     serde_json::to_value(value).unwrap()
 }
@@ -688,6 +767,7 @@ fn create_event_refuses_a_gone_calendar() {
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             uid: None,
+            reminders: None,
         },
         "Europe/Berlin",
     )
@@ -823,6 +903,7 @@ fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             uid: None,
+            reminders: None,
         },
         "Europe/Berlin",
     )
@@ -851,6 +932,7 @@ fn held_changes_on_a_disabled_calendar_leave_status_but_not_the_removal_count() 
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             uid: None,
+            reminders: None,
         },
         "Europe/Berlin",
     )
@@ -1247,6 +1329,7 @@ fn fields(title: Option<&str>, location: Option<&str>, times: Option<(&str, &str
         location: location.map(Into::into),
         start: times.map(|(start, _)| start.into()),
         end: times.map(|(_, end)| end.into()),
+        reminders: None,
     }
 }
 
@@ -1286,6 +1369,7 @@ fn create_event_queues_a_new_event_that_shows_at_once() {
         start: "2026-12-18T13:00".into(),
         end: "2026-12-18T14:00".into(),
         uid: None,
+        reminders: None,
     };
     let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
     assert!(result["changeId"].is_i64());
@@ -1317,6 +1401,7 @@ fn create_event_validates_before_queueing_anything() {
         start: start.into(),
         end: end.into(),
         uid: None,
+        reminders: None,
     };
     let cal = f.cal.raw();
     for (bad, kind) in [
@@ -1518,6 +1603,7 @@ fn a_create_redone_under_its_old_uid_is_found_again() {
         start: "2026-12-18T13:00".into(),
         end: "2026-12-18T14:00".into(),
         uid: uid.map(Into::into),
+        reminders: None,
     };
     let first = json_of(contract::create_event(&mut f.store, &new(None), "UTC").unwrap());
     let uid = first["upserted"][0]["id"]["uid"]
@@ -1589,6 +1675,7 @@ fn writes_to_a_read_only_calendar_are_refused_and_queue_nothing() {
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             uid: None,
+            reminders: None,
         },
         "UTC",
     );
@@ -1859,6 +1946,7 @@ fn moving_a_not_yet_synced_event_still_moves_and_undoes() {
             start: "2026-12-17T13:00".into(),
             end: "2026-12-17T14:00".into(),
             uid: Some("abc123@tca".into()),
+            reminders: None,
         },
         "UTC",
     )

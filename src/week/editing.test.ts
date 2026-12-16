@@ -436,6 +436,116 @@ test('dragging on empty grid opens a new Event popover, and Enter creates it', a
   )
 })
 
+test('empty custom reminder does not select At start, but explicit zero does', async () => {
+  serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const atStart = within(popover).getByRole('button', { name: 'At start' })
+  const add = within(popover).getByRole('button', { name: 'Add custom' })
+  const input = within(popover).getByLabelText('Custom reminder minutes')
+
+  await fireEvent.click(add)
+  expect(atStart.getAttribute('aria-pressed')).toBe('false')
+  await fireEvent.input(input, { target: { value: '0' } })
+  await fireEvent.click(add)
+  expect(atStart.getAttribute('aria-pressed')).toBe('true')
+})
+
+test('a custom reminder can be added, removed, and saved', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const input = within(popover).getByLabelText('Custom reminder minutes')
+  await fireEvent.input(input, { target: { value: '75' } })
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Add custom' }))
+  const custom = within(popover).getByRole('button', { name: '75 min' })
+  expect(custom.getAttribute('aria-pressed')).toBe('true')
+  await fireEvent.click(custom)
+  expect(within(popover).queryByRole('button', { name: '75 min' })).toBeNull()
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Focus' },
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Create/ }))
+  await waitFor(() => expect(sent[0][1].event).not.toHaveProperty('reminders'))
+})
+
+test('Enter adds a custom reminder without saving the Event', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Focus' } })
+  const input = within(popover).getByLabelText('Custom reminder minutes')
+  await fireEvent.input(input, { target: { value: '7' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  expect(sent).toEqual([])
+  expect(within(popover).getByRole('button', { name: '7 min' })).toBeTruthy()
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() => expect(sent[0][1].event).toHaveProperty('reminders', [7]))
+})
+
+test.each([false, true])(
+  'an existing custom reminder is visible and removable (readOnly: %s)',
+  async (readOnly) => {
+    const occurrence = standup({ readOnly })
+    const sent = serve([occurrence], {
+      get_occurrence: () => detailOf(occurrence, { reminders: [15, 7] }),
+    })
+    render(WeekView, { zone: 'UTC' })
+    await screen.findByRole('article', { name: /Standup/ })
+    const popover = await openFirst('Standup')
+    expect(within(popover).getByRole('group', { name: 'Reminders' })).toBeTruthy()
+    const custom = await within(popover).findByRole('button', { name: '7 min' })
+    expect(custom.getAttribute('aria-pressed')).toBe('true')
+    await fireEvent.click(custom)
+    expect(within(popover).queryByRole('button', { name: '7 min' })).toBeNull()
+    expect(
+      within(popover).getByRole('button', { name: '15 min' }).getAttribute('aria-pressed'),
+    ).toBe('true')
+    await fireEvent.click(
+      within(popover).getByRole('button', { name: readOnly ? 'Save reminders' : /^Save/ }),
+    )
+    await waitFor(() =>
+      expect(sent).toEqual([
+        [
+          'update_event',
+          { id: occurrence.id, fields: { reminders: [15] }, scope: 'all', displayZone: 'UTC' },
+        ],
+      ]),
+    )
+  },
+)
+
+test('a custom reminder edit survives a late Event detail', async () => {
+  const occurrence = standup()
+  let releaseDetail!: (value: OccurrenceDetail) => void
+  const detailGate = new Promise<OccurrenceDetail>((resolve) => (releaseDetail = resolve))
+  serve([occurrence], { get_occurrence: () => detailGate })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  await fireEvent.input(within(popover).getByLabelText('Custom reminder minutes'), {
+    target: { value: '7' },
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Add custom' }))
+  releaseDetail(detailOf(occurrence, { location: 'Room 4', reminders: [15] }))
+  await waitFor(() =>
+    expect((within(popover).getByLabelText('Location') as HTMLInputElement).value).toBe('Room 4'),
+  )
+  expect(within(popover).getByRole('button', { name: '7 min' }).getAttribute('aria-pressed')).toBe(
+    'true',
+  )
+})
+
 test('dragging a card moves it, and dragging its bottom edge resizes it', async () => {
   const sent = serve([standup()])
   render(WeekView, { zone: 'UTC' })
@@ -514,6 +624,7 @@ test('an Invitation shows its details read-only, and keys do not move it', async
   expect(within(popover).queryByRole('textbox')).toBeNull()
   await waitFor(() => expect(popover.textContent).toContain('Organized by Boss'))
   expect(popover.textContent).toContain('me@example.com (you)')
+  expect(within(popover).getByRole('button', { name: 'Save reminders' })).toBeTruthy()
 })
 
 test('a gone Calendar Event says its Calendar is gone, not a Reply', async () => {
@@ -528,6 +639,10 @@ test('a gone Calendar Event says its Calendar is gone, not a Reply', async () =>
   await fireEvent.keyDown(window, { key: 'Tab' })
 
   expect(await screen.findByText(/its Calendar is gone from the server/)).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  expect(within(popover).queryByLabelText('Reminders')).toBeNull()
+  expect(within(popover).queryByRole('button', { name: 'Save reminders' })).toBeNull()
 })
 
 test('a read-only Calendar Event says its Calendar is read-only, in the popover too', async () => {
@@ -552,6 +667,8 @@ test('a read-only Calendar Event says its Calendar is read-only, in the popover 
   expect(within(popover).queryByRole('textbox')).toBeNull()
   expect(popover.textContent).toContain('Its Calendar is read-only.')
   expect(popover.textContent).not.toContain('Reply')
+  expect(within(popover).queryByLabelText('Reminders')).toBeNull()
+  expect(within(popover).queryByRole('button', { name: 'Save reminders' })).toBeNull()
 })
 
 test('an open Event popover follows its Calendar turning read-only', async () => {
@@ -569,6 +686,7 @@ test('an open Event popover follows its Calendar turning read-only', async () =>
   await emit('calendarChanged', { calendarIds: [1] })
   await waitFor(() => expect(popover.textContent).toContain('Its Calendar is read-only.'))
   expect(within(popover).queryByRole('textbox')).toBeNull()
+  expect(within(popover).queryByLabelText('Reminders')).toBeNull()
 })
 
 test('an open Event popover closes when its Calendar turns Disabled', async () => {

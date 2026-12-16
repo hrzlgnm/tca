@@ -132,6 +132,12 @@ impl Intent {
             return None;
         }
         let text = |name: &str| intent.get(name).and_then(Value::as_str).map(str::to_owned);
+        let reminders = || {
+            intent
+                .get("reminders")
+                .and_then(Value::as_array)
+                .map(|values| values.iter().filter_map(Value::as_i64).collect::<Vec<_>>())
+        };
         Some(match kind {
             "create" => Self::Create {
                 uid: text("uid").unwrap_or_default(),
@@ -147,6 +153,7 @@ impl Intent {
                     summary: text("summary"),
                     location: text("location"),
                     times: instant("start").zip(instant("end")),
+                    reminders: reminders(),
                 }))
             }
             "reply" => Self::Edit(Edit::SetPartstat {
@@ -173,6 +180,7 @@ impl Intent {
                         summary: text("summary"),
                         location: text("location"),
                         times: instant("start").zip(instant("end")),
+                        reminders: reminders(),
                     }
                 },
             }),
@@ -190,10 +198,12 @@ impl Intent {
                         summary: text("summary"),
                         location: text("location"),
                         times: instant("start").zip(instant("end")),
+                        reminders: reminders(),
                     };
                     (changes.summary.is_some()
                         || changes.location.is_some()
-                        || changes.times.is_some())
+                        || changes.times.is_some()
+                        || changes.reminders.is_some())
                     .then_some(changes)
                 },
                 phase: match intent.get("phase").and_then(Value::as_str) {
@@ -217,10 +227,12 @@ impl Intent {
                         summary: text("summary"),
                         location: text("location"),
                         times: instant("start").zip(instant("end")),
+                        reminders: reminders(),
                     };
                     (changes.summary.is_some()
                         || changes.location.is_some()
-                        || changes.times.is_some())
+                        || changes.times.is_some()
+                        || changes.reminders.is_some())
                     .then_some(changes)
                 },
                 phase: match intent.get("phase").and_then(Value::as_str) {
@@ -261,13 +273,15 @@ impl Intent {
                 json!({"v": 1, "recurrence_id": recurrence_id, "summary": changes.summary,
                 "location": changes.location,
                 "start": changes.times.map(|(start, _)| start),
-                "end": changes.times.map(|(_, end)| end)}),
+                "end": changes.times.map(|(_, end)| end),
+                "reminders": changes.reminders}),
             ),
             Self::Edit(Edit::Update(changes)) => (
                 "edit",
                 json!({"v": 1, "summary": changes.summary, "location": changes.location,
                 "start": changes.times.map(|(start, _)| start),
-                "end": changes.times.map(|(_, end)| end)}),
+                "end": changes.times.map(|(_, end)| end),
+                "reminders": changes.reminders}),
             ),
             Self::Edit(Edit::SetPartstat {
                 attendee,
@@ -315,6 +329,12 @@ impl Intent {
                     if let Some((start, end)) = changes.times {
                         payload["start"] = json!(start);
                         payload["end"] = json!(end);
+                    }
+                    if let Some(reminders) = &changes.reminders {
+                        payload["reminders"] = json!(reminders);
+                    }
+                    if let Some(reminders) = &changes.reminders {
+                        payload["reminders"] = json!(reminders);
                     }
                 }
                 payload
