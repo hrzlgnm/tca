@@ -169,11 +169,18 @@ fn outcome_key(outcome: &SyncOutcome) -> String {
                 .calendars
                 .iter()
                 .map(|change| {
+                    let change_name = match change.change {
+                        CalendarChange::Added => "added",
+                        CalendarChange::Renamed => "renamed",
+                        CalendarChange::Removed => "removed",
+                        CalendarChange::Gone => "gone",
+                        CalendarChange::Failed => "failed",
+                    };
                     format!(
-                        "{}:{}:{:?}:{}",
+                        "{}:{}:{}:{}",
                         change.calendar_id,
                         change.name,
-                        change.change,
+                        change_name,
                         change.message.as_deref().unwrap_or("")
                     )
                 })
@@ -556,8 +563,8 @@ pub fn sync_outcomes(background: SharedSync<'_>) -> Vec<SyncOutcome> {
 
 /// Marks a live `syncOutcome` event as displayed, removing its queued copy.
 #[tauri::command]
-pub fn acknowledge_sync_outcome(background: SharedSync<'_>, key: String) -> bool {
-    background.acknowledge_outcome(&key)
+pub fn acknowledge_sync_outcome(background: SharedSync<'_>, key: String) {
+    background.acknowledge_outcome(&key);
 }
 
 #[cfg(test)]
@@ -664,7 +671,7 @@ mod tests {
         };
         pending.push(outcome.clone());
 
-        assert!(pending.acknowledge(&super::outcome_key(&outcome)));
+        assert!(pending.acknowledge("1:1:Work:removed:"));
         assert!(pending.take_all().is_empty());
     }
 

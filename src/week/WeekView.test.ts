@@ -577,6 +577,30 @@ test('a syncStatusChanged event shows and clears the syncing note in the header'
   expect(screen.queryByText('Syncing…')).toBeNull()
 })
 
+test('a live sync outcome acknowledges with the serialized lowercase change key', async () => {
+  let acknowledged: unknown
+  serve(() => [], {
+    acknowledge_sync_outcome: (args) => {
+      acknowledged = (args as { key: string }).key
+      return true
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await emit('syncOutcome', {
+    accounts: [
+      {
+        account: 1,
+        calendars: [{ calendarId: 2, name: 'Home', change: 'failed', message: 'offline' }],
+      },
+    ],
+  })
+
+  expect(acknowledged).toBe('1:2:Home:failed:offline')
+  expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
+})
+
 test('a sync outcome reports both a deleted Calendar and a failed Calendar', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })

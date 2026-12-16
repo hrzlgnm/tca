@@ -430,9 +430,9 @@ export const syncNow = () => invoke<null>('sync_now')
 export const getSyncActivity = () => invoke<boolean>('sync_activity')
 /** Outcomes missed while the week view was not listening. */
 export const getSyncOutcomes = () => invoke<SyncOutcome[]>('sync_outcomes')
-/** Removes a live outcome from the replay queue; true when this event was queued. */
+/** Removes a live outcome from the replay queue. */
 export const acknowledgeSyncOutcome = (key: string) =>
-  invoke<boolean>('acknowledge_sync_outcome', { key })
+  invoke<null>('acknowledge_sync_outcome', { key })
 
 /** The core's events. Each says only what changed; re-pull after it. */
 export const CoreEvent = {

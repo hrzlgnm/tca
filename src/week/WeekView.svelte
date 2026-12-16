@@ -2333,11 +2333,8 @@
     }
     const stopOutcome = onCoreEvent<SyncOutcome>(CoreEvent.syncOutcome, (outcome) => {
       const key = outcomeKey(outcome)
-      void acknowledgeSyncOutcome(key)
-        .then((queued) => {
-          if (queued) showOutcomes([outcome])
-        })
-        .catch(() => {})
+      void acknowledgeSyncOutcome(key).catch(() => {})
+      showOutcomes([outcome])
     })
     // Subscribe first, then drain outcomes missed before this view mounted.
     void stopOutcome
