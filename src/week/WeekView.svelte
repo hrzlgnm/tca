@@ -697,9 +697,6 @@
     restoreEdit?: EntryEdit
     /** A deletion's fields, which its Undo re-books under a new id. */
     recreate?: Booking
-    /** Set when a recreation's outcome is uncertain: repeating the
-     * POST could duplicate the entry, so Undo refuses until resynced. */
-    recreateUncertain?: boolean
   }
   const undoable = (entry: Entry | undefined) =>
     !!entry &&
@@ -709,6 +706,11 @@
       entry.recreate !== undefined)
   let done = $state<Entry[]>([])
   let undone = $state<Entry[]>([])
+  /** Entry ids whose recreation outcome is uncertain, keyed outside
+   * the history entries: the same entry reached via the toast and via
+   * Ctrl-Z is wrapped in separate $state proxies, so a flag on the
+   * object would not carry between them (#126 review). */
+  const uncertainRecreations = new Set<number>()
 
   /** The core's answer, shown until the next pull brings the same. */
   function absorb(result: MutationResult, selectStart?: string) {
@@ -788,7 +790,11 @@
     if (!entry || !undoable(entry) || stepping) return
     // An uncertain recreation is never POSTed twice: resync first and
     // let the lane show what Clockodo actually holds (#126 review).
-    if (entry.recreateUncertain) {
+    if (
+      entry.recreate !== undefined &&
+      entry.entryId !== undefined &&
+      uncertainRecreations.has(entry.entryId)
+    ) {
       say('That recreation\u2019s outcome is uncertain — resyncing instead of booking again')
       await resync()
       return
@@ -819,8 +825,12 @@
       fail(err)
       const failed = apiError(err)
       // A recreation whose POST may have landed must not repeat (#126 review).
-      if (entry.recreate !== undefined && failed.kind === 'bookingUncertain') {
-        entry.recreateUncertain = true
+      if (
+        entry.recreate !== undefined &&
+        failed.kind === 'bookingUncertain' &&
+        entry.entryId !== undefined
+      ) {
+        uncertainRecreations.add(entry.entryId)
       }
       // A failed Time entry Undo may have landed without an answer:
       // resync from Clockodo before showing the lane again (#126 review).

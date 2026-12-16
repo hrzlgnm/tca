@@ -428,6 +428,25 @@ test('deleting from the editor removes the entry, and Undo re-books it (#126)', 
   })
 })
 
+test('an uncertain recreation is not POSTed again by Ctrl-Z after toast Undo (#126 review)', async () => {
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    pickers: entryPickers,
+    bookError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
+  await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'book_tracking')).toHaveLength(1))
+
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('refresh_time_entries'))
+  expect(calls.filter(([cmd]) => cmd === 'book_tracking')).toHaveLength(1)
+})
+
 test('an entry before the edit lock opens read-only, with the reason (#126)', async () => {
   serve({ tracker: { ...ada, editLock: '2026-12-15' }, entries: [mockups] })
   render(WeekView, { zone: 'UTC' })
