@@ -793,8 +793,7 @@ test('a replacement Undo toast starts full and a non-Undo toast has no progress'
 
   await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
   await vi.waitFor(() => expect(sent.at(-1)?.[0]).toBe('undo_change'))
-  expect(screen.getByTestId('toast').textContent).toContain('Undone: Saved “Daily”')
-  expect(screen.queryByRole('progressbar', { name: 'Undo time remaining' })).toBeNull()
+  expect(screen.queryByTestId('toast')).toBeNull()
 
   await fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true })
   await vi.waitFor(() => expect(sent.at(-1)?.[0]).toBe('update_event'))

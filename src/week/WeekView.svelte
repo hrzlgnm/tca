@@ -740,10 +740,15 @@
   let toastRemaining = $state(TOAST_MS)
   let toastTimer: ReturnType<typeof setTimeout> | undefined
   let toastProgressTimer: ReturnType<typeof setInterval> | undefined
-  function say(message: string, undo: Entry | null = null) {
+  function dismissToast() {
     clearTimeout(toastTimer)
     clearInterval(toastProgressTimer)
+    toastTimer = undefined
     toastProgressTimer = undefined
+    toast = null
+  }
+  function say(message: string, undo: Entry | null = null) {
+    dismissToast()
     const startedAt = Date.now()
     toastRemaining = TOAST_MS
     toast = { message, undo, id: ++toastId }
@@ -753,11 +758,7 @@
         motion(250) || 1_000,
       )
     }
-    toastTimer = setTimeout(() => {
-      toast = null
-      clearInterval(toastProgressTimer)
-      toastProgressTimer = undefined
-    }, TOAST_MS)
+    toastTimer = setTimeout(dismissToast, TOAST_MS)
   }
   const fail = (err: unknown) => say(apiError(err).message)
 
@@ -868,7 +869,7 @@
   // the same entry.
   let stepping = false
 
-  async function undo(entry = done.at(-1)) {
+  async function undo(entry = done.at(-1), fromShortcut = false) {
     if (!entry || !undoable(entry) || stepping) return
     // An uncertain recreation is never POSTed twice: resync first and
     // let the lane show what Clockodo actually holds (#126 review).
@@ -881,6 +882,8 @@
       await resync()
       return
     }
+    const dismissingUndoToast = fromShortcut && Boolean(toast?.undo)
+    if (dismissingUndoToast) dismissToast()
     stepping = true
     try {
       if (entry.restoreEdit !== undefined) await updateTimeEntry(entry.restoreEdit)
@@ -901,7 +904,7 @@
       else await undoChange(entry.changeId!)
       done = done.filter((other) => other !== entry)
       if (entry.apply) undone = [...undone, entry]
-      say(`Undone: ${entry.label}`)
+      if (!dismissingUndoToast) say(`Undone: ${entry.label}`)
       load()
     } catch (err) {
       fail(err)
@@ -2184,7 +2187,7 @@
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
       event.preventDefault()
       if (event.shiftKey) redo()
-      else undo()
+      else undo(done.at(-1), true)
       return
     }
     if (event.key === 'Escape') {
