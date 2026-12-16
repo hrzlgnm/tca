@@ -53,6 +53,7 @@
     try {
       const status = await getClockodoStatus()
       if (current !== reads) return
+      if (tracker?.email !== status?.email) customerColors = []
       tracker = status
       loaded = true
       colorsLoading = status !== null
@@ -70,7 +71,10 @@
   onMount(() => {
     void refresh()
     const stops = [
-      onCoreEvent(CoreEvent.clockodoChanged, () => void refresh()),
+      onCoreEvent(CoreEvent.clockodoChanged, () => {
+        customerColors = []
+        void refresh()
+      }),
       onCoreEvent(CoreEvent.timeEntriesChanged, () => void refresh()),
     ]
     return () =>
@@ -93,7 +97,9 @@
 
   const connect = (login: string) =>
     run(async () => {
-      tracker = await connectClockodo(login.trim(), apiKey)
+      const connected = await connectClockodo(login.trim(), apiKey)
+      customerColors = []
+      tracker = connected
       apiKey = ''
     })
 
@@ -109,7 +115,7 @@
   const colorName = (code: number | null) => timeCustomerColorName(code) ?? 'No color'
 
   async function chooseCustomerColor(customerId: number, code: number | null) {
-    if (busy) return
+    if (busy || colorsLoading || statusError) return
     savingColor = true
     try {
       await run(async () => {
@@ -134,7 +140,7 @@
       </p>
     {/if}
     {#if customerColors.length}
-      <fieldset class="customer-colors" disabled={busy}>
+      <fieldset class="customer-colors" disabled={busy || colorsLoading || !!statusError}>
         <legend>Customer colors</legend>
         {#each customerColors as customer (customer.customerId)}
           <div class="customer-color">
@@ -239,7 +245,7 @@
 
   {#if statusError}<p class="error" role="alert">{statusError}</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if statusError && !loaded}
+  {#if statusError}
     <button class="quiet" onclick={() => void refresh()}>Try again</button>
   {/if}
 </section>

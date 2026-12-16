@@ -158,6 +158,96 @@ test('a later status lookup that fails shows its error until one succeeds', asyn
   expect(screen.getByText(/Ada Lovelace/)).toBeTruthy()
 })
 
+test('a login change drops old customer controls even if the new color read fails', async () => {
+  const bob = { email: 'bob@example.org', userName: 'Bob', needsLogin: false }
+  let current = ada
+  let rejectColors!: (error: unknown) => void
+  const pending = new Promise<TimeCustomerColorView[]>((_, reject) => (rejectColors = reject))
+  let fail = true
+  serve({
+    get_clockodo_status: () => current,
+    get_time_customer_colors: () =>
+      current === ada
+        ? [{ customerId: 1, customer: 'Acme', clockodoColor: 3, overrideColor: null, colorCode: 3 }]
+        : fail
+          ? pending
+          : [
+              {
+                customerId: 1,
+                customer: 'Bob customer',
+                clockodoColor: 5,
+                overrideColor: null,
+                colorCode: 5,
+              },
+            ],
+  })
+  render(TimeTracker)
+  await screen.findByRole('button', { name: 'Magenta for Acme' })
+  current = bob
+  await emit('clockodoChanged', null)
+
+  await screen.findByText('Clockodo · Bob')
+  expect(screen.queryByRole('button', { name: 'Magenta for Acme' })).toBeNull()
+  rejectColors({ kind: 'internal', message: 'Color read failed' })
+  expect((await screen.findByRole('alert')).textContent).toContain('Color read failed')
+  expect(screen.queryByRole('button', { name: 'Magenta for Acme' })).toBeNull()
+
+  fail = false
+  await emit('clockodoChanged', null)
+  expect(await screen.findByRole('button', { name: 'Magenta for Bob customer' })).toBeTruthy()
+})
+
+test('customer controls stay disabled when the connected login cannot be verified', async () => {
+  let rejectStatus!: (error: unknown) => void
+  const pending = new Promise<typeof ada>((_, reject) => (rejectStatus = reject))
+  let fail = false
+  serve({
+    get_clockodo_status: () => (fail ? pending : ada),
+    get_time_customer_colors: () => [
+      { customerId: 1, customer: 'Acme', clockodoColor: 3, overrideColor: null, colorCode: 3 },
+    ],
+  })
+  render(TimeTracker)
+  const button = await screen.findByRole('button', { name: 'Magenta for Acme' })
+  fail = true
+  await emit('timeEntriesChanged', null)
+  await waitFor(() => expect(button.matches(':disabled')).toBe(true))
+  rejectStatus({ kind: 'internal', message: 'Status read failed' })
+  expect((await screen.findByRole('alert')).textContent).toContain('Status read failed')
+  expect(button.matches(':disabled')).toBe(true)
+  fail = false
+  await fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  await waitFor(() => expect(button.matches(':disabled')).toBe(false))
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('reconnecting clears old customer controls before reading colors again', async () => {
+  const reconnecting = { ...ada, needsLogin: true }
+  let current = reconnecting
+  let fail = false
+  serve({
+    get_clockodo_status: () => current,
+    get_time_customer_colors: () => {
+      if (fail) throw { kind: 'internal', message: 'Color read failed' }
+      return [
+        { customerId: 1, customer: 'Acme', clockodoColor: 3, overrideColor: null, colorCode: 3 },
+      ]
+    },
+    connect_clockodo: () => {
+      current = ada
+      fail = true
+      return ada
+    },
+  })
+  render(TimeTracker)
+  await screen.findByRole('button', { name: 'Magenta for Acme' })
+  await fireEvent.input(field(/api key/i), { target: { value: 'new-key' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Log in' }))
+
+  expect((await screen.findByRole('alert')).textContent).toContain('Color read failed')
+  expect(screen.queryByRole('button', { name: 'Magenta for Acme' })).toBeNull()
+})
+
 test('customer colors show a loading indication until the first read finishes', async () => {
   let resolveColors!: (colors: TimeCustomerColorView[]) => void
   const pending = new Promise<TimeCustomerColorView[]>((resolve) => (resolveColors = resolve))
