@@ -82,13 +82,11 @@
 
   const time = (wall: WallTime) => wall.slice(11, 16)
   let allDay = $state(false)
-  // How many midnights the Event runs past, kept when its day changes.
-  // An All-day Event switched to timed starts over on one day.
-  const extraDays = $derived(
-    occurrence?.allDay && !allDay
-      ? 0
-      : (Date.parse(draft.end.slice(0, 10)) - Date.parse(draft.start.slice(0, 10))) / 86_400_000,
-  )
+  // The day the End time sits on: seeded from the draft, moved along with
+  // the Day, and written by a rolled-over End pick (#207). An All-day
+  // draft has no end clock, so its End day is the day itself.
+  const endDayOf = (value: Draft) =>
+    occurrence?.allDay ? splitWall(value.start).day : splitWall(value.end).day
 
   // The form starts from the draft; a new draft (the location arriving)
   // refills only what wasn't typed over.
@@ -96,6 +94,7 @@
   let location = $state('')
   let day = $state('')
   let endDay = $state('')
+  let toDay = $state('')
   let from = $state('')
   let to = $state('')
   let startPass = $state(0)
@@ -151,6 +150,7 @@
         return addDays(start, Math.max(days - 1, 0))
       }
       endDay = keep(endDay, filled ? lastDay(filled) : undefined, lastDay(next))
+      toDay = keep(toDay, filled ? endDayOf(filled) : undefined, endDayOf(next))
       from = keep(from, filled ? time(filled.start) : undefined, time(next.start))
       to = keep(to, filled ? time(filled.end) : undefined, time(next.end))
       startPass = keep(
@@ -207,10 +207,20 @@
   const canSwitchKind = $derived(isNew || !occurrence?.isSeries)
   const switchingKind = $derived(!isNew && allDay !== wasAllDay)
   const startInstants = $derived(day && from ? zonedInstants(`${day}T${from}`, zone) : [])
+  /** Moving the Day moves the End day with it, so an Event keeps its
+   * span across midnight (#207). */
+  function setDay(next: string) {
+    const shift =
+      day && toDay && next && /^\d{4}-\d{2}-\d{2}$/.test(day) && /^\d{4}-\d{2}-\d{2}$/.test(next)
+        ? (Date.parse(`${next}T00:00:00Z`) - Date.parse(`${day}T00:00:00Z`)) / 86_400_000
+        : 0
+    if (shift) toDay = addDays(toDay, shift)
+    day = next
+  }
   const endWall = $derived.by(() => {
-    if (!day || !from || !to) return ''
+    if (!day || !from || !to || !toDay) return ''
     const start = `${day}T${from}`
-    let end = `${addDays(day, extraDays)}T${to}`
+    let end = `${toDay}T${to}`
     const clockKept = from === time(draft.start) && to === time(draft.end)
     if (clockKept && day !== splitWall(draft.start).day && draft.length !== undefined) {
       return shiftWall(start, draft.length)
@@ -235,7 +245,7 @@
   })
   const endInstants = $derived.by(() => {
     if (!endWall) return []
-    const intended = `${addDays(day, extraDays)}T${to}`
+    const intended = `${toDay}T${to}`
     const options = zonedInstants(intended, zone)
     const start = startInstants[startPass] ?? startInstants[0]
     return intended < endWall &&
@@ -246,18 +256,24 @@
       : zonedInstants(endWall, zone)
   })
 
-  /** A picked time must leave a span: a start at or past the end pushes the
-   * end a quarter hour past it, and an end at the start does too; an end
-   * strictly before the start still means the next day (#207). */
+  /** A picked time must leave a span: a start at or past the end pushes
+   * the end a quarter hour past it, and an end at the start does too; an
+   * end strictly before the start rolls onto the next day, shown on its
+   * End date — unless a repeated hour may still order it (#207). */
   function pickedTime(which: 'start' | 'end', next: string) {
     if (which === 'start') from = next
     else to = next
     if (!day || allDay) return
-    const span = wallMinutes(`${day}T${from}`, `${addDays(day, extraDays)}T${to}`)
+    const end = `${toDay}T${to}`
+    const span = wallMinutes(`${day}T${from}`, end)
     if (span > 0) return
-    if (which === 'end' && span < 0) return
-    const at = Number(from.slice(0, 2)) * 60 + Number(from.slice(3, 5))
-    to = wallTime('2000-01-01', (Math.floor(at / 15) + 1) * 15).slice(11, 16)
+    if (zonedInstants(end, zone).length === 2) return
+    if (which === 'start' || span === 0) {
+      const at = Number(from.slice(0, 2)) * 60 + Number(from.slice(3, 5))
+      to = wallTime('2000-01-01', (Math.floor(at / 15) + 1) * 15).slice(11, 16)
+      return
+    }
+    toDay = addDays(day, 1)
   }
 
   function toggleReminder(minutes: number) {
@@ -318,6 +334,7 @@
       day !== splitWall(draft.start).day ||
       from !== draft.start.slice(11, 16) ||
       to !== draft.end.slice(11, 16) ||
+      toDay !== endDayOf(draft) ||
       (typeof occurrence?.start === 'object' &&
         occurrence.start.zoneId !== null &&
         startInstants.length === 2 &&
@@ -578,6 +595,7 @@
                 // An All-day Event has no times of its own to restore.
                 from = '09:00'
                 to = '10:00'
+                toDay = day
               }
               // Offsets just chosen for one kind would fire at unintended
               // times on the other, so a new Event starts them over. An
@@ -603,10 +621,20 @@
         </label>
       {:else}
         <div class="when">
-          <input type="date" aria-label="Day" bind:value={day} required />
-          <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
-          <span aria-hidden="true">–</span>
-          <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
+          <div class="span">
+            <input
+              type="date"
+              aria-label="Day"
+              value={day}
+              required
+              oninput={(event) => setDay(event.currentTarget.value)}
+            />
+            <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
+          </div>
+          <div class="span">
+            <input type="date" aria-label="End date" bind:value={toDay} min={day} required />
+            <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
+          </div>
         </div>
         {#if startInstants.length === 2 && !(typeof occurrence?.start === 'object' && occurrence.start.zoneId === null)}
           <label class="pass">
@@ -738,15 +766,19 @@
   }
   .when {
     display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .when .span {
+    display: flex;
     align-items: center;
     gap: 6px;
   }
-  .when input[type='date'] {
-    flex: 1.4 1 8.5rem;
+  .when .span input[type='date'] {
+    flex: 1 1 8rem;
   }
-  .when :global(.time-field) {
-    flex: 1 1 5rem;
+  .when .span > :global(.time-field) {
+    flex: 1 1 auto;
   }
   h2 {
     margin: 0;

@@ -1174,6 +1174,27 @@ test('a manual booking’s end picked before its start moves past it (#207)', as
   })
 })
 
+test('an entry’s End date can be moved onto another day by hand (#207)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'tca' }))
+  await fireEvent.input(await screen.findByLabelText('End date'), {
+    target: { value: '2026-12-15' },
+  })
+  await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 1,
+    start: '2026-12-14T08:00:00Z',
+    end: '2026-12-15T09:00:00Z',
+  })
+})
+
 test('editing a 23:30 manual span times stays on the same day (#126 review)', async () => {
   vi.setSystemTime(new Date('2026-12-16T23:30:00Z'))
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })

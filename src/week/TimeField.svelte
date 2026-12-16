@@ -54,7 +54,7 @@
     aria-expanded={open}
     onclick={() => (open = !open)}
   >
-    <span class="sr-only">{label}</span>
+    <span class="name">{label}</span>
     <span class="value">{hour}:{minute}</span>
     <span class="caret" aria-hidden="true"></span>
   </button>
@@ -128,16 +128,9 @@
     border-bottom: 1.5px solid var(--muted);
     transform: translateY(-2px) rotate(45deg);
   }
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-    border: 0;
+  .name {
+    color: var(--muted);
+    font-size: 12px;
   }
   .menu {
     display: flex;
