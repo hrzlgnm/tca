@@ -76,6 +76,9 @@
   let calendarId = $state(-1)
   let reminderOffsets = $state<number[]>([])
   let customReminder = $state('')
+  const reminderChoices = $derived(
+    [...new Set([0, 5, 10, 15, 30, 60, 1440, ...reminderOffsets])].sort((a, b) => a - b),
+  )
   let filled: Draft | null = null
   $effect.pre(() => {
     const next = draft
@@ -88,7 +91,9 @@
       from = keep(from, filled ? time(filled.start) : undefined, time(next.start))
       to = keep(to, filled ? time(filled.end) : undefined, time(next.end))
       calendarId = keep(calendarId, filled?.calendarId, next.calendarId)
-      reminderOffsets = keep(reminderOffsets, filled?.reminders, next.reminders ?? [])
+      if (!filled || reminderOffsets.join(',') === (filled.reminders ?? []).join(',')) {
+        reminderOffsets = next.reminders ?? []
+      }
       filled = next
     })
   })
@@ -132,6 +137,7 @@
   }
 
   function addCustomReminder() {
+    if (customReminder === '') return
     const minutes = Number(customReminder)
     if (!Number.isInteger(minutes) || minutes < 0) return
     reminderOffsets = [...new Set([...reminderOffsets, minutes])].sort((a, b) => b - a)
@@ -308,7 +314,7 @@
         </div>
       {/if}
       <div class="reminders" aria-label="Reminders">
-        {#each [0, 5, 10, 15, 30, 60, 1440] as minutes}
+        {#each reminderChoices as minutes}
           <button
             type="button"
             class:chosen={reminderOffsets.includes(minutes)}
@@ -317,11 +323,11 @@
           >
             {minutes === 0
               ? 'At start'
-              : minutes < 60
-                ? `${minutes} min`
-                : minutes === 60
-                  ? '1 h'
-                  : '1 day'}
+              : minutes === 60
+                ? '1 h'
+                : minutes === 1440
+                  ? '1 day'
+                  : `${minutes} min`}
           </button>
         {/each}
       </div>
@@ -387,7 +393,7 @@
         </div>
       {/if}
       <div class="reminders" aria-label="Reminders">
-        {#each [0, 5, 10, 15, 30, 60, 1440] as minutes}
+        {#each reminderChoices as minutes}
           <button
             type="button"
             class:chosen={reminderOffsets.includes(minutes)}
@@ -396,11 +402,11 @@
           >
             {minutes === 0
               ? 'At start'
-              : minutes < 60
-                ? `${minutes} min`
-                : minutes === 60
-                  ? '1 h'
-                  : '1 day'}
+              : minutes === 60
+                ? '1 h'
+                : minutes === 1440
+                  ? '1 day'
+                  : `${minutes} min`}
           </button>
         {/each}
         <input
