@@ -153,12 +153,16 @@ test('Time entries run beside the day, merged back to back, with times, duration
   render(WeekView, { zone: 'UTC' })
 
   // Adjacent same-choice entries merge into one run of two targets,
-  // each showing its own span and duration (#126 review).
-  const parts = await screen.findAllByRole('button', { name: /Website · Design/ })
+  // each showing its own start and duration (#126 review).
+  const parts = await screen.findAllByRole('button', { name: /Acme · Website/ })
   expect(parts).toHaveLength(2)
-  expect(parts[0].getAttribute('aria-label')).toBe('Website · Design, 08:00–09:00')
-  expect(parts[0].textContent).toContain('1h')
-  expect(parts[1].getAttribute('aria-label')).toBe('Website · Design, 09:00–09:45')
+  // Each titled by its booking text, its customer and project on hover.
+  expect(parts[0].getAttribute('aria-label')).toBe('Mockups, Acme · Website, 08:00–09:00')
+  expect(parts[0].querySelector('.t')?.textContent).toBe('Mockups')
+  expect(parts[0].title).toBe('Acme · Website')
+  expect(parts[0].textContent).toContain('08:00 · 1h')
+  expect(parts[1].getAttribute('aria-label')).toBe('Review, Acme · Website, 09:00–09:45')
+  expect(parts[1].textContent).toContain('09:00 · 45m')
   // Planned 09:00–11:00, tracked until 09:45: the rest is not tracked,
   // and this bookable span is a Tab stop in the combined view too (#134).
   expect(screen.getAllByText('not tracked')).toHaveLength(1)
@@ -180,7 +184,7 @@ test('a run opens its editor, pre-filled from the entry (#126)', async () => {
   render(WeekView, { zone: 'UTC' })
   // The two entries merge into one run; each segment is its own target,
   // and the second opens the second entry (#126 review).
-  const runs = await screen.findAllByRole('button', { name: /Website · Design/ })
+  const runs = await screen.findAllByRole('button', { name: /Acme · Website/ })
   expect(runs).toHaveLength(2)
   await fireEvent.click(runs[1])
 
@@ -200,7 +204,7 @@ test('w cycles Calendar, combined and entries, and the choice is remembered', as
     occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
   })
   const { unmount } = render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('button', { name: /Website · Design/ })
+  await screen.findByRole('button', { name: /Acme · Website/ })
   await screen.findByText('Workshop')
   const pressed = (name: string) =>
     screen.getByRole('button', { name }).getAttribute('aria-pressed')
@@ -210,25 +214,25 @@ test('w cycles Calendar, combined and entries, and the choice is remembered', as
   await fireEvent.keyDown(window, { key: 'w' })
   await waitFor(() => expect(pressed('Time entries')).toBe('true'))
   expect(screen.queryByText('Workshop')).toBeNull()
-  expect(await screen.findByRole('button', { name: /Website · Design/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'w' })
   await waitFor(() => expect(pressed('Calendar')).toBe('true'))
-  expect(screen.queryByRole('button', { name: /Website · Design/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
   expect(screen.getByText('Workshop')).toBeTruthy()
   unmount()
 
   render(WeekView, { zone: 'UTC' })
   await screen.findByText('Workshop')
   expect(screen.getByRole('button', { name: 'Calendar' }).getAttribute('aria-pressed')).toBe('true')
-  expect(screen.queryByRole('button', { name: /Website · Design/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Calendar + Time entries' }))
-  expect(await screen.findByRole('button', { name: /Website · Design/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
 })
 
 test('the palette reaches each view (#134)', async () => {
   serve({ tracker: ada, entries: [mockups] })
   render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('button', { name: /Website · Design/ })
+  await screen.findByRole('button', { name: /Acme · Website/ })
 
   for (const [query, view] of [
     ['View: Calendar', 'Calendar'],
@@ -242,7 +246,7 @@ test('the palette reaches each view (#134)', async () => {
       expect(screen.getByRole('button', { name: view }).getAttribute('aria-pressed')).toBe('true'),
     )
   }
-  expect(await screen.findByRole('button', { name: /Website · Design/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
 })
 
 test('the old lane toggle off opens as Calendar, and on (or absent) as combined (#134)', async () => {
@@ -251,12 +255,12 @@ test('the old lane toggle off opens as Calendar, and on (or absent) as combined 
   const { unmount } = render(WeekView, { zone: 'UTC' })
   const calendar = await screen.findByRole('button', { name: 'Calendar' })
   expect(calendar.getAttribute('aria-pressed')).toBe('true')
-  expect(screen.queryByRole('button', { name: /Website · Design/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
   unmount()
 
   localStorage.setItem('tca.timeLane', 'on')
   render(WeekView, { zone: 'UTC' })
-  expect(await screen.findByRole('button', { name: /Website · Design/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
   expect(
     screen.getByRole('button', { name: 'Calendar + Time entries' }).getAttribute('aria-pressed'),
   ).toBe('true')
@@ -265,7 +269,7 @@ test('the old lane toggle off opens as Calendar, and on (or absent) as combined 
 test('a tracker that needs login keeps the cached lane greyed and asks Clockodo nothing', async () => {
   const calls = serve({ tracker: { ...ada, needsLogin: true }, entries: [mockups] })
   render(WeekView, { zone: 'UTC' })
-  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
   expect(run.closest('.lane')?.classList.contains('stale')).toBe(true)
   expect(refreshes(calls)).toEqual([])
 })
@@ -300,7 +304,7 @@ test('timeEntriesChanged re-pulls the week, and clockodoChanged re-reads the tra
   expect(await screen.findByRole('button', { name: 'Time entries' })).toBeTruthy()
   entries = [mockups]
   await emit('timeEntriesChanged', null)
-  expect(await screen.findByRole('button', { name: /Website · Design/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
 })
 
 test('refused preference storage still shows the week, the lane on, and w works', async () => {
@@ -312,7 +316,7 @@ test('refused preference storage still shows the week, the lane on, and w works'
   try {
     serve({ tracker: ada, entries: [mockups] })
     render(WeekView, { zone: 'UTC' })
-    await screen.findByRole('button', { name: /Website · Design/ })
+    await screen.findByRole('button', { name: /Acme · Website/ })
     await fireEvent.keyDown(window, { key: 'w' })
     await waitFor(() =>
       expect(
@@ -320,9 +324,7 @@ test('refused preference storage still shows the week, the lane on, and w works'
       ).toBe('true'),
     )
     await fireEvent.keyDown(window, { key: 'w' })
-    await waitFor(() =>
-      expect(screen.queryByRole('button', { name: /Website · Design/ })).toBeNull(),
-    )
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull())
   } finally {
     vi.restoreAllMocks()
   }
@@ -340,7 +342,7 @@ test('the Time entries view draws the lane full width on every day, with hatchin
   })
   render(WeekView, { zone: 'UTC' })
 
-  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
   expect(screen.queryByText('Workshop')).toBeNull()
   expect(document.querySelector('.grid')?.classList.contains('entries')).toBe(true)
   const monday = columns(weekDays('2026-12-16'), '2026-12-16')[0]
@@ -356,7 +358,7 @@ test('a press in the Time entries view books a Time entry, never an Event (#134,
   localStorage.setItem('tca.weekView', 'entries')
   const calls = serve({ tracker: ada, entries: [mockups] })
   render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('button', { name: /Website · Design/ })
+  await screen.findByRole('button', { name: /Acme · Website/ })
 
   const grid = document.querySelector<HTMLElement>('.grid')!
   const HOUR = 60
@@ -381,7 +383,7 @@ test('clicking or pressing c on a bookable span in the Time entries view books i
     occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
   })
   render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('button', { name: /Website · Design/ })
+  await screen.findByRole('button', { name: /Acme · Website/ })
 
   const span = await screen.findByTitle('Track “Workshop” in Clockodo')
   expect(span.tabIndex).toBe(0)
@@ -411,7 +413,7 @@ test('the Calendar view has no tracking actions, but keeps the tracked check (#1
   render(WeekView, { zone: 'UTC' })
   const card = await screen.findByRole('article', { name: /Planning/ })
   expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
-  expect(screen.queryByRole('button', { name: /Website · Design/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
   expect(refreshes(calls)).toEqual([])
 
   await fireEvent.keyDown(window, { key: 'Tab' })
@@ -439,7 +441,7 @@ test('without a tracker a stored Time-entries view behaves as Calendar, with no 
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /Commands/ })
   expect(screen.queryByRole('button', { name: 'Time entries' })).toBeNull()
-  expect(screen.queryByRole('button', { name: /Website · Design/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
 })
 
 test('a tracker that needs login keeps a stored Time-entries view, greyed (#134)', async () => {
@@ -450,7 +452,7 @@ test('a tracker that needs login keeps a stored Time-entries view, greyed (#134)
     occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
   })
   render(WeekView, { zone: 'UTC' })
-  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
   expect(run.closest('.lane')?.classList.contains('stale')).toBe(true)
   expect(screen.getByRole('button', { name: 'Time entries' }).getAttribute('aria-pressed')).toBe(
     'true',
@@ -465,7 +467,7 @@ test('the keyboard reaches a run from the palette, and Enter there is the run’
     occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
   })
   render(WeekView, { zone: 'UTC' })
-  const run = await screen.findByRole('button', { name: /Website · Design/ })
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
   await screen.findByText('Workshop')
   await fireEvent.keyDown(window, { key: 'Tab' })
 
@@ -502,7 +504,7 @@ test('switching to Calendar closes an open entry editor (#134 review)', async ()
   serve({ tracker: ada, entries: [mockups] })
   render(WeekView, { zone: 'UTC' })
 
-  await fireEvent.click(await screen.findByRole('button', { name: /Website · Design/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
   expect(await screen.findByRole('dialog')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Calendar' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -561,7 +563,7 @@ test('a view change cancels a pending lane press (#134 review)', async () => {
   localStorage.setItem('tca.weekView', 'entries')
   serve({ tracker: ada, entries: [mockups] })
   render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('button', { name: /Website · Design/ })
+  await screen.findByRole('button', { name: /Acme · Website/ })
 
   const grid = document.querySelector<HTMLElement>('.grid')!
   grid.getBoundingClientRect = () => new DOMRect(0, 0, 700, 24 * 60)

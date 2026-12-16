@@ -120,7 +120,14 @@
     localeRule?: WeekRule
   } = $props()
 
-  const HOUR = 60
+  /** The working day the view opens on and fits on screen. */
+  const DAY_FROM = 8
+  const DAY_TO = 18
+  /** The scroller's height, for fitting the working day. */
+  let viewHeight = $state(0)
+  /** Pixels per hour: the working day fills the view, never below 60
+   * (whole pixels, so the hour lines stay crisp). */
+  const HOUR = $derived(Math.max(60, Math.floor(viewHeight / (DAY_TO - DAY_FROM))))
 
   // The week rule: the WebView locale's, with the first day overridable
   // from the palette and remembered across starts (ADR 0007: view state
@@ -1455,13 +1462,37 @@
   /** A press in a drawn lane's empty strip (#126): click books one hour,
    * a drag books its span. Entries themselves keep their popover —
    * editing them is the stacked follow-up. */
-  let laneDrag: {
+  let laneDrag = $state<{
     start: WallTime
     end: WallTime
     x: number
     y: number
     travelled: boolean
-  } | null = null
+  } | null>(null)
+  /** The span a lane press books: the drag's (either direction) once it
+   * travels, else one hour from the press. Shared by the drop and the
+   * preview drawn while dragging, as a new Event's ghost is (#126). */
+  function laneSpan(pending: NonNullable<typeof laneDrag>) {
+    const backwards = pending.travelled && pending.end < pending.start
+    return {
+      from: backwards ? pending.end : pending.start,
+      to: pending.travelled
+        ? backwards
+          ? pending.start
+          : pending.end
+        : shiftWall(pending.start, 60),
+    }
+  }
+  const lanePreview = $derived.by(() => {
+    if (!laneDrag) return null
+    const { from, to } = laneSpan(laneDrag)
+    const day = splitWall(from).day
+    const column = visibleDays.indexOf(day)
+    if (column < 0) return null
+    const start = splitWall(from).minutes / 60
+    const end = splitWall(to).day === day ? splitWall(to).minutes / 60 : 24
+    return end > start ? { column, start, end } : null
+  })
   let drag: {
     kind: 'create' | 'move' | 'resize'
     occurrence: OccurrenceView | null
@@ -1498,14 +1529,52 @@
 
   /** A press on a lane entry (#126): drag to move or copy it, click to
    * edit. Read-only entries never start a drag. */
-  let entryDrag: {
+  let entryDrag = $state<{
     entry: TimeEntryView
     /** Minutes from the press point back to the entry's start. */
     offset: number
     x: number
     y: number
     travelled: boolean
-  } | null = null
+    /** The latest pointer point on the grid, for the drag preview. */
+    point: WallTime | null
+  } | null>(null)
+  /** Where a drag of `entry` to `point` places it, or null when that
+   * placement ends on another day. Shared by the drop and the preview
+   * drawn while dragging (#126). */
+  function entryPlacement(entry: TimeEntryView, offset: number, point: WallTime) {
+    const startWall = shiftWall(point, -offset)
+    // Move by elapsed delta from the entry's own instant, not by
+    // rebuilding wall labels: in a repeated hour the labels cannot
+    // tell first from second pass, but the grab's pass is the entry's
+    // own (#126 review). An unchanged placement falls out as entry.start.
+    const startMs =
+      Date.parse(entry.start) +
+      (Date.parse(zonedInstant(startWall, zone)) -
+        Date.parse(zonedInstant(wallAt(entry.start, zone), zone)))
+    const at = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z')
+    const start = at(startMs)
+    // Elapsed, not wall-clock, duration: across a DST transition the
+    // wall labels stretch or fold, the span of work must not (#126 review).
+    const end = at(startMs + (Date.parse(entry.end) - Date.parse(entry.start)))
+    if (splitWall(wallAt(end, zone)).day !== splitWall(startWall).day) return null
+    return { startWall, start, end }
+  }
+  const entryPreview = $derived.by(() => {
+    if (!entryDrag?.travelled || !entryDrag.point) return null
+    const placed = entryPlacement(entryDrag.entry, entryDrag.offset, entryDrag.point)
+    if (!placed) return null
+    // From the placed instant, as the drop books it, not the pointer's
+    // wall label: they differ across a DST transition (#134 review).
+    const startAt = splitWall(wallAt(placed.start, zone))
+    const column = visibleDays.indexOf(startAt.day)
+    if (column < 0) return null
+    const start = startAt.minutes / 60
+    const endWall = splitWall(wallAt(placed.end, zone)).minutes / 60
+    const elapsed = (Date.parse(placed.end) - Date.parse(placed.start)) / 3_600_000
+    const end = Math.min(24, Math.max(endWall, start + elapsed))
+    return end > start ? { column, start, end } : null
+  })
   /** Set by a travelled entry drag, so its trailing click does not
    * reopen the editor it just applied. */
   let suppressLaneClick = false
@@ -1530,6 +1599,7 @@
           x: event.clientX,
           y: event.clientY,
           travelled: false,
+          point: null,
         }
         // Capture on the pressed entry itself: capturing the whole
         // grid retargets the release and eats its click (#126 review).
@@ -1625,21 +1695,9 @@
     if (!fresh) return
     pending = { ...pending, entry: fresh }
     const { entry } = pending
-    const startWall = shiftWall(point, -pending.offset)
-    // Move by elapsed delta from the entry's own instant, not by
-    // rebuilding wall labels: in a repeated hour the labels cannot
-    // tell first from second pass, but the grab's pass is the entry's
-    // own (#126 review). An unchanged placement falls out as entry.start.
-    const startMs =
-      Date.parse(entry.start) +
-      (Date.parse(zonedInstant(startWall, zone)) -
-        Date.parse(zonedInstant(wallAt(entry.start, zone), zone)))
-    const start = new Date(startMs).toISOString().replace(/\.000Z$/, 'Z')
-    // Elapsed, not wall-clock, duration: across a DST transition the
-    // wall labels stretch or fold, the span of work must not (#126 review).
-    const elapsed = Date.parse(entry.end) - Date.parse(entry.start)
-    const end = new Date(Date.parse(start) + elapsed).toISOString().replace(/\.000Z$/, 'Z')
-    if (splitWall(wallAt(end, zone)).day !== splitWall(startWall).day) return
+    const placement = entryPlacement(entry, pending.offset, point)
+    if (!placement) return
+    const { startWall, start, end } = placement
     const span = { start, end }
     const placed = { ...entry, ...span }
     if (event.shiftKey) {
@@ -1718,6 +1776,8 @@
     if (entryDrag) {
       if (Math.hypot(event.clientX - entryDrag.x, event.clientY - entryDrag.y) >= 4) {
         entryDrag.travelled = true
+        const point = pointAt(event.clientX, event.clientY)
+        if (point) entryDrag.point = point
       }
       return
     }
@@ -1771,12 +1831,7 @@
     if (laneDrag) {
       const pending = laneDrag
       laneDrag = null
-      const from = pending.travelled && pending.end < pending.start ? pending.end : pending.start
-      const to = pending.travelled
-        ? pending.end < pending.start
-          ? pending.start
-          : pending.end
-        : shiftWall(pending.start, 60)
+      const { from, to } = laneSpan(pending)
       if (to > from) {
         bookManual({ start: zonedInstant(from, zone), end: zonedInstant(to, zone) }, grid ?? null)
       }
@@ -2163,8 +2218,17 @@
     staged = null
   })
 
+  // Open on the working day, and keep the same hour at the top when a
+  // resize changes the hour height.
+  let shownHour = 0
+  $effect(() => {
+    const hour = HOUR
+    if (!scroller || !viewHeight) return
+    scroller.scrollTop = shownHour ? (scroller.scrollTop * hour) / shownHour : hour * DAY_FROM
+    shownHour = hour
+  })
+
   onMount(() => {
-    if (scroller) scroller.scrollTop = HOUR * 7.5
     const clock = setInterval(() => (now = Date.now()), 30_000)
     // Until the user picks a theme, the label follows the system's.
     const system = window.matchMedia?.('(prefers-color-scheme: dark)')
@@ -2468,7 +2532,7 @@
     </div>
   </div>
 
-  <div class="scroll" bind:this={scroller}>
+  <div class="scroll" bind:this={scroller} bind:clientHeight={viewHeight}>
     <div class="body">
       <div class="gutter hours" aria-hidden="true">
         {#each { length: 24 } as _, hour (hour)}
@@ -2573,7 +2637,7 @@
           {:else}
             {@const run = item.run}
             {@const box = laneBox(cols[run.day], laneShare)}
-            {@const label = [run.project, run.service].filter(Boolean).join(' · ')}
+            {@const label = [run.customer, run.project].filter(Boolean).join(' · ')}
             {@const height = run.end - run.start}
             <div
               class="lane"
@@ -2590,15 +2654,20 @@
                       Math.max(nextPart.start - part.start, partHeight),
                     )
                   : Math.max(partHeight, MIN_CARD_HOURS)}
+                {@const heading = part.text || label}
                 <button
                   class="run part"
                   class:unbillable={!run.billable}
+                  class:short={partHeight < 0.5}
                   data-key="{LANE_PREFIX}{part.id}"
-                  style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR}px"
-                  aria-label="{label}, {clockText(part.startLabel)}–{clockText(part.endLabel)}"
+                  style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR -
+                    (nextPart ? 0 : 2)}px"
+                  aria-label="{[part.text, label].filter(Boolean).join(', ')}, {clockText(
+                    part.startLabel,
+                  )}–{clockText(part.endLabel)}"
                   title={tracker?.needsLogin
                     ? 'Clockodo needs login: these Time entries may be out of date'
-                    : undefined}
+                    : label}
                   onclick={(event) => {
                     if (suppressLaneClick) {
                       suppressLaneClick = false
@@ -2608,16 +2677,51 @@
                     if (entry) openEntry(entry, 'update', event.currentTarget)
                   }}
                 >
-                  <span class="t">{label || run.customer}</span>
-                  {#if partHeight >= 0.75}
-                    <span class="m">{clockText(part.startLabel)} – {clockText(part.endLabel)}</span>
+                  <span class="t">{heading}</span>
+                  {#if partHeight >= 0.5}
+                    <span class="m">
+                      {clockText(part.startLabel)} · {duration(part.to - part.from)}
+                    </span>
                   {/if}
-                  {#if partHeight >= 0.5}<span class="m">{duration(part.to - part.from)}</span>{/if}
                 </button>
               {/each}
             </div>
           {/if}
         {/each}
+        {#if lanePreview}
+          {@const box = laneBox(cols[lanePreview.column], laneShare)}
+          <div
+            class="lane booking"
+            data-testid="lane-preview"
+            style="top:{lanePreview.start * HOUR + 1}px; height:{(lanePreview.end -
+              lanePreview.start) *
+              HOUR -
+              2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
+          >
+            {#if lanePreview.end - lanePreview.start >= 0.5}
+              <span>{clockText(lanePreview.start)} – {clockText(lanePreview.end)}</span>
+            {/if}
+          </div>
+        {/if}
+        {#if entryPreview && entryDrag}
+          {@const box = laneBox(cols[entryPreview.column], laneShare)}
+          {@const moving = entryDrag.entry}
+          <div
+            class="lane booking moving"
+            data-testid="entry-preview"
+            style="top:{entryPreview.start * HOUR + 1}px; height:{(entryPreview.end -
+              entryPreview.start) *
+              HOUR -
+              2}px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
+          >
+            <span class="t">
+              {moving.text || [moving.customer, moving.project].filter(Boolean).join(' · ')}
+            </span>
+            {#if entryPreview.end - entryPreview.start >= 0.5}
+              <span>{clockText(entryPreview.start)} – {clockText(entryPreview.end)}</span>
+            {/if}
+          </div>
+        {/if}
         {#if visibleDays.includes(nowAt.day)}
           {@const column = cols[visibleDays.indexOf(nowAt.day)]}
           <div class="nowall" style="top:{nowAt.hours * HOUR}px"></div>
@@ -3143,7 +3247,7 @@
     position: absolute;
     overflow: hidden;
     box-sizing: border-box;
-    border-radius: 10px;
+    border-radius: 4px;
     padding: 5px 9px;
     user-select: none;
     background: color-mix(in srgb, var(--c) 14%, var(--surface));
@@ -3327,7 +3431,38 @@
     opacity: 0.45;
     filter: grayscale(1);
   }
+  /* The span a lane press will book, drawn while dragging — the lane's
+   * counterpart to a new Event's ghost card (#126). */
+  .lane.booking {
+    box-sizing: border-box;
+    z-index: 3;
+    border: 1.5px dashed color-mix(in srgb, var(--accent) 60%, transparent);
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    color: var(--muted);
+    font-size: 0.72em;
+    font-variant-numeric: tabular-nums;
+    padding: 2px 5px;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .lane.booking.moving {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .lane.booking .t {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
   .run {
+    /* Explicit, as on .ev: the `button { all: unset }` reset leaves it
+     * content-box, growing every entry by its padding and border into
+     * the next one. */
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -3337,7 +3472,7 @@
     overflow: hidden;
     padding: 2px 5px;
     border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent);
-    border-radius: 6px;
+    border-radius: 4px;
     background: color-mix(in srgb, var(--muted) 16%, transparent);
     color: var(--fg);
     font: inherit;
@@ -3354,11 +3489,14 @@
     position: absolute;
     left: 0;
     width: 100%;
-    /* A short entry stays tappable; adjacent parts are absolutely
-     * placed, so the extra height overlaps its neighbours
-     * symmetrically instead of shifting them (#126 review). */
-    min-height: 24px;
     touch-action: none;
+  }
+  /* Drawn at its real length, like a short Event, so it never spills
+   * over the entry after it. */
+  .run.short {
+    flex-direction: row;
+    align-items: center;
+    padding-block: 0;
   }
   .run .t {
     font-weight: 600;
@@ -3372,13 +3510,14 @@
     font-variant-numeric: tabular-nums;
   }
   .untracked {
+    box-sizing: border-box;
     position: absolute;
     z-index: 1;
     margin: 0;
     border: 0;
     text-align: left;
     font-family: inherit;
-    border-radius: 6px;
+    border-radius: 4px;
     background: repeating-linear-gradient(
       135deg,
       color-mix(in srgb, #d97706 22%, transparent) 0 4px,

@@ -47,6 +47,8 @@ export interface LaneRun {
    * is its own click and drag target (#126 review). */
   parts: {
     id: number
+    /** The entry's booking text, its card's title; null when it has none. */
+    text: string | null
     start: number
     end: number
     startLabel: number
@@ -142,6 +144,7 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
         const partStart = last.parts[last.parts.length - 1].end
         last.parts.push({
           id: entry.id,
+          text: entry.text,
           start: partStart,
           end: drawnEnd(partStart, from, to, dayBounds, zone),
           startLabel: wallClock(from, zone).hours,
@@ -169,6 +172,7 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
         parts: [
           {
             id: entry.id,
+            text: entry.text,
             start,
             end: drawnEnd(start, from, to, dayBounds, zone),
             startLabel: wallClock(from, zone).hours,
