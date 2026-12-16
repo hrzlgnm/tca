@@ -311,7 +311,7 @@
     <!-- Locked while a request runs, so a late reply can't pair with edited fields. -->
     <fieldset disabled={busy}>
       <label>
-        Email or server
+        Add calendar via email or server
         <input
           bind:value={address}
           oninput={onAddress}
