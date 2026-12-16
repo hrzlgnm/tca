@@ -380,9 +380,6 @@ pub struct OccurrenceDetail {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MutationResult {
-    /// The Pending change to undo, or `null` when nothing is left to undo
-    /// (deleting a create that never reached the server cancels it).
-    pub change_id: Option<i64>,
     /// The addressed Occurrence(s) as they now are.
     pub upserted: Vec<OccurrenceView>,
     /// Occurrences gone; a `null` `recurrenceId` means every Occurrence
@@ -1028,10 +1025,6 @@ pub struct NewEvent {
     /// Wall clock `YYYY-MM-DDTHH:MM`, or DATE `YYYY-MM-DD` when all_day.
     pub start: TimeEdit,
     pub end: TimeEdit,
-    /// The UID to create it under: only to redo a create that was undone,
-    /// so later changes made to it still find it. A fresh one otherwise.
-    #[serde(default)]
-    pub uid: Option<String>,
     #[serde(default)]
     pub reminders: Option<Vec<i64>>,
 }
@@ -1104,24 +1097,7 @@ pub fn create_event(
         .find(|calendar| calendar.id.raw() == new.calendar_id)
         .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
     writable(&calendar)?;
-    let name = match new.uid.as_deref() {
-        None => fresh_name(),
-        // Only a UID tca made, so it doubles as the resource's name.
-        Some(uid) => {
-            let name = uid
-                .strip_suffix("@tca")
-                .filter(|name| {
-                    !name.is_empty() && name.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-                })
-                .ok_or_else(|| ApiError::validation(format!("{uid:?} is not a UID tca made")))?;
-            if store.live_resources_with_uid(calendar.id, uid)? > 0 {
-                return Err(ApiError::validation(
-                    "an Event with that UID already exists",
-                ));
-            }
-            name.to_owned()
-        }
-    };
+    let name = fresh_name();
     let uid = format!("{name}@tca");
     let href = format!("{}/{name}.ics", calendar.href.trim_end_matches('/'));
     let raw = if new.all_day {
@@ -1139,14 +1115,13 @@ pub fn create_event(
     }
     .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?;
     let context = Context::of(store)?;
-    let change = pending::queue_create(store, calendar.id, &href, &raw).map_err(pending_error)?;
+    pending::queue_create(store, calendar.id, &href, &raw).map_err(pending_error)?;
     let id = OccurrenceId {
         calendar_id: new.calendar_id,
         uid,
         recurrence_id: None,
     };
     Ok(MutationResult {
-        change_id: Some(change.raw()),
         upserted: upserted(store, &context, &id, &display),
         removed: vec![],
     })
@@ -1344,7 +1319,7 @@ pub fn update_event(
         .unwrap_or(0);
     let target = whole(&local);
     let mut tail: Option<(String, String)> = None;
-    let change = match scope {
+    match scope {
         Scope::All => pending::queue_edit(store, &target, changes),
         Scope::ThisOne => pending::queue_override(store, &target, &recurrence_id, changes),
         Scope::ThisAndFollowing => {
@@ -1401,11 +1376,7 @@ pub fn update_event(
         ),
         _ => (vec![], upserted(store, &context, id, &display)),
     };
-    Ok(MutationResult {
-        change_id: Some(change.raw()),
-        upserted,
-        removed,
-    })
+    Ok(MutationResult { upserted, removed })
 }
 
 /// The Occurrence `id` names as it now is, if it still shows.
@@ -1562,7 +1533,7 @@ fn move_event(
     moved
         .try_apply(&Edit::Update(changes.clone()))
         .map_err(|err| ApiError::validation(err.to_string()))?;
-    let change = pending::queue_move(
+    pending::queue_move(
         store,
         &whole(local),
         target_calendar,
@@ -1584,7 +1555,6 @@ fn move_event(
         .map(|fresh| upserted_window(context, &fresh, display, around))
         .unwrap_or_default();
     Ok(MutationResult {
-        change_id: Some(change.raw()),
         upserted: views,
         removed: vec![OccurrenceId {
             calendar_id: id.calendar_id,
@@ -1698,7 +1668,7 @@ pub fn delete_event(
         .or_else(|| local.event.times().map(|(start, _)| start))
         .unwrap_or(0);
     let target = whole(&local);
-    let change = match scope {
+    match scope {
         Scope::All => pending::queue_delete(store, &target).map_err(pending_error)?,
         Scope::ThisOne => {
             let recurrence_id = id.recurrence_id.clone().unwrap_or_default();
@@ -1718,7 +1688,6 @@ pub fn delete_event(
         _ => vec![],
     };
     Ok(MutationResult {
-        change_id: change.map(|change| change.raw()),
         upserted,
         // A suffix delete takes every later Occurrence with it, so the
         // whole Series leaves the delta (identities after the cut are
@@ -1734,35 +1703,6 @@ pub fn delete_event(
     })
 }
 
-/// Undoes a change while it is still pending. Once it reached the server,
-/// became a Conflict, or a push is sending or tried it (an attempt without a verdict
-/// may have landed), it is too late. Answers the Calendar whose
-/// Occurrences changed.
-pub fn undo_change(store: &mut Store, change_id: i64) -> Result<i64, ApiError> {
-    let too_late = |why: &str| ApiError::new(ErrorKind::AlreadySynced, why);
-    let change = find_change(store, change_id)?
-        .ok_or_else(|| too_late("this change already reached the server"))?;
-    if change.state != ChangeState::Pending {
-        return Err(too_late(
-            "this change is no longer pending: it waits for you to decide",
-        ));
-    }
-    // A leftover durable claim (issue #94) counts too: a previous run
-    // died mid-push with the outcome unrecorded, so the write may be
-    // live on the server. While a push is in flight in this process
-    // its claim refuses undo here just the same.
-    if change.attempts > 0 || change.write_uncertain || change.push_claimed_at.is_some() {
-        return Err(too_late("this change may already have reached the server"));
-    }
-    pending::discard_change(store, change.id).map_err(|err| match err {
-        PendingError::WrongState(_) | PendingError::InFlight => {
-            too_late("this change is already being sent")
-        }
-        other => pending_error(other),
-    })?;
-    Ok(change.target.calendar.raw())
-}
-
 /// Drops a Pending change or Conflict: the server copy stands again.
 /// Answers the Calendar whose Occurrences changed.
 pub fn discard_pending_change(store: &mut Store, change_id: i64) -> Result<i64, ApiError> {
@@ -1775,7 +1715,7 @@ pub fn discard_pending_change(store: &mut Store, change_id: i64) -> Result<i64, 
             return Err(pending_error(PendingError::InFlight));
         }
         // A reverted change is a notice, already stood down: dismissing
-        // it must not undo what happened to the Event since (a reverted
+        // it must not reverse what happened to the Event since (a reverted
         // Delete no longer owns the Event's tombstone).
         store.remove_change(change.id)?;
     } else {

@@ -317,8 +317,8 @@ fn a_locally_created_event_is_a_local_row_and_discarding_removes_it() {
     );
     assert_eq!(store.pending_changes().unwrap()[0].kind, "create");
 
-    // Undo while pending removes the local row whole: nothing ever reached
-    // the server, so nothing has to be undone there.
+    // Discard while pending removes the local row whole: nothing ever
+    // reached the server, so there is nothing to cancel there.
     pending::discard_change(&mut store, change).unwrap();
     assert!(store.server_copy(cal, href).unwrap().is_none());
     assert!(store.pending_changes().unwrap().is_empty());

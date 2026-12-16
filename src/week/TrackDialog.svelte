@@ -26,11 +26,8 @@
     timeEntrySnapshot,
     updateTimeEntry,
     type Booked,
-    type Booking,
     type Choice,
     type CustomerBookingPreference,
-    type EntryEdit,
-    type OccurrenceId,
     type OccurrenceView,
     type Pickers,
     type Suggestion,
@@ -80,11 +77,8 @@
     entries: TimeEntryView[]
     zone: string
     onbooked: (booked: Booked) => void
-    /** An edit landed; `prior` restores the entry's old fields (#126). */
-    onedited?: (booked: Booked, prior: EntryEdit | null) => void
-    /** The entry was deleted; `prior` recreates it on Undo and
-     * `entryId` is the deleted entry's id for history remapping. */
-    ondeleted?: (prior: Booking | null, entryId: number) => void
+    onedited?: (booked: Booked) => void
+    ondeleted?: () => void
     /** A save failed in a way the lane must resync for (#126): an
      * uncertain update, or an entry deleted elsewhere meanwhile. */
     onfailed?: () => void
@@ -545,46 +539,7 @@
     stepAt = 0
   }
 
-  /** The entry's fields as they were, in the shape Undo writes back:
-   * an edit through `updateTimeEntry`, a delete through a fresh Time
-   * entry with a new id (#126). Null when the entry's ids were never listed. */
-  const priorEdit = (): EntryEdit | null =>
-    entryTarget
-      ? (() => {
-          // Undo restores the entry as it stood (`prior`), even when
-          // this dialog opened on a pending placement (#126 review).
-          const prior = entryTarget.prior
-          const choice = choiceOfEntry(prior)
-          return choice
-            ? {
-                entryId: prior.id,
-                expected: timeEntrySnapshot(prior),
-                choice,
-                start: prior.start,
-                end: prior.end,
-                text: prior.text ?? '',
-                zone,
-              }
-            : null
-        })()
-      : null
-  const priorBooking = (occurrenceId: OccurrenceId | null = null): Booking | null => {
-    const edit = priorEdit()
-    return edit
-      ? {
-          // The Occurrence the deleted entry was booked from, when
-          // deleting returned one: Undo re-links the marker (#126 review).
-          occurrenceId,
-          choice: edit.choice,
-          start: edit.start,
-          end: edit.end,
-          text: edit.text,
-          zone: edit.zone,
-        }
-      : null
-  }
-
-  /** Deletes the entry being edited; Undo recreates it (#126). */
+  /** Deletes the entry being edited. */
   async function remove() {
     if (!entryTarget || busy) return
     // Defense in depth (#126 review): a read-only entry never saves
@@ -593,8 +548,8 @@
     busy = true
     error = null
     try {
-      const undone = await deleteTimeEntry(entryTarget.entry.id, zone)
-      ondeleted?.(priorBooking(undone.occurrenceId), entryTarget.entry.id)
+      await deleteTimeEntry(entryTarget.entry.id, zone)
+      ondeleted?.()
     } catch (err) {
       error = apiError(err).message
       busy = false
@@ -619,7 +574,6 @@
             text: text.trim(),
             zone,
           }),
-          priorEdit(),
         )
       } else {
         onbooked(

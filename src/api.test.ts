@@ -10,7 +10,6 @@ import {
   getRange,
   createEvent,
   updateEvent,
-  undoChange,
   type OccurrenceId,
 } from './api'
 
@@ -50,7 +49,6 @@ test('calendar commands send the argument names the core reads', async () => {
   }
   await createEvent(lunch, 'Europe/Berlin')
   await deleteEvent(standup, 'all', 'Europe/Berlin')
-  await undoChange(7)
   expect(calls).toEqual([
     ['get_range', { query }],
     ['get_occurrence', { id: standup, displayZone: 'Europe/Berlin' }],
@@ -60,7 +58,6 @@ test('calendar commands send the argument names the core reads', async () => {
     ],
     ['create_event', { event: lunch, displayZone: 'Europe/Berlin' }],
     ['delete_event', { id: standup, scope: 'all', displayZone: 'Europe/Berlin' }],
-    ['undo_change', { changeId: 7 }],
   ])
 })
 
@@ -71,14 +68,14 @@ test('the display zone defaults to the system zone', async () => {
   expect(calls[0][1].displayZone).toBe(zone)
 })
 
-test('a rejected command reads as its kind and message', async () => {
+test('a rejected mutation reads as its kind and message', async () => {
   mockIPC(() => {
-    throw { kind: 'alreadySynced', message: 'this change already reached the server' }
+    throw { kind: 'network', message: 'offline' }
   })
-  const err = await undoChange(1).catch(apiError)
+  const err = await updateEvent(standup, { title: 'Daily' }, 'all').catch(apiError)
   expect(err).toEqual({
-    kind: 'alreadySynced',
-    message: 'this change already reached the server',
+    kind: 'network',
+    message: 'offline',
   })
   expect(apiError(new Error('boom'))).toEqual({ kind: 'internal', message: 'Error: boom' })
 })

@@ -16,13 +16,6 @@ use crate::{
     store::{CalendarId, ChangeId, ChangeState, Store, StoreError, Target},
 };
 
-/// How long a newly queued change waits before its first push, so Undo
-/// can still drop it before anything reached the server (issue #110).
-/// The UI's undo toast ends a second earlier (`TOAST_MS` in `WeekView.svelte`).
-/// Only the first push waits: retries back off as before, and amending
-/// a still-pending intent does not restart the window.
-pub const UNDO_GRACE_SECS: i64 = 10;
-
 /// A Conflict's machine-readable reason, stored beside the row and mapped
 /// to the actions the UI offers: what the user can still decide.
 pub const EVENT_GONE: &str = "event-gone";
@@ -276,8 +269,8 @@ pub fn queue_reply(
 ///
 /// Deleting a not-yet-claimed local Create cancels it instead: the row
 /// and every change queued on it go away atomically, nothing ever
-/// reached the server, and `None` comes back (there is no change left
-/// to undo). A Create a push already tried may have landed, so it is
+/// reached the server, and `None` comes back (there is no pending change
+/// left). A Create a push already tried may have landed, so it is
 /// reconciled by the normal path: the queued delete carries its
 /// queue-time baseline like any other.
 pub fn queue_delete(store: &mut Store, target: &Target) -> Result<Option<ChangeId>, PendingError> {
@@ -376,7 +369,7 @@ pub fn queue_split(
 /// become a local row in the target Calendar, the source row is
 /// tombstoned at once, and one Move intent carries both server writes
 /// (create in the target, then delete in the source) so the move is
-/// undoable as one change while it is still pending.
+/// discardable as one change while it is still pending.
 ///
 /// A not-yet-claimed local Create in the source is cancelled whole
 /// first — nothing of it reached the server — and the move then only
@@ -447,10 +440,9 @@ pub fn queue_move(
     )?)
 }
 
-/// Drops a change: the user discarded it, or undo while it was still
-/// pending. A create takes its local row with it — nothing ever reached
-/// the server — and a split takes its new Series' row and everything
-/// queued on it after.
+/// Drops a Pending change and restores the local view. A Create takes
+/// its local row with it — nothing ever reached the server — and a
+/// Split takes its new Series' row and everything queued on it after.
 pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), PendingError> {
     if store.is_in_flight(change) {
         return Err(PendingError::InFlight);
@@ -524,8 +516,8 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
             // A later Move already targets this move's destination as
             // its source: cancelling this move would delete that
             // destination row and orphan the later move's preview in
-            // its calendar with nothing to push it. Undo in queue
-            // order — the later move first.
+            // its calendar with nothing to push it. Discard in reverse
+            // queue order — the later move first.
             // The downstream Move is the one whose *source* (its
             // change target) is this move's destination.
             let downstream = store.pending_changes()?.iter().any(|other| {
@@ -539,7 +531,7 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
             });
             if downstream {
                 return Err(PendingError::WrongState(
-                    "a later Move starts at this move's destination; undo that one first".into(),
+                    "a later Move starts at this move's destination; discard that one first".into(),
                 ));
             }
             // A source cancelled away when the move was queued (it was
@@ -551,7 +543,7 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
             // it any more); a server row just untombstones.
             let source_row = store.server_copy(found.target.calendar, &found.target.href)?;
             // An earlier Move creating this source (chained moves
-            // A->B->C, undoing B->C) still owns the source row's
+            // A->B->C, discarding B->C) still owns the source row's
             // creation: untombstone only, no second Create.
             let pending_changes = store.pending_changes()?;
             let source_has_create = pending_changes.iter().any(|change| {
@@ -608,7 +600,7 @@ pub fn discard_change(store: &mut Store, change: ChangeId) -> Result<(), Pending
             )?;
         }
         Some(Intent::Delete { .. }) => {
-            // The user's delete is undone: the server copy stands again.
+            // Discarding the Delete restores the server copy in the local view.
             // A server-side delete noticed meanwhile is the next pull's
             // to confirm, not this discard's to decide. One transaction:
             // a crash between untombstoning and removing the intent

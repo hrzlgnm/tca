@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-//! Booking Time entries from Events, and undoing them (decisions #17, #18,
+//! Booking Time entries from Events (decisions #17, #18,
 //! #26, #27). Unlike Calendar edits these are awaited remote calls, not
 //! Pending changes, because Clockodo's POST is not idempotent (ADR 0007).
 //! Tracking mappings and the Occurrence → Time entry links live in the
@@ -64,7 +64,7 @@ fn utc_zone() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct EntryEdit {
     pub entry_id: i64,
-    /// The exact entry snapshot the user opened or the previous Undo step wrote.
+    /// The exact entry snapshot the user opened.
     pub expected: TimeEntrySnapshot,
     pub choice: Choice,
     /// RFC 3339 instants on one day.
@@ -82,16 +82,8 @@ pub struct EntryEdit {
 pub struct Booked {
     pub entry: TimeEntryView,
     pub occurrence_id: Option<OccurrenceId>,
-    /// Booking it stopped the user's running clock; Undo won't restart it.
+    /// Whether booking stopped the user's running clock.
     pub stopped_clock: bool,
-}
-
-/// [`undo`]'s answer: the Occurrence that is no longer tracked, if the
-/// entry was booked from one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Undone {
-    pub occurrence_id: Option<OccurrenceId>,
 }
 
 /// Where a suggestion came from.
@@ -455,25 +447,6 @@ pub fn book(
     store: &Mutex<Store>,
     booking: &Booking,
 ) -> Result<Booked, ApiError> {
-    book_with_disabled_customer(tracker, store, booking, false)
-}
-
-/// Recreates an entry the user deleted. Undo may restore a Customer that
-/// was disabled after the original entry was booked.
-pub fn restore_deleted_time_entry(
-    tracker: &TimeTracker,
-    store: &Mutex<Store>,
-    booking: &Booking,
-) -> Result<Booked, ApiError> {
-    book_with_disabled_customer(tracker, store, booking, true)
-}
-
-fn book_with_disabled_customer(
-    tracker: &TimeTracker,
-    store: &Mutex<Store>,
-    booking: &Booking,
-    allow_disabled_customer: bool,
-) -> Result<Booked, ApiError> {
     let _one_at_a_time = lock(&tracker.refreshing);
     // An Event holds the booking together: its link, the double-booking
     // guard and the Tracking mapping keys. Without one (#126) none of
@@ -538,7 +511,7 @@ fn book_with_disabled_customer(
         .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
     let pickers = tracker.fresh_pickers(store)?;
     ensure_same_tracker(&lock(store), &picker_tracker)?;
-    ensure_customer_enabled(store, booking.choice.customer_id, allow_disabled_customer)?;
+    ensure_customer_enabled(store, booking.choice.customer_id, false)?;
     let mapping = named(&booking.choice, &pickers)?;
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (time_since, time_until) = (utc(since), utc(until));
@@ -734,31 +707,11 @@ fn cached(store: &Mutex<Store>, id: i64) -> Result<Option<StoredTimeEntry>, ApiE
 /// Replaces Time entry `entry_id`'s fields in Clockodo, once (#126):
 /// the same recheck, errors and lost-answer resync as booking, but no
 /// Occurrence link, Tracking mapping or last-used choice is written —
-/// editing is not booking. Undo is the caller writing the prior
-/// fields back through here.
+/// editing is not booking.
 pub fn update_time_entry(
     tracker: &TimeTracker,
     store: &Mutex<Store>,
     edit: &EntryEdit,
-) -> Result<Booked, ApiError> {
-    update_time_entry_with_disabled_customer(tracker, store, edit, false)
-}
-
-/// Restores an edit through Undo, which may return to a Customer disabled
-/// after the entry was originally booked.
-pub fn restore_time_entry(
-    tracker: &TimeTracker,
-    store: &Mutex<Store>,
-    edit: &EntryEdit,
-) -> Result<Booked, ApiError> {
-    update_time_entry_with_disabled_customer(tracker, store, edit, true)
-}
-
-fn update_time_entry_with_disabled_customer(
-    tracker: &TimeTracker,
-    store: &Mutex<Store>,
-    edit: &EntryEdit,
-    allow_disabled_customer: bool,
 ) -> Result<Booked, ApiError> {
     let _one_at_a_time = lock(&tracker.refreshing);
     let (since, until) = span_of(&edit.start, &edit.end)?;
@@ -792,14 +745,13 @@ fn update_time_entry_with_disabled_customer(
     ensure_customer_enabled(
         store,
         edit.choice.customer_id,
-        allow_disabled_customer || current.customer_id == Some(edit.choice.customer_id),
+        current.customer_id == Some(edit.choice.customer_id),
     )?;
     let mapping = match named(&edit.choice, &pickers) {
         Ok(mapping) => mapping,
-        // Undoing an edit replays the saved choice: if Clockodo has
-        // since archived its project or service, the entry's own
-        // current ids and names are the only honest fallback — the
-        // edit being undone changed fields, not identity (#126 review).
+        // If Clockodo has since archived the existing project or service,
+        // the entry's current ids and names are the only honest fallback:
+        // this edit keeps its existing identity (#126 review).
         Err(err) if err.kind == ErrorKind::StaleMapping => {
             // Only an unchanged identity falls back to the cached entry:
             // a requested replacement that went stale must surface as
@@ -905,15 +857,14 @@ fn matches_snapshot(
 }
 
 /// Deletes Time entry `entry_id` from the Time tracker and the lane
-/// (#126): the guarded counterpart of [`undo`], which retracts a
-/// just-booked Time entry. Multi-day and locked entries refuse here as
-/// they do edits; deleting removes any Event's tracked marker.
+/// (#126). Multi-day and locked entries refuse here as they do edits;
+/// deleting removes any Event's tracked marker.
 pub fn delete_time_entry(
     tracker: &TimeTracker,
     store: &Mutex<Store>,
     entry_id: i64,
     zone: &str,
-) -> Result<Undone, ApiError> {
+) -> Result<(), ApiError> {
     let _one_at_a_time = lock(&tracker.refreshing);
     let current = cached(store, entry_id)?
         .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
@@ -934,27 +885,8 @@ pub fn delete_time_entry(
              check its Time entries in Clockodo",
         ));
     }
-    let occurrence = store.remove_time_entry(entry_id)?;
-    Ok(Undone {
-        occurrence_id: occurrence.map(occurrence_id_of),
-    })
-}
-
-/// Deletes the Time entry `entry_id` in Clockodo and from the lane; the
-/// Occurrence booked into it is no longer tracked. A refusal (an edit
-/// lock, a billed entry) comes back with Clockodo's message.
-pub fn undo(
-    tracker: &TimeTracker,
-    store: &Mutex<Store>,
-    entry_id: i64,
-) -> Result<Undone, ApiError> {
-    // An older refresh must not put the deleted entry back.
-    let _one_at_a_time = lock(&tracker.refreshing);
-    tracker.delete(store, entry_id)?;
-    let occurrence = lock(store).remove_time_entry(entry_id)?;
-    Ok(Undone {
-        occurrence_id: occurrence.map(occurrence_id_of),
-    })
+    store.remove_time_entry(entry_id)?;
+    Ok(())
 }
 
 /// `choice` with the names Clockodo lists for it now, or `staleMapping`

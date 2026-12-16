@@ -44,8 +44,7 @@ function allDay(title: string, start: string, end: string): OccurrenceView {
   }
 }
 
-const result = (changeId: number | null, upserted: OccurrenceView[] = []): MutationResult => ({
-  changeId,
+const result = (upserted: OccurrenceView[] = []): MutationResult => ({
   upserted,
   removed: [],
 })
@@ -161,7 +160,7 @@ test('Alt+ArrowRight on a Friday Event moves it to the next drawn day, Monday', 
   const calls = serve(() => [friday()], {
     update_event: (args) => {
       const { start, end } = args.fields as { start: string; end: string }
-      return result(7, [timed('Review', `${start}:00Z`, `${end}:00Z`)])
+      return result([timed('Review', `${start}:00Z`, `${end}:00Z`)])
     },
   })
   render(WeekView, { zone: 'UTC' })
@@ -285,10 +284,10 @@ test('two quick Alt+ArrowRights step Friday to Monday, then Tuesday', async () =
       current = moved
       if (!arrive) {
         return new Promise<MutationResult>((resolve) => {
-          arrive = () => resolve(result(7, [moved]))
+          arrive = () => resolve(result([moved]))
         })
       }
-      return result(8, [moved])
+      return result([moved])
     },
   })
   const moves = () => calls.filter(([cmd]) => cmd === 'update_event')
@@ -315,10 +314,10 @@ test('a queued resize that would end on the hidden Saturday is refused at the se
       current = moved
       if (!arrive) {
         return new Promise<MutationResult>((resolve) => {
-          arrive = () => resolve(result(7, [moved]))
+          arrive = () => resolve(result([moved]))
         })
       }
-      return result(8, [moved])
+      return result([moved])
     },
   })
   const moves = () => calls.filter(([cmd]) => cmd === 'update_event')
