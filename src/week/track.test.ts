@@ -200,4 +200,11 @@ describe('the booked toast', () => {
       'Booked 1h · tca · Development · not billable · your running clock was stopped',
     )
   })
+
+  it('says "Updated" after an edit or a move, never "Booked"', () => {
+    const stored = entry('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z', 'tca', 'Development')
+    expect(bookedText({ entry: stored, stoppedClock: false }, 'Updated')).toBe(
+      'Updated 1h · tca · Development · billable',
+    )
+  })
 })

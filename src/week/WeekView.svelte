@@ -981,7 +981,7 @@
   /** An edit landed (#126). */
   function edited(result: Booked) {
     tracking = null
-    say(bookedText(result))
+    say(bookedText(result, 'Updated'))
     load()
   }
 
@@ -1652,7 +1652,7 @@
         // below may lag, and a queued drop re-reads from here (#126 review).
         timeEntries = timeEntries.map((one) => (one.id === result.entry.id ? result.entry : one))
         const note = overlapNote(entry.id)
-        say(bookedText(result) + (note ? ` · ${note}` : ''))
+        say(bookedText(result, 'Updated') + (note ? ` · ${note}` : ''))
       }
     } catch (err) {
       fail(err)
