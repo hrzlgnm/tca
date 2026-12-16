@@ -233,10 +233,16 @@
   function watchLayout() {
     layout?.disconnect()
     layout = undefined
+    if (typeof ResizeObserver === 'undefined') return
     const container = scrollContainer(trigger)
-    if (!container || typeof ResizeObserver === 'undefined') return
+    if (!container) return
     layout = new ResizeObserver(follow)
     layout.observe(container)
+    // A popover capped at its max height keeps its size while its content
+    // grows: watch everything between the field and the container too.
+    for (let node = trigger?.parentElement; node && node !== container; node = node.parentElement) {
+      layout.observe(node)
+    }
   }
 
   $effect(() => () => {
