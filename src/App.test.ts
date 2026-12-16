@@ -84,8 +84,12 @@ test('with Accounts, the week view shows; Accounts open from the palette', async
   await fireEvent.keyDown(stops[0], { key: 'Tab', shiftKey: true })
   expect(document.activeElement).toBe(stops.at(-1))
 
+  // Outside pointers and Escape cannot bypass modal dismissal semantics.
+  await fireEvent.pointerDown(document.body)
+  expect(screen.getByRole('dialog', { name: 'Accounts' })).toBeTruthy()
+  await fireEvent.keyDown(dialog, { key: 'Escape' })
+
   // Closing hands focus back to the calendar, not to the gone palette.
-  await fireEvent.click(screen.getByRole('button', { name: 'Back to the calendar' }))
   expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull()
   await vi.waitFor(() =>
     expect(document.activeElement).toBe(screen.getByRole('button', { name: /Commands/ })),

@@ -3,6 +3,7 @@
   import Accounts from './Accounts.svelte'
   import TimeTracker from './TimeTracker.svelte'
   import { displayZone, listAccounts } from './api'
+  import Popover from './week/Popover.svelte'
   import WeekView from './week/WeekView.svelte'
 
   // Account setup is the first screen until an Account exists; then the
@@ -12,6 +13,7 @@
   // Something in Accounts is still running: leaving would hide its answer.
   let accountsWorking = $state(false)
   let trackerWorking = $state(false)
+  let accountsAnchor = $state<Element | null>(null)
 
   // The Display zone is the system's, which can change while tca is open
   // (travel, a manual change): looked at again on focus and every minute.
@@ -44,6 +46,7 @@
   async function closeAccounts() {
     if (accountsWorking || trackerWorking) return
     accountsOpen = false
+    accountsAnchor = null
     decide()
     // Back on a control that stays: whatever opened Accounts (the palette)
     // is gone. Once the calendar is no longer inert.
@@ -53,10 +56,6 @@
 
   const STOPS =
     'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
-
-  const focusIn = (dialog: HTMLElement) => {
-    dialog.querySelector<HTMLElement>(STOPS)?.focus()
-  }
 
   /** Escape closes; Tab wraps around inside the dialog. */
   function dialogKeys(event: KeyboardEvent) {
@@ -89,16 +88,24 @@
     </p>
   {:else if screen === 'week'}
     <div class="calendar" inert={accountsOpen} bind:this={calendar}>
-      <WeekView {zone} paused={accountsOpen} onaccounts={() => (accountsOpen = true)} />
+      <WeekView
+        {zone}
+        paused={accountsOpen}
+        onaccounts={(anchor) => {
+          accountsAnchor = anchor
+          accountsOpen = true
+        }}
+      />
     </div>
     {#if accountsOpen}
-      <div
-        class="overlay"
-        role="dialog"
-        aria-label="Accounts"
-        aria-modal="true"
-        tabindex="-1"
-        {@attach focusIn}
+      <Popover
+        anchor={accountsAnchor}
+        label="Accounts"
+        width={560}
+        onclose={closeAccounts}
+        closeOnOutsidePointer={false}
+        modal={true}
+        initialFocus={true}
         onkeydown={dialogKeys}
       >
         <button class="back" onclick={closeAccounts} disabled={accountsWorking || trackerWorking}>
@@ -106,7 +113,7 @@
         </button>
         <Accounts bind:working={accountsWorking} />
         <TimeTracker bind:working={trackerWorking} />
-      </div>
+      </Popover>
     {/if}
   {/if}
 </main>
@@ -119,13 +126,6 @@
     max-width: 36rem;
     margin: 0 auto;
     padding: 0 1rem;
-  }
-  .overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 200;
-    overflow-y: auto;
-    background: var(--glow), var(--bg);
   }
   .back {
     position: absolute;

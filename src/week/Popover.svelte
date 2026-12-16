@@ -15,12 +15,20 @@
     label,
     width = 320,
     onclose,
+    closeOnOutsidePointer = true,
+    modal = false,
+    initialFocus = false,
+    onkeydown,
     children,
   }: {
     anchor: Element | null
     label: string
     width?: number
     onclose: () => void
+    closeOnOutsidePointer?: boolean
+    modal?: boolean
+    initialFocus?: boolean
+    onkeydown?: (event: KeyboardEvent) => void
     children: Snippet
   } = $props()
 
@@ -58,9 +66,17 @@
     return () => observer.disconnect()
   }
   function onpointerdown(event: PointerEvent) {
+    if (!closeOnOutsidePointer) return
     const target = event.target as Node
     if (root?.contains(target) || anchor?.contains(target)) return
     onclose()
+  }
+
+  const takeFocus = (element: HTMLElement) => {
+    if (!initialFocus) return
+    const stops =
+      'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
+    element.querySelector<HTMLElement>(stops)?.focus()
   }
 </script>
 
@@ -71,8 +87,12 @@
   class="pop"
   role="dialog"
   aria-label={label}
+  aria-modal={modal ? 'true' : undefined}
+  tabindex="-1"
   bind:this={root}
   {@attach watch}
+  {@attach takeFocus}
+  {onkeydown}
   style="left:{place.left}px; top:{place.top}px; width:{place.wide}px; transform-origin:{place.origin}"
   transition:scale={{ start: 0.96, duration: motion(160), easing: cubicOut }}
 >

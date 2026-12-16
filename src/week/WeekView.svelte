@@ -118,7 +118,7 @@
     /** Another screen (Accounts) is on top: keys are its own. */
     paused?: boolean
     /** Opens Account setup, from the palette. */
-    onaccounts?: () => void
+    onaccounts?: (anchor: Element | null) => void
     /** The locale's week rule; tests pin one instead of the WebView locale. */
     localeRule?: WeekRule
   } = $props()
@@ -562,6 +562,7 @@
     (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
 
   let palette = $state(false)
+  let commandsButton = $state<HTMLButtonElement>()
 
   // ---- Editing (decision #12) ----
 
@@ -2083,7 +2084,9 @@
       // syncing note is the feedback.
       run: () => void syncNow(),
     },
-    ...(onaccounts ? [{ label: 'Accounts…', run: onaccounts }] : []),
+    ...(onaccounts
+      ? [{ label: 'Accounts…', run: () => onaccounts?.(commandsButton ?? null) }]
+      : []),
     ...calendars
       .filter((calendar) => calendar.gone)
       .map((calendar) => ({
@@ -2499,7 +2502,9 @@
         </button>
       </span>
     {/if}
-    <button class="cmd" onclick={openPalette}><kbd>Ctrl K</kbd> Commands</button>
+    <button class="cmd" bind:this={commandsButton} onclick={openPalette}>
+      <kbd>Ctrl K</kbd> Commands
+    </button>
   </header>
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
