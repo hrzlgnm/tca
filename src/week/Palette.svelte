@@ -103,7 +103,7 @@
     aria-expanded="true"
     aria-controls="palette-matches"
     aria-activedescendant={matches[chosen] ? `palette-${chosen}` : undefined}
-    placeholder="Type a command, or an Event: Lunch fri 13-14 @Café"
+    placeholder="Type a command, or an Event like “Lunch fri 13-14 @Café”"
     autocomplete="off"
   />
   <ul id="palette-matches" role="listbox" aria-label="Matching commands">

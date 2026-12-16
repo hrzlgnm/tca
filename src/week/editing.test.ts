@@ -891,6 +891,78 @@ test('typing an Event in the palette previews it and Enter creates it', async ()
   expect(document.querySelector('.ev.ghost')).toBeNull()
 })
 
+test('an “Event:” prefix typed into the palette stays in the title', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await screen.findByText('Home')
+  await fireEvent.keyDown(window, { key: 'n' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'Event: Lunch fri 13-14 @Café Lotte #home' } })
+
+  // The suggestion and the preview agree with the words as typed.
+  expect(screen.getByRole('option', { selected: true }).textContent).toContain(
+    'Create “Event: Lunch”, Fri 13:00–14:00 in Home',
+  )
+  expect(document.querySelector('.ev.ghost')?.getAttribute('aria-label')).toBe(
+    'Event: Lunch, 13:00–14:00',
+  )
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'create_event',
+        {
+          event: {
+            calendarId: 2,
+            title: 'Event: Lunch',
+            location: 'Café Lotte',
+            start: '2026-12-18T13:00',
+            end: '2026-12-18T14:00',
+          },
+          displayZone: 'UTC',
+        },
+      ],
+    ]),
+  )
+})
+
+test('the New Event command opens the palette for a description without a prefix', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await screen.findByText('Home')
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'New Event' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+
+  // The command keeps the palette open, emptied, for the description.
+  const description = screen.getByRole('combobox', { name: 'Command' })
+  expect((description as HTMLInputElement).value).toBe('')
+  await fireEvent.input(description, { target: { value: 'Standup tomorrow 9-10' } })
+  expect(screen.getByRole('option', { selected: true }).textContent).toContain(
+    'Create “Standup”, Thu 09:00–10:00 in Work',
+  )
+  await fireEvent.keyDown(description, { key: 'Enter' })
+  await waitFor(() => expect(sent[0]?.[0]).toBe('create_event'))
+  expect((sent[0][1] as { event: { title: string } }).event.title).toBe('Standup')
+})
+
+test('a description without a title offers no Event', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await fireEvent.keyDown(window, { key: 'n' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'fri 13-14' } })
+
+  expect(screen.queryByRole('option')).toBeNull()
+  expect(document.querySelector('.ev.ghost')).toBeNull()
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  expect(sent).toEqual([])
+})
+
 test('an Invitation shows its details read-only, and keys do not move it', async () => {
   const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
     isInvitation: true,

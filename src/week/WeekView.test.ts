@@ -193,6 +193,16 @@ test('the command palette filters as you type and runs the chosen command', asyn
   expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
 })
 
+test('the palette example reads as a description, not an “Event:” prefix to type', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: '/' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  expect(input.getAttribute('placeholder')).not.toMatch(/Event:/)
+})
+
 test.each(['click', 'Enter'])(
   'Pick a week in the command palette opens the mini-month with %s',
   async (method) => {
