@@ -2284,6 +2284,66 @@ fn moving_to_another_calendar_shows_the_event_and_can_be_discarded() {
 }
 
 #[test]
+fn moving_a_two_day_all_day_event_back_and_forth_is_not_refused() {
+    let mut f = fixture();
+    let other = f
+        .store
+        .add_calendar(f.account, "/dav/calendars/me/other/", "Other")
+        .unwrap();
+    let href = "/dav/calendars/me/work/offsite.ics";
+    let raw = "BEGIN:VCALENDAR\r\n\
+        VERSION:2.0\r\n\
+        PRODID:-//tca//tests//EN\r\n\
+        BEGIN:VEVENT\r\n\
+        UID:offsite@tca\r\n\
+        DTSTAMP:20261201T000000Z\r\n\
+        DTSTART;VALUE=DATE:20261217\r\n\
+        DTEND;VALUE=DATE:20261219\r\n\
+        SUMMARY:Offsite\r\n\
+        END:VEVENT\r\n\
+        END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(f.cal, href, Some("\"9\""), raw.as_bytes())
+        .unwrap();
+
+    let offsite = id(f.cal, "offsite@tca", None);
+    let mut to_other = fields(None, None, None);
+    to_other.calendar_id = Some(other.raw());
+    contract::update_event(
+        &mut f.store,
+        &offsite,
+        &to_other,
+        Scope::All,
+        "Europe/Berlin",
+    )
+    .unwrap();
+
+    // Back again before the first move settled: its source row is still
+    // a tombstone holding the old href, so the second move takes a fresh
+    // name instead of being refused.
+    let moved = id(other, "offsite@tca", None);
+    let mut back = fields(None, None, None);
+    back.calendar_id = Some(f.cal.raw());
+    contract::update_event(&mut f.store, &moved, &back, Scope::All, "Europe/Berlin").unwrap();
+
+    assert_eq!(f.store.pending_changes().unwrap().len(), 2);
+    let back_home = f
+        .store
+        .local_event(f.cal, "offsite@tca")
+        .unwrap()
+        .expect("the Event is back in its Calendar");
+    assert_eq!(back_home.href, "/dav/calendars/me/work/offsite-2.ics");
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
+    assert!(
+        range["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|occurrence| occurrence["title"] == "Offsite")
+    );
+}
+
+#[test]
 fn moving_to_another_calendar_is_refused_across_accounts_and_scopes() {
     let mut f = fixture();
     let foreign_account = f
