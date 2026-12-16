@@ -377,9 +377,15 @@
       if (current !== loads) return
       calendars = listed
       calendarsLoaded = true
-      occurrences = range.occurrences
+      let shownOccurrences = range.occurrences
+      const projection = pendingUndoProjection
+      if (projection && projection.from === week[0] && projection.to === week[6]) {
+        projection.latestRange = range.occurrences
+        shownOccurrences = projectedUndoOccurrences(range.occurrences, projection, week)
+      }
+      occurrences = shownOccurrences
       timeEntries = range.timeEntries ?? []
-      refreshOpen(range.occurrences)
+      refreshOpen(shownOccurrences)
       error = null
     } catch (err) {
       if (current === loads) error = apiError(err).message
@@ -817,7 +823,20 @@
     restoreEdit?: EntryEdit
     /** A deletion's fields, which its Undo re-books under a new id. */
     recreate?: Booking
+    /** Occurrences removed by a deletion, for immediate Undo display. */
+    restoreOccurrences?: OccurrenceView[]
+    /** Occurrences introduced by a creation, for immediate Undo display. */
+    removeOccurrences?: OccurrenceView[]
   }
+  interface UndoProjection {
+    entry: Entry
+    from: IsoDate
+    to: IsoDate
+    before: OccurrenceView[]
+    changedKeys: Set<string>
+    latestRange: OccurrenceView[] | null
+  }
+  let pendingUndoProjection: UndoProjection | null = null
   const undoable = (entry: Entry | undefined) =>
     !!entry &&
     (entry.changeId !== null ||
@@ -832,14 +851,90 @@
    * object would not carry between them (#126 review). */
   const uncertainRecreations = new Set<number>()
 
+  const removedBy = (id: OccurrenceId, occurrence: OccurrenceView) =>
+    occurrence.id.calendarId === id.calendarId &&
+    occurrence.id.uid === id.uid &&
+    (id.recurrenceId === null || occurrence.id.recurrenceId === id.recurrenceId)
+
+  function projectedUndoOccurrences(
+    source: OccurrenceView[],
+    projection: UndoProjection,
+    week: IsoDate[],
+  ) {
+    const { entry, changedKeys } = projection
+    let next = source
+    if (entry.restoreOccurrences) {
+      const restore = entry.restoreOccurrences.filter(
+        (occurrence) =>
+          !changedKeys.has(key(occurrence)) &&
+          touchesDays(occurrence, week, zone).length > 0 &&
+          !next.some((current) => key(current) === key(occurrence)),
+      )
+      next = [...next, ...restore]
+    }
+    if (entry.removeOccurrences?.length) {
+      const remove = new Set(
+        entry.removeOccurrences.map(key).filter((identity) => !changedKeys.has(identity)),
+      )
+      next = next.filter((occurrence) => !remove.has(key(occurrence)))
+    }
+    return next
+  }
+
+  /** Applies a calendar change's inverse before awaiting core Undo. */
+  function optimisticUndo(entry: Entry) {
+    if (entry.restoreOccurrences === undefined && entry.removeOccurrences === undefined) return null
+    const projection: UndoProjection = {
+      entry,
+      from: days[0],
+      to: days[6],
+      before: occurrences,
+      changedKeys: new Set(),
+      latestRange: null,
+    }
+    const next = projectedUndoOccurrences(occurrences, projection, days)
+    pendingUndoProjection = projection
+    if (next.length !== occurrences.length) {
+      ++loads
+      occurrences = next
+    }
+    return projection
+  }
+
+  function rollbackUndo(projection: UndoProjection) {
+    if (projection.from !== days[0] || projection.to !== days[6]) return
+    const source = projection.latestRange ?? projection.before
+    const identities = new Set(
+      [
+        ...(projection.entry.restoreOccurrences ?? []),
+        ...(projection.entry.removeOccurrences ?? []),
+      ]
+        .map(key)
+        .filter((identity) => !projection.changedKeys.has(identity)),
+    )
+    let next = occurrences
+    for (const identity of identities) {
+      next = next.filter((occurrence) => key(occurrence) !== identity)
+      const authoritative = source.find((occurrence) => key(occurrence) === identity)
+      if (authoritative) next = [...next, authoritative]
+    }
+    occurrences = next
+  }
+
   /** The core's answer, shown until the next pull brings the same. */
   function absorb(result: MutationResult, selectStart?: string) {
-    const gone = (id: OccurrenceId) => (occurrence: OccurrenceView) =>
-      occurrence.id.calendarId === id.calendarId &&
-      occurrence.id.uid === id.uid &&
-      (id.recurrenceId === null || occurrence.id.recurrenceId === id.recurrenceId)
+    if (pendingUndoProjection) {
+      for (const occurrence of occurrences) {
+        if (result.removed.some((id) => removedBy(id, occurrence))) {
+          pendingUndoProjection.changedKeys.add(key(occurrence))
+        }
+      }
+      for (const occurrence of result.upserted) {
+        pendingUndoProjection.changedKeys.add(key(occurrence))
+      }
+    }
     let next = occurrences.filter(
-      (occurrence) => !result.removed.some((id) => gone(id)(occurrence)),
+      (occurrence) => !result.removed.some((id) => removedBy(id, occurrence)),
     )
     for (const view of result.upserted) {
       const index = next.findIndex((occurrence) => key(occurrence) === key(view))
@@ -854,7 +949,7 @@
       wasSelected &&
       selectedKey &&
       !next.some((occurrence) => key(occurrence) === selectedKey) &&
-      result.removed.some((id) => gone(id)(wasSelected))
+      result.removed.some((id) => removedBy(id, wasSelected))
     ) {
       // Match the replacement to the selected occurrence, not just
       // its Series: a moved Series returns every Occurrence under
@@ -886,10 +981,17 @@
   }
 
   /** Runs a change, records it for Undo and says what it did. */
-  async function change(label: string, apply: () => Promise<MutationResult>, selectStart?: string) {
+  async function change(
+    label: string,
+    apply: () => Promise<MutationResult>,
+    selectStart?: string,
+    rememberUndo?: (
+      result: MutationResult,
+    ) => Partial<Pick<Entry, 'restoreOccurrences' | 'removeOccurrences'>>,
+  ) {
     try {
       const result = await apply()
-      const entry: Entry = { label, apply, changeId: result.changeId }
+      const entry: Entry = { label, apply, changeId: result.changeId, ...rememberUndo?.(result) }
       done = [...done, entry]
       undone = []
       absorb(result, selectStart)
@@ -923,6 +1025,7 @@
     // shortcut also skips the follow-up "Undone" message.
     const dismissingUndoToast = fromShortcut && Boolean(toast?.undo)
     if (toast?.undo) dismissToast()
+    const optimistic = optimisticUndo(entry)
     stepping = true
     try {
       if (entry.restoreEdit !== undefined) await updateTimeEntry(entry.restoreEdit)
@@ -941,6 +1044,7 @@
         }
       } else if (entry.bookedEntryId !== undefined) await undoTracking(entry.bookedEntryId)
       else await undoChange(entry.changeId!)
+      if (pendingUndoProjection === optimistic) pendingUndoProjection = null
       done = done.filter((other) => other !== entry)
       if (entry.apply) undone = [...undone, entry]
       if (!dismissingUndoToast) say(`Undone: ${entry.label}`)
@@ -964,6 +1068,13 @@
         entry.recreate !== undefined
       )
         await resync()
+      else if (entry.restoreOccurrences !== undefined || entry.removeOccurrences !== undefined) {
+        if (optimistic && pendingUndoProjection === optimistic) {
+          rollbackUndo(optimistic)
+          pendingUndoProjection = null
+        }
+        await load()
+      }
     } finally {
       stepping = false
     }
@@ -974,11 +1085,18 @@
     if (!entry?.apply || stepping) return
     stepping = true
     try {
+      const before = occurrences.slice()
       const result = await entry.apply()
       // Off the redo list only once it is done again: a refused redo
       // stays to try later.
       undone = undone.filter((other) => other !== entry)
-      const again = { ...entry, changeId: result.changeId }
+      const again: Entry = { ...entry, changeId: result.changeId }
+      if (entry.restoreOccurrences !== undefined) {
+        again.restoreOccurrences = before.filter((occurrence) =>
+          result.removed.some((id) => removedBy(id, occurrence)),
+        )
+      }
+      if (entry.removeOccurrences !== undefined) again.removeOccurrences = result.upserted
       done = [...done, again]
       absorb(result)
       say(entry.label, again)
@@ -993,11 +1111,16 @@
    * same UID, so later changes in the history still find it. */
   function create(label: string, event: NewEvent) {
     let uid: string | undefined
-    return change(label, async () => {
-      const result = await createEvent(uid ? { ...event, uid } : event, zone)
-      uid ??= result.upserted[0]?.id.uid
-      return result
-    })
+    return change(
+      label,
+      async () => {
+        const result = await createEvent(uid ? { ...event, uid } : event, zone)
+        uid ??= result.upserted[0]?.id.uid
+        return result
+      },
+      undefined,
+      (result) => ({ removeOccurrences: result.upserted }),
+    )
   }
 
   // Booking a Time entry from an Event (#44): the dialog at its card.
@@ -1404,8 +1527,19 @@
       unmove(staged.occurrence)
       staged = null
     }
-    const run = (scope: Scope) =>
-      change(`Deleted “${occurrence.title}”`, () => deleteEvent(occurrence.id, scope, zone))
+    const run = (scope: Scope) => {
+      const before = occurrences.slice()
+      return change(
+        `Deleted “${occurrence.title}”`,
+        () => deleteEvent(occurrence.id, scope, zone),
+        undefined,
+        (result) => ({
+          restoreOccurrences: before.filter((one) =>
+            result.removed.some((id) => removedBy(id, one)),
+          ),
+        }),
+      )
+    }
     closePopover()
     if (!occurrence.isSeries) return run('all')
     anchorOf = cardElement(occurrence)

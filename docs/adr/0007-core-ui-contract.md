@@ -1,6 +1,6 @@
 # Core ↔ UI contract: invalidate-and-pull, core-applied mutations
 
-The Rust core owns the domain (ADR 0001) and the local store (ADR 0006); the Svelte UI owns presentation only. The boundary is Tauri commands plus named events, and its shape follows from that ownership: the core is the only place that knows Pending-change overlay, Tracking links and picker lists, so reads return fully joined data and writes are applied by the core before they return — the UI never holds an optimistic copy or re-implements a store rule. Pushes stay async in the tray-resident workers; the UI learns outcomes by re-pulling, not by receiving Occurrence payloads through events.
+The Rust core owns the domain (ADR 0001) and the local store (ADR 0006); the Svelte UI owns presentation only. The boundary is Tauri commands plus named events, and its shape follows from that ownership: the core is the only place that knows Pending-change overlay, Tracking links and picker lists, so reads return fully joined data and writes are applied by the core before they return — the UI never treats an optimistic copy as authoritative or re-implements a store rule. The Week view may temporarily project the inverse of an Event creation or deletion in its displayed Occurrences while Undo runs; the core remains authoritative and a range reload reconciles the display. Pushes stay async in the tray-resident workers; the UI learns outcomes by re-pulling, not by receiving Occurrence payloads through events.
 
 ## Consequences
 
