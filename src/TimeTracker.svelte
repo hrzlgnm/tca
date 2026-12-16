@@ -283,14 +283,26 @@
     align-items: center;
   }
   .color-option {
-    width: 1.7rem;
-    height: 1.7rem;
+    flex: 0 0 32px;
+    width: 32px;
+    height: 32px;
+    box-sizing: border-box;
     padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .color-option::before {
+    content: '';
+    display: block;
+    width: 16px;
+    height: 16px;
+    box-sizing: border-box;
+    margin: auto;
     border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
     border-radius: 50%;
     background: var(--color);
   }
-  .color-option[aria-pressed='true'] {
+  .color-option[aria-pressed='true']::before {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
