@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import {
   timeEntrySnapshot,
+  type Booked,
   type OccurrenceView,
   type TimeEntryView,
   type TimeTrackerStatus,
@@ -77,7 +78,9 @@ interface Served {
   entries?: TimeEntryView[]
   occurrences?: OccurrenceView[]
   /** What `book_tracking` answers. */
-  booked?: unknown
+  booked?: Booked
+  /** Holds range reads until resolved, for immediate-display tests. */
+  rangeGate?: Promise<void>
   /** What `get_tracking_suggestion` answers. */
   suggestion?: unknown
   /** What `get_last_used_choice` answers (#126). */
@@ -90,8 +93,11 @@ interface Served {
   preferencesError?: unknown
   /** What `book_tracking` rejects with, instead of answering. */
   bookError?: unknown
+  /** Holds `undo_tracking` answers until resolved. */
+  undoGate?: Promise<void>
   updateError?: unknown
   undoError?: unknown
+  failRangeAfterUndoReads?: number
   /** Holds `update_time_entry` answers until resolved (#126 review). */
   updateGate?: Promise<unknown>
 }
@@ -99,6 +105,8 @@ interface Served {
 function serve(served: Served) {
   const calls: [string, Args][] = []
   const live = (served.entries ?? []).map((one) => ({ ...one }))
+  let undoFailed = false
+  let readsAfterUndo = 0
   mockIPC(
     (cmd, args) => {
       calls.push([cmd, args as Args])
@@ -106,7 +114,19 @@ function serve(served: Served) {
         case 'list_calendars':
           return calendars
         case 'get_range':
-          return { occurrences: served.occurrences ?? [], timeEntries: live }
+          if (
+            undoFailed &&
+            served.failRangeAfterUndoReads !== undefined &&
+            readsAfterUndo++ >= served.failRangeAfterUndoReads
+          ) {
+            throw { kind: 'internal', message: 'range unavailable' }
+          }
+          return served.rangeGate
+            ? served.rangeGate.then(() => ({
+                occurrences: served.occurrences ?? [],
+                timeEntries: live,
+              }))
+            : { occurrences: served.occurrences ?? [], timeEntries: live }
         case 'sync_activity':
           return false
         case 'sync_outcomes':
@@ -166,13 +186,28 @@ function serve(served: Served) {
         case 'get_customer_booking_preferences':
           if (served.preferencesError) throw served.preferencesError
           return served.preferences ?? []
-        case 'book_tracking':
+        case 'book_tracking': {
+          if (served.bookError) throw served.bookError
+          const entry = served.booked?.entry
+          if (entry && !live.some((one) => one.id === entry.id)) live.push(entry)
+          return served.booked
+        }
         case 'restore_deleted_time_entry':
           if (served.bookError) throw served.bookError
           return served.booked
-        case 'undo_tracking':
-          if (served.undoError) throw served.undoError
-          return { occurrenceId: (args as Args).entryId }
+        case 'undo_tracking': {
+          if (served.undoError) {
+            undoFailed = true
+            throw served.undoError
+          }
+          const undo = () => {
+            const { entryId } = args as { entryId: number }
+            const index = live.findIndex((one) => one.id === entryId)
+            if (index >= 0) live.splice(index, 1)
+            return { occurrenceId: null }
+          }
+          return served.undoGate ? served.undoGate.then(undo) : undo()
+        }
       }
       throw new Error(`unexpected command ${cmd}`)
     },
@@ -520,6 +555,28 @@ test('b books a Time entry without an Event, pre-filled from the last-used choic
   expect(await screen.findByText(/Booked 1h/)).toBeTruthy()
 })
 
+test('a confirmed Time entry appears before the range reload finishes', async () => {
+  const served: Served = { tracker: ada, booked: manualBooked, lastUsed }
+  const calls = serve(served)
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /W51/ })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  let releaseRange!: () => void
+  served.rangeGate = new Promise<void>((resolve) => {
+    releaseRange = resolve
+  })
+
+  try {
+    await fireEvent.keyDown(window, { key: 'b' })
+    await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+    await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+    expect(await screen.findByRole('button', { name: /Planning, Acme, Meetings/ })).toBeTruthy()
+  } finally {
+    releaseRange()
+  }
+})
+
 test('a plain click in the empty lane opens a one-hour Time entry from the click (#126)', async () => {
   const calls = serve({ tracker: ada, entries: [mockups], booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
@@ -630,6 +687,131 @@ test('Undo after a manual booking deletes only the new Time entry (#126)', async
   await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
 
   await waitFor(() => expect(calls).toContainEqual(['undo_tracking', { entryId: 900 }]))
+})
+
+test.each([
+  ['Ctrl+Z', 'shortcut'],
+  ['toast Undo', 'toast'],
+] as const)('%s removes a booked Time entry before Clockodo confirms Undo', async (_, action) => {
+  let releaseUndo!: () => void
+  const served: Served = {
+    tracker: ada,
+    entries: [mockups],
+    booked: manualBooked,
+    lastUsed,
+    undoGate: new Promise<void>((resolve) => {
+      releaseUndo = resolve
+    }),
+  }
+  const calls = serve(served)
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Mockups, Acme · Website/ })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+  const entryName = /Planning, Acme, Meetings/
+  await screen.findByRole('button', { name: entryName })
+
+  try {
+    if (action === 'shortcut') {
+      await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    } else {
+      await fireEvent.click(await screen.findByRole('button', { name: /Undo/ }))
+    }
+    await waitFor(() =>
+      expect(calls).toContainEqual(['undo_tracking', { entryId: manualBooked.entry.id }]),
+    )
+    expect(screen.queryByRole('button', { name: entryName })).toBeNull()
+    expect(screen.getByRole('button', { name: /Mockups, Acme · Website/ })).toBeTruthy()
+
+    const readsBeforeChange = calls.filter(([cmd]) => cmd === 'get_range').length
+    await emit('timeEntriesChanged')
+    await waitFor(() =>
+      expect(calls.filter(([cmd]) => cmd === 'get_range').length).toBeGreaterThan(
+        readsBeforeChange,
+      ),
+    )
+    expect(screen.queryByRole('button', { name: entryName })).toBeNull()
+
+    const readsBeforeUndoCompletes = calls.filter(([cmd]) => cmd === 'get_range').length
+    releaseUndo()
+    await waitFor(() =>
+      expect(calls.filter(([cmd]) => cmd === 'get_range').length).toBeGreaterThan(
+        readsBeforeUndoCompletes,
+      ),
+    )
+    expect(screen.queryByRole('button', { name: entryName })).toBeNull()
+  } finally {
+    releaseUndo()
+  }
+})
+
+test('a failed Time entry Undo restores the Clockodo entry after resync', async () => {
+  const calls = serve({
+    tracker: ada,
+    booked: manualBooked,
+    lastUsed,
+    undoError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+    failRangeAfterUndoReads: 1,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /W51/ })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+  await screen.findByRole('button', { name: /Planning, Acme, Meetings/ })
+  await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+
+  await waitFor(() => {
+    const undo = calls.findIndex(([cmd]) => cmd === 'undo_tracking')
+    const refresh = calls.findIndex(
+      ([cmd], index) => index > undo && cmd === 'refresh_time_entries',
+    )
+    const range = calls.findIndex(([cmd], index) => index > refresh && cmd === 'get_range')
+    expect(undo).toBeGreaterThan(-1)
+    expect(refresh).toBeGreaterThan(undo)
+    expect(range).toBeGreaterThan(refresh)
+  })
+  expect(await screen.findByRole('button', { name: /Planning, Acme, Meetings/ })).toBeTruthy()
+  expect(await screen.findByText('Clockodo did not answer')).toBeTruthy()
+})
+
+test('a pending Time entry Undo still warns about overlapping bookings', async () => {
+  let releaseUndo!: () => void
+  const calls = serve({
+    tracker: ada,
+    booked: manualBooked,
+    lastUsed,
+    undoGate: new Promise<void>((resolve) => {
+      releaseUndo = resolve
+    }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+  await screen.findByRole('button', { name: /Planning, Acme, Meetings/ })
+  try {
+    await fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('undo_tracking'))
+    expect(screen.queryByRole('button', { name: /Planning, Acme, Meetings/ })).toBeNull()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Time entries' }))
+    const grid = document.querySelector<HTMLElement>('.grid')!
+    grid.getBoundingClientRect = () => new DOMRect(0, 0, 700, 24 * 60)
+    const column = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+    const at = { clientX: ((column.left + column.width * 0.82) / 100) * 700, clientY: 10 * 60 }
+    await fireEvent.pointerDown(grid, { ...at, button: 0, pointerId: 1 })
+    await fireEvent.pointerUp(grid, { ...at, pointerId: 1 })
+    expect(await screen.findByText(/Overlaps 1h of tracked time/)).toBeTruthy()
+    releaseUndo()
+    await waitFor(() => expect(screen.queryByText(/Overlaps 1h of tracked time/)).toBeNull())
+  } finally {
+    releaseUndo()
+  }
 })
 
 test('clicking a lane entry edits it, and Undo writes the old fields back (#126)', async () => {
