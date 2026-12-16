@@ -676,6 +676,59 @@ test('a range that already lists the booking draws it once, not beside its proje
   )
 })
 
+test('a pre-existing overlapping entry does not swallow the in-flight projection (#241 review)', async () => {
+  const existing = {
+    ...mockups,
+    id: 800,
+    start: '2026-12-16T10:30:00Z',
+    end: '2026-12-16T11:30:00Z',
+    project: null,
+    projectId: null,
+    service: 'Meetings',
+    serviceId: 5,
+    text: 'Earlier work',
+  }
+  const entry = {
+    ...manualBooked.entry,
+    start: '2026-12-16T10:30:00Z',
+    end: '2026-12-16T11:30:00Z',
+  }
+  let releaseBook!: () => void
+  const served: Served = {
+    tracker: ada,
+    entries: [existing],
+    lastUsed,
+    booked: { entry, occurrenceId: null },
+    bookGate: new Promise<void>((resolve) => (releaseBook = resolve)),
+  }
+  const calls = serve(served)
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Earlier work/ })
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+
+  // A refresh whose range holds the earlier entry: it was there before the
+  // booking, so it is not this booking's confirmation — the projection
+  // stays visible beside it, still marked in flight.
+  const reads = calls.filter(([cmd]) => cmd === 'get_range').length
+  await emit('timeEntriesChanged', null)
+  await waitFor(() =>
+    expect(calls.filter(([cmd]) => cmd === 'get_range').length).toBeGreaterThan(reads),
+  )
+  const temporary = screen.getByRole('button', { name: /^Acme, Meetings, 10:30/ })
+  expect(temporary.getAttribute('aria-busy')).toBe('true')
+  expect(screen.getByRole('button', { name: /Earlier work/ })).toBeTruthy()
+
+  releaseBook()
+  expect(await screen.findByText(/Booked 1h/)).toBeTruthy()
+  // The confirmed entry replaces the projection; the earlier one remains.
+  expect(screen.getByRole('button', { name: /^Planning, Acme, Meetings, 10:30/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /^Acme, Meetings, 10:30/ })).toBeNull()
+  expect(screen.getByRole('button', { name: /Earlier work/ })).toBeTruthy()
+})
+
 test('a failed booking stops claiming the Time entry and says why (#221)', async () => {
   serve({
     tracker: ada,

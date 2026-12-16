@@ -504,6 +504,45 @@ test('a created Event is drawn at once and settles from the core, and a stale pu
   expect(screen.getAllByRole('article', { name: /Focus/ })).toHaveLength(1)
 })
 
+test('an All-day Event created in the popover previews in the all-day row at once (#241 review)', async () => {
+  let releaseCreate!: () => void
+  const createGate = new Promise<void>((resolve) => (releaseCreate = resolve))
+  const created = timed('Trip', '2026-12-17T00:00:00Z', '2026-12-18T00:00:00Z', {
+    allDay: true,
+    start: '2026-12-17',
+    end: '2026-12-18',
+    pending: true,
+  })
+  serve([], {
+    create_event: () => createGate.then(() => result([created])),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14.5))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Trip' } })
+  await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+  await fireEvent.keyDown(within(popover).getByRole('checkbox', { name: 'All day' }), {
+    key: 'Enter',
+  })
+
+  // The dashed preview stands in the all-day row before the core answers.
+  const preview = screen.getByRole('article', { name: 'Trip, all day' })
+  expect(preview.className).toContain('ghost')
+  expect(preview.getAttribute('data-key')).toBe('-1/new/')
+
+  releaseCreate()
+  // The core's bar replaces the preview, never doubling it.
+  await waitFor(() => {
+    const bars = screen.getAllByRole('article', { name: 'Trip, all day' })
+    expect(bars).toHaveLength(1)
+    expect(bars[0].getAttribute('data-key')).toBe('1/Trip/')
+  })
+})
+
 test('empty custom reminder does not select At start, but explicit zero does', async () => {
   serve([])
   render(WeekView, { zone: 'UTC' })
@@ -1230,6 +1269,37 @@ test('a deleted Event leaves at once, and a stale range read does not resurrect 
   releaseRange()
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull()
+})
+
+test('deleting a Series hides every shown Occurrence the scope covers, before the core answers (#241 review)', async () => {
+  let releaseDelete!: () => void
+  const deleteGate = new Promise<void>((resolve) => (releaseDelete = resolve))
+  const monday = timed('Standup', '2026-12-14T09:00:00Z', '2026-12-14T09:15:00Z', {
+    isSeries: true,
+    id: { calendarId: 1, uid: 'series', recurrenceId: '20261214' },
+  })
+  const tuesday = timed('Standup', '2026-12-15T09:00:00Z', '2026-12-15T09:15:00Z', {
+    isSeries: true,
+    isFirst: false,
+    id: { calendarId: 1, uid: 'series', recurrenceId: '20261215' },
+  })
+  serve([monday, tuesday], {
+    delete_event: () => deleteGate.then(() => ({ upserted: [], removed: [monday.id, tuesday.id] })),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findAllByRole('article', { name: /Standup/ })
+
+  // The Tuesday Occurrence: the prompt offers every scope for it.
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  await fireEvent.click(await screen.findByRole('option', { name: /^All/ }))
+
+  // Both Occurrences leave at once, not just the selected one.
+  expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull()
+
+  releaseDelete()
+  await waitFor(() => expect(screen.queryByRole('article', { name: /Standup/ })).toBeNull())
 })
 
 test('a failed Event deletion brings it back from the core (#221)', async () => {

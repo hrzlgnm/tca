@@ -246,6 +246,10 @@
   // as a temporary entry under its operation's own negative id, a deletion
   // hides the entry. Both settle by identity, exactly once.
   let projectedEntries = $state<TimeEntryView[]>([])
+  /** Entry ids the lane already held when each booking was projected (#241
+   * review): an entry from before is not that booking's confirmation, so an
+   * allowed overlapping booking keeps its own projection visible. */
+  let projectionKnown = $state<Map<number, ReadonlySet<number>>>(new Map())
   let deletingEntries = $state<ReadonlySet<number>>(new Set())
   let operationKey = 0
   /** Projections a range read has not already confirmed (#221): Clockodo's
@@ -253,18 +257,19 @@
    * the real entry. A range can only be matched to a projection by its exact
    * booked span and choice; the answer still settles it by operation key. */
   const pendingProjections = $derived(
-    projectedEntries.filter(
-      (projection) =>
-        !timeEntries.some(
-          (entry) =>
-            entry.start === projection.start &&
-            entry.end === projection.end &&
-            entry.customerId === projection.customerId &&
-            entry.projectId === projection.projectId &&
-            entry.subprojectId === projection.subprojectId &&
-            entry.serviceId === projection.serviceId,
-        ),
-    ),
+    projectedEntries.filter((projection) => {
+      const known = projectionKnown.get(projection.id)
+      return !timeEntries.some(
+        (entry) =>
+          !known?.has(entry.id) &&
+          entry.start === projection.start &&
+          entry.end === projection.end &&
+          entry.customerId === projection.customerId &&
+          entry.projectId === projection.projectId &&
+          entry.subprojectId === projection.subprojectId &&
+          entry.serviceId === projection.serviceId,
+      )
+    }),
   )
   const shownTimeEntries = $derived([
     ...timeEntries.filter((entry) => !deletingEntries.has(entry.id)),
@@ -702,7 +707,9 @@
       })),
     ].sort((a, b) => a.day - b.day || a.start - b.start),
   )
-  const bars = $derived(view === 'entries' ? [] : placeAllDay(shown, visibleDays))
+  // The all-day row draws the core's Occurrences and a ghost preview alike
+  // (#241 review): a preview stands in until the core answers.
+  const bars = $derived(view === 'entries' ? [] : placeAllDay([...shown, ...ghosts], visibleDays))
   const allDayRows = $derived(Math.max(1, ...bars.map((bar) => bar.row + 1)))
 
   /** A timed view of `start`..`end` with nothing else known. */
@@ -980,12 +987,17 @@
   function project(fields: RequestedEntry): number {
     const key = --operationKey
     projectedEntries = [...projectedEntries, { ...fields, id: key, clipped: false }]
+    projectionKnown = new Map(projectionKnown).set(key, new Set(timeEntries.map((one) => one.id)))
     return key
   }
 
   /** Drops a projection by its operation key, exactly once. */
   function settle(key: number | null) {
-    if (key !== null) projectedEntries = projectedEntries.filter((one) => one.id !== key)
+    if (key === null) return
+    projectedEntries = projectedEntries.filter((one) => one.id !== key)
+    const next = new Map(projectionKnown)
+    next.delete(key)
+    projectionKnown = next
   }
 
   function booked(result: Booked, key: number | null) {
@@ -1349,6 +1361,22 @@
     return sent
   }
 
+  /** The keys of every shown Occurrence a Delete's scope covers: just the
+   * one, or the whole Series — from the chosen Occurrence on, for "this and
+   * following" (#241 review). */
+  function coveredBy(occurrence: OccurrenceView, scope: Scope): string[] {
+    if (scope === 'thisOne') return [key(occurrence)]
+    const series = shown.filter(
+      (one) => one.id.calendarId === occurrence.id.calendarId && one.id.uid === occurrence.id.uid,
+    )
+    if (scope === 'all') return series.map(key)
+    // A Series is one kind throughout, so its starts compare alike.
+    const startsAt = (one: OccurrenceView) =>
+      typeof one.start === 'string' ? one.start : one.start.instantUtc
+    const from = startsAt(occurrence)
+    return series.filter((one) => startsAt(one) >= from).map(key)
+  }
+
   function remove(occurrence: OccurrenceView) {
     if (occurrence.readOnly) return say(readOnlyReason(occurrence))
     // A staged move's timer must not replace this Delete prompt.
@@ -1358,16 +1386,18 @@
       staged = null
     }
     const run = (scope: Scope) => {
-      // Gone at once, before the core answers (#221); a pull cannot bring
-      // it back while hidden, and a failure clears the hide so the
-      // authoritative range shows it again.
-      const hidden = key(occurrence)
-      deletingOccurrences = new Set(deletingOccurrences).add(hidden)
+      // Gone at once, before the core answers (#221): every shown
+      // Occurrence the chosen scope covers, not just the selected one
+      // (#241 review). A pull cannot bring one back while hidden, and a
+      // failure clears the hide so the authoritative range shows them
+      // again.
+      const hidden = coveredBy(occurrence, scope)
+      deletingOccurrences = new Set([...deletingOccurrences, ...hidden])
       return change(`Deleted “${occurrence.title}”`, () =>
         deleteEvent(occurrence.id, scope, zone),
       ).finally(() => {
         const next = new Set(deletingOccurrences)
-        next.delete(hidden)
+        for (const one of hidden) next.delete(one)
         deletingOccurrences = next
       })
     }
@@ -2604,21 +2634,23 @@
       {#each bars as bar (key(bar.occurrence) + '/all-day')}
         {@const first = cols[bar.first]}
         {@const last = cols[bar.first + bar.span - 1]}
+        {@const ghostBar = isGhost(bar.occurrence)}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
         <article
           class="ad"
+          class:ghost={ghostBar}
           class:selected={key(bar.occurrence) === selectedKey}
           data-key={key(bar.occurrence)}
           aria-label="{bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter
             ? ' ›'
             : ''}, all day"
           aria-current={key(bar.occurrence) === selectedKey || undefined}
-          onclick={() => openPopover(bar.occurrence)}
+          onclick={() => ghostBar || openPopover(bar.occurrence)}
           style="left:calc({first.left}% + 3px); width:calc({last.left +
             last.width -
-            first.left}% - 6px); top:{bar.row * 24 + 4}px; --c:{colorOf.get(
-            bar.occurrence.id.calendarId,
-          )}"
+            first.left}% - 6px); top:{bar.row * 24 + 4}px; --c:{ghostBar
+            ? 'var(--accent)'
+            : colorOf.get(bar.occurrence.id.calendarId)}"
         >
           {bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter ? ' ›' : ''}
         </article>
@@ -3299,6 +3331,14 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  /* A preview stands in for an Event the core is still creating (#241
+   * review): drawn, never clicked. */
+  .ad.ghost {
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    border: 1.5px dashed color-mix(in srgb, var(--accent) 60%, transparent);
+    color: var(--fg);
+    pointer-events: none;
   }
 
   .scroll {
