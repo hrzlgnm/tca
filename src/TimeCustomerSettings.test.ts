@@ -4,7 +4,23 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, expect, test } from 'vitest'
-import TimeCustomerBookingPreferences from './TimeCustomerBookingPreferences.svelte'
+import TimeCustomerSettings from './TimeCustomerSettings.svelte'
+
+const acmeColor = {
+  customerId: 1,
+  customer: 'Acme',
+  clockodoColor: 3,
+  overrideColor: null,
+  colorCode: 3,
+}
+
+const colorProps = {
+  customerColors: [acmeColor],
+  colorsLoading: false,
+  savingColor: false,
+  colorStatusError: '',
+  onChooseCustomerColor: async () => {},
+}
 
 afterEach(async () => {
   cleanup()
@@ -14,6 +30,7 @@ afterEach(async () => {
 
 test('settings show current names, stale saved values and an accessible disabled control', async () => {
   const calls: [string, Record<string, unknown>][] = []
+  let disabledState = true
   mockIPC(
     (cmd, args) => {
       calls.push([cmd, args as Record<string, unknown>])
@@ -28,7 +45,7 @@ test('settings show current names, stale saved values and an accessible disabled
               project: 'Old project name',
               serviceId: 99,
               service: 'Archived service',
-              disabled: true,
+              disabled: disabledState,
             },
           ]
         case 'get_clockodo_pickers':
@@ -47,6 +64,7 @@ test('settings show current names, stale saved values and an accessible disabled
             services: [{ id: 5, name: 'Meetings' }],
           }
         case 'set_customer_booking_disabled':
+          disabledState = (args as { disabled: boolean }).disabled
           return null
       }
       throw new Error(`unexpected command ${cmd}`)
@@ -54,18 +72,24 @@ test('settings show current names, stale saved values and an accessible disabled
     { shouldMockEvents: true },
   )
 
-  render(TimeCustomerBookingPreferences)
+  render(TimeCustomerSettings, colorProps)
   expect(await screen.findByText('Acme')).toBeTruthy()
+  const disabled = screen.getByRole('checkbox', { name: 'Hide Acme from booking choices' })
+  await waitFor(() => expect((disabled as HTMLInputElement).checked).toBe(true))
+  const choices = screen.getByText('Show color and booking choices').closest('details')
+  expect(choices?.open).toBe(false)
+  await fireEvent.click(disabled)
+  await waitFor(() => expect(choices?.open).toBe(true))
+
   const project = await screen.findByRole('combobox', { name: 'Default Project for Acme' })
+  expect(project.closest('details')).toBe(choices)
+  expect(choices?.querySelector('[aria-label="Magenta for Acme"]')).toBeTruthy()
   expect((project as HTMLSelectElement).value).toBe('project:10')
   expect(screen.getByRole('option', { name: 'Website' })).toBeTruthy()
   const service = screen.getByRole('combobox', { name: 'Default Service for Acme' })
   expect((service as HTMLSelectElement).value).toBe('service:99')
   expect(screen.getByRole('option', { name: 'Unavailable: Archived service' })).toBeTruthy()
 
-  const disabled = screen.getByRole('checkbox', { name: 'Hide Acme from booking choices' })
-  expect((disabled as HTMLInputElement).checked).toBe(true)
-  await fireEvent.click(disabled)
   await waitFor(() => {
     expect(calls).toContainEqual([
       'set_customer_booking_disabled',
@@ -105,7 +129,7 @@ test('stale defaults can be cleared when current Clockodo picker data is unavail
     { shouldMockEvents: true },
   )
 
-  render(TimeCustomerBookingPreferences)
+  render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
   expect(await screen.findByText(/Clockodo is offline/)).toBeTruthy()
   expect(screen.getByText('Unavailable: Archived project')).toBeTruthy()
   const clear = screen.getByRole('button', {
