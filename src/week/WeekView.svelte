@@ -377,9 +377,15 @@
       if (current !== loads) return
       calendars = listed
       calendarsLoaded = true
-      occurrences = range.occurrences
+      let shownOccurrences = range.occurrences
+      const projection = pendingUndoProjection
+      if (projection && projection.from === week[0] && projection.to === week[6]) {
+        projection.latestRange = range.occurrences
+        shownOccurrences = projectedUndoOccurrences(range.occurrences, projection, week)
+      }
+      occurrences = shownOccurrences
       timeEntries = range.timeEntries ?? []
-      refreshOpen(range.occurrences)
+      refreshOpen(shownOccurrences)
       error = null
     } catch (err) {
       if (current === loads) error = apiError(err).message
@@ -786,6 +792,15 @@
     /** Occurrences introduced by a creation, for immediate Undo display. */
     removeOccurrences?: OccurrenceView[]
   }
+  interface UndoProjection {
+    entry: Entry
+    from: IsoDate
+    to: IsoDate
+    before: OccurrenceView[]
+    changedKeys: Set<string>
+    latestRange: OccurrenceView[] | null
+  }
+  let pendingUndoProjection: UndoProjection | null = null
   const undoable = (entry: Entry | undefined) =>
     !!entry &&
     (entry.changeId !== null ||
@@ -805,30 +820,83 @@
     occurrence.id.uid === id.uid &&
     (id.recurrenceId === null || occurrence.id.recurrenceId === id.recurrenceId)
 
-  /** Applies a calendar change's inverse before awaiting core Undo. */
-  function optimisticUndo(entry: Entry) {
-    let next = occurrences
+  function projectedUndoOccurrences(
+    source: OccurrenceView[],
+    projection: UndoProjection,
+    week: IsoDate[],
+  ) {
+    const { entry, changedKeys } = projection
+    let next = source
     if (entry.restoreOccurrences) {
       const restore = entry.restoreOccurrences.filter(
         (occurrence) =>
-          touchesDays(occurrence, days, zone).length > 0 &&
+          !changedKeys.has(key(occurrence)) &&
+          touchesDays(occurrence, week, zone).length > 0 &&
           !next.some((current) => key(current) === key(occurrence)),
       )
       next = [...next, ...restore]
     }
     if (entry.removeOccurrences?.length) {
-      const remove = new Set(entry.removeOccurrences.map(key))
+      const remove = new Set(
+        entry.removeOccurrences.map(key).filter((identity) => !changedKeys.has(identity)),
+      )
       next = next.filter((occurrence) => !remove.has(key(occurrence)))
     }
-    if (next.length === occurrences.length) return null
-    const before = occurrences
-    ++loads
+    return next
+  }
+
+  /** Applies a calendar change's inverse before awaiting core Undo. */
+  function optimisticUndo(entry: Entry) {
+    if (entry.restoreOccurrences === undefined && entry.removeOccurrences === undefined) return null
+    const projection: UndoProjection = {
+      entry,
+      from: days[0],
+      to: days[6],
+      before: occurrences,
+      changedKeys: new Set(),
+      latestRange: null,
+    }
+    const next = projectedUndoOccurrences(occurrences, projection, days)
+    pendingUndoProjection = projection
+    if (next.length !== occurrences.length) {
+      ++loads
+      occurrences = next
+    }
+    return projection
+  }
+
+  function rollbackUndo(projection: UndoProjection) {
+    if (projection.from !== days[0] || projection.to !== days[6]) return
+    const source = projection.latestRange ?? projection.before
+    const identities = new Set(
+      [
+        ...(projection.entry.restoreOccurrences ?? []),
+        ...(projection.entry.removeOccurrences ?? []),
+      ]
+        .map(key)
+        .filter((identity) => !projection.changedKeys.has(identity)),
+    )
+    let next = occurrences
+    for (const identity of identities) {
+      next = next.filter((occurrence) => key(occurrence) !== identity)
+      const authoritative = source.find((occurrence) => key(occurrence) === identity)
+      if (authoritative) next = [...next, authoritative]
+    }
     occurrences = next
-    return { before, load: loads }
   }
 
   /** The core's answer, shown until the next pull brings the same. */
   function absorb(result: MutationResult, selectStart?: string) {
+    if (pendingUndoProjection) {
+      for (const occurrence of occurrences) {
+        if (result.removed.some((id) => removedBy(id, occurrence))) {
+          pendingUndoProjection.changedKeys.add(key(occurrence))
+        }
+      }
+      for (const occurrence of result.upserted) {
+        pendingUndoProjection.changedKeys.add(key(occurrence))
+      }
+    }
     let next = occurrences.filter(
       (occurrence) => !result.removed.some((id) => removedBy(id, occurrence)),
     )
@@ -940,6 +1008,7 @@
         }
       } else if (entry.bookedEntryId !== undefined) await undoTracking(entry.bookedEntryId)
       else await undoChange(entry.changeId!)
+      if (pendingUndoProjection === optimistic) pendingUndoProjection = null
       done = done.filter((other) => other !== entry)
       if (entry.apply) undone = [...undone, entry]
       if (!dismissingUndoToast) say(`Undone: ${entry.label}`)
@@ -964,7 +1033,10 @@
       )
         await resync()
       else if (entry.restoreOccurrences !== undefined || entry.removeOccurrences !== undefined) {
-        if (optimistic && loads === optimistic.load) occurrences = optimistic.before
+        if (optimistic && pendingUndoProjection === optimistic) {
+          rollbackUndo(optimistic)
+          pendingUndoProjection = null
+        }
         await load()
       }
     } finally {
@@ -977,11 +1049,18 @@
     if (!entry?.apply || stepping) return
     stepping = true
     try {
+      const before = occurrences.slice()
       const result = await entry.apply()
       // Off the redo list only once it is done again: a refused redo
       // stays to try later.
       undone = undone.filter((other) => other !== entry)
-      const again = { ...entry, changeId: result.changeId }
+      const again: Entry = { ...entry, changeId: result.changeId }
+      if (entry.restoreOccurrences !== undefined) {
+        again.restoreOccurrences = before.filter((occurrence) =>
+          result.removed.some((id) => removedBy(id, occurrence)),
+        )
+      }
+      if (entry.removeOccurrences !== undefined) again.removeOccurrences = result.upserted
       done = [...done, again]
       absorb(result)
       say(entry.label, again)
