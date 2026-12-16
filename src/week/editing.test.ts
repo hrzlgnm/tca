@@ -402,8 +402,7 @@ test('choosing another Calendar in the popover moves the Event whole, without a 
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
   const popover = await openFirst('Standup')
-  const select = within(popover).getByLabelText('Calendar') as HTMLSelectElement
-  await fireEvent.change(select, { target: { value: '2' } })
+  await chooseCalendar(popover, 'Home')
   const title = within(popover).getByRole('textbox', { name: 'Title' })
   await fireEvent.keyDown(title, { key: 'Enter' })
   await waitFor(() =>
@@ -421,6 +420,91 @@ test('choosing another Calendar in the popover moves the Event whole, without a 
   )
 })
 
+test('the Calendar picker opens from the keyboard, moves, and picks without saving', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const picker = within(popover).getByRole('combobox', { name: 'Calendar' })
+  expect(picker.getAttribute('aria-expanded')).toBe('false')
+
+  // Closed, the arrows change the Calendar directly, as a native select does.
+  await fireEvent.keyDown(picker, { key: 'ArrowDown' })
+  expect(picker.textContent).toContain('Home')
+  await fireEvent.keyDown(picker, { key: 'ArrowUp' })
+  expect(picker.textContent).toContain('Work')
+
+  await fireEvent.keyDown(picker, { key: 'Enter' })
+  expect(picker.getAttribute('aria-expanded')).toBe('true')
+  const list = within(popover).getByRole('listbox', { name: 'Calendar' })
+  const options = within(list).getAllByRole('option')
+  expect(options.map((option) => option.textContent?.trim())).toEqual(['Work', 'Home'])
+  expect(options.map((option) => option.getAttribute('aria-selected'))).toEqual(['true', 'false'])
+  expect(picker.getAttribute('aria-activedescendant')).toBe(options[0].id)
+
+  // Typing a name jumps to it; the value only changes on Enter.
+  await fireEvent.keyDown(picker, { key: 'h' })
+  expect(picker.getAttribute('aria-activedescendant')).toBe(options[1].id)
+  await fireEvent.keyDown(picker, { key: 'Enter' })
+  expect(picker.textContent).toContain('Home')
+  expect(picker.getAttribute('aria-expanded')).toBe('false')
+  expect(screen.queryByRole('listbox', { name: 'Calendar' })).toBeNull()
+  expect(screen.getByRole('dialog', { name: 'Standup' })).toBe(popover)
+  expect(sent).toEqual([])
+})
+
+test('Escape in an open Calendar list closes only the list', async () => {
+  serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const picker = within(popover).getByRole('combobox', { name: 'Calendar' })
+  await fireEvent.click(picker)
+  expect(within(popover).getByRole('listbox', { name: 'Calendar' })).toBeTruthy()
+
+  await fireEvent.keyDown(picker, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Calendar' })).toBeNull())
+  expect(screen.getByRole('dialog', { name: 'Standup' })).toBe(popover)
+  expect(picker.textContent).toContain('Work')
+})
+
+test('clicking outside an open Calendar list closes it without changing the choice', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const picker = within(popover).getByRole('combobox', { name: 'Calendar' })
+  await fireEvent.click(picker)
+  expect(within(popover).getByRole('listbox', { name: 'Calendar' })).toBeTruthy()
+
+  await fireEvent.pointerDown(within(popover).getByRole('textbox', { name: 'Location' }))
+  await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Calendar' })).toBeNull())
+  expect(screen.getByRole('dialog', { name: 'Standup' })).toBe(popover)
+  expect(picker.textContent).toContain('Work')
+  expect(sent).toEqual([])
+})
+
+test('an existing Event offers only its own Account’s Calendars in the picker', async () => {
+  const own = { gone: false, readOnly: false, disabled: false, hidden: false }
+  serve([standup()], {
+    list_calendars: () => [
+      { id: 1, accountId: 1, name: 'Work', color: '#6e56cf', ...own },
+      { id: 2, accountId: 1, name: 'Home', color: '#0b8fd6', ...own },
+      { id: 3, accountId: 2, name: 'Other', color: '#12a37f', ...own },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const picker = within(popover).getByRole('combobox', { name: 'Calendar' })
+  await fireEvent.click(picker)
+  expect(
+    within(popover)
+      .getAllByRole('option')
+      .map((option) => option.textContent?.trim()),
+  ).toEqual(['Work', 'Home'])
+})
+
 test('dragging on empty grid opens a new Event popover, and Enter creates it', async () => {
   const sent = serve([])
   render(WeekView, { zone: 'UTC' })
@@ -432,9 +516,7 @@ test('dragging on empty grid opens a new Event popover, and Enter creates it', a
   expect((within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement).value).toBe(
     '',
   )
-  await fireEvent.change(within(popover).getByRole('combobox', { name: 'Calendar' }), {
-    target: { value: '2' },
-  })
+  await chooseCalendar(popover, 'Home')
   const title = within(popover).getByRole('textbox', { name: 'Title' })
   await fireEvent.input(title, { target: { value: 'Focus' } })
   await fireEvent.keyDown(title, { key: 'Enter' })
@@ -1116,8 +1198,8 @@ test('a new Event moves off a Calendar that turns read-only, and keeps its draft
   await screen.findByRole('button', { name: /W51/ })
   await drag(sizeGrid(), point(3, 13), point(3, 14.5))
   const popover = await screen.findByRole('dialog', { name: 'New Event' })
-  const picker = within(popover).getByRole('combobox', { name: 'Calendar' }) as HTMLSelectElement
-  expect(picker.value).toBe('1')
+  const picker = within(popover).getByRole('combobox', { name: 'Calendar' })
+  expect(picker.textContent).toContain('Work')
   const title = within(popover).getByRole('textbox', { name: 'Title' })
   await fireEvent.input(title, { target: { value: 'Focus' } })
 
@@ -1125,11 +1207,13 @@ test('a new Event moves off a Calendar that turns read-only, and keeps its draft
     calendar.id === 1 ? { ...calendar, readOnly: true } : calendar,
   )
   await emit('calendarChanged', { calendarIds: [1] })
-  await waitFor(() => expect(picker.value).toBe('2'))
+  await waitFor(() => expect(picker.textContent).toContain('Home'))
 
   listed = listed.map((calendar) => ({ ...calendar, readOnly: true }))
   await emit('calendarChanged', { calendarIds: [2] })
+  await fireEvent.click(picker)
   await waitFor(() => expect(within(popover).queryAllByRole('option')).toHaveLength(0))
+  await fireEvent.keyDown(picker, { key: 'Escape' })
   await fireEvent.keyDown(title, { key: 'Enter' })
   expect((await within(popover).findByRole('alert')).textContent).toContain('No writable Calendar')
   expect(screen.getByRole('dialog', { name: 'New Event' })).toBe(popover)
@@ -1492,6 +1576,12 @@ async function openFirst(name: string) {
   return screen.findByRole('dialog', { name })
 }
 
+/** Opens the popover's Calendar picker and picks the named Calendar. */
+async function chooseCalendar(popover: HTMLElement, name: string) {
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Calendar' }))
+  await fireEvent.click(within(popover).getByRole('option', { name }))
+}
+
 test('editing an Event reports success without Undo or redo actions', async () => {
   const sent = serve([standup()], {
     get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
@@ -1744,7 +1834,7 @@ test('a Calendar move keeps the selection on the moved card', async () => {
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Standup' })
-  await fireEvent.change(within(popover).getByLabelText('Calendar'), { target: { value: '2' } })
+  await chooseCalendar(popover, 'Home')
   const title = within(popover).getByRole('textbox', { name: 'Title' })
   await fireEvent.keyDown(title, { key: 'Enter' })
   await findToast()
@@ -1784,7 +1874,7 @@ test('a Series Calendar move keeps the selection on the same Occurrence, not the
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Weekly' })
-  await fireEvent.change(within(popover).getByLabelText('Calendar'), { target: { value: '2' } })
+  await chooseCalendar(popover, 'Home')
   await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
   await findToast()
   await waitFor(() => {
@@ -1821,7 +1911,7 @@ test('a Calendar move with a time change selects the occurrence at the new time'
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Weekly' })
-  await fireEvent.change(within(popover).getByLabelText('Calendar'), { target: { value: '2' } })
+  await chooseCalendar(popover, 'Home')
   const day = within(popover).getByLabelText('Day') as HTMLInputElement
   await fireEvent.input(day, { target: { value: '2026-12-18' } })
   await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
@@ -1904,7 +1994,7 @@ test('a daily Series day-shift move selects by requested start, not the collidin
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Daily' })
-  await fireEvent.change(within(popover).getByLabelText('Calendar'), { target: { value: '2' } })
+  await chooseCalendar(popover, 'Home')
   await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '2026-12-18' } })
   await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
   await findToast()
