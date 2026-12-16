@@ -764,6 +764,7 @@ fn create_event_refuses_a_gone_calendar() {
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
+            all_day: false,
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             uid: None,
@@ -900,6 +901,7 @@ fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
+            all_day: false,
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             uid: None,
@@ -929,6 +931,7 @@ fn held_changes_on_a_disabled_calendar_leave_status_but_not_the_removal_count() 
             calendar_id: f.cal.raw(),
             title: "Held".into(),
             location: None,
+            all_day: false,
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             uid: None,
@@ -1360,12 +1363,30 @@ fn update_event_moves_an_event_and_keeps_its_own_clock() {
 }
 
 #[test]
+fn create_event_accepts_an_all_day_date_span() {
+    let mut f = fixture();
+    let new: NewEvent = serde_json::from_value(json!({
+        "calendarId": f.cal.raw(),
+        "title": "Ana visiting",
+        "allDay": true,
+        "start": "2026-12-18",
+        "end": "2026-12-21"
+    }))
+    .unwrap();
+    let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
+    assert_eq!(result["upserted"][0]["allDay"], true);
+    assert_eq!(result["upserted"][0]["start"], "2026-12-18");
+    assert_eq!(result["upserted"][0]["end"], "2026-12-21");
+}
+
+#[test]
 fn create_event_queues_a_new_event_that_shows_at_once() {
     let mut f = fixture();
     let new = NewEvent {
         calendar_id: f.cal.raw(),
         title: "Lunch, with Ana".into(),
         location: Some("Café Lotte".into()),
+        all_day: false,
         start: "2026-12-18T13:00".into(),
         end: "2026-12-18T14:00".into(),
         uid: None,
@@ -1398,6 +1419,7 @@ fn create_event_validates_before_queueing_anything() {
         calendar_id,
         title: title.into(),
         location: None,
+        all_day: false,
         start: start.into(),
         end: end.into(),
         uid: None,
@@ -1561,6 +1583,44 @@ END:VEVENT\r\n\
 END:VCALENDAR\r\n";
 
 #[test]
+fn endpoint_objects_preserve_the_selected_repeated_hour_pass() {
+    let mut f = fixture();
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/night.ics",
+            Some("\"1\""),
+            SECOND_PASS.as_bytes(),
+        )
+        .unwrap();
+    let night = id(f.cal, "night@tca", None);
+    let fields: EventFields = serde_json::from_value(json!({
+        "start": {
+            "local": "2026-10-25T02:30:00",
+            "zoneId": "Europe/Berlin",
+            "instantUtc": "2026-10-25T01:30:00Z"
+        },
+        "end": {
+            "local": "2026-10-25T02:45:00",
+            "zoneId": "Europe/Berlin",
+            "instantUtc": "2026-10-25T01:45:00Z"
+        }
+    }))
+    .unwrap();
+    let result = json_of(
+        contract::update_event(&mut f.store, &night, &fields, Scope::All, "Europe/Berlin").unwrap(),
+    );
+    assert_eq!(
+        result["upserted"][0]["start"]["instantUtc"],
+        "2026-10-25T01:30:00Z"
+    );
+    assert_eq!(
+        result["upserted"][0]["end"]["instantUtc"],
+        "2026-10-25T01:45:00Z"
+    );
+}
+
+#[test]
 fn resizing_only_the_end_keeps_a_start_in_the_repeated_hour() {
     let mut f = fixture();
     f.store
@@ -1600,6 +1660,7 @@ fn a_create_redone_under_its_old_uid_is_found_again() {
         calendar_id: f.cal.raw(),
         title: "Lunch".into(),
         location: None,
+        all_day: false,
         start: "2026-12-18T13:00".into(),
         end: "2026-12-18T14:00".into(),
         uid: uid.map(Into::into),
@@ -1672,6 +1733,7 @@ fn writes_to_a_read_only_calendar_are_refused_and_queue_nothing() {
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
+            all_day: false,
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             uid: None,
@@ -1943,6 +2005,7 @@ fn moving_a_not_yet_synced_event_still_moves_and_undoes() {
             calendar_id: f.cal.raw(),
             title: "Draft".into(),
             location: None,
+            all_day: false,
             start: "2026-12-17T13:00".into(),
             end: "2026-12-17T14:00".into(),
             uid: Some("abc123@tca".into()),

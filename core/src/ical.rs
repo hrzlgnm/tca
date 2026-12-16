@@ -578,9 +578,54 @@ impl EventResource {
 }
 
 impl EventResource {
-    /// A new timed Event, written in UTC: `changes` gives its summary,
-    /// location and times.
-    pub fn compose(uid: &str, stamp: i64, changes: &Changes) -> Result<Vec<u8>, ParseError> {
+    /// A new All-day Event: DATE values with an exclusive DTEND.
+    pub fn compose_all_day(
+        uid: &str,
+        stamp: i64,
+        changes: &Changes,
+        start: &str,
+        end: &str,
+    ) -> Result<Vec<u8>, ParseError> {
+        let date = |text: &str| {
+            text.parse::<jiff::civil::Date>()
+                .map(|value| format!("{:04}{:02}{:02}", value.year(), value.month(), value.day()))
+                .map_err(|err| ParseError(err.to_string()))
+        };
+        let utc = |at: i64| {
+            let at = IcalRecurDateTime::from_seconds(at);
+            format!(
+                "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+                at.year, at.month, at.day, at.hour, at.minute, at.second
+            )
+        };
+        let start = date(start)?;
+        let end = date(end)?;
+        let skeleton = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tca//EN\r\n\
+             BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:{}\r\nDTSTART;VALUE=DATE:{}\r\n\
+             DTEND;VALUE=DATE:{}\r\nSUMMARY:\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            utc(stamp),
+            start,
+            end,
+        );
+        let mut event = Self::parse(skeleton)?;
+        event
+            .try_apply(&Edit::Update(Changes {
+                times: None,
+                ..changes.clone()
+            }))
+            .expect("text fields always apply");
+        Ok(event.to_bytes())
+    }
+
+    /// A new timed Event, written on the Display zone: `changes` gives its
+    /// summary, location and times.
+    pub fn compose(
+        uid: &str,
+        stamp: i64,
+        changes: &Changes,
+        display_zone: &str,
+    ) -> Result<Vec<u8>, ParseError> {
         let (start, end) = changes.times.unwrap_or((stamp, stamp));
         let utc = |at: i64| {
             let at = IcalRecurDateTime::from_seconds(at);
@@ -589,13 +634,29 @@ impl EventResource {
                 at.year, at.month, at.day, at.hour, at.minute, at.second
             )
         };
+        let zone = TimeZone::get(display_zone).unwrap_or(TimeZone::UTC);
+        let wall = |at: i64| {
+            Timestamp::from_second(at)
+                .ok()
+                .map(|timestamp| {
+                    timestamp
+                        .to_zoned_datetime(zone.clone())
+                        .strftime("%Y%m%dT%H%M%S")
+                        .to_string()
+                })
+                .ok_or_else(|| ParseError("time is outside jiff's range".into()))
+        };
+        let start = wall(start)?;
+        let end = wall(end)?;
         let skeleton = format!(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tca//EN\r\n\
-             BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:{}\r\nDTSTART:{}\r\nDTEND:{}\r\n\
+             BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:{}\r\nDTSTART;TZID={}:{}\r\nDTEND;TZID={}:{}\r\n\
              SUMMARY:\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
             utc(stamp),
-            utc(start),
-            utc(end),
+            display_zone,
+            start,
+            display_zone,
+            end,
         );
         let mut event = Self::parse(skeleton)?;
         event

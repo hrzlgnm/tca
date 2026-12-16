@@ -44,6 +44,7 @@ test('calendar commands send the argument names the core reads', async () => {
   const lunch = {
     calendarId: 1,
     title: 'Lunch',
+    allDay: false,
     start: '2026-12-18T13:00',
     end: '2026-12-18T14:00',
   }

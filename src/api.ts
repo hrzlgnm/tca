@@ -460,8 +460,9 @@ export interface EventFields {
   calendarId?: number
   title?: string
   location?: string
-  start?: WallTime
-  end?: WallTime
+  /** A wall-clock edit, or an exact zoned endpoint for repeated-hour times. */
+  start?: WallTime | ZonedTime
+  end?: WallTime | ZonedTime
   /** Relative Reminder offsets in minutes; negative or zero are before start. */
   reminders?: number[]
 }
@@ -470,8 +471,9 @@ export interface NewEvent {
   calendarId: number
   title: string
   location?: string
-  start: WallTime
-  end: WallTime
+  allDay?: boolean
+  start: WallTime | ZonedTime
+  end: WallTime | ZonedTime
   /** Only to redo an undone create under its old UID. */
   uid?: string
   reminders?: number[]

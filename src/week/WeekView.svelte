@@ -1440,6 +1440,7 @@
         start,
         end,
         ...(reminders ? { reminders } : {}),
+        ...(saved.allDay ? { allDay: true } : {}),
         ...(location ? { location } : {}),
       }
       const result = await create(`Created “${title}”`, event)
@@ -1451,7 +1452,9 @@
     await change(
       `Saved “${title}”`,
       () => updateEvent(id, saved.fields, saved.scope, zone),
-      saved.fields.start,
+      typeof saved.fields.start === 'string'
+        ? saved.fields.start
+        : saved.fields.start?.local.slice(0, 16),
     )
   }
 
@@ -3119,6 +3122,7 @@
         occurrence={editing.occurrence}
         detail={editing.detail}
         draft={editing.draft}
+        {zone}
         calendars={writableCalendars}
         onsave={saveEdit}
         ondelete={() => editing?.occurrence && remove(editing.occurrence)}

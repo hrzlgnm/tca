@@ -1551,7 +1551,7 @@ fn an_all_day_event_refuses_new_times_and_stays_as_it_was() {
 }
 
 #[test]
-fn a_composed_event_is_written_in_utc_with_its_text_escaped() {
+fn a_composed_event_is_written_in_the_display_zone_with_its_text_escaped() {
     let raw = EventResource::compose(
         "new@tca",
         ts("2026-12-14T08:00Z").as_second(),
@@ -1564,14 +1564,15 @@ fn a_composed_event_is_written_in_utc_with_its_text_escaped() {
             )),
             reminders: None,
         },
+        "Europe/Berlin",
     )
     .unwrap();
     let text = String::from_utf8(raw.clone()).unwrap();
     for line in [
         "UID:new@tca\r\n",
         "DTSTAMP:20261214T080000Z\r\n",
-        "DTSTART:20261218T120000Z\r\n",
-        "DTEND:20261218T130000Z\r\n",
+        "DTSTART;TZID=Europe/Berlin:20261218T130000\r\n",
+        "DTEND;TZID=Europe/Berlin:20261218T140000\r\n",
         "SUMMARY:Lunch\\, with Ana\r\n",
         "LOCATION:Café Lotte\r\n",
     ] {

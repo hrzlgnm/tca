@@ -6,7 +6,14 @@
      Series Occurrence the scope is asked here after. Invitations and
      other read-only Events show their details, without the form. -->
 <script lang="ts" module>
-  import type { CalendarView, EventFields, OccurrenceDetail, OccurrenceView, Scope } from '../api'
+  import type {
+    CalendarView,
+    EventFields,
+    OccurrenceDetail,
+    OccurrenceView,
+    Scope,
+    ZonedTime,
+  } from '../api'
   import type { WallTime } from './layout'
 
   /** The fields as the popover starts from them. */
@@ -27,12 +34,13 @@
     fields: EventFields
     calendarId: number
     scope: Scope
+    allDay: boolean
   }
 </script>
 
 <script lang="ts">
   import { untrack } from 'svelte'
-  import { addDays, shiftWall, splitWall } from './layout'
+  import { addDays, shiftWall, splitWall, zonedInstants } from './layout'
   import Popover from './Popover.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
 
@@ -41,6 +49,7 @@
     occurrence,
     detail,
     draft,
+    zone,
     calendars,
     onsave,
     ondelete,
@@ -52,6 +61,7 @@
     occurrence: OccurrenceView | null
     detail: OccurrenceDetail | null
     draft: Draft
+    zone: string
     calendars: CalendarView[]
     onsave: (saved: Saved) => void
     ondelete: () => void
@@ -73,6 +83,8 @@
   let day = $state('')
   let from = $state('')
   let to = $state('')
+  let startPass = $state(0)
+  let endPass = $state(0)
   let calendarId = $state(-1)
   let reminderOffsets = $state<number[]>([])
   let customReminder = $state('')
@@ -90,6 +102,16 @@
       day = keep(day, filled ? splitWall(filled.start).day : undefined, splitWall(next.start).day)
       from = keep(from, filled ? time(filled.start) : undefined, time(next.start))
       to = keep(to, filled ? time(filled.end) : undefined, time(next.end))
+      const startOptions = zonedInstants(next.start, zone)
+      const endOptions = zonedInstants(next.end, zone)
+      startPass =
+        typeof occurrence?.start === 'object'
+          ? Math.max(0, startOptions.indexOf(occurrence.start.instantUtc))
+          : 0
+      endPass =
+        typeof occurrence?.end === 'object'
+          ? Math.max(0, endOptions.indexOf(occurrence.end.instantUtc))
+          : 0
       calendarId = keep(calendarId, filled?.calendarId, next.calendarId)
       if (!filled || reminderOffsets.join(',') === (filled.reminders ?? []).join(',')) {
         reminderOffsets = next.reminders ?? []
@@ -123,7 +145,10 @@
       calendarId = choices[0]?.id ?? -1
     }
   })
-  const allDay = $derived(occurrence?.allDay ?? false)
+  let allDay = $state(false)
+  $effect.pre(() => {
+    allDay = isNew ? allDay : (occurrence?.allDay ?? false)
+  })
   /** The five-minute grid applies while both times sit on it; an
    * untouched off-grid time must not block the submit (native step
    * validation runs before `onsubmit`) for a title-only change. */
@@ -134,6 +159,8 @@
     }
     return onGrid(from) && onGrid(to) ? 300 : 'any'
   })
+  const startInstants = $derived(day && from ? zonedInstants(`${day}T${from}`, zone) : [])
+  const endInstants = $derived(day && to ? zonedInstants(`${day}T${to}`, zone) : [])
 
   function toggleReminder(minutes: number) {
     reminderOffsets = reminderOffsets.includes(minutes)
@@ -166,7 +193,19 @@
     }
     const start = `${day}T${from}`
     let end = `${addDays(day, extraDays)}T${to}`
-    if (end <= start) end = shiftWall(end, 24 * 60)
+    if (end <= start) {
+      const startOptions = zonedInstants(start, zone)
+      const endOptions = zonedInstants(end, zone)
+      const startInstant = startOptions[startPass] ?? startOptions[0]
+      const endInstant = endOptions[endPass] ?? endOptions[0]
+      const foldValid =
+        startOptions.length === 2 &&
+        endOptions.length === 2 &&
+        startInstant &&
+        endInstant &&
+        Date.parse(endInstant) > Date.parse(startInstant)
+      if (!foldValid) end = shiftWall(end, 24 * 60)
+    }
     // Only the day moved: it keeps its real length, not the one its
     // shown times would make.
     const clockKept = from === draft.start.slice(11, 16) && to === draft.end.slice(11, 16)
@@ -177,14 +216,46 @@
       day !== splitWall(draft.start).day ||
       from !== draft.start.slice(11, 16) ||
       to !== draft.end.slice(11, 16)
+    const endpoint = (
+      wall: string,
+      draftWall: string,
+      original: ZonedTime | undefined,
+      pass: number,
+    ): string | ZonedTime => {
+      if (original?.zoneId === null) return wall
+      const instants = zonedInstants(wall, zone)
+      if (wall === draftWall && original) {
+        if (instants.length !== 2 || instants[pass] === original.instantUtc) return original
+      }
+      if (instants.length !== 2) return wall
+      return {
+        local: `${wall}:00`,
+        zoneId: zone,
+        instantUtc: instants[pass] ?? instants[0],
+      }
+    }
     const changed: EventFields = {}
     if (isNew || title.trim() !== draft.title) changed.title = title.trim()
     if (isNew ? location.trim() : location.trim() !== draft.location) {
       changed.location = location.trim()
     }
     if (!allDay && (isNew || timesTouched)) {
-      changed.start = start
-      changed.end = end
+      changed.start = endpoint(
+        start,
+        draft.start,
+        typeof occurrence?.start === 'object' ? occurrence.start : undefined,
+        startPass,
+      )
+      changed.end = endpoint(
+        end,
+        draft.end,
+        typeof occurrence?.end === 'object' ? occurrence.end : undefined,
+        endPass,
+      )
+    }
+    if (isNew && allDay) {
+      changed.start = day
+      changed.end = addDays(day, extraDays > 0 ? extraDays : 1)
     }
     if (
       (isNew && reminderOffsets.length > 0) ||
@@ -195,7 +266,7 @@
     if (!isNew && occurrence && calendarId !== occurrence.id.calendarId) {
       changed.calendarId = calendarId
     }
-    return { fields: changed, calendarId, scope: 'all' }
+    return { fields: changed, calendarId, scope: 'all', allDay }
   }
 
   function save() {
@@ -372,6 +443,12 @@
         oninput={() => (error = null)}
         {@attach focusTitle}
       />
+      {#if isNew}
+        <label class="all-day">
+          <input type="checkbox" bind:checked={allDay} />
+          All day
+        </label>
+      {/if}
       {#if allDay}
         <p class="muted">All day, {dayText(draft.start)}</p>
       {:else}
@@ -381,6 +458,24 @@
           <span aria-hidden="true">–</span>
           <input type="time" aria-label="End" bind:value={to} step={gridStep} required />
         </div>
+        {#if startInstants.length === 2}
+          <label class="pass">
+            Start pass
+            <select aria-label="Start pass" bind:value={startPass}>
+              <option value={0}>First</option>
+              <option value={1}>Second</option>
+            </select>
+          </label>
+        {/if}
+        {#if endInstants.length === 2}
+          <label class="pass">
+            End pass
+            <select aria-label="End pass" bind:value={endPass}>
+              <option value={0}>First</option>
+              <option value={1}>Second</option>
+            </select>
+          </label>
+        {/if}
         {#if occurrence?.foreignZone && detail?.originalZone}
           <p class="muted">Written in {detail.originalZone}</p>
         {/if}

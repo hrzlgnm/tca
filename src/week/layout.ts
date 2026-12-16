@@ -228,6 +228,13 @@ export function wallAt(instant: string | number, zone: string): WallTime {
  * spring-forward's gap it lands after the gap; across a fall-back's
  * repeated hour, on the first pass. */
 export function zonedInstant(wall: WallTime, zone: string): string {
+  return zonedInstants(wall, zone)[0]
+}
+
+/** Every instant an ambiguous wall time names in `zone`. Repeated-hour
+ * times return both passes in chronological order; gap times return the
+ * instant after the gap, and ordinary times return one instant. */
+export function zonedInstants(wall: WallTime, zone: string): string[] {
   const target = Date.parse(`${wall}:00Z`)
   const offsetAt = (at: number) => {
     const { day, hours } = wallClock(at, zone)
@@ -237,10 +244,10 @@ export function zonedInstant(wall: WallTime, zone: string): string {
   const DAY = 86_400_000
   const candidates = [target - offsetAt(target - DAY), target - offsetAt(target + DAY)]
   const fits = candidates.filter((at) => at + offsetAt(at) === target)
-  // Both fit across a fall-back's repeated hour: the first pass. None fit
-  // in a spring-forward's gap: the later one, which reads after it.
-  const at = fits.length ? Math.min(...fits) : Math.max(...candidates)
-  return new Date(at).toISOString().replace('.000Z', 'Z')
+  const instants = [...new Set(fits.length ? fits : [Math.max(...candidates)])]
+  return instants
+    .sort((a, b) => a - b)
+    .map((at) => new Date(at).toISOString().replace('.000Z', 'Z'))
 }
 
 /** One day's piece of a timed Occurrence. `start` and `end` are hours
