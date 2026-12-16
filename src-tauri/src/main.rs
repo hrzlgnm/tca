@@ -7,6 +7,7 @@
 mod accounts;
 mod calendar;
 mod identity;
+mod navigation;
 mod sync;
 mod time_tracker;
 
@@ -52,11 +53,6 @@ fn main() {
                 .build(),
         )
         .setup(|app| {
-            if identity::is_dev_build()
-                && let Some(window) = app.get_webview_window("main")
-            {
-                let _ = window.set_title("tca (dev)");
-            }
             // A store that can't be opened (no data folder, corrupt, or from
             // a newer tca) is reported in the window rather than aborting.
             let store = open_store(app);
@@ -76,8 +72,11 @@ fn main() {
             // Background sync (issue #104): a full reconcile on start, then
             // every five minutes; commands queue runs as changes land.
             let background = sync::BackgroundSync::new(app.handle().clone(), accounts);
+            app.manage(Arc::clone(&background));
+            // Once everything the page's commands need is in place, and
+            // before the first sync, whose outcome nobody hears without it.
+            navigation::open_main_window(app, identity::is_dev_build().then_some("tca (dev)"))?;
             background.start();
-            app.manage(background);
             Ok(())
         })
         // ADR 0004: also sync when the window regains focus.
