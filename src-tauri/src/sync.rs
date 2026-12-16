@@ -128,7 +128,23 @@ pub struct BackgroundSync {
     engine: Sync,
     schedule: Mutex<Schedule>,
     activity: Mutex<Activity>,
+    outcomes: Mutex<PendingOutcomes>,
     last_focus: Mutex<Option<Instant>>,
+}
+
+#[derive(Default)]
+struct PendingOutcomes {
+    outcomes: Vec<SyncOutcome>,
+}
+
+impl PendingOutcomes {
+    fn push(&mut self, outcome: SyncOutcome) {
+        self.outcomes.push(outcome)
+    }
+
+    fn take_all(&mut self) -> Vec<SyncOutcome> {
+        std::mem::take(&mut self.outcomes)
+    }
 }
 
 impl BackgroundSync {
@@ -139,6 +155,7 @@ impl BackgroundSync {
             engine: Sync::new(),
             schedule: Mutex::new(Schedule::default()),
             activity: Mutex::new(Activity::default()),
+            outcomes: Mutex::new(PendingOutcomes::default()),
             last_focus: Mutex::new(None),
         })
     }
@@ -431,10 +448,14 @@ impl BackgroundSync {
 
     fn emit_outcome(&self, accounts: Vec<AccountSyncReport>) {
         if accounts.iter().any(|account| !account.calendars.is_empty()) {
-            let _ = self
-                .app
-                .emit(events::SYNC_OUTCOME, SyncOutcome { accounts });
+            let outcome = SyncOutcome { accounts };
+            lock(&self.outcomes).push(outcome.clone());
+            let _ = self.app.emit(events::SYNC_OUTCOME, outcome);
         }
+    }
+
+    fn take_outcomes(&self) -> Vec<SyncOutcome> {
+        lock(&self.outcomes).take_all()
     }
 
     /// Emits the activity flag while holding the lock, so read and emit are
@@ -484,11 +505,22 @@ pub fn sync_activity(background: SharedSync<'_>) -> bool {
     background.is_active()
 }
 
+/// Outcomes missed while no Week view was listening. Each view mount drains
+/// the queue once, after its listener is registered.
+#[tauri::command]
+pub fn sync_outcomes(background: SharedSync<'_>) -> Vec<SyncOutcome> {
+    background.take_outcomes()
+}
+
 #[cfg(test)]
 mod tests {
-    use tca_core::store::AccountId;
+    use tca_core::{
+        contract::SyncOutcome,
+        store::AccountId,
+        sync::{AccountSyncReport, CalendarChange, CalendarChangeView},
+    };
 
-    use super::{Activity, Schedule, Trigger};
+    use super::{Activity, PendingOutcomes, Schedule, Trigger};
 
     fn account(raw: i64) -> AccountId {
         AccountId::from_raw(raw)
@@ -538,6 +570,34 @@ mod tests {
         assert_eq!(schedule.begin(account(2), forced), Some(forced));
         assert_eq!(schedule.finish(account(2)), None);
         assert_eq!(schedule.finish(account(1)), None);
+    }
+
+    #[test]
+    fn pending_outcomes_keep_every_account_and_drain_once() {
+        let mut pending = PendingOutcomes::default();
+        for account_id in [1, 2] {
+            pending.push(SyncOutcome {
+                accounts: vec![AccountSyncReport {
+                    account: account_id,
+                    calendars: vec![CalendarChangeView {
+                        calendar_id: account_id,
+                        name: format!("Calendar {account_id}"),
+                        change: if account_id == 1 {
+                            CalendarChange::Removed
+                        } else {
+                            CalendarChange::Failed
+                        },
+                        message: None,
+                    }],
+                }],
+            });
+        }
+
+        let drained = pending.take_all();
+        assert_eq!(drained.len(), 2);
+        assert_eq!(drained[0].accounts[0].account, 1);
+        assert_eq!(drained[1].accounts[0].account, 2);
+        assert!(pending.take_all().is_empty());
     }
 
     #[test]

@@ -58,6 +58,7 @@ function serve(
         return { occurrences: occurrences(query) }
       }
       if (cmd === 'sync_activity' && !more[cmd]) return false
+      if (cmd === 'sync_outcomes' && !more[cmd]) return []
       const handler = more[cmd]
       if (!handler) throw new Error(`unexpected command ${cmd}`)
       return handler(args as Args)
@@ -595,6 +596,52 @@ test('a sync outcome reports both a deleted Calendar and a failed Calendar', asy
   expect(
     await screen.findByText(/Calendar “Work” was deleted on the server; 1 Calendar could not sync/),
   ).toBeTruthy()
+})
+
+test('an outcome produced before mounting is shown once and every missed Account is kept', async () => {
+  serve(() => [], {
+    sync_outcomes: () => [
+      {
+        accounts: [
+          {
+            account: 1,
+            calendars: [{ calendarId: 1, name: 'Work', change: 'removed', message: null }],
+          },
+        ],
+      },
+      {
+        accounts: [
+          {
+            account: 2,
+            calendars: [{ calendarId: 2, name: 'Home', change: 'failed', message: 'offline' }],
+          },
+        ],
+      },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /W51/ })
+  expect(
+    await screen.findByText(/Calendar “Work” was deleted on the server; 1 Calendar could not sync/),
+  ).toBeTruthy()
+})
+
+test('a mounted outcome and its earlier query result are shown once', async () => {
+  const outcome = {
+    accounts: [
+      {
+        account: 1,
+        calendars: [{ calendarId: 1, name: 'Work', change: 'failed', message: 'offline' }],
+      },
+    ],
+  }
+  serve(() => [], { sync_outcomes: () => [outcome] })
+  render(WeekView, { zone: 'UTC' })
+
+  expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
+  await emit('syncOutcome', outcome)
+  expect(screen.getByText(/1 Calendar could not sync/)).toBeTruthy()
 })
 
 test('an informational sync outcome does not clear another Account failure', async () => {

@@ -26,6 +26,7 @@
     getClockodoStatus,
     getRange,
     getSyncActivity,
+    getSyncOutcomes,
     listCalendars,
     onCoreEvent,
     refreshTimeEntries,
@@ -2106,8 +2107,11 @@
     // before this view mounted turned the note on before we could hear it.
     // An event arriving in between wins over the fetched value.
     let syncEventSeen = false
-    const stopOutcome = onCoreEvent<SyncOutcome>(CoreEvent.syncOutcome, (outcome) => {
-      const changes = outcome.accounts.flatMap((account) => account.calendars)
+    const seenQueryOutcomes = new Set<string>()
+    const showOutcomes = (outcomes: SyncOutcome[]) => {
+      const changes = outcomes.flatMap((outcome) =>
+        outcome.accounts.flatMap((account) => account.calendars),
+      )
       const removed = changes.filter(
         (change) => change.change === 'removed' || change.change === 'gone',
       )
@@ -2129,7 +2133,30 @@
             outcomeStatus = null
           }, 8000)
         : undefined
+    }
+    let queryPending = true
+    const stopOutcome = onCoreEvent<SyncOutcome>(CoreEvent.syncOutcome, (outcome) => {
+      const key = JSON.stringify(outcome.accounts)
+      if (seenQueryOutcomes.delete(key)) return
+      if (queryPending) seenQueryOutcomes.add(key)
+      showOutcomes([outcome])
     })
+    // Subscribe first, then drain outcomes missed before this view mounted.
+    // An event and the drain that returns the same payload is shown once.
+    void stopOutcome
+      .then(() => getSyncOutcomes())
+      .then((outcomes) => {
+        const missed = outcomes.filter((outcome) => {
+          const key = JSON.stringify(outcome.accounts)
+          if (seenQueryOutcomes.has(key)) return false
+          seenQueryOutcomes.add(key)
+          return true
+        })
+        showOutcomes(missed)
+        queryPending = false
+        setTimeout(() => seenQueryOutcomes.clear(), 8000)
+      })
+      .catch(() => {})
     const stopSync = onCoreEvent<SyncStatusChanged>(CoreEvent.syncStatusChanged, (status) => {
       syncEventSeen = true
       syncing = status.active

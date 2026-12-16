@@ -64,6 +64,7 @@ function serve(
         return { occurrences: occurrences(query) }
       }
       if (cmd === 'sync_activity') return false
+      if (cmd === 'sync_outcomes') return []
       const handler = more[cmd]
       if (!handler) throw new Error(`unexpected command ${cmd}`)
       return handler(args as Args)

@@ -428,6 +428,8 @@ export const getSyncStatus = () => invoke<SyncStatus>('get_sync_status')
 export const syncNow = () => invoke<null>('sync_now')
 /** Whether any Account is syncing right now (for a view mounting mid-sync). */
 export const getSyncActivity = () => invoke<boolean>('sync_activity')
+/** Outcomes missed while the week view was not listening. */
+export const getSyncOutcomes = () => invoke<SyncOutcome[]>('sync_outcomes')
 
 /** The core's events. Each says only what changed; re-pull after it. */
 export const CoreEvent = {

@@ -111,6 +111,7 @@ fn main() {
             calendar::get_sync_status,
             sync::sync_now,
             sync::sync_activity,
+            sync::sync_outcomes,
             time_tracker::get_clockodo_status,
             time_tracker::connect_clockodo,
             time_tracker::disconnect_clockodo,
