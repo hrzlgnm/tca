@@ -356,6 +356,46 @@ fn booking_without_an_event_posts_an_unlinked_entry_and_remembers_the_choice() {
     );
 }
 
+const ME_OTHER: &str = r#"{"data":{"id":43,"name":"Bob","email":"bob@example.org"}}"#;
+
+/// The last-used choice belongs to the user who booked it: after
+/// switching Clockodo accounts it reads as none (#126 review).
+#[test]
+fn the_last_used_choice_does_not_cross_clockodo_accounts() {
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED), ("200 OK", ME_OTHER)],
+        ]
+        .concat(),
+    );
+    let manual = Booking {
+        occurrence_id: None,
+        choice: Choice {
+            customer_id: 1,
+            project_id: Some(10),
+            subproject_id: None,
+            service_id: 5,
+            billable: true,
+        },
+        start: "2026-12-14T08:00:00Z".into(),
+        end: "2026-12-14T08:15:00Z".into(),
+        text: String::new(),
+    };
+    tracking::book(&f.tracker, &f.store, &manual).unwrap();
+    assert_eq!(
+        tracking::last_used_choice(&f.store.lock().unwrap()).unwrap(),
+        Some(manual.choice.clone())
+    );
+    f.tracker
+        .connect(&f.store, "bob@example.org", "other-key")
+        .unwrap();
+    assert_eq!(
+        tracking::last_used_choice(&f.store.lock().unwrap()).unwrap(),
+        None
+    );
+}
+
 /// An Event-based booking also becomes the last-used choice, so a manual
 /// booking after it starts where the last booking left off (#126).
 #[test]

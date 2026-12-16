@@ -117,8 +117,14 @@
     // Start must not drag End into tomorrow, which would book a
     // manual entry of a day or more (#126 review). An End of 00:00
     // before the Start still means the coming midnight.
-    const endDay =
-      to >= from
+    // Occurrence-free, the end stays on the start day (00:00 alone
+    // means the coming midnight): an entered End before Start is a
+    // negative length the dialog refuses, never a near-24h span.
+    const endDay = !occurrence
+      ? to === '00:00'
+        ? splitWall(shiftWall(`${startWall.slice(0, 10)}T00:00`, 1440)).day
+        : startWall.slice(0, 10)
+      : to >= from
         ? startWall.slice(0, 10)
         : splitWall(shiftWall(`${startWall.slice(0, 10)}T00:00`, 1440)).day
     let end: WallTime = `${endDay}T${to}`

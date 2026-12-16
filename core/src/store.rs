@@ -207,6 +207,12 @@ CREATE TABLE last_used_choice (
     billable      INTEGER NOT NULL
 );
 "#,
+    r#"
+-- The last-used Choice belongs to one Clockodo user (#126 review):
+-- another account's colliding ids must never pre-fill a booking.
+-- Rows written before this column read back as no choice.
+ALTER TABLE last_used_choice ADD COLUMN user_id INTEGER;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -903,11 +909,16 @@ impl Store {
                 ],
             )?;
         }
+        let user_id: Option<i64> = tx
+            .query_row("SELECT user_id FROM time_tracker WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
         tx.execute(
             "INSERT OR REPLACE INTO last_used_choice
                  (singleton, customer_id, customer, project_id, project,
-                  subproject_id, subproject, service_id, service, billable)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                  subproject_id, subproject, service_id, service, billable, user_id)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 mapping.customer_id,
                 mapping.customer,
@@ -917,7 +928,8 @@ impl Store {
                 mapping.subproject,
                 mapping.service_id,
                 mapping.service,
-                mapping.billable
+                mapping.billable,
+                user_id
             ],
         )?;
         for key in keys {
@@ -962,18 +974,22 @@ impl Store {
             .map(StoredMapping::from))
     }
 
-    /// The Choice of the most recent successful booking, if any (#126).
+    /// The Choice of the most recent successful booking, if any (#126):
+    /// only the connected user's own — another account's ids are
+    /// meaningless here even where they collide numerically.
     pub fn last_used_choice(&self) -> Result<Option<StoredChoice>, StoreError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT customer_id, customer, project_id, project, subproject_id, subproject,
-                        service_id, service, billable
-                 FROM last_used_choice WHERE singleton = 1",
-                [],
-                choice_row,
-            )
-            .optional()?)
+        let current = self.time_tracker()?.map(|tracker| tracker.user_id);
+        let stored = self.conn.query_row(
+            "SELECT customer_id, customer, project_id, project, subproject_id, subproject,
+                    service_id, service, billable, user_id
+             FROM last_used_choice WHERE singleton = 1",
+            [],
+            |row| Ok((choice_row(row)?, row.get::<_, Option<i64>>(9)?)),
+        );
+        Ok(match (stored.optional()?, current) {
+            (Some((choice, Some(user))), Some(now)) if user == now => Some(choice),
+            _ => None,
+        })
     }
 
     /// Every Occurrence booked into a Time entry still cached, with that
