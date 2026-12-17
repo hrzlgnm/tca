@@ -623,9 +623,15 @@
   const SNAP = 15
   const GHOST: OccurrenceId = { calendarId: -1, uid: 'new', recurrenceId: null }
 
-  /** Occurrences drawn somewhere other than the core has them: only
-   * while a drag is under way. */
-  let moved = $state(new Map<string, OccurrenceView>())
+  /** Occurrences drawn somewhere other than the core has them: a drag's
+   * preview, a Series staged on its card, or a keyboard nudge whose write
+   * has not settled. Each keeps the length it was drawn with, so a press
+   * after it reads back the same length even across a fall-back. */
+  interface Preview {
+    card: OccurrenceView
+    length: number
+  }
+  let moved = $state(new Map<string, Preview>())
   /** The dashed preview of a draft: while dragging one out, or typed into
    * the palette. A create in flight holds its own preview, not this one
    * (#241 review). */
@@ -689,7 +695,7 @@
     occurrences
       .filter((occurrence) => !hiddenIds.has(occurrence.id.calendarId))
       .filter((occurrence) => !deletingOccurrences.has(key(occurrence)))
-      .map((occurrence) => moved.get(key(occurrence)) ?? occurrence),
+      .map((occurrence) => moved.get(key(occurrence))?.card ?? occurrence),
   )
 
   const hiddenDaySet = $derived(new Set(days.filter((day) => !visibleDaySet.has(day))))
@@ -804,6 +810,18 @@
       end: wallAt(to, zone),
       length: Math.round((Date.parse(to) - Date.parse(from)) / 60_000),
     }
+  }
+
+  /** The shown day and times of a timed Occurrence, for the live status
+   * line: a keyboard move or resize is announced as it is drawn. */
+  function whenText(occurrence: OccurrenceView): string | null {
+    const times = span(occurrence)
+    if (!times) return null
+    const day = (wall: WallTime) =>
+      date(wall.slice(0, 10), { weekday: 'short', day: 'numeric', month: 'short' })
+    const clock = (wall: WallTime) => clockText(splitWall(wall).minutes / 60)
+    const endDay = times.end.slice(0, 10) !== times.start.slice(0, 10) ? `${day(times.end)} ` : ''
+    return `${day(times.start)} ${clock(times.start)}–${endDay}${clock(times.end)}`
   }
 
   // A Series moves with Series editing (#37), All-day Events with #38.
@@ -1345,7 +1363,12 @@
   /** A Series move staged on its card, scope not yet asked: keyboard
    * nudges accumulate here (one question for several), a drop lands
    * here too. The card shows the staged times via `moved`. */
-  let staged: { occurrence: OccurrenceView; start: WallTime; end: WallTime } | null = null
+  let staged: {
+    occurrence: OccurrenceView
+    start: WallTime
+    end: WallTime
+    length: number
+  } | null = null
   let stagedTimer: ReturnType<typeof setTimeout> | null = null
 
   /** A cancelled drag took its preview away with `unmove`; if the
@@ -1353,7 +1376,7 @@
    * the displayed time and the staged target stay together. */
   function restoreStagedPreview(occurrence: OccurrenceView) {
     if (staged && key(staged.occurrence) === key(occurrence)) {
-      show(occurrence, staged.start, staged.end)
+      show(occurrence, staged.start, staged.end, staged.length)
     }
   }
 
@@ -1375,7 +1398,7 @@
         asking = null
         if (staged === pending) staged = null
         if (stagedTimer) clearTimeout(stagedTimer)
-        void commitMove(pending.occurrence, pending.start, pending.end, scope)
+        void commitMove(pending.occurrence, pending.start, pending.end, scope, pending.length)
       },
       revert: () => {
         asking = null
@@ -1385,7 +1408,13 @@
     }
   }
 
-  function commitMove(occurrence: OccurrenceView, start: WallTime, end: WallTime, scope?: Scope) {
+  function commitMove(
+    occurrence: OccurrenceView,
+    start: WallTime,
+    end: WallTime,
+    scope?: Scope,
+    length: number = wallMinutes(start, end),
+  ) {
     // A drop never lands its start on a day that isn't drawn.
     if (!weekendDrawn && isWeekendDay(weekRule, start.slice(0, 10) as IsoDate)) {
       unmove(occurrence)
@@ -1408,22 +1437,35 @@
         askStaged()
         return Promise.resolve()
       }
-      staged = { occurrence, start, end }
+      staged = { occurrence, start, end, length }
       askStaged()
       return Promise.resolve()
     }
+    return queueMove(occurrence, start, end, scope ?? 'all', length)
+  }
+
+  /** Draws a move at once and queues its write behind every earlier one:
+   * each carries absolute times, so the last press lands last. The write
+   * clears only the preview it drew, never a later press's. */
+  function queueMove(
+    occurrence: OccurrenceView,
+    start: WallTime,
+    end: WallTime,
+    scope: Scope,
+    length: number,
+  ) {
+    // The wall times were computed in this zone; keep it even if the
+    // display zone changes while the write waits behind earlier ones.
+    const targetZone = zone
+    const owner = show(occurrence, start, end, length)
+    queuedPreviews.set(key(occurrence), { owner, preview: moved.get(key(occurrence))! })
     const fields: EventFields = { start, end }
     const sent = moving.then(() =>
       change(
         `Moved “${occurrence.title}”`,
-        () => updateEvent(occurrence.id, fields, scope ?? 'all', zone),
+        () => updateEvent(occurrence.id, fields, scope, targetZone),
         start,
-      ).finally(() => {
-        // A later drag may have put its own preview there since.
-        const preview = moved.get(key(occurrence))
-        const times = preview && span(preview)
-        if (times?.start === start && times.end === end) unmove(occurrence)
-      }),
+      ).finally(() => settlePreview(occurrence, owner)),
     )
     moving = sent.catch(() => {})
     return sent
@@ -1500,18 +1542,51 @@
       .catch(fail)
   }
 
+  /** The preview generation each drawn card belongs to: a queued write
+   * settles only the preview it drew. */
+  const previewOwners = new Map<string, number>()
+  let previewGeneration = 0
+  /** The preview of each write still queued, so a cancelled drag can put
+   * it back instead of leaving the core's older position. */
+  const queuedPreviews = new Map<string, { owner: number; preview: Preview }>()
+
   function unmove(occurrence: OccurrenceView) {
+    previewOwners.delete(key(occurrence))
     const next = new Map(moved)
     next.delete(key(occurrence))
     moved = next
   }
-  function show(occurrence: OccurrenceView, start: WallTime, end: WallTime) {
-    moved = new Map(moved).set(key(occurrence), at(occurrence, start, end))
+  function show(
+    occurrence: OccurrenceView,
+    start: WallTime,
+    end: WallTime,
+    length: number,
+  ): number {
+    const owner = ++previewGeneration
+    previewOwners.set(key(occurrence), owner)
+    moved = new Map(moved).set(key(occurrence), { card: at(occurrence, start, end), length })
+    return owner
+  }
+  function settlePreview(occurrence: OccurrenceView, owner: number) {
+    const k = key(occurrence)
+    if (queuedPreviews.get(k)?.owner === owner) queuedPreviews.delete(k)
+    if (previewOwners.get(k) === owner) unmove(occurrence)
+  }
+  /** Puts back the preview a cancelled drag took away: a staged Series
+   * first, else the write still queued for the card. */
+  function restorePreview(occurrence: OccurrenceView) {
+    restoreStagedPreview(occurrence)
+    const k = key(occurrence)
+    if (moved.has(k)) return
+    const queued = queuedPreviews.get(k)
+    if (!queued) return
+    moved = new Map(moved).set(k, queued.preview)
+    previewOwners.set(k, queued.owner)
   }
 
-  // Keyboard nudges save one by one, each from where the core put the
-  // Event after the last.
-  let nudging: Promise<unknown> = Promise.resolve()
+  // Keyboard nudges draw at once and save in order: the next press reads
+  // the drawn card, so quick presses accumulate without waiting for the
+  // core to answer the previous one.
 
   /** Whether a nudge's landing would put it on an undrawn day. */
   const landsHidden = (start: WallTime, end: WallTime, resize: boolean) =>
@@ -1519,22 +1594,29 @@
     (isWeekendDay(weekRule, start.slice(0, 10) as IsoDate) ||
       (resize && isWeekendDay(weekRule, end.slice(0, 10) as IsoDate) && end.slice(11) !== '00:00'))
 
-  function nudge(occurrence: OccurrenceView, startBy: number, endBy: number, dayDir?: 1 | -1) {
+  function nudge(occurrence: OccurrenceView, startBy: number, endBy: number) {
     if (!movable(occurrence)) return say(unmovable(occurrence))
     const now = shown.find((one) => key(one) === key(occurrence))
     const times = now && span(now)
     if (!times) return
+    const resize = startBy !== endBy
+    // Read the length back from the drawn preview when there is one: its
+    // spans can collapse in a repeated hour, but the length it kept is
+    // the one the next press must move.
+    const length = moved.get(key(occurrence))?.length ?? times.length
     const start = shiftWall(times.start, startBy)
-    // A move keeps its real length; a resize goes by the shown end,
-    // and is refused where that reads before the start (a fall-back).
-    const end = startBy === endBy ? shiftWall(start, times.length) : shiftWall(times.end, endBy)
+    // A move keeps its real length; a resize goes by the shown end.
+    const end = resize ? shiftWall(times.end, endBy) : shiftWall(start, length)
     // A nudge never puts the Event on a day that isn't drawn; showing
     // the weekend first is the way there.
-    if (landsHidden(start, end, startBy !== endBy)) return say('Show the weekend first')
-    // Series staging reads the shown card now; a one-off's resize is
-    // validated again inside its chain, from where the last save
-    // landed — the shown span here may still be the previous commit's.
-    if (occurrence.isSeries && end <= start) return
+    if (landsHidden(start, end, resize)) return say('Show the weekend first')
+    // A fall-back resize can read its end before its start: refuse it.
+    if (end <= start) return
+    // The length a following move keeps: the real drawn span, not the wall
+    // difference a spring-forward would overstate.
+    const drawnLength = resize
+      ? (span(at(occurrence, start, end))?.length ?? wallMinutes(start, end))
+      : length
     if (occurrence.isSeries) {
       if (asking) return
       // Staging a different card settles the previous card's question
@@ -1546,35 +1628,13 @@
       }
       // Staged on the card: several nudges are one change and one
       // question, asked when the nudging settles (or on Enter).
-      show(occurrence, start, end)
-      staged = { occurrence, start, end }
+      show(occurrence, start, end, drawnLength)
+      staged = { occurrence, start, end, length: drawnLength }
       if (stagedTimer) clearTimeout(stagedTimer)
       stagedTimer = setTimeout(askStaged, 600)
       return
     }
-    // One-offs save one by one, each from where the last one landed.
-    nudging = nudging.then(async () => {
-      const now = shown.find((one) => key(one) === key(occurrence))
-      const times = now && span(now)
-      if (!times) return
-      let start = shiftWall(times.start, startBy)
-      let end = startBy === endBy ? shiftWall(start, times.length) : shiftWall(times.end, endBy)
-      // A hidden-weekend day move steps from where the last save landed,
-      // not from where this keypress found the Event.
-      if (dayDir && !weekendDrawn) {
-        const { day, minutes } = splitWall(times.start)
-        let target: IsoDate = day
-        for (let skipped = 0; skipped < 7; skipped++) {
-          target = addDays(target, dayDir)
-          if (!isWeekendDay(weekRule, target)) break
-        }
-        if (isWeekendDay(weekRule, target)) return
-        start = wallTime(target, minutes)
-        end = shiftWall(start, times.length)
-      }
-      if (landsHidden(start, end, startBy !== endBy)) return
-      if (end > start) await commitMove(occurrence, start, end)
-    })
+    void queueMove(occurrence, start, end, 'all', drawnLength)
   }
 
   // Pointer drags on the grid: create on empty space, move or resize a
@@ -1760,7 +1820,9 @@
     if (occurrence) {
       const times = span(occurrence)
       if (!times) return
-      origin = times
+      // A keyboard preview keeps a length its wall span may not show
+      // across a fall-back; the drag must start from that length.
+      origin = { ...times, length: moved.get(key(occurrence))?.length ?? times.length }
       const box = card!.getBoundingClientRect()
       kind = movable(occurrence) && event.clientY > box.bottom - 6 ? 'resize' : 'move'
     }
@@ -1779,7 +1841,7 @@
     suppressLaneClick = false
     if (drag?.occurrence) {
       unmove(drag.occurrence)
-      restoreStagedPreview(drag.occurrence)
+      restorePreview(drag.occurrence)
     } else if (drag) ghost = null
     drag = null
   }
@@ -1941,10 +2003,12 @@
     } else if (occurrence && movable(occurrence)) {
       if (drag.kind === 'resize') {
         const end = point > origin.start ? point : shiftWall(origin.start, SNAP)
-        show(occurrence, origin.start, end)
+        const length =
+          span(at(occurrence, origin.start, end))?.length ?? wallMinutes(origin.start, end)
+        show(occurrence, origin.start, end, length)
       } else {
         const start = shiftWall(point, -drag.grip)
-        show(occurrence, start, shiftWall(start, origin.length))
+        show(occurrence, start, shiftWall(start, origin.length), origin.length)
       }
     }
   }
@@ -1992,15 +2056,16 @@
     // keeps its preview (restored below by the caller shape).
     if (!point) {
       unmove(occurrence)
-      return restoreStagedPreview(occurrence)
+      return restorePreview(occurrence)
     }
-    const times = span(moved.get(key(occurrence)) ?? occurrence)
+    const preview = moved.get(key(occurrence))
+    const times = span(preview?.card ?? occurrence)
     select(occurrence)
     if (!times || (times.start === was.origin.start && times.end === was.origin.end)) {
       unmove(occurrence)
-      return restoreStagedPreview(occurrence)
+      return restorePreview(occurrence)
     }
-    commitMove(occurrence, times.start, times.end)
+    commitMove(occurrence, times.start, times.end, undefined, preview?.length)
   }
 
   function onGridDouble(event: MouseEvent) {
@@ -2114,7 +2179,7 @@
         }
         if (!isWeekendDay(weekRule, day)) {
           const delta = (Date.parse(day) - Date.parse(from)) / 60_000
-          nudge(occurrence, delta, delta, dir)
+          nudge(occurrence, delta, delta)
         }
       } else {
         nudge(occurrence, ...arrows[event.key])
@@ -2811,12 +2876,14 @@
                     1}; --c:{ghostly
                     ? 'var(--accent)'
                     : colorOf.get(card.occurrence.id.calendarId)}"
-                  in:fly={{
-                    y: 10,
-                    duration: motion(260),
-                    delay: motion(Math.min(i, 30) * 10),
-                    easing: backOut,
-                  }}
+                  in:fly={moved.has(key(card.occurrence))
+                    ? { duration: 0 }
+                    : {
+                        y: 10,
+                        duration: motion(260),
+                        delay: motion(Math.min(i, 30) * 10),
+                        easing: backOut,
+                      }}
                 >
                   <div class="t">
                     {#if card.occurrence.trackedEntryId !== null}<span
@@ -2967,8 +3034,10 @@
   </div>
 
   {#if selected}
+    {@const when = whenText(selected)}
     <p class="status" aria-live="polite">
       <b>{selected.title}</b>
+      {#if when}<span class="when">{when}</span>{/if}
       {#if selected.readOnly}
         <span>
           read-only: {lowerFirst(readOnlyReason(selected))}
@@ -3559,7 +3628,10 @@
     margin: 0;
     display: flex;
     align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
     gap: 6px;
+    max-width: calc(100vw - 28px);
     padding: 6px 12px;
     border-radius: 10px;
     background: var(--surface);
