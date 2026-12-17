@@ -719,12 +719,6 @@ fn a_reply_pushes_its_partstat_and_a_gone_invitation_drops_it_silently() {
         "invite.ics",
         INVITATION.as_bytes(),
     );
-    // After the seeding sync, whose discovery overwrites the addresses with
-    // the rig's (none): the read-back check must know which attendee line
-    // is the user's, as a real server's calendar-user-address-set tells it.
-    lock(&store)
-        .set_account_user_addresses(id, &["me@example.com".into()])
-        .unwrap();
     let target = target(scratch.cal, &href);
     pending::queue_reply(&lock(&store), &target, "mailto:me@example.com", "ACCEPTED").unwrap();
 
