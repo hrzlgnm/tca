@@ -3,6 +3,7 @@
   import AccountsLoading from './AccountsLoading.svelte'
   import {
     addAccount,
+    CALENDAR_COLORS,
     CoreEvent,
     failure,
     listAccounts,
@@ -11,6 +12,7 @@
     onCoreEvent,
     previewAccountSetup,
     removeAccount,
+    setCalendarColor,
     setCalendarDisabled,
     setCalendarDisplayName,
     type Account,
@@ -216,6 +218,31 @@
       }
       await refresh()
     })
+
+  // Colour is a local display preference: a click saves it at once, and
+  // the row always shows what the store kept, a failed save included.
+  // Calendars with a save in flight keep their swatches disabled until the
+  // refreshed list lands, so a second pick can't be compared against the
+  // stale colour and silently discarded.
+  let colorPending = $state<ReadonlySet<number>>(new Set())
+  const pickColor = (calendar: CalendarView, color: string) => {
+    if (color === calendar.color || colorPending.has(calendar.id)) return
+    colorPending = new Set(colorPending).add(calendar.id)
+    return run(async () => {
+      try {
+        await setCalendarColor(calendar.id, color)
+        // Show the saved colour at once: the refresh below can be
+        // superseded or fail, and a stale colour would make the next
+        // pick of the displayed one a silent no-op.
+        calendars = calendars.map((c) => (c.id === calendar.id ? { ...c, color } : c))
+      } finally {
+        await refresh()
+        const pending = new Set(colorPending)
+        pending.delete(calendar.id)
+        colorPending = pending
+      }
+    })
+  }
 </script>
 
 <section class="accounts" class:compact aria-labelledby="accounts-title">
@@ -273,6 +300,19 @@
                       />
                       <button type="submit">Save</button>
                     </form>
+                  </div>
+                  <div class="swatches" role="group" aria-label={`Colour of ${calendar.name}`}>
+                    {#each CALENDAR_COLORS as swatch (swatch.hex)}
+                      <button
+                        type="button"
+                        style="--swatch:{swatch.hex}"
+                        aria-label={`Use colour ${swatch.name} for ${calendar.name}`}
+                        title={swatch.name}
+                        aria-pressed={calendar.color === swatch.hex}
+                        aria-disabled={colorPending.has(calendar.id)}
+                        onclick={() => pickColor(calendar, swatch.hex)}
+                      ></button>
+                    {/each}
                   </div>
                 {/if}
               </li>
@@ -434,6 +474,48 @@
   .badge {
     color: var(--accent);
     font-weight: 600;
+  }
+  .swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.125rem;
+    align-items: center;
+  }
+  /* A 24px target around a 16px dot, as the customer colour options do. */
+  .accounts .swatches button {
+    flex: 0 0 24px;
+    width: 24px;
+    height: 24px;
+    min-height: 24px;
+    box-sizing: border-box;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    cursor: pointer;
+  }
+  .swatches button::before {
+    content: '';
+    display: block;
+    width: 16px;
+    height: 16px;
+    box-sizing: border-box;
+    margin: auto;
+    border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+    border-radius: 50%;
+    background: var(--swatch);
+  }
+  .swatches button[aria-pressed='true']::before {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .swatches button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .swatches button[aria-disabled='true'] {
+    opacity: 0.5;
+    cursor: default;
   }
 
   .accounts.compact > ul > li {
