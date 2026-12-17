@@ -231,6 +231,10 @@
     return run(async () => {
       try {
         await setCalendarColor(calendar.id, color)
+        // Show the saved colour at once: the refresh below can be
+        // superseded or fail, and a stale colour would make the next
+        // pick of the displayed one a silent no-op.
+        calendars = calendars.map((c) => (c.id === calendar.id ? { ...c, color } : c))
       } finally {
         await refresh()
         const pending = new Set(colorPending)
@@ -301,10 +305,10 @@
                     {#each CALENDAR_COLORS as swatch (swatch)}
                       <button
                         type="button"
-                        style="background:{swatch}"
+                        style="--swatch:{swatch}"
                         aria-label={`Use colour ${swatch} for ${calendar.name}`}
                         aria-pressed={calendar.color === swatch}
-                        disabled={colorPending.has(calendar.id)}
+                        aria-disabled={colorPending.has(calendar.id)}
                         onclick={() => pickColor(calendar, swatch)}
                       ></button>
                     {/each}
@@ -473,19 +477,44 @@
   .swatches {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.35rem;
+    gap: 0.125rem;
+    align-items: center;
   }
-  .swatches button {
-    width: 1.125rem;
-    height: 1.125rem;
-    border-radius: 50%;
-    border: 1px solid rgb(0 0 0 / 0.18);
+  /* A 24px target around a 16px dot, as the customer colour options do. */
+  .accounts .swatches button {
+    flex: 0 0 24px;
+    width: 24px;
+    height: 24px;
+    min-height: 24px;
+    box-sizing: border-box;
     padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
     cursor: pointer;
   }
-  .swatches button[aria-pressed='true'] {
-    outline: 2px solid var(--fg);
+  .swatches button::before {
+    content: '';
+    display: block;
+    width: 16px;
+    height: 16px;
+    box-sizing: border-box;
+    margin: auto;
+    border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+    border-radius: 50%;
+    background: var(--swatch);
+  }
+  .swatches button[aria-pressed='true']::before {
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+  .swatches button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .swatches button[aria-disabled='true'] {
+    opacity: 0.5;
+    cursor: default;
   }
 
   .accounts.compact > ul > li {

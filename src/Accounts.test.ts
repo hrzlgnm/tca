@@ -672,7 +672,13 @@ test('a Calendar keeps its swatches disabled while its colour save is in flight'
     within(await screen.findByRole('group', { name: 'Colour of Work' })).getByRole('button', {
       name,
     })
-  await fireEvent.click(await swatch('Use colour #d63f8c for Work'))
+  const next = await swatch('Use colour #d63f8c for Work')
+  next.focus()
+  await fireEvent.click(next)
+  // The swatch stays focusable while its save runs, so keyboard focus
+  // is not dropped to the body.
+  expect(next.getAttribute('aria-disabled')).toBe('true')
+  expect(document.activeElement).toBe(next)
   // Picking the displayed colour again would be compared against the stale
   // list and dropped: it waits instead.
   await fireEvent.click(await swatch('Use colour #6e56cf for Work'))
@@ -686,7 +692,33 @@ test('a Calendar keeps its swatches disabled while its colour save is in flight'
         .getAttribute('aria-pressed'),
     ).toBe('true'),
   )
-  expect((await swatch('Use colour #6e56cf for Work')).matches(':disabled')).toBe(false)
+  expect((await swatch('Use colour #6e56cf for Work')).getAttribute('aria-disabled')).toBe('false')
+})
+
+test('a saved colour stays shown when the refreshed list fails', async () => {
+  let lists = 0
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => {
+      lists++
+      if (lists > 1) throw new Error('calendars boom')
+      return [calendarRow()]
+    },
+    set_calendar_color: () => null,
+  })
+  render(Accounts)
+
+  const work = await screen.findByRole('group', { name: 'Colour of Work' })
+  await fireEvent.click(within(work).getByRole('button', { name: 'Use colour #d63f8c for Work' }))
+
+  // The save succeeded; a failed re-read must not bring the stale colour back.
+  await vi.waitFor(() =>
+    expect(
+      within(screen.getByRole('group', { name: 'Colour of Work' }))
+        .getByRole('button', { name: 'Use colour #d63f8c for Work' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true'),
+  )
 })
 
 test('a failed colour save is reported and the stored colour stays selected', async () => {
