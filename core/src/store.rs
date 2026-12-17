@@ -342,6 +342,13 @@ ALTER TABLE accounts ADD COLUMN scheduling_available INTEGER NOT NULL DEFAULT 0;
 -- later body with SCHEDULE-STATUS flips it back to 1.
 ALTER TABLE accounts ADD COLUMN schedule_status_written INTEGER;
 "#,
+    r#"
+-- Whether the principal's scheduling support was ever probed. Accounts
+-- stored before the probe read as 0, so their next sync probes once
+-- (refreshing addresses too) instead of disabling Replies forever.
+ALTER TABLE accounts ADD COLUMN scheduling_probed INTEGER NOT NULL DEFAULT 0;
+UPDATE accounts SET scheduling_probed = 1 WHERE scheduling_available = 1;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -660,6 +667,9 @@ pub struct StoredAccount {
     pub user_addresses: Vec<String>,
     /// The principal offers CalDAV scheduling, so a Reply can be delivered.
     pub scheduling_available: bool,
+    /// Whether that was actually probed; an Account from before the probe is
+    /// probed once on its next sync.
+    pub scheduling_probed: bool,
     /// Whether the server writes `SCHEDULE-STATUS`; `None` until a completed
     /// Reply tells (decision #22).
     pub schedule_status_written: Option<bool>,
@@ -987,7 +997,8 @@ impl Store {
                     (SELECT count(*) FROM pending_changes p
                        JOIN calendars c ON c.id = p.calendar_id
                       WHERE c.account_id = a.id AND p.state IN ('pending', 'conflict')),
-                    a.user_addresses, a.scheduling_available, a.schedule_status_written
+                    a.user_addresses, a.scheduling_available, a.schedule_status_written,
+                    a.scheduling_probed
                FROM accounts a ORDER BY a.id",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -1004,6 +1015,7 @@ impl Store {
                 user_addresses: addresses(row.get(7)?),
                 scheduling_available: row.get(8)?,
                 schedule_status_written: row.get(9)?,
+                scheduling_probed: row.get(10)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1026,7 +1038,8 @@ impl Store {
     /// Stores whether the principal offers CalDAV scheduling.
     pub fn set_account_scheduling(&self, id: AccountId, available: bool) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE accounts SET scheduling_available = ?2 WHERE id = ?1",
+            "UPDATE accounts SET scheduling_available = ?2, scheduling_probed = 1
+              WHERE id = ?1",
             params![id.0, available],
         )?;
         Ok(())

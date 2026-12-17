@@ -251,6 +251,37 @@ impl Sync {
         }
     }
 
+    /// Fills in what only discovery knows for an Account stored before it
+    /// was asked: the principal's addresses and whether it schedules. Runs
+    /// once per Account (the probe is recorded either way); a failed probe
+    /// is left for the next sync rather than failing this one.
+    fn refresh_discovery(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        base: &Url,
+    ) -> Result<(), SyncError> {
+        let unprobed = lock(store)
+            .accounts()?
+            .into_iter()
+            .find(|account| account.id == creds.account)
+            .is_some_and(|account| !account.scheduling_probed);
+        if !unprobed {
+            return Ok(());
+        }
+        let login = Login {
+            username: &creds.username,
+            password: &creds.password,
+        };
+        let Ok(found) = dav::calendars(&self.client, base, &login) else {
+            return Ok(());
+        };
+        let store = lock(store);
+        store.set_account_user_addresses(creds.account, &found.user_addresses)?;
+        store.set_account_scheduling(creds.account, found.scheduling_available)?;
+        Ok(())
+    }
+
     /// Syncs every Calendar of the Account: the `sync-collection` delta,
     /// then the full ETag reconcile when it is due or the ctag moved.
     /// `force_reconcile` runs the reconcile regardless: the tray passes it
@@ -281,6 +312,9 @@ impl Sync {
             Ok(base) => base,
             Err(err) => return (Vec::new(), Some(SyncError::Setup(err.to_string()))),
         };
+        if let Err(err) = self.refresh_discovery(store, creds, &base) {
+            return (Vec::new(), Some(err));
+        }
         let calendars = match lock(store).calendars(creds.account) {
             Ok(calendars) => calendars,
             Err(err) => return (Vec::new(), Some(err.into())),
