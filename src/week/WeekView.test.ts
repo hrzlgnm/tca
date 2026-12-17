@@ -1007,6 +1007,19 @@ test('Ctrl+K and Escape reach the palette even when its input lost focus', async
   expect(document.activeElement).toBe(screen.getByRole('button', { name: /Commands/ }))
 })
 
+test('a command that reopens the palette keeps its input focused', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  // New Event closes the palette and opens it again in the same tick.
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
+  expect(document.activeElement).toBe(input)
+})
+
 test('refocusing the palette keeps the week-start list it was showing', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })

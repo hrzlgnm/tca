@@ -2282,6 +2282,10 @@
     }
     paletteWeekStarts = false
     palette = true
+    // Closing and reopening in one tick (Palette.run closes before running
+    // its command) leaves the palette mounted with no intro: take the focus
+    // back from the Commands button that closePalette handed it to.
+    paletteInput()?.focus()
   }
   const commands = $derived<Command[]>([
     ...(selected
