@@ -22,6 +22,7 @@
     CoreEvent,
     createEvent,
     deleteEvent,
+    getAutostart,
     getOccurrence,
     getClockodoBookingPickers,
     getClockodoPickers,
@@ -35,6 +36,7 @@
     onCoreEvent,
     refreshTimeEntries,
     removeCalendar,
+    setAutostart,
     setCalendarHidden,
     syncNow,
     timeEntrySnapshot,
@@ -2370,6 +2372,15 @@
 
   let theme = $state(currentTheme())
   const switchTheme = () => (theme = toggleTheme())
+  // Whether tca starts at login; read from the system, changed by command.
+  let autostart = $state(false)
+  async function toggleAutostart() {
+    try {
+      autostart = await setAutostart(!autostart)
+    } catch (err) {
+      fail(err)
+    }
+  }
 
   /** The open palette's input, the only stop that types commands. */
   const paletteInput = () => document.querySelector<HTMLInputElement>('.palette input')
@@ -2486,6 +2497,10 @@
     // From the first run, Tab and Shift+Tab move between runs.
     ...(runs.length ? [{ label: 'Go to Time entries', run: focusRuns }] : []),
     { label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, key: 'd', run: switchTheme },
+    {
+      label: autostart ? 'Stop starting tca at login' : 'Start tca at login',
+      run: toggleAutostart,
+    },
     {
       label: 'Sync now',
       // Fire-and-forget (ADR 0007): outcomes arrive as events, and the
@@ -2691,6 +2706,11 @@
     const system = window.matchMedia?.('(prefers-color-scheme: dark)')
     const followSystem = () => (theme = currentTheme())
     system?.addEventListener?.('change', followSystem)
+    // The login entry is the system's, so read it rather than remember it.
+    void getAutostart().then(
+      (on) => (autostart = on),
+      () => {},
+    )
     const stopOpen = onCoreEvent<OccurrenceId>(CoreEvent.openOccurrence, async (id) => {
       const mine = ++openRequests
       // Asked to open an Occurrence: go to its week, show its weekend if

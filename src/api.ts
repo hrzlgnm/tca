@@ -562,6 +562,11 @@ export const getSyncOutcomes = () => invoke<SyncOutcome[]>('sync_outcomes')
 export const acknowledgeSyncOutcome = (key: string) =>
   invoke<null>('acknowledge_sync_outcome', { key })
 
+/** Whether tca starts at login (into the tray). */
+export const getAutostart = () => invoke<boolean>('autostart_status')
+/** Turns starting at login on or off; resolves to the state now set. */
+export const setAutostart = (enabled: boolean) => invoke<boolean>('set_autostart', { enabled })
+
 export interface ReminderView {
   calendarId: number
   uid: string

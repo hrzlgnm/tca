@@ -148,6 +148,8 @@ function serve(served: Served) {
             : { occurrences: served.occurrences ?? [], timeEntries: live }
         case 'sync_activity':
           return false
+        case 'autostart_status':
+          return false
         case 'sync_outcomes':
           return []
         case 'acknowledge_sync_outcome':

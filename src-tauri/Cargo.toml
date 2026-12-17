@@ -12,7 +12,8 @@ description = "A local-first desktop calendar for CalDAV"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2.13", features = [] }
+tauri = { version = "2.13", features = ["tray-icon", "linux-ksni"] }
+tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 # Picks the platform keyring (Secret Service on Linux) as keyring-core's default store.
 keyring = "4.2"

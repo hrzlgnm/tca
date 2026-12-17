@@ -5,12 +5,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accounts;
+mod autostart;
 mod calendar;
 mod identity;
 mod navigation;
 mod reminders;
 mod sync;
 mod time_tracker;
+mod tray;
 
 use std::sync::{Arc, Mutex};
 
@@ -37,24 +39,27 @@ fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
 }
 
 fn main() {
+    // An autostart launch starts in the tray, not with a window in front.
+    let hidden = tray::starts_hidden(std::env::args());
     tauri::Builder::default()
         // Must be registered first: a second launch focuses the running instance and exits.
         .plugin(
             tauri_plugin_single_instance::Builder::new()
-                .callback(|app, _args, _cwd| {
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.unminimize();
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                    }
-                })
+                .callback(|app, _args, _cwd| tray::show_main_window(app))
                 // The effective identifier (Linux D-Bus name), so a dev
                 // build and the release app can run side by side.
                 .dbus_id(identity::effective_identifier().to_string())
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
-        .setup(|app| {
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                // Started at login, tca belongs in the tray. (macOS uses the
+                // plugin's default LaunchAgent launcher.)
+                .args(["--hidden"])
+                .build(),
+        )
+        .setup(move |app| {
             // A store that can't be opened (no data folder, corrupt, or from
             // a newer tca) is reported in the window rather than aborting.
             let store = open_store(app);
@@ -80,19 +85,42 @@ fn main() {
             // every five minutes; commands queue runs as changes land.
             let background = sync::BackgroundSync::new(app.handle().clone(), accounts);
             app.manage(Arc::clone(&background));
+            // The tray comes before the first sync, whose activity it shows.
+            // Without one (no StatusNotifier host) the window still opens,
+            // even on a `--hidden` launch: nothing else could bring it back.
+            let tray_ready = match tray::start(app) {
+                Ok(()) => true,
+                Err(err) => {
+                    eprintln!("tca: the tray icon could not be created: {err}");
+                    false
+                }
+            };
             // Once everything the page's commands need is in place, and
             // before the first sync, whose outcome nobody hears without it.
-            navigation::open_main_window(app, identity::is_dev_build().then_some("tca (dev)"))?;
+            navigation::open_main_window(
+                app,
+                identity::is_dev_build().then_some("tca (dev)"),
+                hidden && tray_ready,
+            )?;
             background.start();
             Ok(())
         })
-        // ADR 0004: also sync when the window regains focus.
-        .on_window_event(|window, event| {
-            if matches!(event, tauri::WindowEvent::Focused(true))
-                && let Some(background) = window.try_state::<Arc<sync::BackgroundSync>>()
+        .on_window_event(|window, event| match event {
+            // Tray-resident: closing the window hides it, so Reminders and
+            // sync keep running. Quitting is the tray's own menu item.
+            tauri::WindowEvent::CloseRequested { api, .. }
+                if window.try_state::<tray::TrayStatus>().is_some() =>
             {
-                background.queue_on_focus();
+                api.prevent_close();
+                let _ = window.hide();
             }
+            // ADR 0004: also sync when the window regains focus.
+            tauri::WindowEvent::Focused(true) => {
+                if let Some(background) = window.try_state::<Arc<sync::BackgroundSync>>() {
+                    background.queue_on_focus();
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             accounts::preview_account_setup,
@@ -142,7 +170,20 @@ fn main() {
             reminders::get_due_reminders,
             reminders::snooze_reminder,
             reminders::dismiss_reminder,
+            autostart::autostart_status,
+            autostart::set_autostart,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tca");
+        .build(tauri::generate_context!())
+        .expect("error while building tca")
+        .run(|app, event| {
+            // With a tray, closing every window must not end tca: it stays
+            // resident until the tray's Quit, which exits with a code.
+            if let tauri::RunEvent::ExitRequested {
+                api, code: None, ..
+            } = event
+                && app.try_state::<tray::TrayStatus>().is_some()
+            {
+                api.prevent_exit();
+            }
+        });
 }

@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
+use tauri::{AppHandle, Emitter, Manager, State, async_runtime::spawn_blocking};
 use tca_core::{
     contract::{SyncOutcome, SyncStatusChanged, events},
     store::{AccountId, CalendarId, Store},
@@ -513,15 +513,22 @@ impl BackgroundSync {
 
     /// Emits the activity flag while holding the lock, so read and emit are
     /// atomic against other workers' emits: a worker ending cannot emit
-    /// `false` after a new worker already emitted `true`.
+    /// `false` after a new worker already emitted `true`. The tray shows the
+    /// same flag, for when the window is hidden.
     fn emit_activity(&self) {
-        let activity = lock(&self.activity);
-        let _ = self.app.emit(
-            events::SYNC_STATUS_CHANGED,
-            SyncStatusChanged {
-                active: activity.active(),
-            },
-        );
+        let active = {
+            let activity = lock(&self.activity);
+            let _ = self.app.emit(
+                events::SYNC_STATUS_CHANGED,
+                SyncStatusChanged {
+                    active: activity.active(),
+                },
+            );
+            activity.active()
+        };
+        if let Some(tray) = self.app.try_state::<crate::tray::TrayStatus>() {
+            tray.set_syncing(active);
+        }
     }
 
     fn is_active(&self) -> bool {

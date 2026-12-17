@@ -80,6 +80,7 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
       if (cmd === 'get_range') return more.get_range?.(args as Args) ?? { occurrences }
       // The syncing note's mount-time activity ask is not a mutation.
       if (cmd === 'sync_activity') return false
+      if (cmd === 'autostart_status') return false
       if (cmd === 'sync_outcomes') return more.sync_outcomes?.(args as Args) ?? []
       if (cmd === 'acknowledge_sync_outcome')
         return more.acknowledge_sync_outcome?.(args as Args) ?? true

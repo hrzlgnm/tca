@@ -36,8 +36,9 @@ fn app_url(dev_url: Option<&Url>) -> Url {
 
 /// Opens the main window as `tauri.conf.json` describes it (`create: false`
 /// there), with the handlers only code can attach: no navigation leaves
-/// tca, and no second window opens.
-pub fn open_main_window(app: &tauri::App, title: Option<&str>) -> tauri::Result<()> {
+/// tca, and no second window opens. `hidden` starts it in the tray: the
+/// page still loads, only the window stays unseen until the tray shows it.
+pub fn open_main_window(app: &tauri::App, title: Option<&str>, hidden: bool) -> tauri::Result<()> {
     let config = app.config();
     let window = config
         .app
@@ -48,7 +49,8 @@ pub fn open_main_window(app: &tauri::App, title: Option<&str>) -> tauri::Result<
     let app_url = app_url(config.build.dev_url.as_ref());
     let mut builder = WebviewWindowBuilder::from_config(app, window)?
         .on_navigation(move |target| may_navigate(&app_url, target.as_str()))
-        .on_new_window(|_, _| NewWindowResponse::Deny);
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .visible(!hidden);
     if let Some(title) = title {
         builder = builder.title(title);
     }

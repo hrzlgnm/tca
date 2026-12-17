@@ -59,6 +59,7 @@ function serve(
         return { occurrences: occurrences(query) }
       }
       if (cmd === 'sync_activity' && !more[cmd]) return false
+      if (cmd === 'autostart_status' && !more[cmd]) return false
       if (cmd === 'sync_outcomes' && !more[cmd]) return []
       if (cmd === 'acknowledge_sync_outcome' && !more[cmd]) return true
       const handler = more[cmd]
