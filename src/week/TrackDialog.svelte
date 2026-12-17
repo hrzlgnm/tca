@@ -175,10 +175,11 @@
   let text = $state(seed.title)
 
   /** Moving the Day moves the End day with it, so a span keeps its
-   * length across midnight (#207). */
+   * length across midnight (#207). A cleared End date is incomplete
+   * input: no arithmetic on it until a valid date is back. */
   function setDay(next: string) {
     const shift = dayShift(alignedDay, next)
-    if (shift && target.kind !== 'manual') toDay = addDays(toDay, shift)
+    if (shift && toDay && target.kind !== 'manual') toDay = addDays(toDay, shift)
     if (/^\d{4}-\d{2}-\d{2}$/.test(next)) alignedDay = next
     day = next
   }
@@ -188,7 +189,14 @@
   const times = $derived.by(() => {
     // A field being typed in (or cleared) names no time yet.
     const hhmm = /^\d\d:\d\d$/
-    if (!hhmm.test(from) || !hhmm.test(to) || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
+    const iso = /^\d{4}-\d{2}-\d{2}$/
+    if (
+      !hhmm.test(from) ||
+      !hhmm.test(to) ||
+      !iso.test(day) ||
+      (target.kind !== 'manual' && !iso.test(toDay))
+    )
+      return null
     const start: WallTime = `${day}T${from}`
     // An End of 00:00 before the Start still means the coming midnight.
     // Manual booking: the end stays on the start day (00:00 alone
@@ -273,10 +281,30 @@
       // The manual rule refuses an end before the start on the same day;
       // midnight alone still means the coming one.
       if (to > from || to === '00:00') return
-    } else {
+    } else if (entryTarget) {
+      // An entry is single-day: its End day follows the Day, with the
+      // next day kept only for the midnight endpoint (ADR 0007). This
+      // also drops a next day an earlier clamp carried past midnight
+      // once the clocks leave it again (#207).
+      toDay = to === '00:00' ? addDays(day, 1) : day
+      // The span that would save, with each unchanged endpoint keeping
+      // the entry's own instant: across a fall-back the labels can
+      // invert while the instants stay ordered (#207).
+      const start =
+        from === startWall.slice(11, 16) && day === startWall.slice(0, 10)
+          ? entryTarget.entry.start
+          : zonedInstant(`${day}T${from}`, zone)
+      const end =
+        to === endWall.slice(11, 16) && toDay === endWall.slice(0, 10)
+          ? entryTarget.entry.end
+          : zonedInstant(`${toDay}T${to}`, zone)
+      if (Date.parse(end) - Date.parse(start) > 0) return
+    } else if (occurrence) {
       const span = wallMinutes(`${day}T${from}`, `${toDay}T${to}`)
       if (span > 0) return
-      if (occurrence && which === 'end' && span < 0) {
+      // An end strictly before the start rolls into the next day, shown
+      // on its End date.
+      if (which === 'end' && span < 0) {
         toDay = addDays(day, 1)
         return
       }

@@ -1594,6 +1594,109 @@ test('a cleared Day still moves an edited entry whole onto the next pick (#207)'
   })
 })
 
+test('a fold entry keeps its end when a new start still precedes it (#207)', async () => {
+  vi.setSystemTime(new Date('2026-10-21T10:00:00Z'))
+  // 02:30 summer time to 02:15 winter time, Berlin: the wall labels
+  // invert across the fold while the instants stay ordered.
+  const fold = {
+    ...mockups,
+    id: 7,
+    start: '2026-10-25T00:30:00Z',
+    end: '2026-10-25T01:15:00Z',
+    text: 'Fold',
+  }
+  const calls = serve({ tracker: ada, entries: [fold], pickers: entryPickers })
+  render(WeekView, { zone: 'Europe/Berlin' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'tca' }))
+  // Picking the start deeper into the repeated hour must not touch the
+  // unchanged end: its label reads earlier, its instant does not.
+  const start = await screen.findByRole('button', { name: /^Start/ })
+  await fireEvent.click(start)
+  const menu = await screen.findByRole('dialog', { name: 'Start time' })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Minutes' })).getByRole('button', {
+      name: '45',
+    }),
+  )
+  await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 7,
+    start: '2026-10-25T00:45:00Z',
+    end: '2026-10-25T01:15:00Z',
+  })
+})
+
+test('a clamp past midnight does not stick the next day onto later entry edits (#207)', async () => {
+  const late = {
+    ...mockups,
+    id: 9,
+    start: '2026-12-16T23:00:00Z',
+    end: '2026-12-16T23:30:00Z',
+    text: 'Late',
+  }
+  const calls = serve({ tracker: ada, entries: [late], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'tca' }))
+  // The start past the end clamps the end onto midnight.
+  const start = await screen.findByRole('button', { name: /^Start/ })
+  await fireEvent.click(start)
+  let menu = await screen.findByRole('dialog', { name: 'Start time' })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Minutes' })).getByRole('button', {
+      name: '45',
+    }),
+  )
+  expect(screen.getByRole('button', { name: /^End/ }).textContent).toContain('00:00')
+  // Moving both clocks back into the day must not keep that next day.
+  await fireEvent.click(start)
+  menu = await screen.findByRole('dialog', { name: 'Start time' })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Hours' })).getByRole('button', { name: '08' }),
+  )
+  const end = screen.getByRole('button', { name: /^End/ })
+  await fireEvent.click(end)
+  menu = await screen.findByRole('dialog', { name: 'End time' })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Hours' })).getByRole('button', { name: '09' }),
+  )
+  await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 9,
+    start: '2026-12-16T08:45:00Z',
+    end: '2026-12-16T09:00:00Z',
+  })
+})
+
+test('a cleared End date disables booking instead of booking garbage (#207)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  const calls = serve({ tracker: ada, occurrences: [planning], booked })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  await screen.findByRole('button', { name: /^Book/ })
+  await fireEvent.input(screen.getByLabelText('End date'), { target: { value: '' } })
+  expect(screen.getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', true)
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+})
+
 test('editing a 23:30 manual span times stays on the same day (#126 review)', async () => {
   vi.setSystemTime(new Date('2026-12-16T23:30:00Z'))
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })

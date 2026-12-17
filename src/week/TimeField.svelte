@@ -29,11 +29,13 @@
     value = `${next}:${minute}`
     onpick?.(value)
     open = false
+    trigger?.focus()
   }
   function pickMinute(next: string) {
     value = `${hour}:${next}`
     onpick?.(value)
     open = false
+    trigger?.focus()
   }
   function onMenuKey(event: KeyboardEvent) {
     // Escape closes the menu, not the whole form around it.

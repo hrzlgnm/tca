@@ -218,10 +218,11 @@
   const switchingKind = $derived(!isNew && allDay !== wasAllDay)
   const startInstants = $derived(day && from ? zonedInstants(`${day}T${from}`, zone) : [])
   /** Moving the Day moves the End day with it, so an Event keeps its
-   * span across midnight (#207). */
+   * span across midnight (#207). A cleared End date is incomplete input:
+   * no arithmetic on it until a valid date is back. */
   function setDay(next: string) {
     const shift = dayShift(alignedDay, next)
-    if (shift) toDay = addDays(toDay, shift)
+    if (shift && toDay) toDay = addDays(toDay, shift)
     if (/^\d{4}-\d{2}-\d{2}$/.test(next)) alignedDay = next
     day = next
   }
@@ -230,7 +231,16 @@
     const start = `${day}T${from}`
     let end = `${toDay}T${to}`
     const clockKept = from === time(draft.start) && to === time(draft.end)
-    if (clockKept && day !== splitWall(draft.start).day && draft.length !== undefined) {
+    // The duration rule holds only while the End date still follows the
+    // Day; an End date set by hand passes through the ordering below (#207).
+    const endFollowsDay =
+      toDay === addDays(endDayOf(draft), dayShift(splitWall(draft.start).day, day))
+    if (
+      clockKept &&
+      endFollowsDay &&
+      day !== splitWall(draft.start).day &&
+      draft.length !== undefined
+    ) {
       return shiftWall(start, draft.length)
     }
     // A pass-only edit must leave the original wall endpoints intact, even
@@ -321,7 +331,7 @@
     }
     // Enter saves without the form's own checks: an emptied field is
     // caught here, before it is read as a date.
-    if (!allDay && (!day || !from || !to)) {
+    if (!allDay && (!day || !from || !to || !toDay)) {
       error = 'Give it a day and times'
       return null
     }

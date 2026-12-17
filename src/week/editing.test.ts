@@ -1773,6 +1773,58 @@ test('a cleared Day still shifts the End date for the next pick (#207)', async (
   expect(sent[0][1].fields).toMatchObject({ start: '2026-12-18T09:00', end: '2026-12-18T09:15' })
 })
 
+test('a pick returns focus to the time trigger, so Escape keeps working (#207)', async () => {
+  serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const end = within(popover).getByRole('button', { name: /^End/ })
+  await fireEvent.click(end)
+  const menu = await within(popover).findByRole('dialog', { name: 'End time' })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Minutes' })).getByRole('button', {
+      name: '30',
+    }),
+  )
+  expect(within(popover).queryByRole('dialog', { name: 'End time' })).toBeNull()
+  expect(document.activeElement).toBe(end)
+  // The form still hears keys from the trigger.
+  await fireEvent.keyDown(end, { key: 'Escape' })
+  expect(screen.queryByRole('dialog', { name: 'Standup' })).toBeNull()
+})
+
+test('a cleared End date blocks the save instead of breaking the form (#207)', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  await fireEvent.input(within(popover).getByLabelText('End date'), { target: { value: '' } })
+  // Moving the Day with the End date cleared must not crash on it.
+  await fireEvent.input(within(popover).getByLabelText('Day'), {
+    target: { value: '2026-12-18' },
+  })
+  expect((within(popover).getByLabelText('End date') as HTMLInputElement).value).toBe('')
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  expect((await within(popover).findByRole('alert')).textContent).toBe('Give it a day and times')
+  expect(sent).toEqual([])
+})
+
+test('an End date set by hand after moving the Day is what saves (#207)', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  await fireEvent.input(within(popover).getByLabelText('Day'), {
+    target: { value: '2026-12-18' },
+  })
+  await fireEvent.input(within(popover).getByLabelText('End date'), {
+    target: { value: '2026-12-19' },
+  })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toMatchObject({ start: '2026-12-18T09:00', end: '2026-12-19T09:15' })
+})
+
 test('the End date can be set onto another day by hand (#207)', async () => {
   const sent = serve([standup()])
   render(WeekView, { zone: 'UTC' })
