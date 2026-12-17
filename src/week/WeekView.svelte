@@ -2387,9 +2387,24 @@
     }
   }
   async function toggleAutostart() {
-    autostartReads++
     try {
-      autostart = await setAutostart(!autostart)
+      // Ask the system first: the mount-time read may have failed, and the
+      // command must never act on an assumed state.
+      const current = await getAutostart()
+      autostart = current
+      const wanted = !current
+      const kept = await setAutostart(wanted)
+      // A read still in flight from mount is stale now; the kept state is
+      // the truth, whether or not the system kept what was asked.
+      autostartReads++
+      autostart = kept
+      say(
+        kept === wanted
+          ? kept
+            ? 'tca starts at login.'
+            : "tca doesn't start at login."
+          : `The system kept tca ${kept ? 'starting' : 'not starting'} at login.`,
+      )
     } catch (err) {
       fail(err)
     }

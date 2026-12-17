@@ -326,10 +326,11 @@ test('the palette turns starting at login off, and follows the state the system 
   const asked: boolean[] = []
   serve(() => [], {
     get_autostart: () => true,
+    // The system may keep a state other than the one asked for (another
+    // process wrote the entry): the label must follow what it kept.
     set_autostart: (args) => {
-      const { enabled } = args as { enabled: boolean }
-      asked.push(enabled)
-      return enabled
+      asked.push((args as { enabled: boolean }).enabled)
+      return true
     },
   })
   render(WeekView, { zone: 'UTC' })
@@ -339,9 +340,11 @@ test('the palette turns starting at login off, and follows the state the system 
   // The mount-time read said it is on, so the command offers to turn it off.
   await fireEvent.click(await screen.findByRole('option', { name: /Don't start tca at login/ }))
   expect(asked).toEqual([false])
+  // The answer, not the request, is announced.
+  expect(await screen.findByText('The system kept tca starting at login.')).toBeTruthy()
 
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
-  expect(await screen.findByRole('option', { name: /^Start tca at login/ })).toBeTruthy()
+  expect(await screen.findByRole('option', { name: /Don't start tca at login/ })).toBeTruthy()
 })
 
 test('a saved Sunday week-start asks for the Sunday-first week and titles it by its Thursday', async () => {
