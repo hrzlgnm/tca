@@ -176,6 +176,9 @@ impl AccountSetup {
     /// Phase one: resolves the server URL without a password.
     pub fn preview(&self, form: &SetupForm) -> Result<Preview, SetupError> {
         self.keyring()?;
+        // The UI previews before it adds: a form that can never become an
+        // Account is refused before its server is probed.
+        email_address(form)?;
         let (url, via) = self.resolve(form)?;
         Ok(Preview {
             url: url.into(),

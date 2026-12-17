@@ -30,11 +30,20 @@ fn form() -> SetupForm {
     }
 }
 
-/// The same login, with an email address typed in: `add` refuses an Account
+/// The same login, with an email address typed in: setup refuses an Account
 /// with no email address, and the rig's login itself is not one.
 fn email_form() -> SetupForm {
     SetupForm {
         address: "tca@example.org".into(),
+        ..form()
+    }
+}
+
+/// Points discovery at the rig by its URL while the user name supplies the
+/// email address.
+fn preview_form() -> SetupForm {
+    SetupForm {
+        username: "tca@example.org".into(),
         ..form()
     }
 }
@@ -105,7 +114,7 @@ const ONE_CALENDAR: &str = r#"<?xml version="1.0"?>
 #[test]
 fn preview_resolves_the_server_through_well_known_without_a_password() {
     let (setup, _dir, _store) = setup();
-    let preview = setup.preview(&form()).unwrap();
+    let preview = setup.preview(&preview_form()).unwrap();
     assert_eq!(preview.via, Via::WellKnown);
     assert_eq!(preview.url, format!("{}/", rig_url()));
 }
@@ -151,6 +160,10 @@ fn without_an_email_address_nothing_is_added_before_the_server_is_contacted() {
         username: "tca".into(),
         advanced_url: None,
     };
+    assert!(matches!(
+        setup.preview(&no_email),
+        Err(SetupError::NoEmailAddress)
+    ));
     assert!(matches!(
         setup.add(&store, &no_email, &previewed(), "tca"),
         Err(SetupError::NoEmailAddress)
@@ -198,7 +211,7 @@ fn an_unreachable_server_asks_for_the_advanced_url_and_says_what_failed() {
     let (setup, _dir, _store) = setup();
     let unreachable = SetupForm {
         address: "http://127.0.0.1:9/".into(),
-        username: "tca".into(),
+        username: "tca@example.org".into(),
         advanced_url: None,
     };
     let Err(SetupError::NeedsServerUrl { tried }) = setup.preview(&unreachable) else {
