@@ -1266,13 +1266,18 @@ test('an Invitation in a writable Calendar offers Delete in its details, which d
     readOnly: true,
     id: { calendarId: 1, uid: 'Board', recurrenceId: '20261216T130000Z' },
   })
+  let deleted = false
   const sent = serve([invite], {
+    get_range: () => ({ occurrences: deleted ? [] : [invite] }),
     get_occurrence: () =>
       detailOf(invite, {
         organizer: { email: 'boss@example.com', name: 'Boss' },
         attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
       }),
-    delete_event: () => result(),
+    delete_event: () => {
+      deleted = true
+      return { upserted: [], removed: [invite.id] }
+    },
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Board/ })
@@ -1286,6 +1291,8 @@ test('an Invitation in a writable Calendar offers Delete in its details, which d
   await waitFor(() => expect(sent).toHaveLength(1))
   // The whole Series goes: no scope prompt, no Occurrence-only delete.
   expect(sent[0]).toEqual(['delete_event', { id: invite.id, scope: 'all', displayZone: 'UTC' }])
+  // The core's removed identity stands: the card does not come back.
+  await waitFor(() => expect(screen.queryByRole('article', { name: /Board/ })).toBeNull())
 })
 
 test('Delete on a selected Invitation deletes the whole resource, gone at once', async () => {

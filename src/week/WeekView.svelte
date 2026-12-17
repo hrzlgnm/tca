@@ -535,6 +535,7 @@
           ...current,
           occurrence: {
             ...open,
+            isInvitation: now.isInvitation,
             readOnly: now.readOnly,
             calendarReadOnly: now.calendarReadOnly,
             calendarDisabled: now.calendarDisabled,
@@ -816,6 +817,9 @@
         : occurrence.calendarReadOnly
           ? 'Its Calendar is read-only'
           : 'Only a Reply can change it'
+  /** Its Calendar is listed and still on the server. */
+  const calendarPresent = (occurrence: OccurrenceView) =>
+    calendars.some((calendar) => calendar.id === occurrence.id.calendarId && !calendar.gone)
   /** Whether the Occurrence can be deleted: a writable Event, or an
    * incoming Invitation whose Calendar is writable, enabled and present. */
   const deletable = (occurrence: OccurrenceView) =>
@@ -823,7 +827,7 @@
     (occurrence.isInvitation &&
       !occurrence.calendarReadOnly &&
       !occurrence.calendarDisabled &&
-      !calendarGone(occurrence))
+      calendarPresent(occurrence))
   const movable = (occurrence: OccurrenceView) =>
     !occurrence.allDay && !occurrence.readOnly && !isGhost(occurrence)
   const unmovable = (occurrence: OccurrenceView) =>
