@@ -113,8 +113,10 @@
     placeholder="Type a command, or an Event like “Lunch fri 13-14 @Café”"
     autocomplete="off"
   />
+  <!-- No key on the rows: a label is not an identity (two Calendars can
+       share a name), and every command is rebuilt on each change anyway. -->
   <ul id="palette-matches" role="listbox" aria-label="Matching commands">
-    {#each matches as command, i (command.label)}
+    {#each matches as command, i}
       <li
         id="palette-{i}"
         role="option"

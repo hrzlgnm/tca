@@ -931,3 +931,28 @@ test('refocusing the palette keeps the week-start list it was showing', async ()
   expect(document.activeElement).toBe(input)
   expect(screen.getByRole('option', { name: 'Monday' })).toBeTruthy()
 })
+
+test('two Calendars with the same name still open the palette', async () => {
+  const scratchy = (id: number, accountId: number) => ({
+    id,
+    accountId,
+    name: 'Scratchy',
+    serverName: 'Scratchy',
+    displayNameOverride: null,
+    gone: false,
+    disabled: false,
+    readOnly: false,
+    color: '#6e56cf',
+    hidden: false,
+  })
+  serve(() => [], { list_calendars: () => [scratchy(1, 1), scratchy(2, 2)] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  // Both Calendars are loaded, in the legend and so in the palette.
+  expect(await screen.findAllByRole('button', { name: 'Scratchy' })).toHaveLength(2)
+
+  // One command per Calendar, and both are named the same.
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
+  expect(screen.getAllByRole('option', { name: /Hide Calendar “Scratchy”/ })).toHaveLength(2)
+})
