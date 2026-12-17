@@ -2249,6 +2249,7 @@
     // Before every early return below: a focused lane button's Escape
     // must still abandon a pending drag (#126 round-3 review).
     if (event.key === 'Escape') {
+      if (entryDrag || laneDrag) window.getSelection()?.removeAllRanges()
       entryDrag = null
       laneDrag = null
     }
