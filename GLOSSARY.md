@@ -28,6 +28,10 @@ _Avoid_: Locked calendar, shared calendar, subscription
 A single scheduled thing as stored on the server: either one-off or a Series.
 _Avoid_: Appointment, entry, item
 
+**Description**:
+An Event's free text: its iCalendar DESCRIPTION property, shown on its card and in its popover and edited beside title and location. Not a Time entry's text, which is a separate field of the Time tracker.
+_Avoid_: Notes, details, body
+
 **Series**:
 An Event that repeats according to a recurrence rule, together with its Overrides.
 _Avoid_: Recurring event, rule

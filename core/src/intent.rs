@@ -341,6 +341,9 @@ impl Intent {
                         .location
                         .as_ref()
                         .is_none_or(|location| event.location("").unwrap_or_default() == *location)
+                    && changes.description.as_ref().is_none_or(|description| {
+                        event.description("").unwrap_or_default() == *description
+                    })
                     && changes
                         .times
                         .is_none_or(|times| {
@@ -433,6 +436,10 @@ fn changes_in(intent: &Value) -> Changes {
             .get("location")
             .and_then(Value::as_str)
             .map(str::to_owned),
+        description: intent
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         times: instant("start").zip(instant("end")),
         reminders: intent
             .get("reminders")
@@ -454,7 +461,7 @@ fn changes_in(intent: &Value) -> Changes {
 
 /// Adds `changes` and the payload version to `payload`. Version 2 marks
 /// Changes an older reader would misapply: All-day endpoints given as
-/// instants, or a switch of kind.
+/// instants, a switch of kind, or a description it would silently drop.
 fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
     let mut version = 1;
     if let Some(changes) = changes {
@@ -463,6 +470,10 @@ fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
         }
         if let Some(location) = &changes.location {
             payload["location"] = json!(location);
+        }
+        if let Some(description) = &changes.description {
+            payload["description"] = json!(description);
+            version = 2;
         }
         if let Some((start, end)) = changes.times {
             payload["start"] = json!(start);

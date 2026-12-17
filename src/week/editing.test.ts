@@ -29,6 +29,7 @@ function timed(
   return {
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
+    description: null,
     allDay: false,
     start: at(startUtc),
     end: at(endUtc),
@@ -56,6 +57,7 @@ function detailOf(occurrence: OccurrenceView, more: Partial<OccurrenceDetail> = 
     occurrence,
     calendarName: 'Work',
     location: null,
+    description: null,
     originalZone: 'UTC',
     organizer: null,
     attendees: [],
@@ -848,6 +850,78 @@ test('dragging on empty grid opens a new Event popover, and Enter creates it', a
       ],
     ]),
   )
+})
+
+test('a new Event sends its description, and Enter in the textarea does not save', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14.5))
+
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const description = within(popover).getByRole('textbox', { name: 'Description' })
+  await fireEvent.input(description, { target: { value: 'Agenda\nline two' } })
+  await fireEvent.keyDown(description, { key: 'Enter' })
+  expect(sent).toEqual([])
+
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Focus' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'create_event',
+        {
+          event: {
+            calendarId: 1,
+            title: 'Focus',
+            description: 'Agenda\nline two',
+            start: '2026-12-17T13:00',
+            end: '2026-12-17T14:30',
+          },
+          displayZone: 'UTC',
+        },
+      ],
+    ]),
+  )
+})
+
+test('editing prefills the description, and clearing it sends the removal', async () => {
+  const sent = serve([standup()], {
+    get_occurrence: () => detailOf(standup(), { description: 'Agenda' }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const description = within(popover).getByRole('textbox', {
+    name: 'Description',
+  }) as HTMLTextAreaElement
+  await waitFor(() => expect(description.value).toBe('Agenda'))
+
+  await fireEvent.input(description, { target: { value: '' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), {
+    key: 'Enter',
+  })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'update_event',
+        { id: standup().id, fields: { description: '' }, scope: 'all', displayZone: 'UTC' },
+      ],
+    ]),
+  )
+})
+
+test('a read-only popover shows the description with its line breaks', async () => {
+  const occurrence = { ...standup(), readOnly: true }
+  serve([occurrence], {
+    get_occurrence: () => detailOf(occurrence, { description: 'First line\nSecond line' }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  await waitFor(() => expect(popover.textContent).toContain('First line\nSecond line'))
 })
 
 test('a created Event is drawn at once and settles from the core, and a stale pull leaves it (#221)', async () => {

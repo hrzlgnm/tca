@@ -15,8 +15,8 @@ use ical::{
     alarm::IcalAlarms,
     component::{IcalComponent, IcalComponentKind, IcalComponentName},
     prop::{
-        IcalPropKind, IcalPropName, location::LOCATION, recurrence_id::RECURRENCE_ID,
-        summary::SUMMARY,
+        IcalPropKind, IcalPropName, description::DESCRIPTION, location::LOCATION,
+        recurrence_id::RECURRENCE_ID, summary::SUMMARY,
     },
     recur::{
         IcalRecurDateTime,
@@ -236,6 +236,8 @@ pub struct Changes {
     pub summary: Option<String>,
     /// Empty removes the location.
     pub location: Option<String>,
+    /// Empty removes the description.
+    pub description: Option<String>,
     /// Start and end as instants (Unix seconds), written back on each
     /// line's own clock.
     pub times: Option<(i64, i64)>,
@@ -1391,6 +1393,10 @@ impl EventResource {
             .primary()
             .and_then(|primary| prop_line(primary, "LOCATION"))
             .map(|line| line.raw_value_str().into_owned());
+        let was_description = self
+            .primary()
+            .and_then(|primary| primary.prop::<DESCRIPTION>())
+            .map(|description| description.0.into_owned());
         let was_times = if was_series { self.times() } else { None };
         let times = match changes.times {
             Some((start, end)) => Some(self.times_text(start, end)?),
@@ -1416,6 +1422,19 @@ impl EventResource {
             }
             None => {}
         }
+        match changes.description.as_deref() {
+            Some("") => remove_prop(primary, "DESCRIPTION"),
+            Some(description) => {
+                if primary.prop::<DESCRIPTION>().is_none() {
+                    primary.push_line(IcalLine::text("DESCRIPTION", ""));
+                }
+                primary
+                    .prop_mut::<DESCRIPTION>()
+                    .expect("a DESCRIPTION, found or just added")
+                    .set_text(description);
+            }
+            None => {}
+        }
         if let Some(reminders) = changes.reminders.as_deref() {
             set_reminders(primary, reminders);
         }
@@ -1438,7 +1457,13 @@ impl EventResource {
             }
         }
         if was_series {
-            self.reach_overrides(changes, &was_summary, &was_location, was_times)?;
+            self.reach_overrides(
+                changes,
+                &was_summary,
+                &was_location,
+                &was_description,
+                was_times,
+            )?;
         }
         Ok(())
     }
@@ -1454,6 +1479,7 @@ impl EventResource {
         changes: &Changes,
         was_summary: &Option<String>,
         was_location: &Option<String>,
+        was_description: &Option<String>,
         was_times: Option<(i64, i64)>,
     ) -> Result<(), EditError> {
         let shift = match (changes.times, was_times) {
@@ -1513,6 +1539,21 @@ impl EventResource {
                         remove_prop(component, "LOCATION");
                     } else if let Some(mut line) = component.prop_mut::<LOCATION>() {
                         line.set_text(location);
+                    }
+                }
+                _ => {}
+            }
+            match changes.description.as_deref() {
+                Some(description)
+                    if was_description.is_some()
+                        && component.prop::<DESCRIPTION>().is_some_and(|line| {
+                            line.0 == was_description.as_deref().unwrap_or_default()
+                        }) =>
+                {
+                    if description.is_empty() {
+                        remove_prop(component, "DESCRIPTION");
+                    } else if let Some(mut line) = component.prop_mut::<DESCRIPTION>() {
+                        line.set_text(description);
                     }
                 }
                 _ => {}
@@ -1837,6 +1878,19 @@ impl EventResource {
                     .prop_mut::<LOCATION>()
                     .expect("a LOCATION, found or just added")
                     .set_text(location);
+            }
+            None => {}
+        }
+        match changes.description.as_deref() {
+            Some("") => remove_prop(component, "DESCRIPTION"),
+            Some(description) => {
+                if component.prop::<DESCRIPTION>().is_none() {
+                    component.push_line(IcalLine::text("DESCRIPTION", ""));
+                }
+                component
+                    .prop_mut::<DESCRIPTION>()
+                    .expect("a DESCRIPTION, found or just added")
+                    .set_text(description);
             }
             None => {}
         }
@@ -2200,6 +2254,27 @@ impl EventResource {
             .or_else(|| self.edited())?
             .prop::<LOCATION>()
             .map(|location| location.0.into_owned())
+    }
+
+    /// The DESCRIPTION text of the Occurrence `recurrence_id` names (its
+    /// Override's when it has one), or of the Primary when it is empty.
+    pub fn description(&self, recurrence_id: &str) -> Option<String> {
+        let component = if recurrence_id.is_empty() {
+            None
+        } else {
+            self.vevents().find(|event| {
+                prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
+                    line.raw_value_str()
+                        .trim()
+                        .eq_ignore_ascii_case(recurrence_id.trim())
+                })
+            })
+        };
+        // The Override's own line when it has one, else the Series'.
+        component
+            .and_then(|component| component.prop::<DESCRIPTION>())
+            .or_else(|| self.edited()?.prop::<DESCRIPTION>())
+            .map(|description| description.0.into_owned())
     }
 
     /// Whether this is an Invitation to `me`: organized by someone else,

@@ -20,6 +20,7 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId = 1):
   return {
     id: { calendarId, uid: title, recurrenceId: null },
     title,
+    description: null,
     allDay: false,
     start: at(startUtc),
     end: at(endUtc),
@@ -105,6 +106,26 @@ test('the current week shows the Occurrences of every Calendar', async () => {
   expect(screen.getByRole('button', { name: /December.*2026.*W51/ })).toBeTruthy()
   // Today's column is marked.
   expect(screen.getByRole('columnheader', { current: 'date' }).textContent).toMatch(/16/)
+})
+
+test('a timed card shows its description only when it has one and is tall enough', async () => {
+  serve(() => [
+    {
+      ...timed('Tall', '2026-12-14T09:00:00Z', '2026-12-14T10:00:00Z'),
+      description: 'Agenda line',
+    },
+    {
+      ...timed('Short', '2026-12-14T11:00:00Z', '2026-12-14T11:30:00Z'),
+      description: 'Hidden line',
+    },
+    timed('Plain', '2026-12-14T12:00:00Z', '2026-12-14T13:00:00Z'),
+  ])
+  render(WeekView, { zone: 'UTC' })
+
+  const tall = await screen.findByRole('article', { name: /Tall/ })
+  expect(tall.textContent).toContain('Agenda line')
+  expect(screen.getByRole('article', { name: /Short/ }).textContent).not.toContain('Hidden line')
+  expect(screen.getByRole('article', { name: /Plain/ }).textContent).not.toContain('Agenda line')
 })
 
 const weeksAsked = (queries: RangeQuery[]) => queries.map((query) => query.fromDate)

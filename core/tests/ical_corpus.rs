@@ -1599,6 +1599,83 @@ DTEND:20261216T110000Z\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 }
 
 #[test]
+fn a_description_edit_touches_only_its_vevent_line_and_keeps_the_alarm_text() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:alarm@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Planning\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder text\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let mut event = EventResource::parse(raw).unwrap();
+    event
+        .try_apply(&Edit::Update(Changes {
+            description: Some("Agenda, one; two\\three\nnext".into()),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let (was, now) = changed_lines(raw.as_bytes(), &event.to_bytes());
+    assert_eq!(was, Vec::<String>::new());
+    assert_eq!(
+        now,
+        vec!["DESCRIPTION:Agenda\\, one\\; two\\\\three\\nnext\r\n".to_owned()]
+    );
+    // The VALARM's own DESCRIPTION is a different line, read by nobody here.
+    assert!(
+        String::from_utf8(event.to_bytes())
+            .unwrap()
+            .matches("DESCRIPTION:Reminder text\r\n")
+            .count()
+            == 1
+    );
+    assert_eq!(
+        event.description("").as_deref(),
+        Some("Agenda, one; two\\three\nnext")
+    );
+
+    // Emptying it removes the line and leaves the alarm's text alone.
+    event
+        .try_apply(&Edit::Update(Changes {
+            description: Some(String::new()),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(!text.contains("DESCRIPTION:Agenda"));
+    assert!(text.contains("DESCRIPTION:Reminder text\r\n"));
+    assert_eq!(event.description(""), None);
+}
+
+#[test]
+fn a_description_edit_on_an_override_leaves_the_primary_alone() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\nRRULE:FREQ=WEEKLY;COUNT=2\r\n\
+SUMMARY:Weekly\r\nDESCRIPTION:Shared\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T100000Z\r\nDTEND:20261222T110000Z\r\n\
+SUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let mut event = EventResource::parse(raw).unwrap();
+    // An Override without its own line reads the Primary's.
+    assert_eq!(
+        event.description("20261222T100000Z").as_deref(),
+        Some("Shared")
+    );
+    event
+        .try_apply(&Edit::Occurrence {
+            recurrence_id: "20261222T100000Z".into(),
+            changes: Changes {
+                description: Some("Just this".into()),
+                ..Changes::default()
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        event.description("20261222T100000Z").as_deref(),
+        Some("Just this")
+    );
+    assert_eq!(event.description("").as_deref(), Some("Shared"));
+}
+
+#[test]
 fn a_retitled_resource_holding_only_an_override_shows_its_new_title() {
     let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:only@tca\r\nDTSTAMP:20261201T000000Z\r\n\

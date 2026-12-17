@@ -39,6 +39,7 @@ function event(start: string, end: string, more: Partial<OccurrenceView> = {}): 
   return {
     id: { calendarId: 1, uid: `${start}@tca`, recurrenceId: null },
     title: 'Planned',
+    description: null,
     allDay: false,
     start: { local: start, zoneId: 'UTC', instantUtc: start },
     end: { local: end, zoneId: 'UTC', instantUtc: end },

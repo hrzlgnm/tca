@@ -807,6 +807,7 @@
     return {
       id: GHOST,
       title: '',
+      description: null,
       allDay: false,
       start: at(start),
       end: at(end),
@@ -1341,6 +1342,7 @@
     const draft: Draft = {
       title: occurrence.title,
       location: '',
+      description: occurrence.description ?? '',
       calendarId: occurrence.id.calendarId,
       ...times,
     }
@@ -1357,6 +1359,7 @@
         draft: {
           ...draft,
           location: detail.location ?? '',
+          description: detail.description ?? '',
           reminders: detail.reminders,
         },
       }
@@ -1391,6 +1394,7 @@
       draft: {
         title,
         location: '',
+        description: '',
         start,
         end,
         calendarId: chosen ? calendarId! : defaultCalendars[0].id,
@@ -1420,7 +1424,7 @@
     closePopover()
     if (!current) return
     if (!current.occurrence) {
-      const { title = '', location, start = '', end = '', reminders } = saved.fields
+      const { title = '', location, description, start = '', end = '', reminders } = saved.fields
       const event = {
         calendarId: saved.calendarId,
         title,
@@ -1429,6 +1433,7 @@
         ...(reminders ? { reminders } : {}),
         ...(saved.allDay ? { allDay: true } : {}),
         ...(location ? { location } : {}),
+        ...(description ? { description } : {}),
       }
       // The card is there the moment Create is pressed: a preview of its
       // own, held until the core answers, then the real Occurrence replaces
@@ -1667,6 +1672,7 @@
         create(`Duplicated “${occurrence.title}” to tomorrow`, {
           ...event,
           ...(detail.location ? { location: detail.location } : {}),
+          ...(detail.description ? { description: detail.description } : {}),
         }),
       )
       .catch(fail)
@@ -3168,6 +3174,9 @@
                   {#if card.end - card.start >= 0.75}
                     <div class="m">{from} – {to}</div>
                   {/if}
+                  {#if card.occurrence.description && card.end - card.start >= 1}
+                    <div class="d">{card.occurrence.description}</div>
+                  {/if}
                 </article>
               {/each}
             </div>
@@ -4035,6 +4044,15 @@
     font-size: 11px;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
+    margin-top: 1px;
+  }
+  .d {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 11px;
+    color: var(--muted);
+    opacity: 0.85;
     margin-top: 1px;
   }
   .nowall {
