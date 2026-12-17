@@ -97,9 +97,13 @@ export const absenceBlocksWork = (absence: AbsenceView): boolean =>
 const standing = (absence: AbsenceView): boolean =>
   absence.status === 'enquired' || absence.status === 'approved'
 
-/** The Absences that stand in the way of working: the non-working ones. */
+/** The Absences that stand in the way of working: the non-working ones,
+ * except the hour-based overtime reduction, whose hours cover no part of
+ * the day at a known time. */
 const workBlocking = (absences: AbsenceView[]): AbsenceView[] =>
-  absences.filter((absence) => standing(absence) && absenceBlocksWork(absence))
+  absences.filter(
+    (absence) => standing(absence) && absenceBlocksWork(absence) && !absenceIsHourBased(absence),
+  )
 
 /** The Absence blocking a work booking `start..end` (RFC 3339 instants),
  * if any: an enquired or approved non-working Absence overlapping it.

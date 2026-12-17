@@ -190,7 +190,7 @@ test('the palette shortcut opens the form on today, books, and offers no Undo', 
   // Today, in the week shown, is the form's start.
   expect(start).toHaveProperty('value', '2026-12-16')
   // The type dropdown is the app's own: a trigger naming the current type.
-  expect(screen.getByRole('button', { name: 'Type' }).textContent).toContain('Holiday from quota')
+  expect(screen.getByRole('button', { name: /^Type/ }).textContent).toContain('Holiday from quota')
   await fireEvent.input(screen.getByLabelText(/End date/), { target: { value: '2026-12-18' } })
   await fireEvent.input(screen.getByLabelText(/^Note/), { target: { value: 'Christmas' } })
   await fireEvent.input(screen.getByLabelText(/Public note/), {
@@ -248,7 +248,7 @@ test('half-day, hours and sick-note fields follow the chosen type and dates', as
   expect(screen.queryByLabelText(/Sick note/)).toBeNull()
 
   const pickType = async (label: string) => {
-    await fireEvent.click(screen.getByRole('button', { name: 'Type' }))
+    await fireEvent.click(screen.getByRole('button', { name: /^Type/ }))
     await fireEvent.click(await screen.findByRole('button', { name: label }))
   }
   await pickType('Reduction of overtime')
@@ -633,8 +633,10 @@ test('Ctrl-copying an entry onto its own blocked Absence day is refused', async 
   const column = columns(weekDays('2026-12-16'), '2026-12-16')[0]
   const x = ((column.left + column.width * 0.82) / 100) * WIDTH
   await fireEvent.pointerDown(run, { clientX: x, clientY: 8.5 * HOUR, button: 0, pointerId: 1 })
-  await fireEvent.pointerMove(run, { clientX: x, clientY: 10 * HOUR, pointerId: 1 })
-  // A copy is new work: the "already on this Absence" exception is an edit's.
+  await fireEvent.pointerMove(run, { clientX: x, clientY: 10 * HOUR, ctrlKey: true, pointerId: 1 })
+  // A copy is new work: the "already on this Absence" exception is an
+  // edit's, so the preview agrees with the refused drop.
+  expect(screen.queryByTestId('entry-preview')).toBeNull()
   await fireEvent.pointerUp(run, { clientX: x, clientY: 10 * HOUR, ctrlKey: true, pointerId: 1 })
 
   expect((await screen.findByRole('alert')).textContent).toContain('Cannot move work onto')
@@ -680,4 +682,23 @@ test('an outside press while booking keeps the form open', async () => {
 
   release()
   await waitFor(() => expect(form()).toBeNull())
+})
+
+test('an overtime reduction does not block work booking', async () => {
+  const overtime: AbsenceView = {
+    id: 9,
+    startDate: '2026-12-16',
+    endDate: '2026-12-16',
+    absenceType: 3,
+    status: 'approved',
+    halfDay: false,
+    countHours: 2,
+  }
+  serve({ tracker: ada, absences: [overtime] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Reduction of overtime, approved/ })
+  // Its hours sit at no known time of day: no blocked surface, and booking opens.
+  expect(document.querySelector('.absence-block')).toBeNull()
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect(await screen.findByRole('dialog', { name: 'Book a Time entry in Clockodo' })).toBeTruthy()
 })

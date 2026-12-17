@@ -1069,13 +1069,19 @@
   // a connected tracker that does not need login, outside the Calendar
   // view. The form opens on a day, from the palette/shortcut (the
   // selected day, else today's) or from that day's header.
-  let bookingAbsence = $state<{ start: IsoDate; anchor: Element | null } | null>(null)
+  let bookingAbsence = $state<{
+    start: IsoDate
+    anchor: Element | null
+    /** The login the form opened under: an answer from a superseded one
+     * is not this view's to show. */
+    login: string | null
+  } | null>(null)
   let absenceOpen = $state<{ absence: AbsenceView; anchor: Element } | null>(null)
   const absenceBookable = $derived(!!tracker && !tracker.needsLogin && view !== 'calendar')
   function bookAbsenceFrom(day: IsoDate, anchor: Element | null) {
     if (!absenceBookable) return
     absenceOpen = null
-    bookingAbsence = { start: day, anchor }
+    bookingAbsence = { start: day, anchor, login: tracker?.email ?? null }
   }
   /** The palette/shortcut day: the selected Event's, else today's when
    * shown, else the first shown day (#128). */
@@ -1103,15 +1109,11 @@
    * `opening` is the form that asked: a later form opened meanwhile (the
    * first one dismissed by an outside press) is not closed by this
    * answer, so its draft survives. */
-  function absenceBooked(
-    absence: AbsenceView,
-    opening: NonNullable<typeof bookingAbsence>,
-    loggedIn: TimeTrackerStatus | null,
-  ) {
+  function absenceBooked(absence: AbsenceView, opening: NonNullable<typeof bookingAbsence>) {
     if (bookingAbsence === opening) bookingAbsence = null
-    // An answer from a superseded connection is not this view's to show:
-    // the reload below reconciles whatever the new login holds.
-    if (loggedIn === tracker) {
+    // An answer from a superseded login is not this view's to show: the
+    // reload below reconciles whatever the new one holds.
+    if (opening.login === (tracker?.email ?? null)) {
       absences = [...absences.filter((one) => one.id !== absence.id), absence]
       say(bookedAbsenceText(absence))
     }
@@ -1833,6 +1835,9 @@
     travelled: boolean
     /** The latest pointer point on the grid, for the drag preview. */
     point: WallTime | null
+    /** Ctrl is held: a copy, which gets no "already on this Absence"
+     * exception, so the preview agrees with the drop. */
+    copy: boolean
   } | null>(null)
   /** Where a drag of `entry` to `point` places it, or null when that
    * placement ends on another day. Shared by the drop and the preview
@@ -1861,7 +1866,9 @@
     if (!placed) return null
     // Over a blocked day nothing previews (#128): the drop would be refused.
     const landsOn = blockingAbsence(absences, placed.start, placed.end, zone)
-    const alreadyOn = blockingAbsence(absences, entryDrag.entry.start, entryDrag.entry.end, zone)
+    const alreadyOn = entryDrag.copy
+      ? null
+      : blockingAbsence(absences, entryDrag.entry.start, entryDrag.entry.end, zone)
     if (landsOn && landsOn.id !== alreadyOn?.id) return null
     // From the placed instant, as the drop books it, not the pointer's
     // wall label: they differ across a DST transition (#134 review).
@@ -1902,6 +1909,7 @@
           y: event.clientY,
           travelled: false,
           point: null,
+          copy: false,
         }
         // Capture on the pressed entry itself: capturing the whole
         // grid retargets the release and eats its click (#126 review).
@@ -2101,6 +2109,7 @@
 
   function onGridMove(event: PointerEvent) {
     if (entryDrag) {
+      entryDrag.copy = event.ctrlKey
       if (Math.hypot(event.clientX - entryDrag.x, event.clientY - entryDrag.y) >= 4) {
         entryDrag.travelled = true
         const point = pointAt(event.clientX, event.clientY)
@@ -3368,7 +3377,7 @@
       start={opening.start}
       entries={advisoryEntries}
       {zone}
-      onbooked={(absence) => absenceBooked(absence, opening, tracker)}
+      onbooked={(absence) => absenceBooked(absence, opening)}
       onremoved={(entryId) => {
         timeEntries = timeEntries.filter((entry) => entry.id !== entryId)
         load()

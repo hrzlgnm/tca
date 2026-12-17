@@ -211,10 +211,10 @@
         bind:this={typeTrigger}
         aria-haspopup="dialog"
         aria-expanded={typeOpen}
-        aria-labelledby="absence-type"
+        aria-labelledby="absence-type absence-type-value"
         onclick={() => (typeOpen = !typeOpen)}
       >
-        <span class="current">{info.label}</span>
+        <span class="current" id="absence-type-value">{info.label}</span>
         <span class="caret" aria-hidden="true"></span>
       </button>
       {#if typeOpen}
