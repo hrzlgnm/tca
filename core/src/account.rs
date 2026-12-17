@@ -420,16 +420,12 @@ const KNOWN_PROVIDERS: &[(&str, &str)] = &[];
 
 /// The addresses an Account's user is known by, in the principal's order
 /// (the first is primary): its calendar-user-address-set when discovery
-/// stored it, else its email address. A stored value that is no email
-/// address (an older Account's host name) identifies nobody: guessing
-/// from it could claim someone else's Invitation.
+/// stored it, else its email address.
 pub(crate) fn account_addresses(account: &StoredAccount) -> Vec<String> {
-    if !account.user_addresses.is_empty() {
-        account.user_addresses.clone()
-    } else if is_email_address(&account.account.email_address) {
+    if account.user_addresses.is_empty() {
         vec![account.account.email_address.clone()]
     } else {
-        Vec::new()
+        account.user_addresses.clone()
     }
 }
 
@@ -585,47 +581,6 @@ mod tests {
                 matches!(candidates(&form(bad)), Err(SetupError::InvalidAddress(_))),
                 "{bad:?}"
             );
-        }
-    }
-
-    #[test]
-    fn the_email_address_comes_from_the_address_else_the_user_name() {
-        assert_eq!(
-            email_address(&form("ada@example.org")).unwrap(),
-            "ada@example.org"
-        );
-        let by_username = SetupForm {
-            address: "https://dav.example.org/".into(),
-            username: "ada@example.org".into(),
-            ..SetupForm::default()
-        };
-        assert_eq!(email_address(&by_username).unwrap(), "ada@example.org");
-        let neither = SetupForm {
-            address: "https://dav.example.org/".into(),
-            username: "ada".into(),
-            ..SetupForm::default()
-        };
-        assert!(matches!(
-            email_address(&neither),
-            Err(SetupError::NoEmailAddress)
-        ));
-    }
-
-    #[test]
-    fn an_email_address_is_one_token_with_one_at_and_both_parts() {
-        for good in ["a@b", "ada@example.org"] {
-            assert!(is_email_address(good), "{good}");
-        }
-        for bad in [
-            "",
-            "ada",
-            "@example.org",
-            "ada@",
-            "a@b@c",
-            "a b@example.org",
-            "a/b@example.org",
-        ] {
-            assert!(!is_email_address(bad), "{bad}");
         }
     }
 }

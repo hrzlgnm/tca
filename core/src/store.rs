@@ -292,7 +292,7 @@ ALTER TABLE accounts ADD COLUMN user_addresses TEXT NOT NULL DEFAULT '[]';
     r#"
 -- The Account's email address (issue #248). It was `label`, which read as
 -- cosmetic while it is the user's identity for Invitations. Renamed in
--- place: every row keeps its value, a host name included.
+-- place: every row keeps its value.
 ALTER TABLE accounts RENAME COLUMN label TO email_address;
 "#,
 ];
@@ -506,9 +506,8 @@ pub fn effective_edit_lock(
 pub struct NewAccount {
     pub base_url: String,
     pub username: String,
-    /// The user's email address: setup guarantees it for new Accounts, and
-    /// Invitation identity falls back to it. An older row may still hold a
-    /// host name, which is ignored as identity.
+    /// The user's email address: setup guarantees it, and Invitation
+    /// identity falls back to it.
     pub email_address: String,
 }
 
@@ -3719,15 +3718,18 @@ mod tests {
     fn renaming_the_account_label_column_keeps_every_stored_value() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tca.db");
-        // An older row could hold a host name, not an address: the
-        // rename must keep it verbatim rather than drop or rewrite it.
+        // The rename must keep the value verbatim rather than drop or
+        // rewrite it.
         let id = {
             let store = Store::open_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
-            add_account_at(&store, "dav.example.org")
+            // The rename must be the last migration; a later one appended
+            // without moving this test would make it check nothing.
+            assert!(!has_email_address(&store));
+            add_account_at(&store, "me@example.org")
         };
         let store = Store::open(&path).unwrap();
         let account = store.account(id).unwrap().unwrap();
-        assert_eq!(account.email_address, "dav.example.org");
+        assert_eq!(account.email_address, "me@example.org");
         assert_eq!(account.username, "me");
     }
 
@@ -3760,18 +3762,22 @@ mod tests {
 BEGIN:VEVENT\r\nUID:a@tca\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261214T090000Z\r\n\
 DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
+    /// Whether the database names the Account's address column
+    /// `email_address` (the current schema) rather than `label` (before the
+    /// rename migration).
+    fn has_email_address(store: &Store) -> bool {
+        let mut stmt = store.conn.prepare("PRAGMA table_info(accounts)").unwrap();
+        let names = stmt.query_map([], |row| row.get::<_, String>(1)).unwrap();
+        names
+            .into_iter()
+            .any(|name| name.unwrap() == "email_address")
+    }
+
     /// Adds an Account the way the schema at `migrations` spells it: a
     /// truncated historical schema names the column `label`, the current one
     /// `email_address`.
     fn add_account_at(store: &Store, email_address: &str) -> AccountId {
-        let has_email_address = {
-            let mut stmt = store.conn.prepare("PRAGMA table_info(accounts)").unwrap();
-            let names = stmt.query_map([], |row| row.get::<_, String>(1)).unwrap();
-            names
-                .into_iter()
-                .any(|name| name.unwrap() == "email_address")
-        };
-        let column = if has_email_address {
+        let column = if has_email_address(store) {
             "email_address"
         } else {
             "label"
