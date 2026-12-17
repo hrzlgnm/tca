@@ -33,6 +33,7 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId: numb
     id: { calendarId, uid: title, recurrenceId: null },
     title,
     description: null,
+    categories: [],
     allDay: false,
     start: at(startUtc),
     end: at(endUtc),
@@ -94,6 +95,8 @@ function serve(served: Served) {
           return false
         case 'get_autostart':
           return false
+        case 'get_category_colors':
+          return []
         case 'sync_outcomes':
           return []
         case 'acknowledge_sync_outcome':

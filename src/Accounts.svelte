@@ -6,8 +6,10 @@
     CALENDAR_COLORS,
     CoreEvent,
     failure,
+    getCategoryColors,
     listAccounts,
     listCalendars,
+    listKnownCategories,
     logInAgain,
     onCoreEvent,
     previewAccountSetup,
@@ -15,8 +17,10 @@
     setCalendarColor,
     setCalendarDisabled,
     setCalendarDisplayName,
+    setCategoryColor,
     type Account,
     type CalendarView,
+    type CategoryColorView,
     type Failure,
     type SetupForm,
   } from './api'
@@ -28,6 +32,8 @@
 
   let accounts = $state<Account[]>([])
   let calendars = $state<CalendarView[]>([])
+  let categoryColors = $state<CategoryColorView[]>([])
+  let knownCategories = $state<string[]>([])
   let loading = $state(true)
   // Display name drafts per Calendar, seeded from its stored override the
   // first time the Calendar is listed; a refresh never clobbers typing.
@@ -64,14 +70,18 @@
   let refreshes = 0
   async function refresh() {
     const current = ++refreshes
-    // The two lists settle independently: a failed Calendar pull must not
+    // The pulls settle independently: a failed Calendar pull must not
     // discard Accounts that loaded fine (and vice versa).
-    const [listedAccounts, listedCalendars] = await Promise.allSettled([
+    const [listedAccounts, listedCalendars, colors, known] = await Promise.allSettled([
       listAccounts(),
       listCalendars(),
+      getCategoryColors(),
+      listKnownCategories(),
     ])
     if (current !== refreshes) return
     if (listedAccounts.status === 'fulfilled') accounts = listedAccounts.value
+    if (colors.status === 'fulfilled' && Array.isArray(colors.value)) categoryColors = colors.value
+    if (known.status === 'fulfilled' && Array.isArray(known.value)) knownCategories = known.value
     if (listedCalendars.status === 'fulfilled') {
       calendars = listedCalendars.value
       for (const calendar of listedCalendars.value) {
@@ -80,12 +90,13 @@
         }
       }
     }
-    const failed =
-      listedAccounts.status === 'rejected'
-        ? listedAccounts.reason
-        : listedCalendars.status === 'rejected'
-          ? listedCalendars.reason
-          : null
+    let failed: unknown = null
+    for (const result of [listedAccounts, listedCalendars, colors, known]) {
+      if (result.status === 'rejected') {
+        failed = result.reason
+        break
+      }
+    }
     listError = failed === null ? null : failure(failed)
     loading = false
   }
@@ -243,6 +254,47 @@
       }
     })
   }
+
+  // Categories: the union of the ones on stored Events and the ones with a
+  // colour, so a coloured Category survives its last Event. Case aside,
+  // they are one Category; the first spelling shown wins.
+  const categoryNames = $derived.by(() => {
+    const names: string[] = []
+    for (const name of [...knownCategories, ...categoryColors.map((one) => one.name)]) {
+      if (!names.some((seen) => seen.toLowerCase() === name.toLowerCase())) names.push(name)
+    }
+    return names.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+  })
+  const categoryColorOf = $derived(
+    new Map(categoryColors.map((one) => [one.name.toLowerCase(), one.color])),
+  )
+  let categoryPending = $state<ReadonlySet<string>>(new Set())
+  const pickCategoryColor = (category: string, color: string | null) => {
+    const key = category.toLowerCase()
+    if (categoryPending.has(key)) return
+    if ((categoryColorOf.get(key) ?? null) === color) return
+    categoryPending = new Set(categoryPending).add(key)
+    return run(async () => {
+      try {
+        await setCategoryColor(category, color)
+        // As with Calendar colours, show the pick at once; the refresh has
+        // the last word.
+        categoryColors =
+          color === null
+            ? categoryColors.filter((one) => one.name.toLowerCase() !== key)
+            : categoryColorOf.has(key)
+              ? categoryColors.map((one) =>
+                  one.name.toLowerCase() === key ? { ...one, color } : one,
+                )
+              : [...categoryColors, { name: category, color }]
+      } finally {
+        await refresh()
+        const pending = new Set(categoryPending)
+        pending.delete(key)
+        categoryPending = pending
+      }
+    })
+  }
 </script>
 
 <section class="accounts" class:compact aria-labelledby="accounts-title">
@@ -346,6 +398,47 @@
       {/each}
     </ul>
   {/if}
+
+  <section class="categories" aria-labelledby="categories-title">
+    <h2 id="categories-title">Categories</h2>
+    {#if categoryNames.length}
+      <ul>
+        {#each categoryNames as category (category.toLowerCase())}
+          {@const key = category.toLowerCase()}
+          <li class="category">
+            <span class="cname">{category}</span>
+            <div class="swatches" role="group" aria-label={`Colour of ${category}`}>
+              {#each CALENDAR_COLORS as swatch (swatch.hex)}
+                <button
+                  type="button"
+                  style="--swatch:{swatch.hex}"
+                  aria-label={`Use colour ${swatch.name} for ${category}`}
+                  title={swatch.name}
+                  aria-pressed={categoryColorOf.get(key) === swatch.hex}
+                  aria-disabled={categoryPending.has(key)}
+                  onclick={() => pickCategoryColor(category, swatch.hex)}
+                ></button>
+              {/each}
+              <button
+                type="button"
+                class="none"
+                aria-label={`No colour for ${category}`}
+                aria-pressed={!categoryColorOf.has(key)}
+                aria-disabled={categoryPending.has(key)}
+                onclick={() => pickCategoryColor(category, null)}
+              >
+                None
+              </button>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="meta">
+        Categories on your Events, and any you give a colour here, are listed here.
+      </p>
+    {/if}
+  </section>
 
   <form
     class="setup"
@@ -516,6 +609,45 @@
   .swatches button[aria-disabled='true'] {
     opacity: 0.5;
     cursor: default;
+  }
+  /* None is a word, not a dot: the same 24px height, its own width. */
+  .swatches button.none {
+    flex: 0 0 auto;
+    width: auto;
+    padding: 0 8px;
+    border: 1px solid var(--line2);
+    border-radius: 999px;
+    color: var(--fg);
+    font: inherit;
+    font-size: 12px;
+  }
+  .swatches button.none::before {
+    display: none;
+  }
+  .swatches button.none[aria-pressed='true'] {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .categories {
+    margin-top: 1.5rem;
+  }
+  .categories h2 {
+    margin: 0 0 0.5rem;
+    font-size: 1rem;
+  }
+  .category {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+    justify-content: space-between;
+  }
+  /* A long free-text Category wraps instead of widening the row past the
+     dialog and pushing its swatches out of view. */
+  .category .cname {
+    flex: 1 1 10rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .accounts.compact > ul > li {

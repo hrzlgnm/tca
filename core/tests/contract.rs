@@ -361,6 +361,7 @@ fn get_range_joins_a_week_in_time_order_with_zoned_times() {
             "id": {"calendarId": f.cal.raw(), "uid": "standup@tca", "recurrenceId": null},
             "title": "Standup",
             "description": null,
+            "categories": [],
             "allDay": false,
             "start": {
                 "local": "2026-12-14T09:00:00",
@@ -1038,6 +1039,7 @@ fn create_event_refuses_a_gone_calendar() {
     let err = contract::create_event(
         &mut f.store,
         &NewEvent {
+            categories: None,
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
@@ -1175,6 +1177,7 @@ fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
     let err = contract::create_event(
         &mut f.store,
         &NewEvent {
+            categories: None,
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
@@ -1205,6 +1208,7 @@ fn held_changes_on_a_disabled_calendar_leave_status_but_not_the_removal_count() 
     contract::create_event(
         &mut f.store,
         &NewEvent {
+            categories: None,
             calendar_id: f.cal.raw(),
             title: "Held".into(),
             location: None,
@@ -1585,6 +1589,7 @@ fn fields(title: Option<&str>, location: Option<&str>, times: Option<(&str, &str
         title: title.map(Into::into),
         location: location.map(Into::into),
         description: None,
+        categories: None,
         start: times.map(|(start, _)| start.into()),
         end: times.map(|(_, end)| end.into()),
         reminders: None,
@@ -2077,6 +2082,7 @@ fn pending_date_and_timed_edits_do_not_apply_to_a_changed_event_type() {
 fn create_event_queues_a_new_event_that_shows_at_once() {
     let mut f = fixture();
     let new = NewEvent {
+        categories: None,
         calendar_id: f.cal.raw(),
         title: "Lunch, with Ana".into(),
         location: Some("Café Lotte".into()),
@@ -2105,6 +2111,7 @@ fn create_event_queues_a_new_event_that_shows_at_once() {
 fn create_event_validates_before_queueing_anything() {
     let mut f = fixture();
     let new = |title: &str, start: &str, end: &str, calendar_id: i64| NewEvent {
+        categories: None,
         calendar_id,
         title: title.into(),
         location: None,
@@ -2213,6 +2220,7 @@ fn update_event_sets_changes_and_clears_the_description() {
 fn create_event_writes_a_description_and_skips_an_empty_one() {
     let mut f = fixture();
     let new = NewEvent {
+        categories: None,
         calendar_id: f.cal.raw(),
         title: "Kickoff".into(),
         location: None,
@@ -2229,6 +2237,7 @@ fn create_event_writes_a_description_and_skips_an_empty_one() {
 
     // Whitespace-only is empty: no DESCRIPTION line is written.
     let blank = NewEvent {
+        categories: None,
         title: "Blank".into(),
         description: Some("   ".into()),
         ..new
@@ -2240,6 +2249,7 @@ fn create_event_writes_a_description_and_skips_an_empty_one() {
 
     // The All-day branch trims exactly like the timed one.
     let all_day = NewEvent {
+        categories: None,
         calendar_id: f.cal.raw(),
         title: "Trip".into(),
         location: None,
@@ -2254,6 +2264,7 @@ fn create_event_writes_a_description_and_skips_an_empty_one() {
     let detail = json_of(contract::get_occurrence(&f.store, &id, "UTC").unwrap());
     assert_eq!(detail["description"], "Pack, then go");
     let blank = NewEvent {
+        categories: None,
         title: "Blank trip".into(),
         description: Some("   ".into()),
         ..all_day
@@ -2360,6 +2371,310 @@ fn all_description_edits_follow_the_override_rule() {
     edit_all(&mut f, "Last");
     assert_eq!(read(&f, Some("20261222T100000Z")), "Mine");
     assert_eq!(read(&f, Some("20261229T100000Z")), "Last");
+}
+
+#[test]
+fn update_event_round_trips_categories_at_every_scope() {
+    let mut f = fixture();
+    let read = |f: &Fixture, recurrence: Option<&str>| {
+        let occurrence = id(f.cal, "weekly@tca", recurrence);
+        let detail = contract::get_occurrence(&f.store, &occurrence, "UTC")
+            .unwrap_or_else(|err| panic!("{recurrence:?}: {err:?}"));
+        json_of(detail)["occurrence"]["categories"].clone()
+    };
+    let edit = |f: &mut Fixture, recurrence: Option<&str>, scope: Scope, list: &[&str]| {
+        contract::update_event(
+            &mut f.store,
+            &id(f.cal, "weekly@tca", recurrence),
+            &EventFields {
+                categories: Some(list.iter().map(|one| one.to_string()).collect()),
+                ..EventFields::default()
+            },
+            scope,
+            "UTC",
+        )
+    };
+    assert_eq!(read(&f, Some("20261215T100000Z")), json!([]));
+    edit(&mut f, None, Scope::All, &["Work", "Private"]).unwrap();
+    assert_eq!(
+        read(&f, Some("20261215T100000Z")),
+        json!(["Work", "Private"])
+    );
+    // An Override without its own line mirrors the Series.
+    assert_eq!(
+        read(&f, Some("20261222T100000Z")),
+        json!(["Work", "Private"])
+    );
+    // This one writes the Override alone.
+    edit(&mut f, Some("20261222T100000Z"), Scope::ThisOne, &["Mine"]).unwrap();
+    assert_eq!(read(&f, Some("20261222T100000Z")), json!(["Mine"]));
+    assert_eq!(
+        read(&f, Some("20261215T100000Z")),
+        json!(["Work", "Private"])
+    );
+    // This and following cuts the Series: the tail starts tagged.
+    edit(
+        &mut f,
+        Some("20261229T100000Z"),
+        Scope::ThisAndFollowing,
+        &["Tail"],
+    )
+    .unwrap();
+    assert_eq!(read(&f, Some("20261222T100000Z")), json!(["Mine"]));
+    assert_eq!(
+        read(&f, Some("20261215T100000Z")),
+        json!(["Work", "Private"])
+    );
+    let range = json_of(
+        contract::get_range(
+            &f.store,
+            &RangeQuery {
+                from_date: "2026-12-14".into(),
+                to_date: "2027-01-10".into(),
+                calendar_ids: vec![f.cal.raw()],
+                display_zone: "UTC".into(),
+                include_time_entries: false,
+            },
+        )
+        .unwrap(),
+    );
+    assert!(
+        range["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|one| one["categories"] == json!(["Tail"])),
+        "{range}"
+    );
+}
+
+#[test]
+fn an_all_categories_edit_follows_mirroring_overrides_only() {
+    let mut f = fixture();
+    let read = |f: &Fixture, recurrence: Option<&str>| {
+        let occurrence = id(f.cal, "weekly@tca", recurrence);
+        json_of(contract::get_occurrence(&f.store, &occurrence, "UTC").unwrap())["occurrence"]
+            ["categories"]
+            .clone()
+    };
+    let edit_all = |f: &mut Fixture, list: &[&str]| {
+        contract::update_event(
+            &mut f.store,
+            &id(f.cal, "weekly@tca", None),
+            &EventFields {
+                categories: Some(list.iter().map(|one| one.to_string()).collect()),
+                ..EventFields::default()
+            },
+            Scope::All,
+            "UTC",
+        )
+        .unwrap()
+    };
+    edit_all(&mut f, &["Series"]);
+    // The Override writes the same list as its own line.
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "weekly@tca", Some("20261222T100000Z")),
+        &EventFields {
+            categories: Some(vec!["Series".into()]),
+            ..EventFields::default()
+        },
+        Scope::ThisOne,
+        "UTC",
+    )
+    .unwrap();
+    edit_all(&mut f, &["Next"]);
+    assert_eq!(read(&f, Some("20261222T100000Z")), json!(["Next"]));
+    // One that changed its own list keeps it through the next "all".
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "weekly@tca", Some("20261222T100000Z")),
+        &EventFields {
+            categories: Some(vec!["Mine".into()]),
+            ..EventFields::default()
+        },
+        Scope::ThisOne,
+        "UTC",
+    )
+    .unwrap();
+    edit_all(&mut f, &["Last"]);
+    assert_eq!(read(&f, Some("20261222T100000Z")), json!(["Mine"]));
+    assert_eq!(read(&f, Some("20261215T100000Z")), json!(["Last"]));
+}
+
+#[test]
+fn clearing_an_overrides_categories_keeps_it_cleared() {
+    let mut f = fixture();
+    let read = |f: &Fixture, recurrence: &str| {
+        let occurrence = id(f.cal, "weekly@tca", Some(recurrence));
+        json_of(contract::get_occurrence(&f.store, &occurrence, "UTC").unwrap())["occurrence"]
+            ["categories"]
+            .clone()
+    };
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "weekly@tca", None),
+        &EventFields {
+            categories: Some(vec!["Series".into()]),
+            ..EventFields::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "weekly@tca", Some("20261222T100000Z")),
+        &EventFields {
+            categories: Some(vec![]),
+            ..EventFields::default()
+        },
+        Scope::ThisOne,
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(read(&f, "20261222T100000Z"), json!([]));
+    assert_eq!(read(&f, "20261215T100000Z"), json!(["Series"]));
+}
+
+#[test]
+fn clearing_categories_removes_the_property_and_refuses_read_only_events() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    let detail = json_of(contract::get_occurrence(&f.store, &standup, "UTC").unwrap());
+    assert_eq!(detail["occurrence"]["categories"], json!([]));
+    contract::update_event(
+        &mut f.store,
+        &standup,
+        &EventFields {
+            categories: Some(vec!["Work".into()]),
+            ..EventFields::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let detail = json_of(contract::get_occurrence(&f.store, &standup, "UTC").unwrap());
+    assert_eq!(detail["occurrence"]["categories"], json!(["Work"]));
+    // Known Categories come from stored resources (a pending edit lands on
+    // the read path only until its push writes the resource).
+    let tagged = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:tagged@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Tagged\r\n\
+CATEGORIES:Work,Private\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/tagged.ics",
+            None,
+            tagged.as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(
+        f.store.known_categories().unwrap(),
+        vec!["Private".to_owned(), "Work".to_owned()]
+    );
+    contract::update_event(
+        &mut f.store,
+        &standup,
+        &EventFields {
+            categories: Some(vec![]),
+            ..EventFields::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let detail = json_of(contract::get_occurrence(&f.store, &standup, "UTC").unwrap());
+    assert_eq!(detail["occurrence"]["categories"], json!([]));
+
+    // An Invitation shows but refuses a field edit.
+    let invite = id(f.cal, "invite@tca", None);
+    let err = contract::update_event(
+        &mut f.store,
+        &invite,
+        &EventFields {
+            categories: Some(vec!["Mine".into()]),
+            ..EventFields::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+}
+
+#[test]
+fn categories_are_trimmed_deduplicated_and_refused_with_control_characters() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    contract::update_event(
+        &mut f.store,
+        &standup,
+        &EventFields {
+            categories: Some(vec![
+                "  Work ".into(),
+                String::new(),
+                "work".into(),
+                "Private".into(),
+            ]),
+            ..EventFields::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let detail = json_of(contract::get_occurrence(&f.store, &standup, "UTC").unwrap());
+    assert_eq!(
+        detail["occurrence"]["categories"],
+        json!(["Work", "Private"])
+    );
+
+    let err = contract::update_event(
+        &mut f.store,
+        &standup,
+        &EventFields {
+            categories: Some(vec!["bad\nline".into()]),
+            ..EventFields::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+}
+
+#[test]
+fn category_colours_set_collapse_case_and_clear() {
+    let f = fixture();
+    assert_eq!(contract::get_category_colors(&f.store).unwrap(), vec![]);
+    contract::set_category_color(&f.store, "Work", Some("#6e56cf".into())).unwrap();
+    // The key is case-insensitive: the first spelling stays, the colour changes.
+    contract::set_category_color(&f.store, "work", Some("#0b8fd6".into())).unwrap();
+    let colors = contract::get_category_colors(&f.store).unwrap();
+    assert_eq!(colors.len(), 1);
+    assert_eq!(colors[0].name, "Work");
+    assert_eq!(colors[0].color, "#0b8fd6");
+    // A colour that is not a Calendar swatch is refused.
+    assert_eq!(
+        contract::set_category_color(&f.store, "Work", Some("#123456".into()))
+            .unwrap_err()
+            .kind,
+        ErrorKind::Validation
+    );
+    contract::set_category_color(&f.store, "Work", None).unwrap();
+    assert_eq!(contract::get_category_colors(&f.store).unwrap(), vec![]);
+
+    // SQLite's NOCASE folds ASCII only; the store still treats non-ASCII
+    // spellings as one Category and keeps the first spelling.
+    contract::set_category_color(&f.store, "École", Some("#6e56cf".into())).unwrap();
+    contract::set_category_color(&f.store, "école", Some("#0b8fd6".into())).unwrap();
+    let colors = contract::get_category_colors(&f.store).unwrap();
+    assert_eq!(colors.len(), 1);
+    assert_eq!(colors[0].name, "École");
+    assert_eq!(colors[0].color, "#0b8fd6");
+    contract::set_category_color(&f.store, "ÉCOLE", None).unwrap();
+    assert_eq!(contract::get_category_colors(&f.store).unwrap(), vec![]);
 }
 
 #[test]
@@ -2587,6 +2902,7 @@ fn writes_to_a_read_only_calendar_are_refused_and_queue_nothing() {
     let created = contract::create_event(
         &mut f.store,
         &NewEvent {
+            categories: None,
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
@@ -2918,6 +3234,7 @@ fn moving_a_not_yet_synced_event_can_be_discarded() {
     let created = contract::create_event(
         &mut f.store,
         &NewEvent {
+            categories: None,
             calendar_id: f.cal.raw(),
             title: "Draft".into(),
             location: None,

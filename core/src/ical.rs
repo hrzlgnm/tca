@@ -238,6 +238,9 @@ pub struct Changes {
     pub location: Option<String>,
     /// Empty removes the description.
     pub description: Option<String>,
+    /// The Event's CATEGORIES: `Some(list)` replaces every CATEGORIES line
+    /// with one canonical line, or removes them all when the list is empty.
+    pub categories: Option<Vec<String>>,
     /// Start and end as instants (Unix seconds), written back on each
     /// line's own clock.
     pub times: Option<(i64, i64)>,
@@ -1397,6 +1400,7 @@ impl EventResource {
             .primary()
             .and_then(|primary| primary.prop::<DESCRIPTION>())
             .map(|description| description.0.into_owned());
+        let was_categories = self.primary().map(categories_in).unwrap_or_default();
         let was_times = if was_series { self.times() } else { None };
         let times = match changes.times {
             Some((start, end)) => Some(self.times_text(start, end)?),
@@ -1435,6 +1439,9 @@ impl EventResource {
             }
             None => {}
         }
+        if let Some(categories) = &changes.categories {
+            set_categories(primary, categories);
+        }
         if let Some(reminders) = changes.reminders.as_deref() {
             set_reminders(primary, reminders);
         }
@@ -1462,6 +1469,7 @@ impl EventResource {
                 &was_summary,
                 &was_location,
                 &was_description,
+                &was_categories,
                 was_times,
             )?;
         }
@@ -1480,6 +1488,7 @@ impl EventResource {
         was_summary: &Option<String>,
         was_location: &Option<String>,
         was_description: &Option<String>,
+        was_categories: &[String],
         was_times: Option<(i64, i64)>,
     ) -> Result<(), EditError> {
         let shift = match (changes.times, was_times) {
@@ -1557,6 +1566,12 @@ impl EventResource {
                     }
                 }
                 _ => {}
+            }
+            if let Some(categories) = &changes.categories
+                && prop_line(component, "CATEGORIES").is_some()
+                && same_categories(&categories_in(component), was_categories)
+            {
+                set_categories(component, categories);
             }
             let (Some((_, delta_dur)), Some(clock)) = (shift, &clock) else {
                 continue;
@@ -1891,6 +1906,14 @@ impl EventResource {
                 .prop_mut::<DESCRIPTION>()
                 .expect("a DESCRIPTION, found or just added")
                 .set_text(description);
+        }
+        if let Some(categories) = &changes.categories {
+            set_categories(component, categories);
+            // On an Override a clear keeps an empty line: removing it would
+            // make the Occurrence fall back to the Series' Categories again.
+            if categories.is_empty() {
+                component.push_line(IcalLine::text("CATEGORIES", ""));
+            }
         }
         if let Some(reminders) = changes.reminders.as_deref() {
             set_reminders(component, reminders);
@@ -2252,6 +2275,48 @@ impl EventResource {
             .or_else(|| self.edited())?
             .prop::<LOCATION>()
             .map(|location| location.0.into_owned())
+    }
+
+    /// The CATEGORIES of the Occurrence `recurrence_id` names: its
+    /// Override's when it carries the property, else the Primary's. Every
+    /// CATEGORIES line is flattened, trimmed, emptied and de-duplicated
+    /// case-insensitively (the first spelling wins), in written order.
+    pub fn categories(&self, recurrence_id: &str) -> Vec<String> {
+        let component = if recurrence_id.is_empty() {
+            None
+        } else {
+            self.vevents().find(|event| {
+                prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
+                    line.raw_value_str()
+                        .trim()
+                        .eq_ignore_ascii_case(recurrence_id.trim())
+                })
+            })
+        };
+        match component {
+            Some(component) if prop_line(component, "CATEGORIES").is_some() => {
+                categories_in(component)
+            }
+            Some(_) => self.primary().map(categories_in).unwrap_or_default(),
+            None => self.edited().map(categories_in).unwrap_or_default(),
+        }
+    }
+
+    /// Every Category any component of the resource carries: what Accounts
+    /// lists as known, Overrides included. Duplicates collapse case aside.
+    pub fn all_categories(&self) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        for component in self.vevents() {
+            for category in categories_in(component) {
+                if !found
+                    .iter()
+                    .any(|seen| seen.eq_ignore_ascii_case(&category))
+                {
+                    found.push(category);
+                }
+            }
+        }
+        found
     }
 
     /// The DESCRIPTION text of the Occurrence `recurrence_id` names (its
@@ -2938,6 +3003,74 @@ fn set_summary(component: &mut IcalCst<'_>, summary: &str) {
         .prop_mut::<SUMMARY>()
         .expect("a SUMMARY, found or just added")
         .set_text(summary);
+}
+
+/// A component's CATEGORIES: every CATEGORIES line flattened, split on
+/// unescaped commas, trimmed, empty items dropped and case-insensitive
+/// duplicates collapsed to their first spelling, in written order.
+fn categories_in(component: &IcalCst<'_>) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for item in &component.items {
+        let IcalItem::Prop(line) = item else { continue };
+        if !line.name.get().eq_ignore_ascii_case("CATEGORIES") {
+            continue;
+        }
+        for value in line.value.decode_list() {
+            let value = value.trim();
+            if value.is_empty() || found.iter().any(|seen| seen.eq_ignore_ascii_case(value)) {
+                continue;
+            }
+            found.push(value.to_owned());
+        }
+    }
+    found
+}
+
+/// Whether two CATEGORIES lists name the same Categories, case aside.
+fn same_categories(left: &[String], right: &[String]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| left.eq_ignore_ascii_case(right))
+}
+
+/// Replaces a component's CATEGORIES with one canonical line, or removes
+/// every line when the list is empty. Each Category is escaped as RFC 5545
+/// TEXT, so a comma inside one stays part of it.
+fn set_categories(component: &mut IcalCst<'_>, categories: &[String]) {
+    if categories.is_empty() {
+        remove_prop(component, "CATEGORIES");
+        return;
+    }
+    let mut written = false;
+    let mut extra = Vec::new();
+    for (index, item) in component.items.iter_mut().enumerate() {
+        let IcalItem::Prop(line) = item else { continue };
+        if !line.name.get().eq_ignore_ascii_case("CATEGORIES") {
+            continue;
+        }
+        if written {
+            extra.push(index);
+        } else {
+            line.value.set(categories);
+            written = true;
+        }
+    }
+    for index in extra.into_iter().rev() {
+        component.items.remove(index);
+    }
+    if !written {
+        component.push_line(IcalLine::text("CATEGORIES", ""));
+        if let Some(IcalItem::Prop(line)) = component
+            .items
+            .iter_mut()
+            .rev()
+            .find(|item| matches!(item, IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case("CATEGORIES")))
+        {
+            line.value.set(categories);
+        }
+    }
 }
 
 /// The instant a Series-clock civil identity names: the inverse of

@@ -32,6 +32,14 @@ _Avoid_: Appointment, entry, item
 An Event's free text: its iCalendar DESCRIPTION property, shown on its card and in its popover and edited beside title and location. Not a Time entry's text, which is a separate field of the Time tracker.
 _Avoid_: Notes, details, body
 
+**Category**:
+A free-text label an Event carries, as the iCalendar CATEGORIES property stores it (`Work`, `Private`, a project name). Event data, written to the server; an Event may have several, and `Work` and `work` are the same Category. Not a Clockodo **Service**, which the glossary also never calls a Category.
+_Avoid_: Tag, label
+
+**Category colour**:
+A local display preference mapping a Category to one of the Calendar colour swatches. Never written to the server, and global across Accounts and Calendars, so the same Category looks the same everywhere.
+_Avoid_: Tag colour, label colour
+
 **Series**:
 An Event that repeats according to a recurrence rule, together with its Overrides.
 _Avoid_: Recurring event, rule

@@ -201,6 +201,9 @@ pub struct OccurrenceView {
     /// The Occurrence's description, when it has one: the week card shows
     /// it without asking for the detail.
     pub description: Option<String>,
+    /// The Occurrence's Categories, in written order: the week card shows
+    /// them as dots and the popover as chips.
+    pub categories: Vec<String>,
     pub all_day: bool,
     pub start: Moment,
     pub end: Moment,
@@ -489,6 +492,14 @@ pub struct CalendarView {
     pub color: String,
     /// The user hid it from the week view.
     pub hidden: bool,
+}
+
+/// One Category's local display colour, as Accounts lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryColorView {
+    pub name: String,
+    pub color: String,
 }
 
 /// A Pending change, as the status list shows it.
@@ -1213,6 +1224,8 @@ pub struct EventFields {
     pub location: Option<String>,
     /// Empty removes the description.
     pub description: Option<String>,
+    /// The Event's Categories; empty removes the CATEGORIES property.
+    pub categories: Option<Vec<String>>,
     pub start: Option<TimeEdit>,
     pub end: Option<TimeEdit>,
     #[serde(default)]
@@ -1234,6 +1247,8 @@ pub struct NewEvent {
     pub location: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(default)]
+    pub categories: Option<Vec<String>>,
     #[serde(default)]
     pub all_day: bool,
     /// Wall clock `YYYY-MM-DDTHH:MM`, or DATE `YYYY-MM-DD` when all_day.
@@ -1290,6 +1305,7 @@ pub fn create_event(
                 .description
                 .as_deref()
                 .map(|description| description.trim().to_owned()),
+            categories: categories_of(new.categories.as_deref())?,
             times: None,
             reminders: new.reminders.clone(),
             ..Changes::default()
@@ -1301,6 +1317,7 @@ pub fn create_event(
                 title: Some(new.title.clone()),
                 location: new.location.clone(),
                 description: new.description.clone(),
+                categories: new.categories.clone(),
                 start: Some(new.start.clone()),
                 end: Some(new.end.clone()),
                 reminders: new.reminders.clone(),
@@ -1370,6 +1387,7 @@ pub fn update_event(
     if fields.title.is_none()
         && fields.location.is_none()
         && fields.description.is_none()
+        && fields.categories.is_none()
         && fields.start.is_none()
         && fields.end.is_none()
         && fields.reminders.is_none()
@@ -1381,6 +1399,7 @@ pub fn update_event(
     let reminder_only = fields.title.is_none()
         && fields.location.is_none()
         && fields.description.is_none()
+        && fields.categories.is_none()
         && fields.start.is_none()
         && fields.end.is_none()
         && fields.calendar_id.is_none()
@@ -1827,6 +1846,31 @@ fn move_event(
     })
 }
 
+/// Validates an Event's Categories as written: trimmed, empty names
+/// dropped, control characters refused (the UI edits them on one line),
+/// and case-insensitive duplicates collapsed to their first spelling.
+fn categories_of(categories: Option<&[String]>) -> Result<Option<Vec<String>>, ApiError> {
+    let Some(categories) = categories else {
+        return Ok(None);
+    };
+    let mut found: Vec<String> = Vec::new();
+    for category in categories {
+        let category = category.trim();
+        if category.is_empty() {
+            continue;
+        }
+        if category.chars().any(char::is_control) {
+            return Err(ApiError::validation(
+                "a Category can't contain control characters",
+            ));
+        }
+        if !found.iter().any(|seen| seen.eq_ignore_ascii_case(category)) {
+            found.push(category.to_owned());
+        }
+    }
+    Ok(Some(found))
+}
+
 /// Reads [`EventFields`] into the seam's [`Changes`], validating them;
 /// wall times are read on `clock`.
 fn changes_of(fields: &EventFields, clock: &TimeZone, all_day: bool) -> Result<Changes, ApiError> {
@@ -1893,6 +1937,7 @@ fn changes_of(fields: &EventFields, clock: &TimeZone, all_day: bool) -> Result<C
             .description
             .as_deref()
             .map(|description| description.trim().to_owned()),
+        categories: categories_of(fields.categories.as_deref())?,
         times,
         reminders: fields.reminders.clone(),
         all_day: all_day && times.is_some(),
@@ -2106,6 +2151,47 @@ pub fn set_calendar_color(store: &Store, calendar_id: i64, color: &str) -> Resul
     }
     let calendar = live_calendar(store, calendar_id)?;
     store.set_calendar_color(calendar, color)?;
+    Ok(())
+}
+
+/// Every configured Category colour, as Accounts and the week view read it.
+pub fn get_category_colors(store: &Store) -> Result<Vec<CategoryColorView>, ApiError> {
+    Ok(store
+        .category_colors()?
+        .into_iter()
+        .map(|(name, color)| CategoryColorView { name, color })
+        .collect())
+}
+
+/// Distinct Categories on stored Events, sorted case-insensitively.
+pub fn list_known_categories(store: &Store) -> Result<Vec<String>, ApiError> {
+    Ok(store.known_categories()?)
+}
+
+/// Sets a Category's local display colour, or clears it with `None`. The
+/// colour never reaches the server: it is a display preference only.
+pub fn set_category_color(
+    store: &Store,
+    name: &str,
+    color: Option<String>,
+) -> Result<(), ApiError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ApiError::validation("a Category needs a name"));
+    }
+    match color {
+        Some(color) => {
+            if !CALENDAR_COLORS.contains(&color.as_str()) {
+                return Err(ApiError::validation(
+                    "that colour is not one of the Calendar colours",
+                ));
+            }
+            store.set_category_color(name, &color)?;
+        }
+        None => {
+            store.clear_category_color(name)?;
+        }
+    }
     Ok(())
 }
 
@@ -2506,6 +2592,7 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
             .event
             .description(&written)
             .filter(|description| !description.is_empty()),
+        categories: local.event.categories(&written),
         all_day,
         start,
         end,

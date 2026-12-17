@@ -18,6 +18,7 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
     description: null,
+    categories: [],
     allDay: false,
     start: at(startUtc),
     end: at(endUtc),
@@ -65,6 +66,7 @@ function serve(
       }
       if (cmd === 'sync_activity') return false
       if (cmd === 'get_autostart') return false
+      if (cmd === 'get_category_colors') return []
       if (cmd === 'sync_outcomes') return []
       if (cmd === 'acknowledge_sync_outcome') return true
       const handler = more[cmd]

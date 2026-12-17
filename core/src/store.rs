@@ -320,6 +320,15 @@ CREATE TABLE absences (
 );
 CREATE INDEX absences_since ON absences (date_since);
 "#,
+    r#"
+-- A Category's local display colour (#271): a preference of this machine,
+-- never written back to a server. NOCASE: `Work` and `work` share one
+-- colour, and the first configured spelling stays the stored one.
+CREATE TABLE category_colors (
+    name  TEXT PRIMARY KEY COLLATE NOCASE,
+    color TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -1882,6 +1891,91 @@ impl Store {
             params![calendar.0, color],
         )?;
         Ok(changed == 1)
+    }
+
+    /// Every configured Category colour, sorted by name case-insensitively.
+    pub fn category_colors(&self) -> Result<Vec<(String, String)>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name, color FROM category_colors ORDER BY name COLLATE NOCASE")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Sets a Category's colour, keeping the spelling first configured: the
+    /// key is case-insensitive, Unicode included, even though SQLite's
+    /// NOCASE folds ASCII only. Returns whether anything changed.
+    pub fn set_category_color(&self, name: &str, color: &str) -> Result<bool, StoreError> {
+        let key = self
+            .category_color_spelling(name)?
+            .unwrap_or_else(|| name.to_owned());
+        let changed = self.conn.execute(
+            "INSERT INTO category_colors (name, color) VALUES (?1, ?2)
+             ON CONFLICT (name) DO UPDATE SET color = excluded.color
+             WHERE color <> excluded.color",
+            params![key, color],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Clears a Category's colour, whatever spelling it was stored under.
+    /// Returns whether one was configured.
+    pub fn clear_category_color(&self, name: &str) -> Result<bool, StoreError> {
+        let matching = self.category_color_spellings(name)?;
+        let mut changed = false;
+        for spelling in matching {
+            changed |= self
+                .conn
+                .execute("DELETE FROM category_colors WHERE name = ?1", [spelling])?
+                == 1;
+        }
+        Ok(changed)
+    }
+
+    /// The stored spelling of the first colour row naming `name`, Unicode
+    /// case aside.
+    fn category_color_spelling(&self, name: &str) -> Result<Option<String>, StoreError> {
+        Ok(self.category_color_spellings(name)?.into_iter().next())
+    }
+
+    /// Every stored spelling naming `name`, Unicode case aside.
+    fn category_color_spellings(&self, name: &str) -> Result<Vec<String>, StoreError> {
+        let mut stmt = self.conn.prepare("SELECT name FROM category_colors")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let wanted = name.to_lowercase();
+        let mut found = Vec::new();
+        for row in rows {
+            let spelling = row?;
+            if spelling.to_lowercase() == wanted {
+                found.push(spelling);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Distinct Categories across every stored Event resource, sorted
+    /// case-insensitively with the first spelling kept.
+    pub fn known_categories(&self) -> Result<Vec<String>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT raw FROM resources WHERE deleted_at IS NULL")?;
+        let mut rows = stmt.query([])?;
+        let mut found: Vec<String> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let Ok(event) = EventResource::parse(row.get_ref(0)?.as_blob()?) else {
+                continue;
+            };
+            for category in event.all_categories() {
+                if !found
+                    .iter()
+                    .any(|seen| seen.to_lowercase() == category.to_lowercase())
+                {
+                    found.push(category);
+                }
+            }
+        }
+        found.sort_by_key(|category| category.to_lowercase());
+        Ok(found)
     }
 
     /// Hides a Calendar from the week view, or shows it again.
