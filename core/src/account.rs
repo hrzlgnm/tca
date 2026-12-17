@@ -389,20 +389,15 @@ fn candidates(form: &SetupForm) -> Result<Vec<(Url, Via)>, SetupError> {
 /// Providers that can't be discovered, by host: `(host, CalDAV URL)`. Empty in v1.
 const KNOWN_PROVIDERS: &[(&str, &str)] = &[];
 
-/// The user's address from an Account login, when the login is one.
-pub(crate) fn login_address(login: &str) -> Option<String> {
-    login.contains('@').then(|| login.to_lowercase())
-}
-
 /// The addresses an Account's user is known by, in the principal's order
 /// (the first is primary): its calendar-user-address-set when discovery
-/// stored it, else the Account's email address when that is one.
+/// stored it, else its label, which is the user's email address.
 pub(crate) fn account_addresses(account: &StoredAccount) -> Vec<String> {
-    let mut addresses = account.user_addresses.clone();
-    if addresses.is_empty() {
-        addresses.extend(login_address(&account.account.label));
+    if account.user_addresses.is_empty() {
+        vec![account.account.label.clone()]
+    } else {
+        account.user_addresses.clone()
     }
-    addresses
 }
 
 /// Parses a URL and applies the TLS rule: https, or http to this machine only.

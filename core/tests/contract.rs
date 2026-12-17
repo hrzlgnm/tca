@@ -710,10 +710,11 @@ fn an_event_i_organize_with_attendees_stays_read_only() {
 }
 
 #[test]
-fn deleting_an_invitation_without_a_known_address_is_refused() {
-    // A label that names no address: nothing tells the user from another
-    // attendee, so the delete is refused rather than guessed.
-    let mut f = fixture_labeled("Work");
+fn deleting_an_invitation_where_i_am_not_an_attendee_is_refused() {
+    // An address that matches no attendee: the Event may be someone else's
+    // Invitation to someone else, so the delete is refused rather than
+    // guessed.
+    let mut f = fixture_labeled("stranger@example.org");
     let err = contract::delete_event(
         &mut f.store,
         &id(f.cal, "invite@tca", None),
@@ -724,6 +725,50 @@ fn deleting_an_invitation_without_a_known_address_is_refused() {
     assert_eq!(err.kind, ErrorKind::ReadOnly);
     assert!(err.message.contains("attendee"), "{}", err.message);
     assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
+
+#[test]
+fn an_invitation_naming_me_only_on_an_override_can_be_deleted() {
+    let mut f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:override-invite@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\n\
+DTEND:20261215T110000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=2\r\n\
+SUMMARY:Board\r\n\
+ORGANIZER:mailto:chair@example.org\r\n\
+ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:other@example.org\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:override-invite@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261222T100000Z\r\n\
+DTSTART:20261222T103000Z\r\n\
+DTEND:20261222T113000Z\r\n\
+SUMMARY:Board (moved)\r\n\
+ORGANIZER:mailto:chair@example.org\r\n\
+ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.org\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/override-invite.ics",
+            Some("\"1\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let occurrence = id(f.cal, "override-invite@tca", Some("20261222T100000Z"));
+    let result =
+        json_of(contract::delete_event(&mut f.store, &occurrence, Scope::All, "UTC").unwrap());
+    assert_eq!(
+        result["removed"],
+        json!([{"calendarId": f.cal.raw(), "uid": "override-invite@tca", "recurrenceId": null}])
+    );
 }
 
 #[test]

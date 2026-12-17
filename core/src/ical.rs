@@ -537,29 +537,11 @@ impl EventResource {
         };
         // A resource holding only Overrides (an Invitation to one
         // Occurrence) has no Primary: its first Override stands in.
-        let Some(component) = component
+        component
             .or_else(|| self.primary())
             .or_else(|| self.vevents().next())
-        else {
-            return People::default();
-        };
-        let party = |line: &IcalLine<'_>| Party {
-            address: line.raw_value_str().trim().to_owned(),
-            name: line.param::<CN>().map(Cow::into_owned),
-            partstat: line.param::<PARTSTAT>().map(Cow::into_owned),
-            schedule_status: line.param::<SCHEDULE_STATUS>().map(Cow::into_owned),
-        };
-        let mut people = People::default();
-        for item in &component.items {
-            let IcalItem::Prop(line) = item else { continue };
-            let name = line.name.get();
-            if name.eq_ignore_ascii_case("ORGANIZER") && people.organizer.is_none() {
-                people.organizer = Some(party(line));
-            } else if name.eq_ignore_ascii_case("ATTENDEE") {
-                people.attendees.push(party(line));
-            }
-        }
-        people
+            .map(people_in)
+            .unwrap_or_default()
     }
 
     /// The Reminders that fire inside `window`, in time order. Floating and
@@ -2222,15 +2204,27 @@ impl EventResource {
 
     /// Whether this is an Invitation to `me`: organized by someone else,
     /// naming attendees, and (when `me` tells) naming the user among them.
+    /// Every component counts, Overrides included, since the resource is
+    /// deleted whole; a component organized by the user refuses it.
     /// Without an address to tell the user by, any organized Event with
     /// attendees counts as one.
     pub fn is_invitation(&self, me: &[String]) -> bool {
-        let people = self.people("");
-        people.organizer.as_ref().is_some_and(|organizer| {
-            !people.attendees.is_empty()
-                && !organizer.is_me(me)
-                && (me.is_empty() || people.attendees.iter().any(|one| one.is_me(me)))
-        })
+        let mut organized = false;
+        let mut has_attendees = false;
+        let mut names_me = me.is_empty();
+        for event in self.vevents() {
+            let people = people_in(event);
+            let Some(organizer) = people.organizer else {
+                continue;
+            };
+            organized = true;
+            if organizer.is_me(me) {
+                return false;
+            }
+            has_attendees |= !people.attendees.is_empty();
+            names_me |= people.attendees.iter().any(|one| one.is_me(me));
+        }
+        organized && has_attendees && names_me
     }
 
     /// Whether the Event is read-only for editing in v1: it has an
@@ -3144,6 +3138,27 @@ fn events<'c, 'a>(
     components
         .iter()
         .filter(|c| matches!(c.name, IcalComponentName::Kind(IcalComponentKind::VEvent)))
+}
+
+/// The organizer and attendees one VEVENT component names.
+fn people_in(component: &IcalCst<'_>) -> People {
+    let party = |line: &IcalLine<'_>| Party {
+        address: line.raw_value_str().trim().to_owned(),
+        name: line.param::<CN>().map(Cow::into_owned),
+        partstat: line.param::<PARTSTAT>().map(Cow::into_owned),
+        schedule_status: line.param::<SCHEDULE_STATUS>().map(Cow::into_owned),
+    };
+    let mut people = People::default();
+    for item in &component.items {
+        let IcalItem::Prop(line) = item else { continue };
+        let name = line.name.get();
+        if name.eq_ignore_ascii_case("ORGANIZER") && people.organizer.is_none() {
+            people.organizer = Some(party(line));
+        } else if name.eq_ignore_ascii_case("ATTENDEE") {
+            people.attendees.push(party(line));
+        }
+    }
+    people
 }
 
 /// Whether a VEVENT is an Override: it names the Occurrence it replaces.
