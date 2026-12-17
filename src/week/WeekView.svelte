@@ -2210,10 +2210,30 @@
   let theme = $state(currentTheme())
   const switchTheme = () => (theme = toggleTheme())
 
+  /** The open palette's input, the only stop that types commands. */
+  const paletteInput = () => document.querySelector<HTMLInputElement>('.palette input')
+  function closePalette() {
+    palette = false
+    paletteWeekStarts = false
+    paletteQuery = ''
+    // The Commands button is the palette's trigger: give it the focus back.
+    // A command that opens another surface moves it on afterwards.
+    commandsButton?.focus()
+  }
   function openPalette() {
     picking = false
+    // Already open (e.g. its input lost focus to another surface): bring
+    // the keyboard back to it, keeping the list it was showing.
+    if (palette) {
+      paletteInput()?.focus()
+      return
+    }
     paletteWeekStarts = false
     palette = true
+    // Closing and reopening in one tick (Palette.run closes before running
+    // its command) leaves the palette mounted with no intro: take the focus
+    // back from the Commands button that closePalette handed it to.
+    paletteInput()?.focus()
   }
   const commands = $derived<Command[]>([
     ...(selected
@@ -2373,6 +2393,36 @@
     // (#134 review).
     const onSwitch = (event.target as Element | null)?.closest?.('.viewswitch button')
     if (onSwitch && ['Enter', ' ', 'Tab'].includes(event.key)) return
+    // The Commands button keeps its native keys too: closing the palette
+    // hands it the focus, and Enter there must reopen it, not act on the
+    // selected Event.
+    const onCommands = (event.target as Element | null)?.closest?.('button.cmd')
+    if (onCommands && ['Enter', ' '].includes(event.key)) return
+    // The palette owns Escape and Ctrl+K even when its input lost focus
+    // (to the mini-month, say): it is the topmost surface, so these must
+    // reach it rather than be swallowed as "the palette is open".
+    if (palette && !paused && !editing && !asking && !tracking && !typing(event.target)) {
+      if (event.key === 'Escape') {
+        // The mini-month can be open over it: close that first, as Ctrl+K
+        // does, keeping the palette and what was typed in it.
+        if (picking) {
+          picking = false
+          paletteInput()?.focus()
+        } else closePalette()
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        openPalette()
+        return
+      }
+      // Tab stays in the palette, as it does from its own input.
+      if (event.key === 'Tab') {
+        event.preventDefault()
+        paletteInput()?.focus()
+        return
+      }
+    }
     // The popover and the scope prompt take their own keys.
     if (paused || palette || editing || asking || tracking || typing(event.target)) return
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -3133,11 +3183,7 @@
       commands={paletteWeekStarts ? weekStartCommands : commands}
       create={createFromPalette}
       bind:query={paletteQuery}
-      onclose={() => {
-        palette = false
-        paletteWeekStarts = false
-        paletteQuery = ''
-      }}
+      onclose={closePalette}
     />
   {/if}
 </div>

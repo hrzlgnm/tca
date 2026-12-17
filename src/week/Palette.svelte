@@ -78,7 +78,12 @@
     event.preventDefault()
   }
 
-  const focus = (input: HTMLInputElement) => input.focus()
+  const focus = (element: HTMLInputElement) => element.focus()
+  let input = $state<HTMLInputElement>()
+  /** Focuses on every intro, including one that reverses a closing
+   * transition. The attachment alone runs only when the element is
+   * created, so a palette reopened mid-close would stay open but deaf. */
+  const refocus = () => input?.focus()
 </script>
 
 <div
@@ -91,9 +96,11 @@
   class="palette"
   role="dialog"
   aria-label="Commands"
+  onintrostart={refocus}
   transition:fly={{ x: '-50%', y: -8, duration: motion(160), easing: cubicOut }}
 >
   <input
+    bind:this={input}
     {@attach focus}
     bind:value={query}
     oninput={() => (chosen = 0)}
@@ -106,8 +113,10 @@
     placeholder="Type a command, or an Event like “Lunch fri 13-14 @Café”"
     autocomplete="off"
   />
+  <!-- No key on the rows: a label is not an identity (two Calendars can
+       share a name), and every command is rebuilt on each change anyway. -->
   <ul id="palette-matches" role="listbox" aria-label="Matching commands">
-    {#each matches as command, i (command.label)}
+    {#each matches as command, i}
       <li
         id="palette-{i}"
         role="option"
