@@ -1742,6 +1742,11 @@ impl Sync {
                         .map(|account| account_addresses(&account))
                         .unwrap_or_default()
                 };
+                // No address to tell the user by: never guess the Event is
+                // theirs to delete.
+                if me.is_empty() {
+                    return Ok(Outcome::Conflict(pending::READ_ONLY.into()));
+                }
                 match EventResource::parse(&fresh.raw) {
                     Ok(event) if event.is_invitation(&me) => {}
                     Ok(_) => return Ok(Outcome::Conflict(pending::READ_ONLY.into())),

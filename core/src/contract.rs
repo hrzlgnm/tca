@@ -2020,18 +2020,30 @@ fn editable(
     if id.recurrence_id.is_some() && find_placed(&local, id, &TimeZone::UTC).is_none() {
         return Err(ApiError::not_found("that Occurrence no longer exists"));
     }
-    let may_change = match write {
-        Write::Reminders => true,
-        // An incoming Invitation is the one Event with attendees the user
-        // may delete whole; one they organize stays read-only.
-        Write::Delete => context.is_invitation(&local),
-        Write::Fields => false,
-    };
-    if local.event.organizer_with_attendees() && !may_change {
-        return Err(ApiError::new(
-            ErrorKind::ReadOnly,
-            "an Event with attendees can't be changed in tca yet, only answered",
-        ));
+    if local.event.organizer_with_attendees() {
+        let may_change = match write {
+            Write::Reminders => true,
+            // An incoming Invitation is the one Event with attendees the
+            // user may delete whole; one they organize stays read-only.
+            Write::Delete if !context.is_invitation(&local) => false,
+            // Without an address, the user can't be told from any other
+            // attendee: never guess that the Event is theirs to delete.
+            Write::Delete if context.me(local.calendar).is_empty() => {
+                return Err(ApiError::new(
+                    ErrorKind::ReadOnly,
+                    "tca can't tell which attendee you are in this Account; \
+                     sync it or give it an email address",
+                ));
+            }
+            Write::Delete => true,
+            Write::Fields => false,
+        };
+        if !may_change {
+            return Err(ApiError::new(
+                ErrorKind::ReadOnly,
+                "an Event with attendees can't be changed in tca yet, only answered",
+            ));
+        }
     }
     if scope != Scope::All && (id.recurrence_id.is_none() || !local.event.is_series()) {
         return Err(ApiError::validation(

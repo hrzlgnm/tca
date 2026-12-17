@@ -529,7 +529,9 @@
         closePopover()
       } else if (
         now &&
-        (now.readOnly !== open.readOnly || now.calendarReadOnly !== open.calendarReadOnly)
+        (now.isInvitation !== open.isInvitation ||
+          now.readOnly !== open.readOnly ||
+          now.calendarReadOnly !== open.calendarReadOnly)
       ) {
         editing = {
           ...current,

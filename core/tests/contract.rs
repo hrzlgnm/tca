@@ -88,13 +88,19 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    // The address typed at setup becomes the Account's label, as it does in
+    // the app: that is where an Invitation finds the user.
+    fixture_labeled("me@example.org")
+}
+
+fn fixture_labeled(label: &str) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
     let account = store
         .add_account(&NewAccount {
             base_url: "https://dav.example.org/".into(),
             username: "me@example.org".into(),
-            label: "Work".into(),
+            label: label.into(),
         })
         .unwrap();
     let cal = store
@@ -611,6 +617,10 @@ END:VCALENDAR\r\n";
 #[test]
 fn an_incoming_invitation_is_deleted_whole_but_never_edited() {
     let mut f = fixture();
+    // What discovery stores from the principal's address set.
+    f.store
+        .set_account_user_addresses(f.account, &["me@example.org".into()])
+        .unwrap();
     let invite = id(f.cal, "invite@tca", None);
     let err = contract::update_event(
         &mut f.store,
@@ -638,6 +648,9 @@ fn an_incoming_invitation_is_deleted_whole_but_never_edited() {
 #[test]
 fn an_invitation_series_is_deleted_whole_never_by_occurrence() {
     let mut f = fixture();
+    f.store
+        .set_account_user_addresses(f.account, &["me@example.org".into()])
+        .unwrap();
     f.store
         .record_server_copy(
             f.cal,
@@ -697,9 +710,30 @@ fn an_event_i_organize_with_attendees_stays_read_only() {
 }
 
 #[test]
+fn deleting_an_invitation_without_a_known_address_is_refused() {
+    // A label that names no address: nothing tells the user from another
+    // attendee, so the delete is refused rather than guessed.
+    let mut f = fixture_labeled("Work");
+    let err = contract::delete_event(
+        &mut f.store,
+        &id(f.cal, "invite@tca", None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+    assert!(err.message.contains("attendee"), "{}", err.message);
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
+
+#[test]
 fn deleting_an_invitation_respects_its_calendar_state() {
     for state in ["read-only", "disabled", "gone"] {
         let mut f = fixture();
+        // A known address, so the refusal is the Calendar's, not identity's.
+        f.store
+            .set_account_user_addresses(f.account, &["me@example.org".into()])
+            .unwrap();
         match state {
             "read-only" => {
                 f.store.set_calendar_read_only(f.cal, true).unwrap();
@@ -787,7 +821,7 @@ fn sync_status_counts_changes_per_account() {
     let status = json_of(contract::get_sync_status(&f.store).unwrap());
     assert_eq!(status["pending"], 1);
     assert_eq!(status["conflicts"], 0);
-    assert_eq!(status["accounts"][0]["label"], "Work");
+    assert_eq!(status["accounts"][0]["label"], "me@example.org");
     assert_eq!(status["accounts"][0]["needsLogin"], false);
     assert_eq!(status["accounts"][0]["pending"], 1);
 }

@@ -221,7 +221,11 @@ impl AccountSetup {
         // a keyring write is not. Interrupted in between, the Account shows
         // Needs login instead of leaving a password nobody owns.
         let id = store.add_account_with_calendars(&account, &pairs)?;
-        store.set_account_user_addresses(id, &found.user_addresses)?;
+        if let Err(err) = store.set_account_user_addresses(id, &found.user_addresses) {
+            // No password is stored yet: leave no half-added Account.
+            store.remove_account(id)?;
+            return Err(err.into());
+        }
         if let Err(err) = entry.set_password(password) {
             store.remove_account(id)?;
             return Err(err.into());
@@ -396,7 +400,7 @@ pub(crate) fn login_address(login: &str) -> Option<String> {
 pub(crate) fn account_addresses(account: &StoredAccount) -> Vec<String> {
     let mut addresses = account.user_addresses.clone();
     if addresses.is_empty() {
-        addresses.extend(login_address(&account.account.username));
+        addresses.extend(login_address(&account.account.label));
     }
     addresses
 }

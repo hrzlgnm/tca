@@ -539,6 +539,9 @@ fn an_invitation_delete_replays_as_a_resource_delete_not_a_reply() {
     ]);
     let (_dir, store, creds, cal) = fake_store(&base);
     lock(&store)
+        .set_account_user_addresses(creds.account, &["me@example.com".into()])
+        .unwrap();
+    lock(&store)
         .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), body.as_bytes())
         .unwrap();
     let id = contract::OccurrenceId {
@@ -667,6 +670,9 @@ fn a_refused_invitation_delete_reverts_with_a_notice() {
         },
     ]);
     let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .set_account_user_addresses(creds.account, &["me@example.com".into()])
+        .unwrap();
     lock(&store)
         .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), body.as_bytes())
         .unwrap();
