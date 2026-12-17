@@ -699,7 +699,7 @@
             {/if}
           </span>
           {#if detail.replyState === 'failed'}
-            <button type="button" onclick={() => onretry?.()}>Retry</button>
+            <button type="button" disabled={!replyable} onclick={() => onretry?.()}>Retry</button>
           {/if}
           {#if !detail.replySupported}
             <p class="muted">

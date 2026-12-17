@@ -1817,8 +1817,9 @@ test('Reply controls are disabled when the server cannot deliver one', async () 
   const sent = serve([invite], {
     get_occurrence: () =>
       detailOf(invite, {
-        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
+        attendees: [{ email: 'me@example.com', name: null, partstat: 'accepted', isMe: true }],
         replySupported: false,
+        replyState: 'failed',
       }),
   })
   render(WeekView, { zone: 'UTC' })
@@ -1826,6 +1827,10 @@ test('Reply controls are disabled when the server cannot deliver one', async () 
   await waitFor(() => expect(within(popover).getByRole('button', { name: /Accept/ })).toBeTruthy())
   expect(
     (within(popover).getByRole('button', { name: /Accept/ }) as HTMLButtonElement).disabled,
+  ).toBe(true)
+  // Retry is held to the same rule: no answer can be delivered here.
+  expect(
+    (within(popover).getByRole('button', { name: 'Retry' }) as HTMLButtonElement).disabled,
   ).toBe(true)
   expect(popover.textContent).toContain("can't deliver Replies")
   expect(sent).toEqual([])

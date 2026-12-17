@@ -1359,9 +1359,11 @@
   // Each opening (and close) is a new generation: a detail request
   // answering an older one, even of the same Event, is dropped.
   let opening = 0
-  /** Bumped by every detail refresh: a slow read that a newer Reply has
-   * overtaken must not put its older answer back on screen. */
+  /** Bumped by every detail read, and the token of the newest one actually
+   * applied: a slow read overtaken by a newer *applied* one is dropped, but
+   * a newer read that failed does not throw away an older success. */
   let detailReads = 0
+  let detailReadApplied = 0
   /** Bumped by every open request, so a pending lookup that a newer
    * open has overtaken stops instead of replacing it. */
   let openRequests = 0
@@ -1384,9 +1386,13 @@
     }
     anchorOf = cardElement(occurrence)
     editing = { occurrence, detail: null, draft }
+    // The initial read takes a token too: a refresh that landed meanwhile is
+    // newer, and this slower answer must not put the old detail back.
+    const read = ++detailReads
     try {
       const detail = await getOccurrence(occurrence.id)
-      if (mine !== opening) return
+      if (read <= detailReadApplied || mine !== opening) return
+      detailReadApplied = read
       // A reload while this was pending may have refreshed the Occurrence
       // (its read-only state): keep that one, not the copy opened with.
       editing = {
@@ -1401,8 +1407,9 @@
         },
       }
     } catch (err) {
-      // An older request failing must not close a newer popover.
-      if (mine !== opening) return
+      // An older request failing must not close a newer popover, nor one a
+      // newer read already filled.
+      if (mine !== opening || read <= detailReadApplied) return
       editing = null
       fail(err)
     }
@@ -1537,12 +1544,13 @@
     try {
       const detail = await getOccurrence(current.occurrence.id)
       if (
-        read !== detailReads ||
+        read <= detailReadApplied ||
         mine !== opening ||
         !editing?.occurrence ||
         key(editing.occurrence) !== wanted
       )
         return
+      detailReadApplied = read
       editing = { ...editing, detail }
     } catch {
       // The mutation's reload already reports failures; a stale detail is
