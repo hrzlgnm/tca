@@ -604,7 +604,9 @@
     else if (event.key === 'End') next = index + 6 - (index % 7)
     else return
     event.preventDefault()
-    next = Math.max(0, Math.min(next, pickDays.length - 1))
+    // A move past the grid's edge keeps focus where it is rather than
+    // clamping sideways to another row.
+    if (next < 0 || next >= pickDays.length) return
     pickGrid?.querySelectorAll<HTMLButtonElement>('.mmd')[next]?.focus()
   }
 
@@ -2673,8 +2675,6 @@
         bind:this={pickGrid}
         role="dialog"
         aria-label="Pick a week"
-        tabindex="-1"
-        onkeydown={pickKeys}
         transition:scale={{ start: 0.96, duration: motion(160), easing: cubicOut }}
       >
         <div class="mmhead">
@@ -2689,6 +2689,7 @@
           <button
             class="mmd"
             data-day={day}
+            onkeydown={pickKeys}
             class:other={day.slice(0, 7) !== pickDays[15].slice(0, 7)}
             class:inweek={days.includes(day)}
             class:today={day === today}

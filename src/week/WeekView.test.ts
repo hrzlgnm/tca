@@ -187,6 +187,26 @@ test('the mini-month moves with arrow keys, Home and End', async () => {
   expect(focused()).toBe('Sunday, 20 December 2026')
 })
 
+test('the mini-month keeps focus at the grid edges instead of clamping sideways', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'm' })
+  const focused = () => document.activeElement?.getAttribute('aria-label')
+  // Up into the first row, then one more Up past the top edge.
+  await fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+  await fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+  expect(focused()).toBe('Wednesday, 2 December 2026')
+  await fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+  expect(focused()).toBe('Wednesday, 2 December 2026')
+  // Down into the last row, then one more Down past the bottom edge.
+  for (let i = 0; i < 5; i++) await fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+  expect(focused()).toBe('Wednesday, 6 January 2027')
+  await fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+  expect(focused()).toBe('Wednesday, 6 January 2027')
+})
+
 test('the command palette still opens after a week is picked with the mouse', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })
