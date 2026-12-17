@@ -1122,6 +1122,28 @@ test('dragging a card moves it, and dragging its bottom edge resizes it', async 
   expect(sent[1][1].fields).toEqual({ start: '2026-12-16T09:00', end: '2026-12-16T10:00' })
 })
 
+test('a drag leaves no text selection behind', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Standup/ })
+  sizeGrid()
+  card.getBoundingClientRect = () => new DOMRect(0, 9 * HOUR, 50, 15)
+  // The grid is no text to select, and a selection from before the press
+  // (or one the browser began with it) is not kept.
+  const grid = document.querySelector('.grid')!
+  expect(getComputedStyle(grid).userSelect).toBe('none')
+  const range = document.createRange()
+  range.selectNodeContents(card.querySelector('.t')!)
+  const selection = window.getSelection()!
+  selection.removeAllRanges()
+  selection.addRange(range)
+  await fireEvent.pointerDown(card, { ...point(2, 9.1), button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { ...point(2, 10), pointerId: 1 })
+  await fireEvent.pointerUp(grid, { ...point(2, 10), pointerId: 1 })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(selection.rangeCount).toBe(0)
+})
+
 test('typing an Event in the palette previews it and Enter creates it', async () => {
   const sent = serve([])
   render(WeekView, { zone: 'UTC' })

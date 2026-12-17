@@ -1757,6 +1757,7 @@
   /** Ends every pending press without applying it: a touch the browser
    * took over (scroll, gesture) (#126 review), or a view change. */
   function cancelGestures() {
+    if (drag || laneDrag || entryDrag) window.getSelection()?.removeAllRanges()
     entryDrag = null
     laneDrag = null
     suppressLaneClick = false
@@ -1933,6 +1934,9 @@
   }
 
   function onGridUp(event: PointerEvent) {
+    // A gesture's press is not a text selection: drop whatever is selected
+    // (a leftover from an earlier drag included).
+    if (drag || laneDrag || entryDrag) window.getSelection()?.removeAllRanges()
     if (entryDrag?.travelled) {
       void dropEntry(event)
       // The trailing click may never reach the captured button; the
@@ -3431,6 +3435,11 @@
   .grid {
     flex: 1;
     position: relative;
+    /* A drag on the grid moves or books, it never selects text: a selection
+     * left behind would stay highlighted over the cards the pointer crossed.
+     * The prefixed property covers older WebKitGTK. */
+    user-select: none;
+    -webkit-user-select: none;
     background: repeating-linear-gradient(
       to bottom,
       var(--line2) 0 1px,
