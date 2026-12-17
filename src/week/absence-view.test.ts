@@ -83,6 +83,8 @@ interface Served {
   pickers?: unknown
   /** Rejects the Clockodo refresh, as offline does: the cache stays. */
   refreshError?: unknown
+  /** What `delete_time_entry` rejects with. */
+  deleteError?: unknown
 }
 
 function serve(served: Served) {
@@ -143,11 +145,14 @@ function serve(served: Served) {
         case 'update_time_entry':
           return { entry: mockups, occurrenceId: null }
         case 'delete_time_entry': {
+          if (served.deleteError) throw served.deleteError
           const { entryId } = args as { entryId: number }
           const index = liveEntries.findIndex((one) => one.id === entryId)
           if (index >= 0) liveEntries.splice(index, 1)
           return null
         }
+        case 'book_tracking':
+          return { entry: { ...mockups, id: 900 }, occurrenceId: null }
       }
       throw new Error(`unexpected command ${cmd}`)
     },
@@ -583,4 +588,73 @@ test('a tracker that needs login greys Absences and offers no booking', async ()
 
   await fireEvent.keyDown(window, { key: 'a' })
   expect(screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeNull()
+})
+
+test('a failed removal resyncs the lane and keeps the error visible', async () => {
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    deleteError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('refresh_time_entries'))
+  const cmds = calls.map(([cmd]) => cmd)
+  const deleted = cmds.indexOf('delete_time_entry')
+  expect(cmds.lastIndexOf('refresh_time_entries')).toBeGreaterThan(deleted)
+  expect(screen.getByRole('alert').textContent).toContain('Clockodo did not answer')
+})
+
+test('Ctrl-copying an entry onto its own blocked Absence day is refused', async () => {
+  const sick: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    absenceType: 4,
+    status: 'approved',
+    halfDay: false,
+  }
+  const calls = serve({ tracker: ada, absences: [sick], entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const column = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+  const x = ((column.left + column.width * 0.82) / 100) * WIDTH
+  await fireEvent.pointerDown(run, { clientX: x, clientY: 8.5 * HOUR, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { clientX: x, clientY: 10 * HOUR, pointerId: 1 })
+  // A copy is new work: the "already on this Absence" exception is an edit's.
+  await fireEvent.pointerUp(run, { clientX: x, clientY: 10 * HOUR, ctrlKey: true, pointerId: 1 })
+
+  expect((await screen.findByRole('alert')).textContent).toContain('Cannot move work onto')
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+})
+
+test('Enter on a focused Absence bar does not open the selected Event', async () => {
+  const holiday: AbsenceView = {
+    id: 1,
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    absenceType: 1,
+    status: 'approved',
+    halfDay: false,
+  }
+  const calls = serve({
+    tracker: ada,
+    absences: [holiday],
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+
+  const bar = await screen.findByRole('button', { name: /Holiday from quota, approved/ })
+  await fireEvent.keyDown(bar, { key: 'Enter' })
+  expect(calls.map(([cmd]) => cmd)).not.toContain('get_occurrence')
 })

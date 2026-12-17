@@ -1620,7 +1620,7 @@ fn an_absence_collision_names_the_dates_it_clashes_with() {
 
 #[test]
 fn an_absence_field_refusal_names_the_field_in_plain_words() {
-    const FIELDS: &str = r#"{"errors":[{"error":{"type":"FieldsShouldBeEmpty","message":"bad","path":"count_hours","details":["count_hours"]}}]}"#;
+    const FIELDS: &str = r#"{"errors":[{"error":{"type":"FieldsShouldBeEmpty","message":"bad","path":"count_hours","details":["count_hours","public_note"]}}]}"#;
     let f = fixture(vec![
         ("200 OK", NO_ABSENCES),
         ("422 Unprocessable Entity", FIELDS),
@@ -1629,6 +1629,8 @@ fn an_absence_field_refusal_names_the_field_in_plain_words() {
     let err = tracking::book_absence(&f.tracker, &f.store, &absence_booking()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Validation);
     assert!(err.message.contains("hours"), "{}", err.message);
+    // Each note is named for itself: the public one is not just "note".
+    assert!(err.message.contains("public note"), "{}", err.message);
     assert!(!err.message.contains("count_hours"), "{}", err.message);
 }
 

@@ -868,9 +868,11 @@
     // (#128), the same rule as dragging there: only a span that newly lands
     // on the Absence counts, so an entry already on it stays editable.
     const landsOn = blockingAbsence(absences, times.start, times.end, zone)
-    const alreadyOn = entryTarget
-      ? blockingAbsence(absences, entryTarget.entry.start, entryTarget.entry.end, zone)
-      : null
+    // Only an edit in place is covered by the exception: a copy is new work.
+    const alreadyOn =
+      entryTarget?.apply === 'update'
+        ? blockingAbsence(absences, entryTarget.entry.start, entryTarget.entry.end, zone)
+        : null
     if (landsOn && landsOn.id !== alreadyOn?.id) {
       error = `Cannot book work on ${absenceSpanText(landsOn)}: ${absenceTypeLabel(landsOn.absenceType)}`
       return

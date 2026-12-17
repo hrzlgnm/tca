@@ -124,7 +124,9 @@ export function blockingAbsence(
     const dayEnd = Date.parse(zonedInstant(`${addDays(day, 1)}T00:00`, zone))
     const hit = covering.find((absence) => {
       if (absence.startDate > day || day > absence.endDate) return false
-      const blockedEnd = absence.halfDay ? dayStart + (dayEnd - dayStart) / 2 : dayEnd
+      // A half day ends at wall noon, not at half the elapsed day: on a
+      // DST change those differ by an hour.
+      const blockedEnd = absence.halfDay ? Date.parse(zonedInstant(`${day}T12:00`, zone)) : dayEnd
       return from < blockedEnd && to > dayStart
     })
     if (hit) return hit

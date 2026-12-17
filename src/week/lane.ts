@@ -235,8 +235,10 @@ function perDay(
         absenceCovers(absence) && absence.startDate <= days[day] && days[day] <= absence.endDate,
     )
     const cover: Span[] = covering.map((absence) =>
+      // A half day ends at wall noon, as the Absence block does: half
+      // the elapsed day would move by an hour across a DST change.
       absence.halfDay
-        ? ([dayBounds[0], dayBounds[0] + (dayBounds[1] - dayBounds[0]) / 2] as Span)
+        ? ([dayBounds[0], Date.parse(zonedInstant(`${days[day]}T12:00`, zone))] as Span)
         : dayBounds,
     )
     return {

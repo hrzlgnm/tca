@@ -169,6 +169,28 @@ test('an Absence takes its covered planned time out of untracked and the planned
   expect(untracked(events, [], days, 'UTC', [absence({ status: 'declined' })])).toHaveLength(3)
 })
 
+test('a half day ends at wall noon, not half the elapsed day, across a DST change (#128)', () => {
+  // October 25th, 2026 in Berlin is 25 hours long: half of it is 12:30.
+  const fallBack = ['2026-10-25']
+  const half: AbsenceView = {
+    id: 1,
+    startDate: '2026-10-25',
+    endDate: '2026-10-25',
+    absenceType: 1,
+    status: 'approved',
+    halfDay: true,
+  }
+  // 12:15–13:00 wall time on that day is the afternoon: still planned.
+  const spans = untracked(
+    [event('2026-10-25T11:15:00Z', '2026-10-25T12:00:00Z')],
+    [],
+    fallBack,
+    'Europe/Berlin',
+    [half],
+  )
+  expect(spans).toEqual([{ day: 0, start: 12.25, end: 13 }])
+})
+
 test('durations read in hours and minutes', () => {
   expect(duration(2.5 * 3_600_000)).toBe('2h 30m')
   expect(duration(45 * 60_000)).toBe('45m')

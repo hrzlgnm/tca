@@ -29,6 +29,7 @@
     zone,
     onbooked,
     onremoved,
+    onfailed,
     onclose,
   }: {
     anchor: Element | null
@@ -40,6 +41,8 @@
     onbooked: (absence: AbsenceView) => void
     /** A clashing Time entry was deleted from the tracker. */
     onremoved?: (entryId: number) => void
+    /** A removal failed without a usable answer: the lane must resync. */
+    onfailed?: () => void
     onclose: () => void
   } = $props()
 
@@ -122,6 +125,9 @@
       onremoved?.(entry.id)
     } catch (err) {
       removalError = apiError(err).message
+      // The DELETE may have landed without an answer: reconcile from
+      // Clockodo, keeping the error visible if that fails too.
+      onfailed?.()
     } finally {
       const next = new Set(removing)
       next.delete(entry.id)

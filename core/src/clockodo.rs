@@ -167,7 +167,8 @@ fn absence_field(name: &str) -> String {
         "half_day" => "half day".into(),
         "count_hours" => "hours".into(),
         "sick_note" => "sick note".into(),
-        "note" | "public_note" => "note".into(),
+        "note" => "note".into(),
+        "public_note" => "public note".into(),
         "type" => "type".into(),
         other => other.replace('_', " "),
     }
@@ -1613,6 +1614,16 @@ impl TimeTracker {
                 .collect();
             let known = self.api.absences(login, tracker.user_id, &years)?;
             let known_ids: Vec<i64> = known.iter().map(|one| one.id).collect();
+            // Reconnected since this login was resolved: send nothing
+            // under the replacement login (its answer would be someone
+            // else's booking). The window after this check is the same
+            // unavoidable one Time-entry booking accepts, covered below
+            // by the post-hoc check.
+            if lock(store).time_tracker()?.map(|now| now.user_id) != Some(tracker.user_id) {
+                return Err(TrackerError::Refused(
+                    "Clockodo was reconnected while booking; nothing was sent, try again".into(),
+                ));
+            }
             let made = match self.api.create_absence(login, tracker.user_id, absence) {
                 Ok(made) => made,
                 Err(TrackerError::AbsenceRefused { message, colliding }) => {
@@ -1659,9 +1670,17 @@ impl TimeTracker {
     /// reconcile a created-but-unrecorded Absence takes instead of a
     /// second POST.
     pub fn adopt_absences(&self, store: &Mutex<Store>, years: &[i64]) -> Result<(), TrackerError> {
+        let generation = *lock(&self.connection_generation);
         self.with_login(store, |login, tracker| {
             let absences = self.api.absences(login, tracker.user_id, years)?;
-            lock(store).replace_absences(years, &absences)?;
+            let mut store = lock(store);
+            // Reconnected while Clockodo answered: that answer belongs to
+            // the earlier login, whose cache has since been cleared.
+            if *lock(&self.connection_generation) == generation
+                && store.time_tracker()?.map(|now| now.user_id) == Some(tracker.user_id)
+            {
+                store.replace_absences(years, &absences)?;
+            }
             Ok(())
         })
     }

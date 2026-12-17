@@ -1095,9 +1095,23 @@ pub fn book_absence(
         // Clockodo confirmed the Absence but the local write failed:
         // resync its year into the cache and record once more — never
         // surface a retryable failure that invites a duplicate POST.
+        // adopt_absences writes nothing when the login changed meanwhile,
+        // and the retry checks the same under its own lock, so the
+        // previous login's Absence never enters the new login's cache.
         let year: i64 = valid.since[..4].parse().unwrap_or(0);
         let _ = tracker.adopt_absences(store, &[year]);
-        lock(store).record_absence(&made).map_err(|_| {
+        let mut store = lock(store);
+        if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+            return Err(ApiError::new(
+                ErrorKind::BookingUncertain,
+                format!(
+                    "Clockodo created Absence #{} but the account changed before it could be \
+                     recorded locally; refresh the lane instead of booking again",
+                    made.id
+                ),
+            ));
+        }
+        store.record_absence(&made).map_err(|_| {
             ApiError::new(
                 ErrorKind::BookingUncertain,
                 format!(

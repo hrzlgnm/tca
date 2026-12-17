@@ -1099,11 +1099,22 @@
     bookAbsenceFrom(day, grid ?? null)
   }
   /** An Absence booked (#128): shown at once with the status Clockodo
-   * assigned it. Read-only afterwards, like a Time entry in the lane. */
-  function absenceBooked(absence: AbsenceView) {
-    bookingAbsence = null
-    absences = [...absences.filter((one) => one.id !== absence.id), absence]
-    say(bookedAbsenceText(absence))
+   * assigned it. Read-only afterwards, like a Time entry in the lane.
+   * `opening` is the form that asked: a later form opened meanwhile (the
+   * first one dismissed by an outside press) is not closed by this
+   * answer, so its draft survives. */
+  function absenceBooked(
+    absence: AbsenceView,
+    opening: NonNullable<typeof bookingAbsence>,
+    loggedIn: TimeTrackerStatus | null,
+  ) {
+    if (bookingAbsence === opening) bookingAbsence = null
+    // An answer from a superseded connection is not this view's to show:
+    // the reload below reconciles whatever the new login holds.
+    if (loggedIn === tracker) {
+      absences = [...absences.filter((one) => one.id !== absence.id), absence]
+      say(bookedAbsenceText(absence))
+    }
     load()
   }
 
@@ -1996,7 +2007,8 @@
     // unless the entry already lies on that same Absence, which is only an
     // edit within its day. The press itself is blocked by the overlay.
     const landsOn = blockingAbsence(absences, start, end, zone)
-    const alreadyOn = blockingAbsence(absences, entry.start, entry.end, zone)
+    // Only a move is covered by the exception: a copy (Ctrl) is new work.
+    const alreadyOn = event.ctrlKey ? null : blockingAbsence(absences, entry.start, entry.end, zone)
     if (landsOn && landsOn.id !== alreadyOn?.id) {
       sayError(
         `Cannot move work onto ${absenceSpanText(landsOn)}: ${absenceTypeLabel(landsOn.absenceType)}`,
@@ -2527,6 +2539,12 @@
     // selected Event.
     const onCommands = (event.target as Element | null)?.closest?.('button.cmd')
     if (onCommands && ['Enter', ' '].includes(event.key)) return
+    // Absence buttons keep their native keys too: Enter opens the Absence
+    // (or the form), never the selected Event (#128 review).
+    const onAbsence = (event.target as Element | null)?.closest?.(
+      'button.ad.absence, button.book-absence',
+    )
+    if (onAbsence && ['Enter', ' ', 'Tab'].includes(event.key)) return
     // The palette owns Escape and Ctrl+K even when its input lost focus
     // (to the mini-month, say): it is the topmost surface, so these must
     // reach it rather than be swallowed as "the palette is open".
@@ -3344,16 +3362,18 @@
   {/if}
 
   {#if bookingAbsence}
+    {@const opening = bookingAbsence}
     <AbsenceDialog
-      anchor={bookingAbsence.anchor}
-      start={bookingAbsence.start}
+      anchor={opening.anchor}
+      start={opening.start}
       entries={advisoryEntries}
       {zone}
-      onbooked={absenceBooked}
+      onbooked={(absence) => absenceBooked(absence, opening, tracker)}
       onremoved={(entryId) => {
         timeEntries = timeEntries.filter((entry) => entry.id !== entryId)
         load()
       }}
+      onfailed={() => void resync()}
       onclose={() => (bookingAbsence = null)}
     />
   {/if}
