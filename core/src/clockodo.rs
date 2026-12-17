@@ -880,9 +880,18 @@ impl TimeTracker {
             if let Some(cached) = self.cached_pickers(store)? {
                 return Ok(cached);
             }
-            let (generation, user_id, fetched) = self.fetch_pickers(store)?;
-            if self.seed_picker_cache(generation, user_id, &fetched) {
-                return Ok(fetched);
+            let started = *lock(&self.connection_generation);
+            match self.fetch_pickers(store) {
+                Ok((generation, user_id, fetched)) => {
+                    if self.seed_picker_cache(generation, user_id, &fetched) {
+                        return Ok(fetched);
+                    }
+                }
+                // The previous login's key was refused while the login was
+                // replaced (#214 review): that is not the new connection's
+                // refusal, so ask again for the login that replaced it.
+                Err(TrackerError::NeedsLogin) if *lock(&self.connection_generation) != started => {}
+                Err(err) => return Err(err),
             }
             // Replaced or disconnected while Clockodo answered: what was
             // fetched is the previous login's and must not be shown for
