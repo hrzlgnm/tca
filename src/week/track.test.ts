@@ -231,16 +231,35 @@ describe('the choice cache (#243)', () => {
     expect(reads).toBe(2)
   })
 
-  it('discards a rejection from a replaced generation', async () => {
-    let reject!: (err: unknown) => void
+  it('re-reads after a rejection from a replaced generation', async () => {
+    const reads: { resolve: (value: Pickers) => void; reject: (err: unknown) => void }[] = []
     const cache = createChoiceCache({
-      pickers: () => new Promise<Pickers>((_, fail) => (reject = fail)),
+      pickers: () => new Promise<Pickers>((resolve, reject) => reads.push({ resolve, reject })),
       preferences: () => Promise.resolve([]),
     })
     const read = cache.readPickers('booking')
     cache.invalidate()
-    reject(new Error('old login'))
-    await expect(read).resolves.toBeNull()
+    reads[0].reject(new Error('old login'))
+    // The discarded failure starts a current read instead of resolving null.
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(reads).toHaveLength(2)
+    reads[1].resolve(pickers)
+    await expect(read).resolves.toBe(pickers)
+  })
+
+  it('reports the replacement read’s failure', async () => {
+    const reads: { resolve: (value: Pickers) => void; reject: (err: unknown) => void }[] = []
+    const cache = createChoiceCache({
+      pickers: () => new Promise<Pickers>((resolve, reject) => reads.push({ resolve, reject })),
+      preferences: () => Promise.resolve([]),
+    })
+    const read = cache.readPickers('booking')
+    cache.invalidate()
+    reads[0].resolve(pickers)
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(reads).toHaveLength(2)
+    reads[1].reject(new Error('current boom'))
+    await expect(read).rejects.toThrow('current boom')
   })
 
   it('re-reads instead of returning an answer from a replaced generation', async () => {

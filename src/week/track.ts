@@ -81,19 +81,21 @@ export function createChoiceCache(loaders: {
     const pending = pickerReads.get(kind)
     if (pending) return pending
     const started = generation
-    const read: Promise<Pickers | null> = loaders
-      .pickers(kind)
-      .then((fresh) => {
-        // A replaced generation's answer is discarded: ask again for what
-        // the current one may show instead of leaving a dialog stuck.
-        if (started !== generation) return readPickers(kind)
+    const read: Promise<Pickers | null> = (async () => {
+      try {
+        const fresh = await loaders.pickers(kind)
+        if (started !== generation) return { retry: true as const }
         pickerAnswers = { ...pickerAnswers, [kind]: fresh }
-        return fresh
-      })
-      .catch((err) => {
-        if (started !== generation) return null
+        return { value: fresh }
+      } catch (err) {
+        if (started !== generation) return { retry: true as const }
         throw err
-      })
+      }
+    })()
+      // A replaced generation's answer is discarded: ask again for what
+      // the current one may show instead of leaving a dialog stuck. The
+      // retry sits outside the catch, so its own failure reaches the dialog.
+      .then((outcome) => ('retry' in outcome ? readPickers(kind) : outcome.value))
       .finally(() => {
         if (pickerReads.get(kind) === read) pickerReads.delete(kind)
       })
@@ -104,17 +106,18 @@ export function createChoiceCache(loaders: {
     if (preferenceAnswer) return Promise.resolve(preferenceAnswer)
     if (preferenceRead) return preferenceRead
     const started = generation
-    const read: Promise<CustomerBookingPreference[] | null> = loaders
-      .preferences()
-      .then((fresh) => {
-        if (started !== generation) return readPreferences()
+    const read: Promise<CustomerBookingPreference[] | null> = (async () => {
+      try {
+        const fresh = await loaders.preferences()
+        if (started !== generation) return { retry: true as const }
         preferenceAnswer = fresh
-        return fresh
-      })
-      .catch((err) => {
-        if (started !== generation) return null
+        return { value: fresh }
+      } catch (err) {
+        if (started !== generation) return { retry: true as const }
         throw err
-      })
+      }
+    })()
+      .then((outcome) => ('retry' in outcome ? readPreferences() : outcome.value))
       .finally(() => {
         if (preferenceRead === read) preferenceRead = null
       })
