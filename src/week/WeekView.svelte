@@ -588,17 +588,45 @@
   // The mini-month: open, and which month it shows (any day of it).
   let picking = $state(false)
   let pickMonth = $state<IsoDate>('')
+  let pickGrid = $state<HTMLDivElement>()
+  // The title is the picker's trigger: focus returns to it when it closes,
+  // so keyboard shortcuts (the palette included) keep working.
+  let monthButton = $state<HTMLButtonElement>()
   const pickDays = $derived(monthGrid(pickMonth || weekTitle.thursday, weekRule))
   /** The mini-month's weekday initials, from its own first row. */
   const pickInitials = $derived(pickDays.slice(0, 7).map((day) => date(day, { weekday: 'narrow' })))
   function togglePicker() {
     pickMonth = weekTitle.thursday
     picking = !picking
+    if (!picking) monthButton?.focus()
   }
   // Focus starts on today, or on the shown week's first day when today is
   // in another month.
   const focusStart = (day: IsoDate) => (button: HTMLButtonElement) => {
     if (day === (pickDays.includes(today) ? today : days[0])) button.focus()
+  }
+  // Arrows walk the day grid a row (week) at a time; Home and End stay on
+  // the focused row.
+  function pickKeys(event: KeyboardEvent) {
+    const day = (event.target as Element | null)?.closest<HTMLElement>('.mmd')?.dataset.day
+    const index = day ? pickDays.indexOf(day) : -1
+    if (index < 0) return
+    const moves: Record<string, number> = {
+      ArrowLeft: -1,
+      ArrowRight: 1,
+      ArrowUp: -7,
+      ArrowDown: 7,
+    }
+    let next: number
+    if (event.key in moves) next = index + moves[event.key]
+    else if (event.key === 'Home') next = index - (index % 7)
+    else if (event.key === 'End') next = index + 6 - (index % 7)
+    else return
+    event.preventDefault()
+    // A move past the grid's edge keeps focus where it is rather than
+    // clamping sideways to another row.
+    if (next < 0 || next >= pickDays.length) return
+    pickGrid?.querySelectorAll<HTMLButtonElement>('.mmd')[next]?.focus()
   }
 
   // A click anywhere but the popover and its title closes it; likewise the
@@ -616,6 +644,7 @@
   function pickWeek(day: IsoDate) {
     anchor = day
     picking = false
+    monthButton?.focus()
   }
   const shiftMonth = (months: number) => {
     const [year, month] = (pickMonth || days[3]).split('-').map(Number)
@@ -2419,8 +2448,10 @@
         if (stagedTimer) clearTimeout(stagedTimer)
         unmove(staged.occurrence)
         staged = null
-      } else if (picking) picking = false
-      else select(null)
+      } else if (picking) {
+        picking = false
+        monthButton?.focus()
+      } else select(null)
       return
     }
     // `c` on a focused bookable span books its Occurrence (#134).
@@ -2655,7 +2686,13 @@
 
 <div class="week">
   <header>
-    <button class="month" aria-expanded={picking} aria-haspopup="dialog" onclick={togglePicker}>
+    <button
+      class="month"
+      bind:this={monthButton}
+      aria-expanded={picking}
+      aria-haspopup="dialog"
+      onclick={togglePicker}
+    >
       {date(weekTitle.thursday, { month: 'long' })}
       <span class="sub">{weekTitle.year} · W{weekTitle.week}</span>
       <span class="caret" class:open={picking} aria-hidden="true">⌄</span>
@@ -2663,6 +2700,7 @@
     {#if picking}
       <div
         class="mm"
+        bind:this={pickGrid}
         role="dialog"
         aria-label="Pick a week"
         transition:scale={{ start: 0.96, duration: motion(160), easing: cubicOut }}
@@ -2678,6 +2716,8 @@
         {#each pickDays as day (day)}
           <button
             class="mmd"
+            data-day={day}
+            onkeydown={pickKeys}
             class:other={day.slice(0, 7) !== pickDays[15].slice(0, 7)}
             class:inweek={days.includes(day)}
             class:today={day === today}
