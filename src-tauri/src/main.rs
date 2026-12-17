@@ -126,7 +126,7 @@ fn main() {
             time_tracker::clear_customer_booking_project_default,
             time_tracker::set_customer_booking_service_default,
             time_tracker::clear_customer_booking_service_default,
-            time_tracker::set_customer_booking_disabled,
+            time_tracker::set_customer_hidden_from_picker,
             time_tracker::get_time_customer_colors,
             time_tracker::set_time_customer_color,
             time_tracker::get_tracking_suggestion,

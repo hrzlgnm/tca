@@ -116,7 +116,7 @@ pub struct CustomerBookingPreference {
     pub project: Option<String>,
     pub service_id: Option<i64>,
     pub service: Option<String>,
-    pub disabled: bool,
+    pub hidden_from_picker: bool,
 }
 
 impl From<StoredCustomerBookingPreference> for CustomerBookingPreference {
@@ -129,7 +129,7 @@ impl From<StoredCustomerBookingPreference> for CustomerBookingPreference {
             project: preference.project,
             service_id: preference.service_id,
             service: preference.service,
-            disabled: preference.disabled,
+            hidden_from_picker: preference.hidden_from_picker,
         }
     }
 }
@@ -160,8 +160,9 @@ pub fn pickers(tracker: &TimeTracker, store: &Mutex<Store>) -> Result<Pickers, A
     Ok(tracker.pickers(store)?)
 }
 
-/// The picker lists available to new bookings, excluding locally disabled
-/// Customers. Settings use [`pickers`] so disabled Customers remain manageable.
+/// The picker lists available to new bookings, excluding Customers hidden
+/// from the picker locally. Settings use [`pickers`] so those Customers
+/// remain manageable.
 pub fn booking_pickers(tracker: &TimeTracker, store: &Mutex<Store>) -> Result<Pickers, ApiError> {
     let snapshot = lock(store)
         .time_tracker()?
@@ -169,17 +170,21 @@ pub fn booking_pickers(tracker: &TimeTracker, store: &Mutex<Store>) -> Result<Pi
     let mut pickers = tracker.pickers(store)?;
     let store = lock(store);
     ensure_same_tracker(&store, &snapshot)?;
-    let disabled: std::collections::HashSet<_> = store
+    let hidden: std::collections::HashSet<_> = store
         .time_customer_booking_preferences(snapshot.user_id)?
         .into_iter()
-        .filter_map(|preference| preference.disabled.then_some(preference.customer_id))
+        .filter_map(|preference| {
+            preference
+                .hidden_from_picker
+                .then_some(preference.customer_id)
+        })
         .collect();
     pickers
         .customers
-        .retain(|customer| !disabled.contains(&customer.id));
+        .retain(|customer| !hidden.contains(&customer.id));
     pickers
         .projects
-        .retain(|project| !disabled.contains(&project.customer_id));
+        .retain(|project| !hidden.contains(&project.customer_id));
     let projects: std::collections::HashSet<_> =
         pickers.projects.iter().map(|project| project.id).collect();
     pickers
@@ -300,11 +305,11 @@ pub fn clear_customer_service_default(
     Ok(())
 }
 
-pub fn set_customer_booking_disabled(
+pub fn set_customer_hidden_from_picker(
     tracker: &TimeTracker,
     store: &Mutex<Store>,
     customer_id: i64,
-    disabled: bool,
+    hidden_from_picker: bool,
 ) -> Result<(), ApiError> {
     let generation = tracker.connection_generation();
     let (snapshot, existing) = {
@@ -318,11 +323,11 @@ pub fn set_customer_booking_disabled(
     if let Some(existing) = existing {
         let store = lock(store);
         ensure_same_tracker_generation(&store, &snapshot, tracker, generation)?;
-        store.set_time_customer_booking_disabled(
+        store.set_time_customer_hidden_from_picker(
             snapshot.user_id,
             customer_id,
             &existing.customer,
-            disabled,
+            hidden_from_picker,
         )?;
         return Ok(());
     }
@@ -335,11 +340,11 @@ pub fn set_customer_booking_disabled(
         .ok_or_else(|| ApiError::validation("that Customer is not currently bookable"))?;
     let store = lock(store);
     ensure_same_tracker_generation(&store, &snapshot, tracker, generation)?;
-    store.set_time_customer_booking_disabled(
+    store.set_time_customer_hidden_from_picker(
         snapshot.user_id,
         customer_id,
         &customer.name,
-        disabled,
+        hidden_from_picker,
     )?;
     Ok(())
 }
@@ -509,7 +514,6 @@ pub fn book(
         .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
     let pickers = tracker.fresh_pickers(store)?;
     ensure_same_tracker(&lock(store), &picker_tracker)?;
-    ensure_customer_enabled(store, booking.choice.customer_id, false)?;
     let mapping = named(&booking.choice, &pickers)?;
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (time_since, time_until) = (utc(since), utc(until));
@@ -739,11 +743,6 @@ pub fn update_time_entry(
             "Clockodo was reconnected while saving: pick the entry up again",
         ));
     }
-    ensure_customer_enabled(
-        store,
-        edit.choice.customer_id,
-        current.customer_id == Some(edit.choice.customer_id),
-    )?;
     let mapping = match named(&edit.choice, &pickers) {
         Ok(mapping) => mapping,
         // If Clockodo has since archived the existing project or service,
@@ -951,27 +950,6 @@ fn named(choice: &Choice, pickers: &Pickers) -> Result<StoredMapping, ApiError> 
         service: service.name.clone(),
         billable: choice.billable,
     })
-}
-
-fn ensure_customer_enabled(
-    store: &Mutex<Store>,
-    customer_id: i64,
-    allow_existing_disabled: bool,
-) -> Result<(), ApiError> {
-    let store = lock(store);
-    let tracker = store
-        .time_tracker()?
-        .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
-    let disabled = store
-        .time_customer_booking_preference(tracker.user_id, customer_id)?
-        .is_some_and(|preference| preference.disabled);
-    if disabled && !allow_existing_disabled {
-        return Err(ApiError::new(
-            ErrorKind::StaleMapping,
-            "this Customer is disabled in tca; re-enable it in Time tracker settings or choose another Customer",
-        ));
-    }
-    Ok(())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
