@@ -372,7 +372,11 @@
           const before = hidden(preferences)
           preferences = fresh
           listFailures = { ...listFailures, preferences: false }
-          if (remembered && !userPicked && before !== hidden(fresh)) seedFrom(remembered)
+          // Without the lists, seedFrom would clear the optimistic ids;
+          // only the hidden-Customer notice can be updated yet (#243).
+          if (!remembered || userPicked) return
+          if (!pickers) showHidden(remembered)
+          else if (before !== hidden(fresh)) seedFrom(remembered)
         })
         .catch((err) => {
           listFailures = { ...listFailures, preferences: true }
@@ -1102,7 +1106,9 @@
       <div class="actions">
         {@render deleteEntryButton()}
         {@render retryButton()}
-        <button type="button" onclick={change} disabled={!pickers}>Change…<kbd>e</kbd></button>
+        {#if pickers}
+          <button type="button" onclick={change}>Change…<kbd>e</kbd></button>
+        {/if}
         {#if pickers}
           <button type="button" class="book" disabled={!bookable || !choice} onclick={book}>
             {entryTarget?.apply === 'update' ? 'Save' : 'Book'}<kbd>Enter</kbd>
@@ -1133,6 +1139,9 @@
       {#each preferenceNotices as notice (notice)}
         <p class="warn" role="note">{notice}</p>
       {/each}
+      {#if listsFailed}
+        <div class="actions">{@render retryButton()}</div>
+      {/if}
       {#if step !== 'confirm'}
         <input
           bind:value={query}

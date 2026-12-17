@@ -91,6 +91,11 @@ export function createChoiceCache(loaders: {
           pickerAnswers = { ...pickerAnswers, [kind]: fresh }
           return fresh
         })
+        .catch((err) => {
+          // A replaced generation's answer is discarded, failure too.
+          if (started !== generation) return null
+          throw err
+        })
         .finally(() => {
           if (pickerReads.get(kind) === read) pickerReads.delete(kind)
         })
@@ -107,6 +112,10 @@ export function createChoiceCache(loaders: {
           if (started !== generation) return null
           preferenceAnswer = fresh
           return fresh
+        })
+        .catch((err) => {
+          if (started !== generation) return null
+          throw err
         })
         .finally(() => {
           if (preferenceRead === read) preferenceRead = null

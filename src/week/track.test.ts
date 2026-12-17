@@ -6,6 +6,7 @@ import type { Choice, Pickers, TimeEntryView } from '../api'
 import {
   allowedServices,
   bookedText,
+  createChoiceCache,
   overlapText,
   singletonService,
   stepsFor,
@@ -202,5 +203,51 @@ describe('the booked toast', () => {
   it('says "Updated" after an edit or a move, never "Booked"', () => {
     const stored = entry('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z', 'tca', 'Development')
     expect(bookedText(stored, 'Updated')).toBe('Updated 1h · tca · Development · billable')
+  })
+})
+
+describe('the choice cache (#243)', () => {
+  it('shares one read per list and reuses its answer', async () => {
+    let reads = 0
+    let resolve!: (value: Pickers) => void
+    const cache = createChoiceCache({
+      pickers: () => {
+        reads++
+        return new Promise<Pickers>((done) => (resolve = done))
+      },
+      preferences: () => Promise.resolve([]),
+    })
+    const first = cache.readPickers('booking')
+    const second = cache.readPickers('booking')
+    expect(reads).toBe(1)
+    resolve(pickers)
+    await expect(first).resolves.toBe(pickers)
+    await expect(second).resolves.toBe(pickers)
+    // A warm answer reads nothing more.
+    await expect(cache.readPickers('booking')).resolves.toBe(pickers)
+    expect(reads).toBe(1)
+    // Editing and booking cache separately.
+    void cache.readPickers('full')
+    expect(reads).toBe(2)
+  })
+
+  it('discards a rejection from a replaced generation', async () => {
+    let reject!: (err: unknown) => void
+    const cache = createChoiceCache({
+      pickers: () => new Promise<Pickers>((_, fail) => (reject = fail)),
+      preferences: () => Promise.resolve([]),
+    })
+    const read = cache.readPickers('booking')
+    cache.invalidate()
+    reject(new Error('old login'))
+    await expect(read).resolves.toBeNull()
+  })
+
+  it('still reports the current generation’s failure', async () => {
+    const cache = createChoiceCache({
+      pickers: () => Promise.reject(new Error('boom')),
+      preferences: () => Promise.resolve([]),
+    })
+    await expect(cache.readPickers('booking')).rejects.toThrow('boom')
   })
 })
