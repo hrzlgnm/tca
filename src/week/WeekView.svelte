@@ -3735,26 +3735,37 @@
     pointer-events: none;
   }
   /* An Absence in the strip (#128): date-based like an All-day Event but
-   * never one, so it takes the app's accent instead of a Calendar's
-   * colour and a squarer shape than an Event's pill, with a solid left
-   * edge: solid once approved, dashed while still enquired, faded once
-   * ruled out, dimmed when the tracker needs login. The sick-day family
-   * is red, so it never passes for leave. */
+   * never one. Events are solid pills in a Calendar's colour; an Absence
+   * is a squared, striped band in the app's accent (red for the sick-day
+   * family) with a solid left edge, so no Calendar colour can make it
+   * pass for an Event: denser once approved, lighter and dashed while
+   * still enquired, faded once ruled out, dimmed when the tracker needs
+   * login. */
   .ad.absence {
     --absence: var(--accent);
     text-align: left;
     cursor: pointer;
     border-radius: 6px;
-    border-left-width: 3px;
-    background: color-mix(in srgb, var(--absence) 14%, var(--surface));
-    border-color: color-mix(in srgb, var(--absence) 50%, transparent);
-    color: color-mix(in srgb, var(--absence) 30%, var(--fg));
+    border: 1px solid color-mix(in srgb, var(--absence) 55%, transparent);
+    border-left: 3px solid var(--absence);
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--absence) 18%, transparent) 0 5px,
+      transparent 5px 10px
+    );
+    color: color-mix(in srgb, var(--absence) 35%, var(--fg));
   }
   .ad.absence.sick {
     --absence: var(--danger);
   }
   .ad.absence.enquired {
     border-style: dashed;
+    border-left-style: solid;
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--absence) 11%, transparent) 0 5px,
+      transparent 5px 10px
+    );
   }
   .ad.absence.ruled-out {
     opacity: 0.55;
