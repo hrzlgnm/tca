@@ -2340,8 +2340,6 @@
       staged = null
     } else if (event.key === 'Enter') {
       openPopover(occurrence)
-    } else if (event.key === 'r') {
-      openPopover(occurrence)
     } else if (event.key === 'Delete') {
       remove(occurrence)
     } else {
@@ -3300,7 +3298,7 @@
         {#if deletable(selected)}<kbd>Del</kbd> delete{/if}
       {:else}
         {#if movable(selected)}<kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length{/if}
-        <kbd>Enter</kbd> edit <kbd>r</kbd> rename <kbd>Del</kbd> delete
+        <kbd>Enter</kbd> edit <kbd>Del</kbd> delete
       {/if}
       {#if trackable(selected)}
         <kbd>c</kbd> {selected.trackedEntryId !== null ? 'Time entry' : 'track'}
