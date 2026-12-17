@@ -290,6 +290,9 @@ test('booked Absences shade their days, suppress untracked time, and open read-o
   const chip = chips[0]
   const halfChip = await screen.findByRole('button', { name: /Sick day, enquired/ })
   expect(halfChip.className).toContain('enquired')
+  // The sick-day family reads in the danger tone; leave does not.
+  expect(halfChip.className).toContain('sick')
+  expect(chip.className).not.toContain('sick')
   // Monday's planned hour is covered by the Absence, so it is not
   // hatched as untracked even though the lane is drawn there.
   expect(screen.queryAllByText('not tracked')).toHaveLength(0)

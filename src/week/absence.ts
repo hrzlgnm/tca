@@ -82,6 +82,11 @@ export const absenceIsHourBased = (absence: AbsenceView): boolean =>
 export const absenceCovers = (absence: AbsenceView): boolean =>
   (absence.status === 'enquired' || absence.status === 'approved') && !absenceIsHourBased(absence)
 
+/** The sick-day family (sick day, of a child, unpaid variants, sickness
+ * benefit): drawn in the danger tone, so it never passes for leave or for
+ * a Calendar Event. */
+export const absenceIsSick = (type: number): boolean => [4, 5, 11, 12, 15].includes(type)
+
 /** Types that mean the day is not worked: every Absence but home office
  * and work out of office, which are recorded on days the user does work. */
 export const absenceBlocksWork = (absence: AbsenceView): boolean =>

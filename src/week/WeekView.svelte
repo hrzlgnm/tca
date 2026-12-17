@@ -101,6 +101,7 @@
   } from './lane'
   import AbsenceDialog from './AbsenceDialog.svelte'
   import {
+    absenceIsSick,
     absenceSpanText,
     absenceStatusText,
     absenceTypeLabel,
@@ -2988,6 +2989,7 @@
         <button
           type="button"
           class="ad absence"
+          class:sick={absenceIsSick(absence.absenceType)}
           class:enquired={absence.status === 'enquired'}
           class:ruled-out={ruledOut}
           class:stale={tracker?.needsLogin}
@@ -3733,15 +3735,23 @@
     pointer-events: none;
   }
   /* An Absence in the strip (#128): date-based like an All-day Event but
-   * never one, so it keeps the app's accent instead of a Calendar's
-   * colour: solid once approved, dashed while still enquired, faded once
-   * ruled out, dimmed when the tracker needs login. */
+   * never one, so it takes the app's accent instead of a Calendar's
+   * colour and a squarer shape than an Event's pill, with a solid left
+   * edge: solid once approved, dashed while still enquired, faded once
+   * ruled out, dimmed when the tracker needs login. The sick-day family
+   * is red, so it never passes for leave. */
   .ad.absence {
+    --absence: var(--accent);
     text-align: left;
     cursor: pointer;
-    background: color-mix(in srgb, var(--accent) 14%, var(--surface));
-    border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
-    color: var(--fg);
+    border-radius: 6px;
+    border-left-width: 3px;
+    background: color-mix(in srgb, var(--absence) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--absence) 50%, transparent);
+    color: color-mix(in srgb, var(--absence) 30%, var(--fg));
+  }
+  .ad.absence.sick {
+    --absence: var(--danger);
   }
   .ad.absence.enquired {
     border-style: dashed;
