@@ -1146,7 +1146,15 @@ pub fn book_absence(
             })?;
         }
     }
-    Ok(contract::absence_view(made))
+    // The cache's row is what the lane shows, and recovery may have adopted
+    // a newer one (approved since the POST): the answer never claims the
+    // POST's older status over it.
+    let stored = lock(store)
+        .absences_overlapping(&made.since, &made.until)?
+        .into_iter()
+        .find(|one| one.id == made.id)
+        .unwrap_or(made);
+    Ok(contract::absence_view(stored))
 }
 
 /// `choice` with the names Clockodo lists for it now, or `staleMapping`
