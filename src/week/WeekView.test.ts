@@ -988,9 +988,11 @@ test('Ctrl+K and Escape reach the palette even when its input lost focus', async
   expect(screen.getByRole('dialog', { name: 'Pick a week' })).toBeTruthy()
   expect(document.activeElement).not.toBe(input)
 
-  // Ctrl+K brings the keyboard back to the palette rather than doing nothing.
+  // Ctrl+K brings the keyboard back to the palette rather than doing nothing,
+  // and closes the mini-month that had taken it.
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   expect(document.activeElement).toBe(input)
+  expect(screen.queryByRole('dialog', { name: 'Pick a week' })).toBeNull()
 
   // The Commands button does too.
   input.blur()
@@ -1001,4 +1003,24 @@ test('Ctrl+K and Escape reach the palette even when its input lost focus', async
   input.blur()
   await fireEvent.keyDown(window, { key: 'Escape' })
   expect(screen.queryByRole('dialog', { name: 'Commands' })).toBeNull()
+  // Closing hands the focus back to the button that opens it.
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: /Commands/ }))
+})
+
+test('refocusing the palette keeps the week-start list it was showing', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'Week starts' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  expect(screen.getByRole('option', { name: 'Monday' })).toBeTruthy()
+
+  // Ctrl+K only takes the keyboard back: it must not swap the list out.
+  input.blur()
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(document.activeElement).toBe(input)
+  expect(screen.getByRole('option', { name: 'Monday' })).toBeTruthy()
 })

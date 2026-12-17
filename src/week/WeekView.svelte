@@ -2268,16 +2268,19 @@
     palette = false
     paletteWeekStarts = false
     paletteQuery = ''
+    // The Commands button is the palette's trigger: give it the focus back.
+    // A command that opens another surface moves it on afterwards.
+    commandsButton?.focus()
   }
   function openPalette() {
     picking = false
-    paletteWeekStarts = false
     // Already open (e.g. its input lost focus to another surface): bring
-    // the keyboard back to it instead of leaving it open but deaf.
+    // the keyboard back to it, keeping the list it was showing.
     if (palette) {
       paletteInput()?.focus()
       return
     }
+    paletteWeekStarts = false
     palette = true
   }
   const commands = $derived<Command[]>([
@@ -2459,7 +2462,7 @@
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        paletteInput()?.focus()
+        openPalette()
         return
       }
     }
