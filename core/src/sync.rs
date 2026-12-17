@@ -31,7 +31,7 @@ use reqwest::blocking::Client;
 use url::Url;
 
 use crate::{
-    account::{checked_url, login_address},
+    account::{account_addresses, checked_url},
     dav::{self, DavError, Login},
     ical::{EditError, EventResource, SplitError, is_task_only},
     intent::{Intent, SplitPhase},
@@ -453,10 +453,13 @@ impl Sync {
                 password: &creds.password,
             },
         ) {
-            Ok(remote) => Ok(AccountSyncReport {
-                account: creds.account.raw(),
-                calendars: self.refresh_calendars(store, creds.account, &remote)?,
-            }),
+            Ok(found) => {
+                lock(store).set_account_user_addresses(creds.account, &found.user_addresses)?;
+                Ok(AccountSyncReport {
+                    account: creds.account.raw(),
+                    calendars: self.refresh_calendars(store, creds.account, &found.calendars)?,
+                })
+            }
             Err(DavError::Unauthorized) => {
                 lock(store).set_needs_login(creds.account, true)?;
                 Err(SyncError::Unauthorized)
@@ -1730,9 +1733,17 @@ impl Sync {
             // action. An unreadable copy can't be told, so it is not
             // deleted either.
             if invitation {
-                let me = login_address(&creds.username);
+                let me = {
+                    let store = lock(store);
+                    store
+                        .accounts()?
+                        .into_iter()
+                        .find(|account| account.id == calendar.account)
+                        .map(|account| account_addresses(&account))
+                        .unwrap_or_default()
+                };
                 match EventResource::parse(&fresh.raw) {
-                    Ok(event) if event.is_invitation(me.as_deref()) => {}
+                    Ok(event) if event.is_invitation(&me) => {}
                     Ok(_) => return Ok(Outcome::Conflict(pending::READ_ONLY.into())),
                     Err(_) => return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into())),
                 }

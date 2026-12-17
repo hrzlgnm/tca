@@ -19,7 +19,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    account::login_address,
+    account::account_addresses,
     ical::{Changes, Edit, EditError, EventResource, Kind, Placed, When},
     pending::{self, PendingError},
     store::{
@@ -567,14 +567,20 @@ pub fn get_due_reminders(
         .parse()
         .map_err(|err| ApiError::validation(format!("bad to instant: {err}")))?;
 
-    let mut usernames = HashMap::new();
+    let mut addresses = HashMap::new();
     for account in store.accounts()? {
-        usernames.insert(account.id, account.account.username);
+        addresses.insert(account.id, account_addresses(&account));
     }
     let mut calendars = HashMap::new();
     for calendar in store.all_calendars()? {
         if !calendar.gone && !calendar.disabled && !calendar.hidden {
-            calendars.insert(calendar.id, usernames.get(&calendar.account).cloned());
+            calendars.insert(
+                calendar.id,
+                addresses
+                    .get(&calendar.account)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
         }
     }
 
@@ -600,10 +606,10 @@ pub fn get_due_reminders(
         if local.event.occurrence_cancelled(recurrence_id) {
             continue;
         }
-        if let Some(me) = calendars.get(&local.calendar).cloned().flatten() {
+        if let Some(me) = calendars.get(&local.calendar) {
             let people = local.event.people(recurrence_id);
             if people.attendees.iter().any(|attendee| {
-                attendee.is_me(Some(&me))
+                attendee.is_me(me)
                     && attendee
                         .partstat
                         .as_deref()
@@ -660,7 +666,7 @@ pub fn get_due_reminders(
         }
     }
     for local in store.local_events()? {
-        let Some(me) = calendars.get(&local.calendar).cloned().flatten() else {
+        let Some(me) = calendars.get(&local.calendar) else {
             continue;
         };
         for reminder in local.event.reminders(from..to, &display) {
@@ -670,7 +676,7 @@ pub fn get_due_reminders(
             }
             let people = local.event.people(recurrence_id);
             if people.attendees.iter().any(|attendee| {
-                attendee.is_me(Some(&me))
+                attendee.is_me(me)
                     && attendee
                         .partstat
                         .as_deref()
@@ -2091,9 +2097,8 @@ struct Context {
     /// Calendars whose Events can't be edited: Read-only or Disabled.
     unwritable_calendars: HashSet<i64>,
     disabled_calendars: HashSet<i64>,
-    /// The user's address per Calendar, from the Account's login when it
-    /// is one.
-    me_by_calendar: HashMap<i64, Option<String>>,
+    /// The user's addresses per Calendar, from its Account.
+    me_by_calendar: HashMap<i64, Vec<String>>,
     /// Booked Occurrences' Time entries, per Event (Calendar and UID),
     /// then per recurrence identity (empty for a one-off).
     tracked: HashMap<(i64, String), HashMap<String, i64>>,
@@ -2108,9 +2113,9 @@ struct Facts {
     calendar_read_only: bool,
     /// Its Calendar is Disabled (dormant).
     calendar_disabled: bool,
-    /// The user's address in the Event's Calendar, for what differs per
+    /// The user's addresses in the Event's Calendar, for what differs per
     /// Occurrence.
-    me: Option<String>,
+    me: Vec<String>,
     /// The Time entry each booked Occurrence went into, by recurrence
     /// identity (empty for a one-off).
     tracked: HashMap<String, i64>,
@@ -2118,10 +2123,10 @@ struct Facts {
 
 impl Context {
     fn of(store: &Store) -> Result<Self, ApiError> {
-        let logins: HashMap<i64, String> = store
+        let addresses: HashMap<i64, Vec<String>> = store
             .accounts()?
             .into_iter()
-            .map(|account| (account.id.raw(), account.account.username))
+            .map(|account| (account.id.raw(), account_addresses(&account)))
             .collect();
         let mut context = Self {
             calendar_names: HashMap::new(),
@@ -2139,9 +2144,10 @@ impl Context {
                 .insert(occurrence.recurrence_id, entry);
         }
         for calendar in store.all_calendars()? {
-            let me = logins
+            let me = addresses
                 .get(&calendar.account.raw())
-                .and_then(|login| login_address(login));
+                .cloned()
+                .unwrap_or_default();
             context
                 .calendar_names
                 .insert(calendar.id.raw(), calendar.effective_name().to_owned());
@@ -2159,14 +2165,15 @@ impl Context {
         Ok(context)
     }
 
-    fn me(&self, calendar: CalendarId) -> Option<&str> {
+    fn me(&self, calendar: CalendarId) -> &[String] {
         self.me_by_calendar
             .get(&calendar.raw())
-            .and_then(Option::as_deref)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     /// Whether the Event is an Invitation: organized by someone else and
-    /// naming attendees. Without a login address to tell the user by, any
+    /// naming attendees. Without an address to tell the user by, any
     /// organized Event with attendees counts as one.
     fn is_invitation(&self, local: &LocalEvent) -> bool {
         local.event.is_invitation(self.me(local.calendar))
@@ -2181,7 +2188,7 @@ impl Context {
                 .get(&(local.calendar.raw(), local.event.uid().to_owned()))
                 .cloned()
                 .unwrap_or_default(),
-            me: me.map(str::to_owned),
+            me: me.to_vec(),
             series: local.event.is_series(),
             invitation: self.is_invitation(local),
             read_only: local.event.organizer_with_attendees()
@@ -2237,7 +2244,7 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
         read_only: facts.read_only,
         calendar_read_only: facts.calendar_read_only,
         calendar_disabled: facts.calendar_disabled,
-        declined: facts.invitation && declined(local, one, facts.me.as_deref()),
+        declined: facts.invitation && declined(local, one, &facts.me),
         pending: local.pending,
         conflict: local.conflict,
         tracked_entry_id: facts
@@ -2273,7 +2280,7 @@ fn sort_key(one: &Placed, display: &TimeZone) -> Timestamp {
 
 /// Whether the user declined this Occurrence: its Override's attendees
 /// when it has one, the Series' otherwise.
-fn declined(local: &LocalEvent, one: &Placed, me: Option<&str>) -> bool {
+fn declined(local: &LocalEvent, one: &Placed, me: &[String]) -> bool {
     let written = one
         .recurrence_id
         .as_deref()
@@ -2309,7 +2316,7 @@ fn reply_state(
     local: &LocalEvent,
     written: &str,
     people: &crate::ical::People,
-    me: Option<&str>,
+    me: &[String],
 ) -> Result<Option<ReplyState>, ApiError> {
     // A Reply to the whole Event answers every Occurrence; one scoped to
     // an Occurrence (its RECURRENCE-ID as written) answers that one. As in

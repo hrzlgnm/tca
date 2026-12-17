@@ -125,7 +125,7 @@ const PRINCIPAL: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:current-user-principal/></d:prop></d:propfind>"#;
 
 const HOME_SET: &str = r#"<?xml version="1.0" encoding="utf-8"?>
-<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-home-set/></d:prop></d:propfind>"#;
+<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-home-set/><c:calendar-user-address-set/></d:prop></d:propfind>"#;
 
 const CALENDARS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:resourcetype/><d:displayname/><c:supported-calendar-component-set/><d:current-user-privilege-set/></d:prop></d:propfind>"#;
@@ -254,19 +254,31 @@ pub(crate) struct RemoteCalendar {
     pub read_only: bool,
 }
 
+/// What principal discovery found: the Account's Event Calendars, and the
+/// addresses the principal gives for the user.
+#[derive(Debug)]
+pub(crate) struct Discovery {
+    pub calendars: Vec<RemoteCalendar>,
+    /// The principal's `calendar-user-address-set`, as it wrote them and
+    /// in its order: the first is the user's primary address.
+    pub user_addresses: Vec<String>,
+}
+
 /// Logs in at `url` and lists the Account's Event Calendars:
-/// current-user-principal → calendar-home-set → its calendar collections.
+/// current-user-principal → calendar-home-set → its calendar collections,
+/// reading the user's own addresses from the principal on the way.
 pub(crate) fn calendars(
     client: &Client,
     url: &Url,
     login: &Login<'_>,
-) -> Result<Vec<RemoteCalendar>, DavError> {
+) -> Result<Discovery, DavError> {
     let (url, body) = multistatus(client, url, 0, PRINCIPAL, login)?;
     let principal = href_in(&body, DAV, "current-user-principal")?
         .map(|href| join(&url, &href))
         .transpose()?
         .unwrap_or(url);
     let (principal, body) = multistatus(client, &principal, 0, HOME_SET, login)?;
+    let user_addresses = hrefs_in(&body, CALDAV, "calendar-user-address-set")?;
     // RFC 4791 6.2.1: calendar-home-set holds any number of hrefs, e.g. a
     // personal and a team home; read them all, each on this server.
     let mut homes = hrefs_in(&body, CALDAV, "calendar-home-set")?
@@ -289,7 +301,10 @@ pub(crate) fn calendars(
             }
         }
     }
-    Ok(found)
+    Ok(Discovery {
+        calendars: found,
+        user_addresses,
+    })
 }
 
 fn multistatus(
@@ -1779,7 +1794,10 @@ mod tests {
                             <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
                         .to_owned(),
                     "/p/" => "<d:response><d:href>/p/</d:href><d:propstat><d:prop><c:calendar-home-set>\
-                              <d:href>/me/</d:href><d:href>/team/</d:href></c:calendar-home-set></d:prop>\
+                              <d:href>/me/</d:href><d:href>/team/</d:href></c:calendar-home-set>\
+                              <c:calendar-user-address-set>\
+                              <d:href>mailto:me@example.org</d:href>\
+                              <d:href>/p/</d:href></c:calendar-user-address-set></d:prop>\
                               <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
                         .to_owned(),
                     "/me/" => calendar("/me/work/", "Work"),
@@ -1803,11 +1821,17 @@ mod tests {
             username: "me",
             password: "secret",
         };
-        let names: Vec<_> = calendars(&client(), &url, &login)
-            .unwrap()
+        let found = calendars(&client(), &url, &login).unwrap();
+        let names: Vec<_> = found
+            .calendars
             .into_iter()
             .map(|cal| cal.display_name)
             .collect();
         assert_eq!(names, ["Work", "Ops"]);
+        assert_eq!(
+            found.user_addresses,
+            ["mailto:me@example.org", "/p/"],
+            "the principal's own addresses are read"
+        );
     }
 }

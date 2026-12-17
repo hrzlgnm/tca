@@ -662,6 +662,10 @@ fn an_invitation_series_is_deleted_whole_never_by_occurrence() {
 #[test]
 fn an_event_i_organize_with_attendees_stays_read_only() {
     let mut f = fixture();
+    // What discovery stores from the principal's address set.
+    f.store
+        .set_account_user_addresses(f.account, &["me@example.org".into()])
+        .unwrap();
     let raw = STANDUP.replace("standup@tca", "hosted@tca").replace(
         "SUMMARY:Standup",
         "SUMMARY:Hosted\r\nORGANIZER:mailto:me@example.org\r\n\

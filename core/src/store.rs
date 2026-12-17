@@ -284,6 +284,11 @@ CREATE TABLE reminder_actions (
     PRIMARY KEY (calendar_id, uid, recurrence_id, trigger_at)
 ) STRICT;
 "#,
+    r#"
+-- The user's addresses from the principal's calendar-user-address-set, as
+-- a JSON array: the login is not always the address the server knows.
+ALTER TABLE accounts ADD COLUMN user_addresses TEXT NOT NULL DEFAULT '[]';
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -517,6 +522,9 @@ impl AccountId {
 pub struct StoredAccount {
     pub id: AccountId,
     pub account: NewAccount,
+    /// The user's addresses from the principal's calendar-user-address-set,
+    /// as the server wrote them and in its order: the first is primary.
+    pub user_addresses: Vec<String>,
     pub calendars: u32,
     /// The server refused the stored login; the user has to log in again.
     pub needs_login: bool,
@@ -840,7 +848,8 @@ impl Store {
                     (SELECT count(*) FROM calendars c WHERE c.account_id = a.id),
                     (SELECT count(*) FROM pending_changes p
                        JOIN calendars c ON c.id = p.calendar_id
-                      WHERE c.account_id = a.id AND p.state IN ('pending', 'conflict'))
+                      WHERE c.account_id = a.id AND p.state IN ('pending', 'conflict')),
+                    a.user_addresses
                FROM accounts a ORDER BY a.id",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -854,9 +863,38 @@ impl Store {
                 needs_login: row.get(4)?,
                 calendars: row.get(5)?,
                 unsynced_changes: row.get(6)?,
+                user_addresses: addresses(row.get(7)?),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Stores the user's addresses from the principal's
+    /// calendar-user-address-set.
+    pub fn set_account_user_addresses(
+        &self,
+        id: AccountId,
+        addresses: &[String],
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE accounts SET user_addresses = ?2 WHERE id = ?1",
+            params![id.0, serde_json::to_string(addresses)?],
+        )?;
+        Ok(())
+    }
+
+    /// The user's addresses stored for an Account, as the principal named
+    /// them; empty until discovery stored any.
+    pub fn account_user_addresses(&self, id: AccountId) -> Result<Vec<String>, StoreError> {
+        let text: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT user_addresses FROM accounts WHERE id = ?1",
+                params![id.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(text.map(addresses).unwrap_or_default())
     }
 
     pub fn set_needs_login(&self, id: AccountId, needs_login: bool) -> Result<(), StoreError> {
@@ -3474,6 +3512,11 @@ fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<(), OpenError> 
         set_user_version(&tx, version + 1)?;
         tx.commit()?;
     }
+}
+
+/// Reads a stored address list; an unreadable one counts as none.
+fn addresses(text: String) -> Vec<String> {
+    serde_json::from_str(&text).unwrap_or_default()
 }
 
 fn user_version(conn: &Connection) -> rusqlite::Result<usize> {

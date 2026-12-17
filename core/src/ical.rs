@@ -96,13 +96,18 @@ pub struct Party {
     pub schedule_status: Option<String>,
 }
 
+/// A calendar address without its `mailto:`.
+fn bare_address(text: &str) -> &str {
+    match text.get(..7) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("mailto:") => &text[7..],
+        _ => text,
+    }
+}
+
 impl Party {
     /// The calendar address without its `mailto:`.
     fn address(&self) -> &str {
-        match self.address.get(..7) {
-            Some(scheme) if scheme.eq_ignore_ascii_case("mailto:") => &self.address[7..],
-            _ => &self.address,
-        }
+        bare_address(&self.address)
     }
 
     /// The calendar address without its `mailto:`, for display.
@@ -110,9 +115,12 @@ impl Party {
         self.address().to_owned()
     }
 
-    /// Whether this party is the address `me`: `mailto:` and case aside.
-    pub fn is_me(&self, me: Option<&str>) -> bool {
-        me.is_some_and(|me| self.address().eq_ignore_ascii_case(me))
+    /// Whether this party is any of the user's addresses `me`:
+    /// `mailto:` and case aside.
+    pub fn is_me(&self, me: &[String]) -> bool {
+        let mine = self.address();
+        me.iter()
+            .any(|one| bare_address(one).eq_ignore_ascii_case(mine))
     }
 }
 
@@ -2216,12 +2224,12 @@ impl EventResource {
     /// naming attendees, and (when `me` tells) naming the user among them.
     /// Without an address to tell the user by, any organized Event with
     /// attendees counts as one.
-    pub fn is_invitation(&self, me: Option<&str>) -> bool {
+    pub fn is_invitation(&self, me: &[String]) -> bool {
         let people = self.people("");
         people.organizer.as_ref().is_some_and(|organizer| {
             !people.attendees.is_empty()
                 && !organizer.is_me(me)
-                && (me.is_none() || people.attendees.iter().any(|one| one.is_me(me)))
+                && (me.is_empty() || people.attendees.iter().any(|one| one.is_me(me)))
         })
     }
 

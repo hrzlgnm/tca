@@ -602,8 +602,10 @@ fn an_invitation_delete_conflicts_when_the_copy_is_no_longer_an_invitation() {
             body: served,
             headers: vec![("ETag", "\"1\"")],
         }]);
-        let (_dir, store, mut creds, cal) = fake_store(&base);
-        creds.username = "me@example.com".into();
+        let (_dir, store, creds, cal) = fake_store(&base);
+        lock(&store)
+            .set_account_user_addresses(creds.account, &["me@example.com".into()])
+            .unwrap();
         lock(&store)
             .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), INVITATION.as_bytes())
             .unwrap();
