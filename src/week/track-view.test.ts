@@ -2474,3 +2474,24 @@ test('a late singleton preselection does not undo an Alt-B billable change (#243
   }
   expect(args.booking.choice.billable).toBe(false)
 })
+
+test('simultaneous list failures are both shown (#243)', async () => {
+  serve({
+    tracker: ada,
+    lastUsed,
+    pickersError: { kind: 'internal', message: 'pickers boom' },
+    preferencesError: { kind: 'internal', message: 'prefs boom' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await waitFor(() => {
+    const alerts = screen
+      .getAllByRole('alert')
+      .map((one) => one.textContent)
+      .join(' ')
+    expect(alerts).toContain('pickers boom')
+    expect(alerts).toContain('prefs boom')
+  })
+})

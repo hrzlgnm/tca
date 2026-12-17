@@ -122,6 +122,10 @@
   let changing = $state(false)
   let busy = $state(false)
   let error = $state<string | null>(null)
+  /** One message per independently failing list read: a later failure
+   * never hides an earlier one (#243). */
+  let pickerError = $state<string | null>(null)
+  let preferenceError = $state<string | null>(null)
   let hiddenRememberedCustomer = $state(false)
   let hiddenRememberedName = $state('')
   let preferenceNotices = $state<string[]>([])
@@ -349,11 +353,12 @@
           if (!fresh) return
           pickers = fresh
           listFailures = { ...listFailures, pickers: false }
+          pickerError = null
           reconcile()
         })
         .catch((err) => {
           listFailures = { ...listFailures, pickers: true }
-          error = apiError(err).message
+          pickerError = apiError(err).message
         })
     }
     if (choices.cachedPreferences() === null) {
@@ -372,6 +377,7 @@
           const before = hidden(preferences)
           preferences = fresh
           listFailures = { ...listFailures, preferences: false }
+          preferenceError = null
           // Without the lists, seedFrom would clear the optimistic ids;
           // only the hidden-Customer notice can be updated yet (#243).
           if (!remembered || userPicked) return
@@ -380,7 +386,7 @@
         })
         .catch((err) => {
           listFailures = { ...listFailures, preferences: true }
-          error = `Customer booking preferences could not be loaded: ${apiError(err).message}`
+          preferenceError = `Customer booking preferences could not be loaded: ${apiError(err).message}`
         })
     }
   }
@@ -389,6 +395,8 @@
    * user's explicit Retry (or the next open). */
   function retryLists() {
     error = null
+    pickerError = null
+    preferenceError = null
     listFailures = { pickers: false, preferences: false }
     readLists()
   }
@@ -792,6 +800,8 @@
 
   function jump(to: number) {
     query = ''
+    // Navigation is intent too: a later answer keeps this step.
+    userPicked = true
     stepAt = to
   }
 
@@ -894,6 +904,7 @@
           if (fresh) {
             pickers = fresh
             listFailures = { ...listFailures, pickers: false }
+            pickerError = null
           }
         } catch {
           // Keep the lists already shown; the stepper re-asks from the top.
@@ -903,6 +914,7 @@
           if (saved) {
             preferences = saved
             listFailures = { ...listFailures, preferences: false }
+            preferenceError = null
           }
         } catch {
           // Preferences are optional here.
@@ -1205,6 +1217,8 @@
       </div>
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if pickerError}<p class="error" role="alert">{pickerError}</p>{/if}
+    {#if preferenceError}<p class="error" role="alert">{preferenceError}</p>{/if}
   </div>
 </Popover>
 
