@@ -7,7 +7,7 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { AbsenceView, OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../api'
-import { absenceSpanText } from './absence'
+import { absenceDateText, absenceSpanText } from './absence'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
@@ -307,6 +307,69 @@ test('tracked time on the span warns without blocking the booking', async () => 
 
   await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_absence'))
+})
+
+test('a sick day blocks booking work on its days, naming the Absence', async () => {
+  const sick: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-16',
+    endDate: '2026-12-16',
+    absenceType: 4,
+    status: 'approved',
+    halfDay: false,
+  }
+  serve({ tracker: ada, absences: [sick] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Sick day, approved/ })
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect((await screen.findByRole('alert')).textContent).toContain(
+    `Cannot book work on ${absenceDateText('2026-12-16')}: Sick day`,
+  )
+  expect(screen.queryByRole('dialog', { name: 'Book a Time entry in Clockodo' })).toBeNull()
+})
+
+test('home office is an Absence on a working day: booking stays allowed', async () => {
+  const homeOffice: AbsenceView = {
+    id: 6,
+    startDate: '2026-12-16',
+    endDate: '2026-12-16',
+    absenceType: 8,
+    status: 'approved',
+    halfDay: false,
+  }
+  serve({ tracker: ada, absences: [homeOffice] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Home office, approved/ })
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect(await screen.findByRole('dialog', { name: 'Book a Time entry in Clockodo' })).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('c on an Event during a sick day is refused instead of opening the dialog', async () => {
+  const sick: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-16',
+    endDate: '2026-12-16',
+    absenceType: 4,
+    status: 'enquired',
+    halfDay: false,
+  }
+  serve({
+    tracker: ada,
+    absences: [sick],
+    occurrences: [timed('Planning', '2026-12-16T10:00:00Z', '2026-12-16T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Planning/ })
+
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect((await screen.findByRole('alert')).textContent).toContain(
+    `Cannot book work on ${absenceDateText('2026-12-16')}: Sick day`,
+  )
+  expect(screen.queryByRole('dialog', { name: /Track “Planning”/ })).toBeNull()
 })
 
 test('offline, the last fetched Absences stay visible from the cache', async () => {

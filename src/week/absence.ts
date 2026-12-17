@@ -7,6 +7,7 @@
 // login may not book, and the core maps that refusal to plain words.
 
 import type { AbsenceStatus, AbsenceView } from '../api'
+import { addDays, wallAt, zonedInstant } from './layout'
 
 /** One Absence type Clockodo offers, with the tracker's meaning kept in
  * its label: the sick-day variants never blur into one another. */
@@ -80,6 +81,44 @@ export const absenceIsHourBased = (absence: AbsenceView): boolean =>
  * or cancelled request is no longer an Absence. */
 export const absenceCovers = (absence: AbsenceView): boolean =>
   (absence.status === 'enquired' || absence.status === 'approved') && !absenceIsHourBased(absence)
+
+/** Types that mean the day is not worked: every Absence but home office
+ * and work out of office, which are recorded on days the user does work. */
+export const absenceBlocksWork = (absence: AbsenceView): boolean =>
+  absence.absenceType !== 8 && absence.absenceType !== 9
+
+/** The Absence blocking a work booking `start..end` (RFC 3339 instants),
+ * if any: an enquired or approved non-working Absence overlapping it.
+ * A half day covers its day's first half, as it already does for
+ * untracked time; a declined or cancelled request blocks nothing. */
+export function blockingAbsence(
+  absences: AbsenceView[],
+  start: string,
+  end: string,
+  zone: string,
+): AbsenceView | null {
+  const from = Date.parse(start)
+  const to = Date.parse(end)
+  if (!(to > from)) return null
+  const covering = absences.filter(
+    (absence) => absenceCovers(absence) && absenceBlocksWork(absence),
+  )
+  if (!covering.length) return null
+  const at = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z')
+  const firstDay = wallAt(at(from), zone).slice(0, 10)
+  const lastDay = wallAt(at(to - 1), zone).slice(0, 10)
+  for (let day = firstDay; day <= lastDay; day = addDays(day, 1)) {
+    const dayStart = Date.parse(zonedInstant(`${day}T00:00`, zone))
+    const dayEnd = Date.parse(zonedInstant(`${addDays(day, 1)}T00:00`, zone))
+    const hit = covering.find((absence) => {
+      if (absence.startDate > day || day > absence.endDate) return false
+      const blockedEnd = absence.halfDay ? dayStart + (dayEnd - dayStart) / 2 : dayEnd
+      return from < blockedEnd && to > dayStart
+    })
+    if (hit) return hit
+  }
+  return null
+}
 
 /** A plain calendar date as shown (`21 Dec 2026`): read at UTC noon so
  * the Display zone can never shift it by a day (#128). */

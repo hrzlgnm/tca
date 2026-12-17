@@ -104,6 +104,7 @@
     absenceSpanText,
     absenceStatusText,
     absenceTypeLabel,
+    blockingAbsence,
     bookedAbsenceText,
   } from './absence'
   import { motion } from './motion'
@@ -1009,9 +1010,21 @@
   // Booking a Time entry from an Event (#44): the dialog at its card.
   /** What the tracking dialog books: see `TrackTarget` in TrackDialog. */
   let tracking = $state<{ target: TrackTarget; anchor: Element | null } | null>(null)
+  /** Refuses a work booking over a non-working Absence, naming it
+   * (#128): home office and work out of office never block. Says whether
+   * it blocked. */
+  function blockedByAbsence(start: string, end: string): boolean {
+    const blocking = blockingAbsence(absences, start, end, zone)
+    if (!blocking) return false
+    sayError(
+      `Cannot book work on ${absenceSpanText(blocking)}: ${absenceTypeLabel(blocking.absenceType)}`,
+    )
+    return true
+  }
   /** Books a Time entry with no Event involved (#126). */
   function bookManual(span: { start: string; end: string }, anchor: Element | null) {
     if (!tracker || tracker.needsLogin) return
+    if (blockedByAbsence(span.start, span.end)) return
     tracking = { target: { kind: 'manual', span }, anchor }
   }
   /** The palette/shortcut span: the selected day (else today's, else the
@@ -1110,6 +1123,11 @@
       else say('Tracked in Clockodo')
       return
     }
+    // A new booking on a non-working Absence's day is refused, naming it
+    // (#128); opening an already tracked entry above is not.
+    const from = (occurrence.start as { instantUtc: string }).instantUtc
+    const to = (occurrence.end as { instantUtc: string }).instantUtc
+    if (blockedByAbsence(from, to)) return
     tracking = {
       target: { kind: 'event', occurrence },
       anchor: anchor ?? cardElement(occurrence),
