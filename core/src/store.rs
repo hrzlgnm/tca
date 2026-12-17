@@ -301,6 +301,24 @@ ALTER TABLE accounts RENAME COLUMN label TO email_address;
 -- keeps its value.
 ALTER TABLE time_customer_booking_preferences RENAME COLUMN disabled TO hidden_from_picker;
 "#,
+    r#"
+-- The connected Time tracker's own Absences, as last read (#128): the
+-- lane shows them offline. Dates are plain calendar dates; `until` is
+-- the resolved end (the start date for a single-day Absence).
+CREATE TABLE absences (
+    id           INTEGER PRIMARY KEY,
+    date_since   TEXT NOT NULL,
+    date_until   TEXT NOT NULL,
+    type         INTEGER NOT NULL,
+    status       INTEGER NOT NULL,
+    half_day     INTEGER NOT NULL,
+    count_hours  REAL,
+    sick_note    INTEGER,
+    note         TEXT,
+    count_days   REAL
+);
+CREATE INDEX absences_since ON absences (date_since);
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -417,6 +435,58 @@ fn choice_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredChoice> {
     })
 }
 
+fn stored_absence_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredAbsence> {
+    Ok(StoredAbsence {
+        id: row.get(0)?,
+        since: row.get(1)?,
+        until: row.get(2)?,
+        absence_type: row.get(3)?,
+        status: row.get(4)?,
+        half_day: row.get(5)?,
+        count_hours: row.get(6)?,
+        sick_note: row.get(7)?,
+        note: row.get(8)?,
+        count_days: row.get(9)?,
+    })
+}
+
+/// Upserts one Absence; says whether the stored row changed.
+fn upsert_absence(
+    tx: &rusqlite::Transaction<'_>,
+    absence: &StoredAbsence,
+) -> Result<bool, StoreError> {
+    Ok(tx.execute(
+        "INSERT INTO absences
+             (id, date_since, date_until, type, status, half_day,
+              count_hours, sick_note, note, count_days)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT (id) DO UPDATE SET
+             date_since = excluded.date_since, date_until = excluded.date_until,
+             type = excluded.type, status = excluded.status,
+             half_day = excluded.half_day, count_hours = excluded.count_hours,
+             sick_note = excluded.sick_note, note = excluded.note,
+             count_days = excluded.count_days
+         WHERE (date_since, date_until, type, status, half_day,
+                count_hours, sick_note, note, count_days)
+             IS NOT (excluded.date_since, excluded.date_until,
+                     excluded.type, excluded.status, excluded.half_day,
+                     excluded.count_hours, excluded.sick_note, excluded.note,
+                     excluded.count_days)",
+        params![
+            absence.id,
+            absence.since,
+            absence.until,
+            absence.absence_type,
+            absence.status,
+            absence.half_day,
+            absence.count_hours,
+            absence.sick_note,
+            absence.note,
+            absence.count_days
+        ],
+    )? > 0)
+}
+
 /// An Occurrence booked into a Time entry. `recurrence_id` is empty for a
 /// one-off Event.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -445,6 +515,26 @@ pub struct StoredTimeEntry {
     pub project_id: Option<i64>,
     pub subproject_id: Option<i64>,
     pub service_id: Option<i64>,
+}
+
+/// A cached Absence (#128): a period of time off in the Time tracker,
+/// for the connected login only. Dates are plain calendar dates
+/// (`YYYY-MM-DD`); `until` is the resolved end date — the start date
+/// for a single-day Absence. `status` is Clockodo's integer
+/// (0 enquired, 1 approved, 2 declined, 3 approval cancelled,
+/// 4 cancelled).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredAbsence {
+    pub id: i64,
+    pub since: String,
+    pub until: String,
+    pub absence_type: i64,
+    pub status: i64,
+    pub half_day: bool,
+    pub count_hours: Option<f64>,
+    pub sick_note: Option<bool>,
+    pub note: Option<String>,
+    pub count_days: Option<f64>,
 }
 
 /// A customer's Clockodo color and optional tca-local override.
@@ -970,6 +1060,8 @@ impl Store {
         if clear_entries {
             tx.execute("DELETE FROM time_entries", [])
                 .map_err(StoreError::from)?;
+            tx.execute("DELETE FROM absences", [])
+                .map_err(StoreError::from)?;
             tx.execute("DELETE FROM time_customer_colors", [])
                 .map_err(StoreError::from)?;
             tx.execute("DELETE FROM time_customer_booking_preferences", [])
@@ -993,6 +1085,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM time_tracker", [])?;
         tx.execute("DELETE FROM time_entries", [])?;
+        tx.execute("DELETE FROM absences", [])?;
         tx.execute("DELETE FROM time_customer_colors", [])?;
         tx.execute("DELETE FROM time_customer_booking_preferences", [])?;
         tx.commit()?;
@@ -1326,6 +1419,66 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         Ok(entries)
+    }
+
+    /// Replaces the cached Absences starting in `years` with what
+    /// Clockodo answered for them: rows it no longer holds are gone.
+    /// Returns whether anything changed.
+    pub fn replace_absences(
+        &mut self,
+        years: &[i64],
+        absences: &[StoredAbsence],
+    ) -> Result<bool, StoreError> {
+        let tx = self.conn.transaction()?;
+        let mut changed = false;
+        for year in years {
+            let mut stale = tx.prepare(
+                "SELECT id FROM absences WHERE CAST(substr(date_since, 1, 4) AS INTEGER) = ?1",
+            )?;
+            let gone: Vec<i64> = stale
+                .query_map([year], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            drop(stale);
+            for id in gone {
+                if !absences.iter().any(|absence| absence.id == id) {
+                    tx.execute("DELETE FROM absences WHERE id = ?1", [id])?;
+                    changed = true;
+                }
+            }
+        }
+        for absence in absences {
+            changed |= upsert_absence(&tx, absence)?;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// The cached Absences overlapping the plain dates `from..=to`, in
+    /// start-date order. Dates compare lexicographically.
+    pub fn absences_overlapping(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<StoredAbsence>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, date_since, date_until, type, status, half_day,
+                    count_hours, sick_note, note, count_days
+             FROM absences WHERE date_since <= ?2 AND date_until >= ?1
+             ORDER BY date_since, id",
+        )?;
+        let absences = stmt
+            .query_map(params![from, to], stored_absence_row)?
+            .collect::<Result<_, _>>()?;
+        Ok(absences)
+    }
+
+    /// Records one Absence in the cache (#128): a booking Clockodo has
+    /// confirmed joins the lane at once, like a Time entry does.
+    pub fn record_absence(&mut self, absence: &StoredAbsence) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        upsert_absence(&tx, absence)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Records a booking in one go: the new Time entry in the cache, the

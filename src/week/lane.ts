@@ -5,7 +5,8 @@
 // day's Events, at their exact times, and the planned time they leave
 // untracked. Pure, so the view only draws.
 
-import type { OccurrenceView, TimeEntryView } from '../api'
+import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
+import { absenceCovers, absenceIsHourBased } from './absence'
 import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from './layout'
 
 /** The lane's share of a day that has Time entries, on its right. */
@@ -65,6 +66,28 @@ export interface Untracked {
   day: number
   start: number
   end: number
+}
+
+/** One shown day of an Absence (#128): how much of the day it shades —
+ * the whole day, its first half, or nothing (an overtime reduction's
+ * hours sit at no known time of day, so only its chip is drawn). */
+export interface AbsenceSegment {
+  day: number
+  absence: AbsenceView
+  shadeHours: number | null
+}
+
+/** Each shown day an Absence touches, with its shading. */
+export function absenceSegments(absences: AbsenceView[], days: IsoDate[]): AbsenceSegment[] {
+  const segments: AbsenceSegment[] = []
+  for (const absence of absences) {
+    const shadeHours = absenceIsHourBased(absence) ? null : absence.halfDay ? 12 : 24
+    days.forEach((day, index) => {
+      if (absence.startDate <= day && day <= absence.endDate)
+        segments.push({ day: index, absence, shadeHours })
+    })
+  }
+  return segments
 }
 
 type Span = [number, number]
@@ -198,19 +221,51 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
   return runs
 }
 
-/** Each day's planned and tracked spans. */
+/** The parts of `spans` no `cover` span touches. */
+function subtract(spans: Span[], cover: Span[]): Span[] {
+  let left = spans
+  for (const [from, to] of cover) {
+    left = left.flatMap(([start, end]) => {
+      if (to <= start || from >= end) return [[start, end] as Span]
+      const pieces: Span[] = []
+      if (from > start) pieces.push([start, from])
+      if (to < end) pieces.push([to, end])
+      return pieces
+    })
+  }
+  return left
+}
+
+/** Each day's planned and tracked spans. Planned time an Absence
+ * covers (#128) is taken out first: absence days are neither untracked
+ * nor part of the planned-work totals. A half day covers the day's
+ * first half. */
 function perDay(
   occurrences: OccurrenceView[],
   entries: TimeEntryView[],
   days: IsoDate[],
   zone: string,
+  absences: AbsenceView[] = [],
 ) {
   const plannedSpans = occurrences.map(planned).filter((span): span is Span => span !== null)
   const trackedSpans = entries.map(entrySpan)
-  return bounds(days, zone).map((dayBounds) => {
+  return bounds(days, zone).map((dayBounds, day) => {
     const inDay = (spans: Span[]) =>
       union(spans.map((span) => clip(span, dayBounds)).filter((span): span is Span => !!span))
-    return { dayBounds, planned: inDay(plannedSpans), tracked: inDay(trackedSpans) }
+    const covering = absences.filter(
+      (absence) =>
+        absenceCovers(absence) && absence.startDate <= days[day] && days[day] <= absence.endDate,
+    )
+    const cover: Span[] = covering.map((absence) =>
+      absence.halfDay
+        ? ([dayBounds[0], dayBounds[0] + (dayBounds[1] - dayBounds[0]) / 2] as Span)
+        : dayBounds,
+    )
+    return {
+      dayBounds,
+      planned: subtract(inDay(plannedSpans), cover),
+      tracked: inDay(trackedSpans),
+    }
   })
 }
 
@@ -220,23 +275,26 @@ export function untracked(
   entries: TimeEntryView[],
   days: IsoDate[],
   zone: string,
+  absences: AbsenceView[] = [],
 ): Untracked[] {
   const spans: Untracked[] = []
-  perDay(occurrences, entries, days, zone).forEach(({ dayBounds, planned, tracked }, day) => {
-    for (const [start, end] of planned) {
-      let cursor = start
-      for (const [trackedStart, trackedEnd] of tracked) {
-        if (trackedEnd <= cursor || trackedStart >= end) continue
-        if (trackedStart > cursor) spans.push(piece(day, cursor, trackedStart))
-        cursor = Math.max(cursor, trackedEnd)
+  perDay(occurrences, entries, days, zone, absences).forEach(
+    ({ dayBounds, planned, tracked }, day) => {
+      for (const [start, end] of planned) {
+        let cursor = start
+        for (const [trackedStart, trackedEnd] of tracked) {
+          if (trackedEnd <= cursor || trackedStart >= end) continue
+          if (trackedStart > cursor) spans.push(piece(day, cursor, trackedStart))
+          cursor = Math.max(cursor, trackedEnd)
+        }
+        if (cursor < end) spans.push(piece(day, cursor, end))
       }
-      if (cursor < end) spans.push(piece(day, cursor, end))
-    }
-    function piece(day: number, from: number, to: number): Untracked {
-      const start = wallClock(from, zone).hours
-      return { day, start, end: drawnEnd(start, from, to, dayBounds, zone) }
-    }
-  })
+      function piece(day: number, from: number, to: number): Untracked {
+        const start = wallClock(from, zone).hours
+        return { day, start, end: drawnEnd(start, from, to, dayBounds, zone) }
+      }
+    },
+  )
   return spans
 }
 
@@ -264,8 +322,9 @@ export function dayTotals(
   entries: TimeEntryView[],
   days: IsoDate[],
   zone: string,
+  absences: AbsenceView[] = [],
 ): { tracked: number; planned: number }[] {
-  return perDay(occurrences, entries, days, zone).map(({ planned, tracked }) => ({
+  return perDay(occurrences, entries, days, zone, absences).map(({ planned, tracked }) => ({
     tracked: length(tracked),
     planned: length(planned),
   }))

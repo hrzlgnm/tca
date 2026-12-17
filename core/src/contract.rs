@@ -24,8 +24,8 @@ use crate::{
     pending::{self, PendingError},
     store::{
         CALENDAR_COLORS, CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError,
-        StoredAccount, StoredCalendar, StoredReminderAction, StoredTimeCustomerColor,
-        StoredTimeEntry, Target,
+        StoredAbsence, StoredAccount, StoredCalendar, StoredReminderAction,
+        StoredTimeCustomerColor, StoredTimeEntry, Target,
     },
 };
 
@@ -311,14 +311,84 @@ pub struct TimeEntrySnapshot {
     pub service_id: Option<i64>,
 }
 
+/// An Absence's approval status in the Time tracker (#128), as the
+/// tracker assigned it: tca never sends one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AbsenceStatus {
+    Enquired,
+    Approved,
+    Declined,
+    ApprovalCancelled,
+    Cancelled,
+}
+
+impl AbsenceStatus {
+    fn of(status: i64) -> Self {
+        match status {
+            1 => Self::Approved,
+            2 => Self::Declined,
+            3 => Self::ApprovalCancelled,
+            4 => Self::Cancelled,
+            _ => Self::Enquired,
+        }
+    }
+}
+
+/// An Absence in the lane (#128): a span of calendar dates in the Time
+/// tracker, for the connected login only. `endDate` is the resolved
+/// end — the start date for a single-day Absence. `absenceType` is
+/// Clockodo's fixed enum (1 holiday from quota … 3 reduction of
+/// overtime, the hour-based type … 15 sick day with benefit).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AbsenceView {
+    pub id: i64,
+    pub start_date: String,
+    pub end_date: String,
+    pub absence_type: i64,
+    pub status: AbsenceStatus,
+    pub half_day: bool,
+    /// The overtime-reduction hours, for the hour-based type only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count_hours: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sick_note: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Working days the Absence covers, as the tracker counts them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count_days: Option<f64>,
+}
+
+/// A stored Absence as the lane shows it.
+pub(crate) fn absence_view(absence: StoredAbsence) -> AbsenceView {
+    AbsenceView {
+        id: absence.id,
+        start_date: absence.since,
+        end_date: absence.until,
+        absence_type: absence.absence_type,
+        status: AbsenceStatus::of(absence.status),
+        half_day: absence.half_day,
+        count_hours: absence.count_hours,
+        sick_note: absence.sick_note,
+        note: absence.note,
+        count_days: absence.count_days,
+    }
+}
+
 /// [`get_range`]'s answer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RangeView {
     pub occurrences: Vec<OccurrenceView>,
     /// Left out when the lane wasn't asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_entries: Option<Vec<TimeEntryView>>,
+    /// The connected login's Absences overlapping the range (#128).
+    /// Left out with the Time entries, when tracking wasn't asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub absences: Option<Vec<AbsenceView>>,
 }
 
 /// An organizer, as the popover shows them.
@@ -923,9 +993,23 @@ pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiErro
     } else {
         None
     };
+    // Absences ride along with the tracking ask (#128) and overlap by
+    // plain calendar date: the range's own dates, lexicographically.
+    let absences = if query.include_time_entries {
+        Some(
+            store
+                .absences_overlapping(&query.from_date, &query.to_date)?
+                .into_iter()
+                .map(absence_view)
+                .collect(),
+        )
+    } else {
+        None
+    };
     Ok(RangeView {
         occurrences: placed.into_iter().map(|(_, view)| view).collect(),
         time_entries,
+        absences,
     })
 }
 

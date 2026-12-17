@@ -23,13 +23,28 @@ fn fake_clockodo(replies: Vec<(&'static str, &'static str)>) -> (Url, Receiver<S
     let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
     let (sent, received) = channel();
     std::thread::spawn(move || {
-        for (status, body) in replies {
+        let mut replies = replies.into_iter();
+        loop {
             let Ok((mut conn, _)) = listener.accept() else {
                 return;
             };
             let mut buf = vec![0; 16384];
             let n = conn.read(&mut buf).unwrap_or(0);
-            let _ = sent.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let _ = sent.send(request.clone());
+            // A refresh also reads the user's Absences (#128): answer
+            // those with none, without spending a queued reply, so the
+            // Time-entry scripts above stay unchanged. Any other request
+            // with no reply left ends the thread: the connection closes
+            // and the test fails fast instead of hanging.
+            let (status, body) = if request.contains("/v4/absences") {
+                ("200 OK", EMPTY_ABSENCES)
+            } else {
+                match replies.next() {
+                    Some(reply) => reply,
+                    None => return,
+                }
+            };
             let _ = write!(
                 conn,
                 "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
@@ -239,6 +254,7 @@ const PAGE_2: &str = r#"{"paging":{"items_per_page":2,"current_page":2,"count_pa
    "customers_name":"Acme","projects_name":null,"services_name":"Support","text":null,"billable":0}
  ]}"#;
 const EMPTY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":0},"entries":[]}"#;
+const EMPTY_ABSENCES: &str = r#"{"data":[]}"#;
 const EMPTY_CUSTOMERS: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":0},"data":[]}"#;
 const COLORED_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
  "entries":[

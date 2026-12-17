@@ -17,7 +17,7 @@ use tca_core::{
     clockodo::TimeTracker,
     contract::{self, ErrorKind, OccurrenceId, RangeQuery, TimeEntrySnapshot},
     store::{CalendarId, NewAccount, Store, StoredTimeEntry},
-    tracking::{self, Booking, Choice, EntryEdit},
+    tracking::{self, AbsenceBooking, Booking, Choice, EntryEdit},
 };
 use url::Url;
 
@@ -1361,6 +1361,347 @@ fn a_lost_answer_never_takes_an_entry_that_was_there_before_the_post() {
         error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
     assert_eq!(kind, ErrorKind::Network);
     assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
+}
+
+// ── Absences (#128) ────────────────────────────────────────────────────
+
+const NO_ABSENCES: &str = r#"{"data":[]}"#;
+
+/// The Absence Clockodo made for the Christmas booking, status as the
+/// tracker assigned it: enquired, awaiting approval.
+const CHRISTMAS_ABSENCE: &str = r#"{"data":{"id":77,"users_id":42,"date_since":"2026-12-21","date_until":"2026-12-25","type":1,"status":0,"is_half_day":false,"count_days":5,"count_hours":null,"sick_note":null,"note":"Christmas","public_note":null}}"#;
+
+fn absence_booking() -> AbsenceBooking {
+    AbsenceBooking {
+        absence_type: 1,
+        start_date: "2026-12-21".into(),
+        end_date: Some("2026-12-25".into()),
+        half_day: false,
+        count_hours: None,
+        sick_note: false,
+        note: "Christmas".into(),
+    }
+}
+
+fn absence_week(cal: CalendarId) -> RangeQuery {
+    RangeQuery {
+        from_date: "2026-12-21".into(),
+        to_date: "2026-12-27".into(),
+        calendar_ids: vec![cal.raw()],
+        display_zone: "Europe/Berlin".into(),
+        include_time_entries: true,
+    }
+}
+
+fn drained(f: &Fixture) -> Vec<String> {
+    f.requests.try_iter().collect()
+}
+
+#[test]
+fn booking_an_absence_posts_once_for_the_signed_in_user_without_a_status() {
+    let f = fixture(vec![("200 OK", NO_ABSENCES), ("200 OK", CHRISTMAS_ABSENCE)]);
+
+    let booked = tracking::book_absence(&f.tracker, &f.store, &absence_booking()).unwrap();
+    assert_eq!(
+        json_of(&booked),
+        json!({"id": 77, "startDate": "2026-12-21", "endDate": "2026-12-25",
+               "absenceType": 1, "status": "enquired", "halfDay": false,
+               "note": "Christmas", "countDays": 5.0})
+    );
+
+    let requests = drained(&f);
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(requests[0].contains("v4%2Fabsences") || requests[0].contains("v4/absences"));
+    assert!(requests[0].contains("filter"), "{requests:?}");
+    let (line, body) = line_and_body(&requests[1]);
+    assert!(line.starts_with("POST /api/v4/absences"), "{line}");
+    assert_eq!(
+        body,
+        json!({"date_since": "2026-12-21", "date_until": "2026-12-25",
+               "type": 1, "users_id": 42, "note": "Christmas"})
+    );
+
+    // Joined into the range with the tracking ask, omitted without it.
+    let range = contract::get_range(&f.store.lock().unwrap(), &absence_week(f.cal)).unwrap();
+    assert_eq!(
+        json_of(range.absences.unwrap_or_default()),
+        json!([json_of(&booked)])
+    );
+    let mut bare = absence_week(f.cal);
+    bare.include_time_entries = false;
+    let range = contract::get_range(&f.store.lock().unwrap(), &bare).unwrap();
+    assert!(range.absences.is_none());
+    assert!(
+        !json_of(&range)
+            .as_object()
+            .unwrap()
+            .contains_key("absences")
+    );
+}
+
+#[test]
+fn a_single_day_half_day_absence_with_a_sick_note_sends_the_start_as_end() {
+    const SICK: &str = r#"{"data":{"id":78,"users_id":42,"date_since":"2026-12-21","date_until":"2026-12-21","type":4,"status":1,"is_half_day":true,"count_days":0.5,"count_hours":null,"sick_note":true,"note":null,"public_note":null}}"#;
+    let f = fixture(vec![("200 OK", NO_ABSENCES), ("200 OK", SICK)]);
+    let mut booking = absence_booking();
+    booking.absence_type = 4;
+    booking.end_date = None;
+    booking.half_day = true;
+    booking.sick_note = true;
+    booking.note = String::new();
+
+    let booked = tracking::book_absence(&f.tracker, &f.store, &booking).unwrap();
+    // The tracker's approved status passes through unchanged.
+    assert_eq!(booked.status, tca_core::contract::AbsenceStatus::Approved);
+    assert!(booked.half_day);
+    let (_, body) = line_and_body(&drained(&f)[1]);
+    // No end date was entered, so the start date is sent as the one-day end.
+    assert_eq!(
+        body,
+        json!({"date_since": "2026-12-21", "date_until": "2026-12-21", "type": 4,
+               "users_id": 42, "half_day": true, "sick_note": true})
+    );
+}
+
+#[test]
+fn overtime_reduction_carries_hours_and_no_half_day() {
+    const OVERTIME: &str = r#"{"data":{"id":79,"users_id":42,"date_since":"2026-12-21","date_until":"2026-12-21","type":3,"status":1,"is_half_day":false,"count_days":0.5,"count_hours":2.5,"sick_note":null,"note":null,"public_note":null}}"#;
+    let f = fixture(vec![("200 OK", NO_ABSENCES), ("200 OK", OVERTIME)]);
+    let mut booking = absence_booking();
+    booking.absence_type = 3;
+    booking.end_date = None;
+    booking.count_hours = Some(2.5);
+    booking.note = String::new();
+
+    let booked = tracking::book_absence(&f.tracker, &f.store, &booking).unwrap();
+    assert_eq!(booked.count_hours, Some(2.5));
+    let (_, body) = line_and_body(&drained(&f)[1]);
+    assert_eq!(
+        body,
+        json!({"date_since": "2026-12-21", "date_until": "2026-12-21", "type": 3,
+               "users_id": 42, "count_hours": 2.5})
+    );
+}
+
+#[test]
+fn invalid_absences_are_refused_before_any_tracker_call() {
+    let f = fixture(vec![]);
+    let cases: Vec<(AbsenceBooking, &str)> = vec![
+        (
+            AbsenceBooking {
+                end_date: Some("2026-12-20".into()),
+                ..absence_booking()
+            },
+            "end date is before the start date",
+        ),
+        (
+            AbsenceBooking {
+                start_date: "2026-12-31".into(),
+                end_date: Some("2027-01-02".into()),
+                ..absence_booking()
+            },
+            "same calendar year",
+        ),
+        (
+            AbsenceBooking {
+                half_day: true,
+                ..absence_booking()
+            },
+            "half day",
+        ),
+        (
+            AbsenceBooking {
+                absence_type: 3,
+                end_date: None,
+                count_hours: Some(0.0),
+                ..absence_booking()
+            },
+            "hours",
+        ),
+        (
+            AbsenceBooking {
+                absence_type: 3,
+                end_date: None,
+                count_hours: Some(1001.0),
+                ..absence_booking()
+            },
+            "hours",
+        ),
+        (
+            AbsenceBooking {
+                absence_type: 3,
+                end_date: None,
+                ..absence_booking()
+            },
+            "hours",
+        ),
+        (
+            AbsenceBooking {
+                absence_type: 3,
+                end_date: None,
+                half_day: true,
+                count_hours: Some(2.0),
+                ..absence_booking()
+            },
+            "half day",
+        ),
+        (
+            AbsenceBooking {
+                count_hours: Some(2.0),
+                ..absence_booking()
+            },
+            "hours only apply to overtime reduction",
+        ),
+        (
+            AbsenceBooking {
+                sick_note: true,
+                ..absence_booking()
+            },
+            "sick note",
+        ),
+        (
+            AbsenceBooking {
+                absence_type: 99,
+                ..absence_booking()
+            },
+            "type",
+        ),
+        (
+            AbsenceBooking {
+                note: "x".repeat(513),
+                ..absence_booking()
+            },
+            "note is too long",
+        ),
+        (
+            AbsenceBooking {
+                start_date: "2026-12-21T09:00:00Z".into(),
+                ..absence_booking()
+            },
+            "start date",
+        ),
+    ];
+    for (booking, expected) in cases {
+        let err = tracking::book_absence(&f.tracker, &f.store, &booking).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation, "{err:?}");
+        assert!(
+            err.message.contains(expected),
+            "{expected:?} in {:?}",
+            err.message
+        );
+    }
+    assert!(
+        drained(&f).is_empty(),
+        "a refused booking asks Clockodo nothing"
+    );
+}
+
+#[test]
+fn an_absence_collision_names_the_dates_it_clashes_with() {
+    const EXISTING: &str = r#"{"data":[{"id":7,"users_id":42,"date_since":"2026-12-21","date_until":"2026-12-23","type":1,"status":1,"is_half_day":false,"count_days":3,"count_hours":null,"sick_note":null,"note":null,"public_note":null}]}"#;
+    const COLLISION: &str = r#"{"errors":[{"error":{"type":"AbsenceCollision","message":"collision","details":{"colliding_absences":[7]}}}]}"#;
+    let f = fixture(vec![
+        ("200 OK", EXISTING),
+        ("422 Unprocessable Entity", COLLISION),
+    ]);
+
+    let err = tracking::book_absence(&f.tracker, &f.store, &absence_booking()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(err.message.contains("already covers"), "{}", err.message);
+    assert!(
+        err.message.contains("2026-12-21 to 2026-12-23"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn an_absence_field_refusal_names_the_field_in_plain_words() {
+    const FIELDS: &str = r#"{"errors":[{"error":{"type":"FieldsShouldBeEmpty","message":"bad","path":"count_hours","details":["count_hours"]}}]}"#;
+    let f = fixture(vec![
+        ("200 OK", NO_ABSENCES),
+        ("422 Unprocessable Entity", FIELDS),
+    ]);
+
+    let err = tracking::book_absence(&f.tracker, &f.store, &absence_booking()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(err.message.contains("hours"), "{}", err.message);
+    assert!(!err.message.contains("count_hours"), "{}", err.message);
+}
+
+#[test]
+fn a_lost_absence_answer_resyncs_instead_of_posting_twice() {
+    let f = fixture(vec![
+        ("200 OK", NO_ABSENCES),
+        ("DROP", ""),
+        (
+            "200 OK",
+            r#"{"data":[{"id":77,"users_id":42,"date_since":"2026-12-21","date_until":"2026-12-25","type":1,"status":0,"is_half_day":false,"count_days":5,"count_hours":null,"sick_note":null,"note":"Christmas","public_note":null}]}"#,
+        ),
+    ]);
+
+    let booked = tracking::book_absence(&f.tracker, &f.store, &absence_booking()).unwrap();
+    assert_eq!(booked.id, 77);
+    let requests = drained(&f);
+    assert_eq!(
+        requests.iter().filter(|r| r.starts_with("POST ")).count(),
+        1,
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn a_lost_absence_answer_that_never_landed_can_be_booked_again() {
+    let f = fixture(vec![
+        ("200 OK", NO_ABSENCES),
+        ("DROP", ""),
+        ("200 OK", NO_ABSENCES),
+    ]);
+
+    let err = tracking::book_absence(&f.tracker, &f.store, &absence_booking()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Network);
+    let requests = drained(&f);
+    assert_eq!(
+        requests.iter().filter(|r| r.starts_with("POST ")).count(),
+        1,
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn a_refresh_reads_the_users_own_absences_and_no_one_elses() {
+    const SERVED: &str = r#"{"data":[
+      {"id":7,"users_id":42,"date_since":"2026-12-21","date_until":"2026-12-23","type":1,"status":1,"is_half_day":false,"count_days":3,"count_hours":null,"sick_note":null,"note":null,"public_note":null},
+      {"id":8,"users_id":99,"date_since":"2026-12-21","date_until":"2026-12-21","type":8,"status":1,"is_half_day":false,"count_days":1,"count_hours":null,"sick_note":null,"note":null,"public_note":null}
+    ]}"#;
+    // One Absences read per asked year: the window's and the one before
+    // it, since an Absence starting last year can run into this one.
+    let f = fixture(vec![
+        ("200 OK", NOTHING),
+        ("200 OK", CUSTOMERS),
+        ("200 OK", SERVED),
+        ("200 OK", SERVED),
+    ]);
+    let window = contract::range_window("2026-12-21", "2026-12-27", "Europe/Berlin").unwrap();
+    f.tracker
+        .refresh(&f.store, window.start, window.end)
+        .unwrap();
+    let asked: Vec<String> = drained(&f)
+        .into_iter()
+        .filter(|request| request.starts_with("GET /api/v4/absences"))
+        .collect();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[0].contains("filter%5Byear%5D=2025"), "{}", asked[0]);
+    assert!(asked[1].contains("filter%5Byear%5D=2026"), "{}", asked[1]);
+
+    let range = contract::get_range(&f.store.lock().unwrap(), &absence_week(f.cal)).unwrap();
+    let absences = range.absences.unwrap();
+    assert_eq!(absences.len(), 1);
+    assert_eq!(absences[0].id, 7);
+    assert_eq!(
+        absences[0].status,
+        tca_core::contract::AbsenceStatus::Approved
+    );
 }
 
 #[test]

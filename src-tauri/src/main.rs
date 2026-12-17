@@ -134,6 +134,7 @@ fn main() {
             time_tracker::book_tracking,
             time_tracker::update_time_entry,
             time_tracker::delete_time_entry,
+            time_tracker::book_absence,
             reminders::get_due_reminders,
             reminders::snooze_reminder,
             reminders::dismiss_reminder,

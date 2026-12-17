@@ -2,8 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 import { expect, test } from 'vitest'
-import type { OccurrenceView, TimeEntryView } from '../api'
-import { clearOfRuns, dayTotals, duration, laneBox, placeRuns, squeezed, untracked } from './lane'
+import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
+import {
+  absenceSegments,
+  clearOfRuns,
+  dayTotals,
+  duration,
+  laneBox,
+  placeRuns,
+  squeezed,
+  untracked,
+} from './lane'
 
 const days = [
   '2026-12-14',
@@ -137,6 +146,48 @@ test('planned time no Time entry covers is not tracked; declined and all-day Eve
     tracked: 60 * 60_000,
     planned: 3 * 60 * 60_000,
   })
+})
+
+test('an Absence takes its covered planned time out of untracked and the planned totals (#128)', () => {
+  const absence = (more: Partial<AbsenceView>): AbsenceView => ({
+    id: 1,
+    startDate: '2026-12-14',
+    endDate: '2026-12-15',
+    absenceType: 1,
+    status: 'approved',
+    halfDay: false,
+    ...more,
+  })
+  const events = [
+    event('2026-12-14T08:00:00Z', '2026-12-14T11:00:00Z'),
+    event('2026-12-15T08:00:00Z', '2026-12-15T11:00:00Z'),
+    event('2026-12-16T08:00:00Z', '2026-12-16T11:00:00Z'),
+  ]
+  // A full-day Absence over Mon–Tue: no untracked span, no planned time.
+  expect(untracked(events, [], days, 'UTC', [absence({})])).toEqual([{ day: 2, start: 8, end: 11 }])
+  expect(dayTotals(events, [], days, 'UTC', [absence({})]).slice(0, 3)).toEqual([
+    { tracked: 0, planned: 0 },
+    { tracked: 0, planned: 0 },
+    { tracked: 0, planned: 3 * 60 * 60_000 },
+  ])
+  // A half day covers only the morning: the afternoon stays planned.
+  const half = absence({ startDate: '2026-12-14', endDate: '2026-12-14', halfDay: true })
+  const afternoon = [event('2026-12-14T10:00:00Z', '2026-12-14T15:00:00Z')]
+  expect(untracked(afternoon, [], days, 'UTC', [half])).toEqual([{ day: 0, start: 12, end: 15 }])
+  // A declined request is no Absence: it covers nothing.
+  expect(untracked(events, [], days, 'UTC', [absence({ status: 'declined' })])).toHaveLength(3)
+  // Segments shade full days wholly, half days to noon, hours not at all.
+  expect(
+    absenceSegments([absence({}), half, absence({ absenceType: 3, countHours: 2 })], days).map(
+      (one) => [one.day, one.shadeHours],
+    ),
+  ).toEqual([
+    [0, 24],
+    [1, 24],
+    [0, 12],
+    [0, null],
+    [1, null],
+  ])
 })
 
 test('durations read in hours and minutes', () => {

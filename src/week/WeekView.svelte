@@ -40,6 +40,7 @@
     timeEntrySnapshot,
     updateTimeEntry,
     updateEvent,
+    type AbsenceView,
     type CalendarView,
     type EventFields,
     type MutationResult,
@@ -89,6 +90,7 @@
   import EventPopover, { type Draft, type Saved } from './EventPopover.svelte'
   import {
     LANE_SHARE,
+    absenceSegments,
     clearOfRuns,
     dayTotals,
     duration,
@@ -98,6 +100,13 @@
     untracked,
     type LaneRun,
   } from './lane'
+  import AbsenceDialog from './AbsenceDialog.svelte'
+  import {
+    absenceSpanText,
+    absenceStatusText,
+    absenceTypeLabel,
+    bookedAbsenceText,
+  } from './absence'
   import { motion } from './motion'
   import Palette, { type Command } from './Palette.svelte'
   import Popover from './Popover.svelte'
@@ -244,6 +253,8 @@
   const defaultCalendars = $derived(writableCalendars.filter((calendar) => !calendar.hidden))
   let occurrences = $state<OccurrenceView[]>([])
   let timeEntries = $state<TimeEntryView[]>([])
+  /** The signed-in login's Absences (#128), read with the lane. */
+  let absences = $state<AbsenceView[]>([])
   // Time-entry writes Clockodo is still processing (#221): a booking is drawn
   // as a temporary entry under its operation's own negative id, a deletion
   // hides the entry. Both settle by identity, exactly once.
@@ -402,6 +413,7 @@
       calendarsLoaded = true
       occurrences = range.occurrences
       timeEntries = range.timeEntries ?? []
+      absences = range.absences ?? []
       refreshOpen(range.occurrences)
       error = null
     } catch (err) {
@@ -480,6 +492,8 @@
     if (next === 'calendar') {
       laneOpen = null
       tracking = null
+      bookingAbsence = null
+      absenceOpen = null
     }
     // No Event is drawn in the Time entries view, so none stays selected.
     if (next === 'entries') select(null)
@@ -713,15 +727,21 @@
   const runs = $derived(
     tracker && view !== 'calendar' ? placeRuns(shownTimeEntries, visibleDays, zone) : [],
   )
+  /** The Absences' shown days (#128): full- and half-day shading in the
+   * lane, like the runs beside them. */
+  const absenceSegs = $derived(
+    tracker && view !== 'calendar' ? absenceSegments(absences, visibleDays) : [],
+  )
   const laneDays = $derived(
-    view === 'entries'
-      ? new Set(visibleDays.map((_, day) => day))
-      : new Set(runs.map((run) => run.day)),
+    new Set([
+      ...(view === 'entries' ? visibleDays.map((_, day) => day) : runs.map((run) => run.day)),
+      ...absenceSegs.map((segment) => segment.day),
+    ]),
   )
   const notTracked = $derived(
     view !== 'calendar'
       ? clearOfRuns(
-          untracked(shown, advisoryEntries, visibleDays, zone).filter((span) =>
+          untracked(shown, advisoryEntries, visibleDays, zone, absences).filter((span) =>
             laneDays.has(span.day),
           ),
           runs,
@@ -730,7 +750,9 @@
       : [],
   )
   const totals = $derived(
-    view === 'entries' || runs.length ? dayTotals(shown, shownTimeEntries, visibleDays, zone) : [],
+    view === 'entries' || runs.length || absenceSegs.length
+      ? dayTotals(shown, shownTimeEntries, visibleDays, zone, absences)
+      : [],
   )
   const eventColumn = (day: number) =>
     view === 'combined' && laneDays.has(day) ? squeezed(cols[day]) : cols[day]
@@ -1017,6 +1039,48 @@
       grid ?? null,
     )
   }
+  // Booking an Absence (#128): the same gate as manual Time entries —
+  // a connected tracker that does not need login, outside the Calendar
+  // view. The form opens on a day, from the palette/shortcut (the
+  // selected day, else today's) or from that day's header.
+  let bookingAbsence = $state<{ start: IsoDate; anchor: Element | null } | null>(null)
+  let absenceOpen = $state<{ absence: AbsenceView; anchor: Element } | null>(null)
+  const absenceBookable = $derived(!!tracker && !tracker.needsLogin && view !== 'calendar')
+  function bookAbsenceFrom(day: IsoDate, anchor: Element | null) {
+    if (!absenceBookable) return
+    absenceOpen = null
+    bookingAbsence = { start: day, anchor }
+  }
+  /** The palette/shortcut day: the selected Event's, else today's when
+   * shown, else the first shown day (#128). */
+  function bookAbsenceNow() {
+    if (view === 'calendar') return
+    const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
+    const selectedSpan = selected ? span(selected) : null
+    const selectedDay = selected
+      ? typeof selected.start === 'string'
+        ? selected.start.slice(0, 10)
+        : selectedSpan
+          ? splitWall(selectedSpan.start).day
+          : null
+      : null
+    const day =
+      selectedDay && visibleDays.includes(selectedDay as IsoDate)
+        ? (selectedDay as IsoDate)
+        : visibleDays.includes(clock.day)
+          ? clock.day
+          : visibleDays[0]
+    bookAbsenceFrom(day, grid ?? null)
+  }
+  /** An Absence booked (#128): shown at once with the status Clockodo
+   * assigned it. Read-only afterwards, like a Time entry in the lane. */
+  function absenceBooked(absence: AbsenceView) {
+    bookingAbsence = null
+    absences = [...absences.filter((one) => one.id !== absence.id), absence]
+    say(bookedAbsenceText(absence))
+    load()
+  }
+
   // The Calendar view has no tracking actions at all (#134): `c`, the
   // palette's and popover's tracking commands all read this one gate.
   const trackable = (occurrence: OccurrenceView) =>
@@ -1765,6 +1829,8 @@
     // A bookable span is a button of its own: its click tracks the Event,
     // never an empty-lane booking (#134 review).
     if ((event.target as Element).closest('button.untracked:not(:disabled)')) return
+    // An Absence chip shows its details (#128): its press is its own.
+    if ((event.target as Element).closest('button.absence-chip')) return
     const card = (event.target as Element).closest<HTMLElement>('[data-key]')
     // A lane entry's press owns the gesture before the card logic below
     // dismisses data-key elements that are not Occurrences (#126).
@@ -2073,6 +2139,7 @@
   function onGridDouble(event: MouseEvent) {
     if (view === 'entries') return
     if ((event.target as Element).closest('[data-key]')) return
+    if ((event.target as Element).closest('button.absence-chip')) return
     const point = pointAt(event.clientX, event.clientY)
     if (!point) return
     const { day, minutes } = splitWall(point)
@@ -2302,7 +2369,10 @@
         ]
       : []),
     ...(tracker && !tracker.needsLogin && view !== 'calendar'
-      ? [{ label: 'Book a Time entry in Clockodo', key: 'b', run: bookManualNow }]
+      ? [
+          { label: 'Book a Time entry in Clockodo', key: 'b', run: bookManualNow },
+          { label: 'Book an Absence in Clockodo', key: 'a', run: bookAbsenceNow },
+        ]
       : []),
     {
       label: weekendDrawn ? 'Hide weekend' : 'Show weekend',
@@ -2374,10 +2444,14 @@
       if (event.key === 'Escape') laneOpen = null
       return
     }
+    if (absenceOpen) {
+      if (event.key === 'Escape') absenceOpen = null
+      return
+    }
     // A focused run or bookable "not tracked" span keeps a button's own
     // keys; Escape leaves the lane (#134).
     const onRun = (event.target as Element | null)?.closest?.<HTMLElement>(
-      'button.run, button.untracked',
+      'button.run, button.untracked, button.absence-chip',
     )
     if (onRun && ['Enter', ' ', 'Tab'].includes(event.key)) return
     if (onRun && event.key === 'Escape') {
@@ -2401,7 +2475,15 @@
     // The palette owns Escape and Ctrl+K even when its input lost focus
     // (to the mini-month, say): it is the topmost surface, so these must
     // reach it rather than be swallowed as "the palette is open".
-    if (palette && !paused && !editing && !asking && !tracking && !typing(event.target)) {
+    if (
+      palette &&
+      !paused &&
+      !editing &&
+      !asking &&
+      !tracking &&
+      !bookingAbsence &&
+      !typing(event.target)
+    ) {
       if (event.key === 'Escape') {
         // The mini-month can be open over it: close that first, as Ctrl+K
         // does, keeping the palette and what was typed in it.
@@ -2424,7 +2506,16 @@
       }
     }
     // The popover and the scope prompt take their own keys.
-    if (paused || palette || editing || asking || tracking || typing(event.target)) return
+    if (
+      paused ||
+      palette ||
+      editing ||
+      asking ||
+      tracking ||
+      bookingAbsence ||
+      typing(event.target)
+    )
+      return
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault()
       openPalette()
@@ -2551,6 +2642,8 @@
       // Another login (or none): the old account's choices never show.
       choiceCache.invalidate()
       tracking = null
+      bookingAbsence = null
+      absenceOpen = null
       await readTracker()
       void load()
     })
@@ -2808,6 +2901,17 @@
               <b>{duration(total.tracked)}</b> / {duration(total.planned)}
             </span>
           {/if}
+          {#if absenceBookable}
+            <button
+              type="button"
+              class="book-absence"
+              aria-label="Absence starting {date(column.day, { weekday: 'long' })}"
+              title="Book an Absence"
+              onclick={(event) => bookAbsenceFrom(column.day, event.currentTarget)}
+            >
+              + Absence
+            </button>
+          {/if}
         </div>
       {/each}
     </div>
@@ -2929,6 +3033,41 @@
             </div>
           {/if}
         {/key}
+        {#each absenceSegs as segment (segment.absence.id + '/' + segment.day)}
+          {@const box = laneBox(cols[segment.day], laneShare)}
+          {@const absence = segment.absence}
+          {@const ruledOut =
+            absence.status === 'declined' ||
+            absence.status === 'cancelled' ||
+            absence.status === 'approvalCancelled'}
+          {#if segment.shadeHours !== null}
+            <div
+              class="absence-shade"
+              class:enquired={absence.status === 'enquired'}
+              class:ruled-out={ruledOut}
+              style="top:0; height:{segment.shadeHours *
+                HOUR}px; left:{box.left}%; width:{box.width}%"
+            ></div>
+          {/if}
+          <button
+            type="button"
+            class="absence-chip"
+            class:stale={tracker?.needsLogin}
+            class:enquired={absence.status === 'enquired'}
+            class:ruled-out={ruledOut}
+            style="top:2px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
+            aria-label="{absenceTypeLabel(absence.absenceType)}{absence.halfDay
+              ? ', half day'
+              : ''}, {absenceStatusText(absence.status)}"
+            title="{absenceTypeLabel(absence.absenceType)}: {absenceStatusText(absence.status)}"
+            onclick={(event) => (absenceOpen = { absence, anchor: event.currentTarget })}
+          >
+            {absenceTypeLabel(absence.absenceType)}{#if absence.halfDay}
+              {' · half day'}{/if}{#if absence.countHours != null}
+              {' · '}{absence.countHours}h{/if}{#if absence.status === 'enquired'}
+              {' · awaiting approval'}{/if}
+          </button>
+        {/each}
         {#each laneItems as item (item.kind === 'run' ? `run/${item.run.day}/${item.run.ids[0]}` : `span/${item.i}`)}
           {#if item.kind === 'span'}
             {@const span = item.span}
@@ -3120,6 +3259,37 @@
         {#each run.texts as text, i (i)}<p class="text">{text}</p>{/each}
       </div>
     </Popover>
+  {/if}
+
+  {#if absenceOpen}
+    {@const absence = absenceOpen.absence}
+    <Popover
+      anchor={absenceOpen.anchor}
+      label="Absence: {absenceTypeLabel(absence.absenceType)}"
+      width={270}
+      onclose={() => (absenceOpen = null)}
+    >
+      <div class="entry">
+        <h2>{absenceTypeLabel(absence.absenceType)}</h2>
+        <p>{absenceSpanText(absence)}</p>
+        <p>{absenceStatusText(absence.status)}</p>
+        {#if absence.halfDay}<p>Half day</p>{/if}
+        {#if absence.countHours != null}<p>{absence.countHours} hours of overtime reduction</p>{/if}
+        {#if absence.sickNote}<p>Sick note recorded</p>{/if}
+        {#if absence.note}<p class="text">{absence.note}</p>{/if}
+      </div>
+    </Popover>
+  {/if}
+
+  {#if bookingAbsence}
+    <AbsenceDialog
+      anchor={bookingAbsence.anchor}
+      start={bookingAbsence.start}
+      entries={advisoryEntries}
+      {zone}
+      onbooked={absenceBooked}
+      onclose={() => (bookingAbsence = null)}
+    />
   {/if}
 
   {#if editing}
@@ -3864,6 +4034,65 @@
   .untracked.bookable {
     pointer-events: auto;
     cursor: pointer;
+  }
+  /* Booking an Absence from a day's header (#128). */
+  .book-absence {
+    margin-left: auto;
+    padding: 1px 6px;
+    border: 1px solid var(--line2);
+    border-radius: 6px;
+    color: var(--muted);
+    font-size: 0.72em;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .book-absence:hover {
+    color: var(--fg);
+  }
+  /* An Absence's shading over its day in the lane (#128): behind the
+   * runs and the hatching, never in the way of a drag. */
+  .absence-shade {
+    position: absolute;
+    z-index: 0;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+  .absence-shade.enquired {
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--accent) 12%, transparent) 0 4px,
+      transparent 4px 8px
+    );
+  }
+  .absence-shade.ruled-out {
+    opacity: 0.4;
+  }
+  .absence-chip {
+    box-sizing: border-box;
+    position: absolute;
+    z-index: 3;
+    overflow: hidden;
+    padding: 2px 6px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+    color: var(--fg);
+    font-size: 0.68em;
+    font-weight: 600;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .absence-chip.enquired {
+    border-style: dashed;
+  }
+  .absence-chip.ruled-out {
+    opacity: 0.55;
+    text-decoration: line-through;
+  }
+  .absence-chip.stale {
+    opacity: 0.45;
   }
   .ev .check {
     margin-right: 4px;
