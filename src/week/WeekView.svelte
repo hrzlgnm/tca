@@ -2416,6 +2416,12 @@
         openPalette()
         return
       }
+      // Tab stays in the palette, as it does from its own input.
+      if (event.key === 'Tab') {
+        event.preventDefault()
+        paletteInput()?.focus()
+        return
+      }
     }
     // The popover and the scope prompt take their own keys.
     if (paused || palette || editing || asking || tracking || typing(event.target)) return

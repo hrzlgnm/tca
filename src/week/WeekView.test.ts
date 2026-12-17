@@ -932,6 +932,21 @@ test('refocusing the palette keeps the week-start list it was showing', async ()
   expect(screen.getByRole('option', { name: 'Monday' })).toBeTruthy()
 })
 
+test('Tab stays in the palette when its input lost focus', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.click(screen.getByRole('button', { name: /December/ }))
+  expect(document.activeElement).not.toBe(input)
+
+  // Tab goes back to the palette instead of into the week behind it.
+  expect(await fireEvent.keyDown(window, { key: 'Tab' })).toBe(false)
+  expect(document.activeElement).toBe(input)
+})
+
 test('two Calendars with the same name still open the palette', async () => {
   const scratchy = (id: number, accountId: number) => ({
     id,
