@@ -273,7 +273,11 @@ pub fn queue_reply(
 /// left). A Create a push already tried may have landed, so it is
 /// reconciled by the normal path: the queued delete carries its
 /// queue-time baseline like any other.
-pub fn queue_delete(store: &mut Store, target: &Target) -> Result<Option<ChangeId>, PendingError> {
+pub fn queue_delete(
+    store: &mut Store,
+    target: &Target,
+    invitation: bool,
+) -> Result<Option<ChangeId>, PendingError> {
     let row = store.server_copy(target.calendar, &target.href)?;
     if row.as_ref().is_some_and(|row| row.local) {
         let unclaimed_create = store.pending_changes()?.into_iter().any(|change| {
@@ -306,6 +310,7 @@ pub fn queue_delete(store: &mut Store, target: &Target) -> Result<Option<ChangeI
         force: false,
         base_etag,
         await_create: row_is_local,
+        invitation,
     };
     let (kind, payload) = intent.to_stored();
     Ok(Some(store.queue_delete_local(target, kind, &payload)?))
@@ -646,18 +651,21 @@ pub fn resolve_delete_anyway(store: &Store, change: ChangeId) -> Result<(), Pend
             "only a delete can delete anyway".into(),
         ));
     }
-    let (base_etag, await_create) = match Intent::from_stored(&found.kind, &found.intent) {
-        Some(Intent::Delete {
-            base_etag,
-            await_create,
-            ..
-        }) => (base_etag, await_create),
-        _ => (None, false),
-    };
+    let (base_etag, await_create, invitation) =
+        match Intent::from_stored(&found.kind, &found.intent) {
+            Some(Intent::Delete {
+                base_etag,
+                await_create,
+                invitation,
+                ..
+            }) => (base_etag, await_create, invitation),
+            _ => (None, false, false),
+        };
     let (_, payload) = Intent::Delete {
         force: true,
         base_etag,
         await_create,
+        invitation,
     }
     .to_stored();
     store.set_intent(change, &payload)?;

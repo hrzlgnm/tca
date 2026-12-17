@@ -174,6 +174,9 @@
       !occurrence?.calendarDisabled &&
       choices.some((calendar) => calendar.id === occurrence?.id.calendarId),
   )
+  // An incoming Invitation stays read-only for editing, but may be deleted
+  // whole when its Calendar is writable, enabled and present.
+  const canDelete = $derived(!!occurrence?.isInvitation && canEditReminders)
   // Moving an Event reaches only its own Account's Calendars: the move
   // is one change, created and deleted under one Account's sync.
   const accountId = $derived(
@@ -479,7 +482,9 @@
           ? 'Its Calendar is disabled.'
           : occurrence?.calendarReadOnly
             ? 'Its Calendar is read-only.'
-            : 'Only a Reply can change it.'}
+            : canDelete
+              ? 'Only a Reply can change it; Delete removes it.'
+              : 'Only a Reply can change it.'}
       </p>
       {#if detail?.meetingUrl}
         <div class="actions">
@@ -522,8 +527,13 @@
           </button>
         </div>
       {/if}
-      {#if ontrack}
-        <div class="actions">{@render trackButton(ontrack)}</div>
+      {#if ontrack || canDelete}
+        <div class="actions">
+          {#if canDelete}
+            <button type="button" class="delete" onclick={ondelete}>Delete</button>
+          {/if}
+          {#if ontrack}{@render trackButton(ontrack)}{/if}
+        </div>
       {/if}
     </div>
   {:else}

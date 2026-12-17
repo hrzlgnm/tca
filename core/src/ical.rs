@@ -96,6 +96,19 @@ pub struct Party {
     pub schedule_status: Option<String>,
 }
 
+impl Party {
+    /// Whether this party is the address `me`: `mailto:` and case aside.
+    pub fn is_me(&self, me: Option<&str>) -> bool {
+        me.is_some_and(|me| {
+            let address = match self.address.get(..7) {
+                Some(scheme) if scheme.eq_ignore_ascii_case("mailto:") => &self.address[7..],
+                _ => self.address.as_str(),
+            };
+            address.eq_ignore_ascii_case(me)
+        })
+    }
+}
+
 /// An Occurrence's organizer and attendees.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct People {
@@ -2190,6 +2203,17 @@ impl EventResource {
             .or_else(|| self.edited())?
             .prop::<LOCATION>()
             .map(|location| location.0.into_owned())
+    }
+
+    /// Whether this is an Invitation to `me`: organized by someone else and
+    /// naming attendees. Without an address to tell the user by, any
+    /// organized Event with attendees counts as one.
+    pub fn is_invitation(&self, me: Option<&str>) -> bool {
+        let people = self.people("");
+        people
+            .organizer
+            .as_ref()
+            .is_some_and(|organizer| !people.attendees.is_empty() && !organizer.is_me(me))
     }
 
     /// Whether the Event is read-only for editing in v1: it has an

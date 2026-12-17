@@ -212,7 +212,7 @@ fn an_offline_reply_amends_the_one_pending_intent() {
 #[test]
 fn a_local_delete_hides_the_event_and_discarding_drops_the_tombstone() {
     let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
-    let change = pending::queue_delete(&mut store, &target(cal, STANDUP_HREF))
+    let change = pending::queue_delete(&mut store, &target(cal, STANDUP_HREF), false)
         .unwrap()
         .unwrap();
 
@@ -504,7 +504,7 @@ fn deleting_an_unsent_create_cancels_it_and_its_dependents() {
     // dependent retitle atomically instead of queueing a delete for a
     // resource the server has never seen.
     assert_eq!(
-        pending::queue_delete(&mut store, &target(cal, href)).unwrap(),
+        pending::queue_delete(&mut store, &target(cal, href), false).unwrap(),
         None
     );
     assert!(store.server_copy(cal, href).unwrap().is_none());
@@ -531,7 +531,7 @@ fn a_delete_of_a_claimed_create_still_queues_normally() {
         )
         .unwrap();
 
-    let delete = pending::queue_delete(&mut store, &target(cal, href)).unwrap();
+    let delete = pending::queue_delete(&mut store, &target(cal, href), false).unwrap();
     assert!(delete.is_some());
     assert_eq!(store.pending_changes().unwrap().len(), 2);
 }
@@ -604,7 +604,7 @@ fn cancelling_a_create_preserves_its_split_tail_as_a_create() {
     // Deleting the unclaimed head cancels it — and preserves the tail
     // it already split off as a Create of its own, so no visible row
     // is ever left without an intent to push it.
-    let gone = pending::queue_delete(&mut store, &target(cal, head_href)).unwrap();
+    let gone = pending::queue_delete(&mut store, &target(cal, head_href), false).unwrap();
     assert_eq!(gone, None);
     assert!(store.server_copy(cal, head_href).unwrap().is_none());
     let tail = store.server_copy(cal, tail_href).unwrap().unwrap();
@@ -813,9 +813,9 @@ fn deleting_both_sides_of_an_unsent_split_cancels_both() {
     .unwrap();
     // The user deletes the tail, then the head: cancelling the head
     // must not promote the (also deleted) tail back to a Create.
-    pending::queue_delete(&mut store, &target(cal, tail_href)).unwrap();
+    pending::queue_delete(&mut store, &target(cal, tail_href), false).unwrap();
     assert_eq!(
-        pending::queue_delete(&mut store, &target(cal, head_href)).unwrap(),
+        pending::queue_delete(&mut store, &target(cal, head_href), false).unwrap(),
         None
     );
     assert!(store.server_copy(cal, head_href).unwrap().is_none());
@@ -909,7 +909,12 @@ fn saving_a_recomposed_tail_keeps_its_pending_delete_hidden() {
         None,
     )
     .unwrap();
-    pending::queue_delete(&mut store, &target(cal, "/dav/calendars/me/work/tail.ics")).unwrap();
+    pending::queue_delete(
+        &mut store,
+        &target(cal, "/dav/calendars/me/work/tail.ics"),
+        false,
+    )
+    .unwrap();
     let tail_raw = store
         .server_copy(cal, "/dav/calendars/me/work/tail.ics")
         .unwrap()
@@ -1110,7 +1115,7 @@ fn a_reverted_split_is_not_promoted_when_its_head_create_is_cancelled() {
         .unwrap();
     store.tombstone(cal, tail_href).unwrap();
 
-    let gone = pending::queue_delete(&mut store, &target(cal, head_href)).unwrap();
+    let gone = pending::queue_delete(&mut store, &target(cal, head_href), false).unwrap();
     assert_eq!(gone, None);
     let changes = store.pending_changes().unwrap();
     assert!(

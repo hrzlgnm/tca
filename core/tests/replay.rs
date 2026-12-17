@@ -489,7 +489,7 @@ fn a_delete_that_races_a_server_edit_conflicts_until_told_to_delete_anyway() {
     let id = account(&store);
     let scratch = scratch(&store, id, "race");
     let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
-    let change = pending::queue_delete(&mut lock(&store), &target(scratch.cal, &href))
+    let change = pending::queue_delete(&mut lock(&store), &target(scratch.cal, &href), false)
         .unwrap()
         .unwrap();
 
@@ -516,6 +516,137 @@ fn a_delete_that_races_a_server_edit_conflicts_until_told_to_delete_anyway() {
     );
     assert!(lock(&store).pending_changes().unwrap().is_empty());
     assert!(summaries(&store).is_empty());
+}
+
+#[test]
+fn an_invitation_delete_replays_as_a_resource_delete_not_a_reply() {
+    let body: &'static str = Box::leak(INVITATION.into());
+    let (base, requests, extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "DELETE",
+            path: "/cal/a.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), body.as_bytes())
+        .unwrap();
+    let id = contract::OccurrenceId {
+        calendar_id: cal.raw(),
+        uid: "invite@tca".into(),
+        recurrence_id: None,
+    };
+    contract::delete_event(&mut lock(&store), &id, contract::Scope::All, "UTC").unwrap();
+    let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
+    assert_eq!(intent["invitation"], true, "{intent}");
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the fake served its exchanges");
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen[0].starts_with("GET /cal/a.ics"), "{}", seen[0]);
+    // The whole resource goes: no PUT rewriting the Invitation (a Reply's
+    // PARTSTAT) ever reached the server.
+    assert!(seen[1].starts_with("DELETE /cal/a.ics"), "{}", seen[1]);
+    assert!(
+        extra
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "no request after the DELETE"
+    );
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn an_invitation_delete_conflicts_when_the_copy_is_no_longer_an_invitation() {
+    for (name, body) in [
+        (
+            "organized by me",
+            INVITATION.replace(
+                "ORGANIZER:mailto:boss@example.org",
+                "ORGANIZER:mailto:me@example.com",
+            ),
+        ),
+        (
+            "no attendees",
+            INVITATION.replace(
+                "ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@example.com\r\n",
+                "",
+            ),
+        ),
+    ] {
+        let body: &'static str = Box::leak(body.into());
+        let (base, _requests, extra, _guard) = scripted(vec![Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"1\"")],
+        }]);
+        let (_dir, store, mut creds, cal) = fake_store(&base);
+        creds.username = "me@example.com".into();
+        lock(&store)
+            .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), body.as_bytes())
+            .unwrap();
+        pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"), true).unwrap();
+
+        let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+        assert_eq!((report.pushed, report.conflicts), (0, 1), "{name}");
+        let changes = lock(&store).pending_changes().unwrap();
+        assert!(
+            matches!(&changes[0].state, ChangeState::Conflict(reason) if reason == pending::READ_ONLY),
+            "{name}: {changes:?}"
+        );
+        assert!(
+            extra
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
+            "{name}: no DELETE was attempted"
+        );
+    }
+}
+
+#[test]
+fn a_refused_invitation_delete_reverts_with_a_notice() {
+    let body: &'static str = Box::leak(INVITATION.into());
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "DELETE",
+            path: "/cal/a.ics",
+            status: "403 Forbidden",
+            body: "",
+            headers: vec![],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), body.as_bytes())
+        .unwrap();
+    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"), true).unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.reverted), (0, 1));
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes[0].state, ChangeState::Reverted);
 }
 
 #[test]
@@ -1218,7 +1349,7 @@ fn a_delete_whose_etag_cannot_be_compared_conflicts_instead_of_winning() {
         headers: vec![],
     }]);
     let (_dir, store, creds, cal) = fake_store(&base);
-    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"))
+    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"), false)
         .unwrap()
         .unwrap();
 
@@ -1928,7 +2059,7 @@ fn a_claimed_create_reconciles_before_its_delete_without_a_spurious_conflict() {
         "the claim was persisted before the PUT went out"
     );
 
-    let delete = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics"))
+    let delete = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics"), false)
         .unwrap()
         .expect("a claimed create reconciles through the queued delete");
     let _ = delete;
@@ -2221,7 +2352,8 @@ fn a_delete_queued_during_the_create_put_reconciles_instead_of_cancelling() {
     // The PUT is on the wire (its response is being held): the delete
     // must queue behind the claimed Create, never cancel it.
     signal_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    let delete = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics")).unwrap();
+    let delete =
+        pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics"), false).unwrap();
     assert!(
         delete.is_some(),
         "a claimed create is deleted, not cancelled"
@@ -2300,7 +2432,7 @@ fn a_create_baseline_from_the_put_response_survives_later_pulls() {
     .unwrap();
     let at = now();
     Sync::new().push_pending(&store, &creds, at).unwrap(); // claim + 500
-    let delete = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics"))
+    let delete = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics"), false)
         .unwrap()
         .expect("claimed");
     let _ = delete;
@@ -2474,7 +2606,7 @@ fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
         "lost response backs off"
     );
 
-    let delete = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics"))
+    let delete = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics"), false)
         .unwrap()
         .expect("claimed");
     let _ = delete;
@@ -3098,7 +3230,7 @@ fn a_receipt_delete_settles_only_when_the_target_reads_gone() {
         },
     ]);
     let (_dir, store, creds, cal) = fake_store(&base);
-    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics")).unwrap();
+    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"), false).unwrap();
 
     let at = now();
     let first = Sync::new().push_pending(&store, &creds, at).unwrap();
@@ -3771,7 +3903,7 @@ fn a_delete_receipt_reads_back_the_effective_redirected_target() {
         },
     ]);
     let (_dir, store, creds, cal) = fake_store(&base);
-    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics")).unwrap();
+    pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"), false).unwrap();
 
     let at = now();
     let first = Sync::new().push_pending(&store, &creds, at).unwrap();
@@ -5064,7 +5196,12 @@ fn a_delete_queued_on_a_moves_destination_settles_after_the_move_creates_it() {
     )
     .unwrap();
     // Delete the moved Event before anything has synced.
-    pending::queue_delete(&mut lock(&store), &target(target_cal.cal, &target_href)).unwrap();
+    pending::queue_delete(
+        &mut lock(&store),
+        &target(target_cal.cal, &target_href),
+        false,
+    )
+    .unwrap();
 
     // Two pushes cover either Calendar order: the destination Delete
     // either waits for the Move's create or settles against the

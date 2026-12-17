@@ -533,8 +533,6 @@ fn mutations_validate_before_queueing_anything() {
     )
     .unwrap_err();
     assert_eq!(err.kind, ErrorKind::ReadOnly);
-    let err = contract::delete_event(&mut f.store, &invite, Scope::All, "UTC").unwrap_err();
-    assert_eq!(err.kind, ErrorKind::ReadOnly);
 
     // This one and this-and-following are refused for a one-off, not
     // widened to the whole Event.
@@ -592,6 +590,131 @@ fn delete_event_removes_every_occurrence_of_the_event() {
             .iter()
             .any(|title| title.starts_with("Weekly"))
     );
+}
+
+/// A weekly Invitation from someone else to `me@example.org`.
+const INVITE_SERIES: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:invite-series@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\n\
+DTEND:20261215T110000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=3\r\n\
+SUMMARY:Board\r\n\
+ORGANIZER:mailto:chair@example.org\r\n\
+ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.org\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+#[test]
+fn an_incoming_invitation_is_deleted_whole_but_never_edited() {
+    let mut f = fixture();
+    let invite = id(f.cal, "invite@tca", None);
+    let err = contract::update_event(
+        &mut f.store,
+        &invite,
+        &fields(Some("Mine"), None, None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+
+    let result = json_of(contract::delete_event(&mut f.store, &invite, Scope::All, "UTC").unwrap());
+    assert_eq!(
+        result["removed"],
+        json!([{"calendarId": f.cal.raw(), "uid": "invite@tca", "recurrenceId": null}])
+    );
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, "delete");
+    assert_eq!(changes[0].intent["invitation"], true);
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "Europe/Berlin")).unwrap());
+    assert!(!titles(&range).contains(&"Planning"));
+}
+
+#[test]
+fn an_invitation_series_is_deleted_whole_never_by_occurrence() {
+    let mut f = fixture();
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/invite-series.ics",
+            Some("\"1\""),
+            INVITE_SERIES.as_bytes(),
+        )
+        .unwrap();
+    let occurrence = id(f.cal, "invite-series@tca", Some("20261222T100000Z"));
+    for scope in [Scope::ThisOne, Scope::ThisAndFollowing] {
+        let err = contract::delete_event(&mut f.store, &occurrence, scope, "UTC").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation, "{scope:?}");
+    }
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+
+    contract::delete_event(&mut f.store, &occurrence, Scope::All, "UTC").unwrap();
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].intent["invitation"], true);
+}
+
+#[test]
+fn an_event_i_organize_with_attendees_stays_read_only() {
+    let mut f = fixture();
+    let raw = STANDUP.replace("standup@tca", "hosted@tca").replace(
+        "SUMMARY:Standup",
+        "SUMMARY:Hosted\r\nORGANIZER:mailto:me@example.org\r\n\
+             ATTENDEE;PARTSTAT=ACCEPTED:mailto:other@example.org",
+    );
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/hosted.ics",
+            Some("\"1\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let hosted = id(f.cal, "hosted@tca", None);
+    for err in [
+        contract::delete_event(&mut f.store, &hosted, Scope::All, "UTC").unwrap_err(),
+        contract::update_event(
+            &mut f.store,
+            &hosted,
+            &fields(Some("X"), None, None),
+            Scope::All,
+            "UTC",
+        )
+        .unwrap_err(),
+    ] {
+        assert_eq!(err.kind, ErrorKind::ReadOnly);
+    }
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
+
+#[test]
+fn deleting_an_invitation_respects_its_calendar_state() {
+    for state in ["read-only", "disabled", "gone"] {
+        let mut f = fixture();
+        match state {
+            "read-only" => {
+                f.store.set_calendar_read_only(f.cal, true).unwrap();
+            }
+            "disabled" => {
+                f.store.set_calendar_disabled(f.cal, true).unwrap();
+            }
+            _ => f.store.mark_calendar_gone(f.cal).unwrap(),
+        };
+        let err = contract::delete_event(
+            &mut f.store,
+            &id(f.cal, "invite@tca", None),
+            Scope::All,
+            "UTC",
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::ReadOnly, "{state}");
+        assert_eq!(f.store.pending_changes().unwrap(), vec![], "{state}");
+    }
 }
 
 #[test]

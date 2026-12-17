@@ -816,6 +816,14 @@
         : occurrence.calendarReadOnly
           ? 'Its Calendar is read-only'
           : 'Only a Reply can change it'
+  /** Whether the Occurrence can be deleted: a writable Event, or an
+   * incoming Invitation whose Calendar is writable, enabled and present. */
+  const deletable = (occurrence: OccurrenceView) =>
+    !occurrence.readOnly ||
+    (occurrence.isInvitation &&
+      !occurrence.calendarReadOnly &&
+      !occurrence.calendarDisabled &&
+      !calendarGone(occurrence))
   const movable = (occurrence: OccurrenceView) =>
     !occurrence.allDay && !occurrence.readOnly && !isGhost(occurrence)
   const unmovable = (occurrence: OccurrenceView) =>
@@ -1431,7 +1439,7 @@
   }
 
   function remove(occurrence: OccurrenceView) {
-    if (occurrence.readOnly) return say(readOnlyReason(occurrence))
+    if (!deletable(occurrence)) return say(readOnlyReason(occurrence))
     // A staged move's timer must not replace this Delete prompt.
     if (stagedTimer) clearTimeout(stagedTimer)
     if (staged) {
@@ -1450,7 +1458,9 @@
       })
     }
     closePopover()
-    if (!occurrence.isSeries) return run('all')
+    // An Invitation is the organizer's Series: the whole resource goes,
+    // never a scope that would rewrite their Event.
+    if (occurrence.isInvitation || !occurrence.isSeries) return run('all')
     anchorOf = cardElement(occurrence)
     asking = {
       occurrence,
@@ -2129,22 +2139,36 @@
     palette = true
   }
   const commands = $derived<Command[]>([
-    ...(selected && !selected.readOnly
+    ...(selected
       ? [
-          { label: `Edit “${selected.title}”`, run: () => selected && openPopover(selected) },
-          {
-            label: 'Move to calendar…',
-            run: () => selected && openPopover(selected),
-          },
-          ...(selected.allDay
-            ? []
-            : [
+          ...(!selected.readOnly
+            ? [
                 {
-                  label: `Duplicate “${selected.title}” to tomorrow`,
-                  run: () => selected && duplicateTomorrow(selected),
+                  label: `Edit “${selected.title}”`,
+                  run: () => selected && openPopover(selected),
                 },
-              ]),
-          { label: `Delete “${selected.title}”`, run: () => selected && remove(selected) },
+                {
+                  label: 'Move to calendar…',
+                  run: () => selected && openPopover(selected),
+                },
+                ...(selected.allDay
+                  ? []
+                  : [
+                      {
+                        label: `Duplicate “${selected.title}” to tomorrow`,
+                        run: () => selected && duplicateTomorrow(selected),
+                      },
+                    ]),
+              ]
+            : []),
+          ...(deletable(selected)
+            ? [
+                {
+                  label: `Delete “${selected.title}”`,
+                  run: () => selected && remove(selected),
+                },
+              ]
+            : []),
         ]
       : []),
     ...(selected && trackable(selected)
@@ -2938,6 +2962,7 @@
         <span>
           read-only: {lowerFirst(readOnlyReason(selected))}
         </span><kbd>Enter</kbd> details
+        {#if deletable(selected)}<kbd>Del</kbd> delete{/if}
       {:else}
         {#if movable(selected)}<kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length{/if}
         <kbd>Enter</kbd> edit <kbd>r</kbd> rename <kbd>Del</kbd> delete

@@ -19,7 +19,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ical::{Changes, Edit, EditError, EventResource, Kind, Party, Placed, When},
+    ical::{Changes, Edit, EditError, EventResource, Kind, Placed, When},
     pending::{self, PendingError},
     store::{
         CALENDAR_COLORS, CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError,
@@ -980,7 +980,7 @@ pub fn get_occurrence(
                 email: email(&party.address),
                 name: party.name.clone(),
                 partstat: partstat(party.partstat.as_deref()),
-                is_me: is_me(party, me),
+                is_me: party.is_me(me),
             })
             .collect(),
         reply_state,
@@ -1165,7 +1165,18 @@ pub fn update_event(
         && fields.calendar_id.is_none()
         && fields.all_day.is_none()
         && fields.reminders.is_some();
-    let local = editable(store, id, scope, reminder_only)?;
+    let context = Context::of(store)?;
+    let local = editable(
+        store,
+        &context,
+        id,
+        scope,
+        if reminder_only {
+            Write::Reminders
+        } else {
+            Write::Fields
+        },
+    )?;
     let was_all_day = local.event.is_all_day();
     let all_day = fields.all_day.unwrap_or(was_all_day);
     let switching = all_day != was_all_day;
@@ -1296,7 +1307,6 @@ pub fn update_event(
     }
     // Every fallible read before the write: once the intent is queued,
     // the caller must get its change id back.
-    let context = Context::of(store)?;
     if let Some(target_calendar_id) = moving_to {
         let around = occurrence_times
             .map(|(start, _)| start)
@@ -1658,8 +1668,16 @@ pub fn delete_event(
     display_zone: &str,
 ) -> Result<MutationResult, ApiError> {
     let display = self::display_zone(display_zone)?;
-    let local = editable(store, id, scope, false)?;
     let context = Context::of(store)?;
+    let local = editable(store, &context, id, scope, Write::Delete)?;
+    let invitation = context.is_invitation(&local);
+    if invitation && scope != Scope::All {
+        // An Invitation is the organizer's Series: deleting part of it
+        // would rewrite their Event, so the whole resource goes.
+        return Err(ApiError::validation(
+            "an Invitation is deleted whole, not by Occurrence",
+        ));
+    }
     let around = find_placed(&local, id, &display)
         .and_then(|placed| match placed.occurrence.when {
             When::Timed { start, .. } => Some(start.as_second()),
@@ -1669,7 +1687,7 @@ pub fn delete_event(
         .unwrap_or(0);
     let target = whole(&local);
     match scope {
-        Scope::All => pending::queue_delete(store, &target).map_err(pending_error)?,
+        Scope::All => pending::queue_delete(store, &target, invitation).map_err(pending_error)?,
         Scope::ThisOne => {
             let recurrence_id = id.recurrence_id.clone().unwrap_or_default();
             Some(pending::queue_exclude(store, &target, &recurrence_id).map_err(pending_error)?)
@@ -1963,12 +1981,24 @@ fn find_placed(local: &LocalEvent, id: &OccurrenceId, display: &TimeZone) -> Opt
         .find(|one| one.recurrence_id == id.recurrence_id)
 }
 
-/// The Event a whole-Event edit may change, or why it may not.
+/// What a whole-Event write may change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Write {
+    /// The Event's own fields.
+    Fields,
+    /// Only its Reminders.
+    Reminders,
+    /// Delete it.
+    Delete,
+}
+
+/// The Event a whole-Event write may change, or why it may not.
 fn editable(
     store: &Store,
+    context: &Context,
     id: &OccurrenceId,
     scope: Scope,
-    reminder_only: bool,
+    write: Write,
 ) -> Result<LocalEvent, ApiError> {
     let calendar = CalendarId::from_raw(id.calendar_id);
     if store.live_resources_with_uid(calendar, &id.uid)? > 1 {
@@ -1988,7 +2018,14 @@ fn editable(
     if id.recurrence_id.is_some() && find_placed(&local, id, &TimeZone::UTC).is_none() {
         return Err(ApiError::not_found("that Occurrence no longer exists"));
     }
-    if local.event.organizer_with_attendees() && !reminder_only {
+    let may_change = match write {
+        Write::Reminders => true,
+        // An incoming Invitation is the one Event with attendees the user
+        // may delete whole; one they organize stays read-only.
+        Write::Delete => context.is_invitation(&local),
+        Write::Fields => false,
+    };
+    if local.event.organizer_with_attendees() && !may_change {
         return Err(ApiError::new(
             ErrorKind::ReadOnly,
             "an Event with attendees can't be changed in tca yet, only answered",
@@ -2133,16 +2170,15 @@ impl Context {
             .and_then(Option::as_deref)
     }
 
-    /// An Invitation is organized by someone else and names attendees.
-    /// Without a login address to tell the user by, any organized Event
-    /// with attendees counts as one.
+    /// Whether the Event is an Invitation: organized by someone else and
+    /// naming attendees. Without a login address to tell the user by, any
+    /// organized Event with attendees counts as one.
+    fn is_invitation(&self, local: &LocalEvent) -> bool {
+        local.event.is_invitation(self.me(local.calendar))
+    }
+
     fn facts(&self, local: &LocalEvent) -> Facts {
-        let people = local.event.people("");
         let me = self.me(local.calendar);
-        let invitation = people
-            .organizer
-            .as_ref()
-            .is_some_and(|organizer| !people.attendees.is_empty() && !is_me(organizer, me));
         let calendar_read_only = self.unwritable_calendars.contains(&local.calendar.raw());
         Facts {
             tracked: self
@@ -2152,7 +2188,7 @@ impl Context {
                 .unwrap_or_default(),
             me: me.map(str::to_owned),
             series: local.event.is_series(),
-            invitation,
+            invitation: self.is_invitation(local),
             read_only: local.event.organizer_with_attendees()
                 || self.gone_calendars.contains(&local.calendar.raw())
                 || calendar_read_only,
@@ -2262,12 +2298,8 @@ fn declined(local: &LocalEvent, one: &Placed, me: Option<&str>) -> bool {
         .attendees
         .iter()
         .any(|attendee| {
-            is_me(attendee, me) && partstat(attendee.partstat.as_deref()) == Partstat::Declined
+            attendee.is_me(me) && partstat(attendee.partstat.as_deref()) == Partstat::Declined
         })
-}
-
-fn is_me(party: &Party, me: Option<&str>) -> bool {
-    me.is_some_and(|me| email(&party.address).eq_ignore_ascii_case(me))
 }
 
 fn partstat(written: Option<&str>) -> Partstat {
@@ -2313,7 +2345,7 @@ fn reply_state(
             _ => ReplyState::Pending,
         }));
     }
-    let Some(mine) = people.attendees.iter().find(|party| is_me(party, me)) else {
+    let Some(mine) = people.attendees.iter().find(|party| party.is_me(me)) else {
         return Ok(None);
     };
     let failed = people

@@ -1674,11 +1674,13 @@ impl Sync {
             force,
             base_etag,
             await_create: _,
+            invitation,
         } = intent
         else {
             unreachable!("push_delete is only called for a Delete intent")
         };
         let force = *force;
+        let invitation = *invitation;
         // Re-read the intent as it stands now: a Create that landed
         // earlier in this same push persisted its verified ETag into
         // this Delete (await_create resolved), which the snapshot
@@ -1722,6 +1724,22 @@ impl Sync {
                 }
                 Err(err) => return classify(err),
             };
+            // A delete queued on an Invitation replays only onto one: a
+            // copy that is no longer an Invitation, or one the user now
+            // organizes with attendees, must not be deleted by the stale
+            // action. An unreadable copy can't be told, so it is not
+            // deleted either.
+            if invitation {
+                let me = creds
+                    .username
+                    .contains('@')
+                    .then(|| creds.username.to_lowercase());
+                match EventResource::parse(&fresh.raw) {
+                    Ok(event) if event.is_invitation(me.as_deref()) => {}
+                    Ok(_) => return Ok(Outcome::Conflict(pending::READ_ONLY.into())),
+                    Err(_) => return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into())),
+                }
+            }
             // Deletes never win silently: the ETag is re-checked here
             // because SOGo ignores If-Match on DELETE. An unchanged
             // delete is verified only when both validators are present
