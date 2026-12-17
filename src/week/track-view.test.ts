@@ -1530,10 +1530,20 @@ test('a manual booking’s end picked before its start moves past it (#207)', as
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
   // The manual span seeds at 10:30–11:30.
   const end = await screen.findByRole('button', { name: /^End/ })
+  // An hour strictly before the start clamps to the quarter after it.
   await fireEvent.click(end)
-  const menu = await screen.findByRole('dialog', { name: 'End time' })
+  let menu = await screen.findByRole('dialog', { name: 'End time' })
   await fireEvent.click(
-    within(within(menu).getByRole('group', { name: 'Hours' })).getByRole('button', { name: '10' }),
+    within(within(menu).getByRole('group', { name: 'Hours' })).getByRole('button', { name: '09' }),
+  )
+  expect(end.textContent).toContain('10:45')
+  // An end at the start does not flatten the span either.
+  await fireEvent.click(end)
+  menu = await screen.findByRole('dialog', { name: 'End time' })
+  await fireEvent.click(
+    within(within(menu).getByRole('group', { name: 'Minutes' })).getByRole('button', {
+      name: '30',
+    }),
   )
   expect(end.textContent).toContain('10:45')
   await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
