@@ -1688,6 +1688,44 @@ SUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 }
 
 #[test]
+fn a_whitespace_only_description_reads_as_none_without_falling_back() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\nRRULE:FREQ=WEEKLY;COUNT=2\r\n\
+SUMMARY:Weekly\r\nDESCRIPTION:Series\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T100000Z\r\nDTEND:20261222T110000Z\r\n\
+SUMMARY:Weekly\r\nDESCRIPTION:   \r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let event = EventResource::parse(raw).unwrap();
+    // A blank Override is a clear, not an invitation to inherit.
+    assert_eq!(event.description("20261222T100000Z"), None);
+    assert_eq!(event.description("").as_deref(), Some("Series"));
+    let blank_primary =
+        EventResource::parse(raw.replace("DESCRIPTION:Series", "DESCRIPTION:   ")).unwrap();
+    assert_eq!(blank_primary.description(""), None);
+}
+
+#[test]
+fn a_primaryless_override_does_not_inherit_a_sibling_overrides_description() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261215T100000Z\r\nDTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+SUMMARY:First\r\nDESCRIPTION:First text\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T100000Z\r\nDTEND:20261222T110000Z\r\n\
+SUMMARY:Second\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let event = EventResource::parse(raw).unwrap();
+    assert_eq!(
+        event.description("20261215T100000Z").as_deref(),
+        Some("First text")
+    );
+    // No Primary: the later Override has nothing to inherit from.
+    assert_eq!(event.description("20261222T100000Z"), None);
+    // A whole-Event read keeps the first component's text.
+    assert_eq!(event.description("").as_deref(), Some("First text"));
+}
+
+#[test]
 fn a_retitled_resource_holding_only_an_override_shows_its_new_title() {
     let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:only@tca\r\nDTSTAMP:20261201T000000Z\r\n\

@@ -131,9 +131,10 @@ impl Intent {
     /// never apply, so it becomes the user's to discard.
     pub fn from_stored(kind: &str, intent: &Value) -> Option<Self> {
         let version = intent.get("v").and_then(Value::as_i64);
-        // v2 only ever marks Changes (see `with_changes`).
+        // v2 and v3 only ever mark Changes (see `with_changes`).
         if version != Some(1)
-            && !(version == Some(2) && matches!(kind, "edit" | "override" | "move" | "split"))
+            && !(matches!(version, Some(2) | Some(3))
+                && matches!(kind, "edit" | "override" | "move" | "split"))
         {
             return None;
         }
@@ -461,7 +462,8 @@ fn changes_in(intent: &Value) -> Changes {
 
 /// Adds `changes` and the payload version to `payload`. Version 2 marks
 /// Changes an older reader would misapply: All-day endpoints given as
-/// instants, a switch of kind, or a description it would silently drop.
+/// instants, or a switch of kind. Version 3 adds a description, which a
+/// v2 reader accepts but silently drops.
 fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
     let mut version = 1;
     if let Some(changes) = changes {
@@ -473,14 +475,14 @@ fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
         }
         if let Some(description) = &changes.description {
             payload["description"] = json!(description);
-            version = 2;
+            version = 3;
         }
         if let Some((start, end)) = changes.times {
             payload["start"] = json!(start);
             payload["end"] = json!(end);
             if changes.all_day {
                 payload["all_day"] = json!(true);
-                version = 2;
+                version = version.max(2);
             }
         }
         if let Some(reminders) = &changes.reminders {
@@ -491,7 +493,7 @@ fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
                 Kind::AllDay => "all_day".to_owned(),
                 Kind::Timed(zone) => format!("timed:{zone}"),
             });
-            version = 2;
+            version = version.max(2);
         }
     }
     payload["v"] = json!(version);

@@ -2269,14 +2269,23 @@ impl EventResource {
             })
         };
         // The Override's own line when it has one, else the Series'. An
-        // explicit empty line means the user cleared it: no fallback.
+        // explicit blank line means the user cleared it: no fallback.
+        // Whitespace-only counts as blank, on either path.
         match component.and_then(|component| component.prop::<DESCRIPTION>()) {
-            Some(line) if line.0.is_empty() => None,
+            Some(line) if line.0.trim().is_empty() => None,
             Some(line) => Some(line.0.into_owned()),
-            None => self
-                .edited()?
-                .prop::<DESCRIPTION>()
-                .map(|description| description.0.into_owned()),
+            None => {
+                // A named Override falls back to the Primary only. Without
+                // one, edited() would be a sibling Override, not a Series.
+                let fallback = match component {
+                    Some(_) => self.primary(),
+                    None => self.edited(),
+                };
+                fallback?
+                    .prop::<DESCRIPTION>()
+                    .map(|description| description.0.into_owned())
+                    .filter(|description| !description.trim().is_empty())
+            }
         }
     }
 

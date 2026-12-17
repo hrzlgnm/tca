@@ -860,13 +860,16 @@ test('a new Event sends its description, and Enter in the textarea does not save
   await drag(grid, point(3, 13), point(3, 14.5))
 
   const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  // A filled Title makes a save possible, so a save from the textarea
+  // would show up as a mutation instead of being stopped by validation.
+  await fireEvent.input(title, { target: { value: 'Focus' } })
   const description = within(popover).getByRole('textbox', { name: 'Description' })
   await fireEvent.input(description, { target: { value: 'Agenda\nline two' } })
-  await fireEvent.keyDown(description, { key: 'Enter' })
+  const notPrevented = await fireEvent.keyDown(description, { key: 'Enter' })
+  expect(notPrevented).toBe(true)
   expect(sent).toEqual([])
 
-  const title = within(popover).getByRole('textbox', { name: 'Title' })
-  await fireEvent.input(title, { target: { value: 'Focus' } })
   await fireEvent.keyDown(title, { key: 'Enter' })
   await waitFor(() =>
     expect(sent).toEqual([
