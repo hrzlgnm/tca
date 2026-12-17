@@ -31,7 +31,7 @@ use reqwest::blocking::Client;
 use url::Url;
 
 use crate::{
-    account::checked_url,
+    account::{account_addresses, checked_url},
     dav::{self, DavError, Login},
     ical::{EditError, EventResource, SplitError, is_task_only},
     intent::{Intent, SplitPhase},
@@ -453,10 +453,13 @@ impl Sync {
                 password: &creds.password,
             },
         ) {
-            Ok(remote) => Ok(AccountSyncReport {
-                account: creds.account.raw(),
-                calendars: self.refresh_calendars(store, creds.account, &remote)?,
-            }),
+            Ok(found) => {
+                lock(store).set_account_user_addresses(creds.account, &found.user_addresses)?;
+                Ok(AccountSyncReport {
+                    account: creds.account.raw(),
+                    calendars: self.refresh_calendars(store, creds.account, &found.calendars)?,
+                })
+            }
             Err(DavError::Unauthorized) => {
                 lock(store).set_needs_login(creds.account, true)?;
                 Err(SyncError::Unauthorized)
@@ -1674,11 +1677,13 @@ impl Sync {
             force,
             base_etag,
             await_create: _,
+            invitation,
         } = intent
         else {
             unreachable!("push_delete is only called for a Delete intent")
         };
         let force = *force;
+        let invitation = *invitation;
         // Re-read the intent as it stands now: a Create that landed
         // earlier in this same push persisted its verified ETag into
         // this Delete (await_create resolved), which the snapshot
@@ -1722,6 +1727,32 @@ impl Sync {
                 }
                 Err(err) => return classify(err),
             };
+            // A delete queued on an Invitation replays only onto one: a
+            // copy that is no longer an Invitation, or one the user now
+            // organizes with attendees, must not be deleted by the stale
+            // action. An unreadable copy can't be told, so it is not
+            // deleted either.
+            if invitation {
+                let me = {
+                    let store = lock(store);
+                    store
+                        .accounts()?
+                        .into_iter()
+                        .find(|account| account.id == calendar.account)
+                        .map(|account| account_addresses(&account))
+                        .unwrap_or_default()
+                };
+                // No address to tell the user by: never guess the Event is
+                // theirs to delete.
+                if me.is_empty() {
+                    return Ok(Outcome::Conflict(pending::READ_ONLY.into()));
+                }
+                match EventResource::parse(&fresh.raw) {
+                    Ok(event) if event.is_invitation(&me) => {}
+                    Ok(_) => return Ok(Outcome::Conflict(pending::READ_ONLY.into())),
+                    Err(_) => return Ok(Outcome::Conflict(pending::UNREADABLE_COPY.into())),
+                }
+            }
             // Deletes never win silently: the ETag is re-checked here
             // because SOGo ignores If-Match on DELETE. An unchanged
             // delete is verified only when both validators are present

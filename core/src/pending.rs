@@ -272,8 +272,13 @@ pub fn queue_reply(
 /// reached the server, and `None` comes back (there is no pending change
 /// left). A Create a push already tried may have landed, so it is
 /// reconciled by the normal path: the queued delete carries its
-/// queue-time baseline like any other.
-pub fn queue_delete(store: &mut Store, target: &Target) -> Result<Option<ChangeId>, PendingError> {
+/// queue-time baseline like any other. `invitation` marks a delete of an
+/// incoming Invitation, which replay re-checks against the server copy.
+pub fn queue_delete(
+    store: &mut Store,
+    target: &Target,
+    invitation: bool,
+) -> Result<Option<ChangeId>, PendingError> {
     let row = store.server_copy(target.calendar, &target.href)?;
     if row.as_ref().is_some_and(|row| row.local) {
         let unclaimed_create = store.pending_changes()?.into_iter().any(|change| {
@@ -306,6 +311,7 @@ pub fn queue_delete(store: &mut Store, target: &Target) -> Result<Option<ChangeI
         force: false,
         base_etag,
         await_create: row_is_local,
+        invitation,
     };
     let (kind, payload) = intent.to_stored();
     Ok(Some(store.queue_delete_local(target, kind, &payload)?))
@@ -638,28 +644,20 @@ pub fn retry_change(store: &Store, change: ChangeId) -> Result<(), PendingError>
 /// replay — and every later reader — sees the same race decided.
 pub fn resolve_delete_anyway(store: &Store, change: ChangeId) -> Result<(), PendingError> {
     let found = find_change(store, change)?;
-    if !matches!(
-        Intent::from_stored(&found.kind, &found.intent),
-        Some(Intent::Delete { .. })
-    ) {
+    let Some(mut intent) = Intent::from_stored(&found.kind, &found.intent) else {
         return Err(PendingError::WrongState(
             "only a delete can delete anyway".into(),
         ));
-    }
-    let (base_etag, await_create) = match Intent::from_stored(&found.kind, &found.intent) {
-        Some(Intent::Delete {
-            base_etag,
-            await_create,
-            ..
-        }) => (base_etag, await_create),
-        _ => (None, false),
     };
-    let (_, payload) = Intent::Delete {
-        force: true,
-        base_etag,
-        await_create,
+    match &mut intent {
+        Intent::Delete { force, .. } => *force = true,
+        _ => {
+            return Err(PendingError::WrongState(
+                "only a delete can delete anyway".into(),
+            ));
+        }
     }
-    .to_stored();
+    let (_, payload) = intent.to_stored();
     store.set_intent(change, &payload)?;
     store.mark_pending(change)?;
     Ok(())

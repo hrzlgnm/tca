@@ -1259,6 +1259,121 @@ test('an Invitation shows its details read-only, and keys do not move it', async
   expect(within(popover).getByRole('button', { name: 'Save reminders' })).toBeTruthy()
 })
 
+test('an Invitation in a writable Calendar offers Delete in its details, which deletes it whole', async () => {
+  const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    isInvitation: true,
+    isSeries: true,
+    readOnly: true,
+    id: { calendarId: 1, uid: 'Board', recurrenceId: '20261216T130000Z' },
+  })
+  let deleted = false
+  const sent = serve([invite], {
+    get_range: () => ({ occurrences: deleted ? [] : [invite] }),
+    get_occurrence: () =>
+      detailOf(invite, {
+        organizer: { email: 'boss@example.com', name: 'Boss' },
+        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
+      }),
+    delete_event: () => {
+      deleted = true
+      return { upserted: [], removed: [invite.id] }
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Board/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Board' })
+  await waitFor(() => expect(popover.textContent).toContain('Organized by Boss'))
+  expect(popover.textContent).toContain('Only a Reply can change it; Delete removes it.')
+
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  // The whole Series goes: no scope prompt, no Occurrence-only delete.
+  expect(sent[0]).toEqual(['delete_event', { id: invite.id, scope: 'all', displayZone: 'UTC' }])
+  // The core's removed identity stands: the card does not come back.
+  await waitFor(() => expect(screen.queryByRole('article', { name: /Board/ })).toBeNull())
+})
+
+test('Delete on a selected Invitation deletes the whole resource, gone at once', async () => {
+  let releaseDelete!: () => void
+  const deleteGate = new Promise<void>((resolve) => (releaseDelete = resolve))
+  const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    isInvitation: true,
+    isSeries: true,
+    readOnly: true,
+    id: { calendarId: 1, uid: 'Board', recurrenceId: '20261216T130000Z' },
+  })
+  const sent = serve([invite], { delete_event: () => deleteGate.then(() => result()) })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Board/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0]).toEqual(['delete_event', { id: invite.id, scope: 'all', displayZone: 'UTC' }])
+  expect(screen.queryByRole('option', { name: /^This one/ })).toBeNull()
+  // Gone at once, before the core answers.
+  expect(screen.queryByRole('article', { name: /Board/ })).toBeNull()
+  releaseDelete()
+})
+
+test('an Event I organize with attendees stays read-only, with no Delete', async () => {
+  const hosted = timed('Hosted', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    readOnly: true,
+  })
+  const sent = serve([hosted], {
+    get_occurrence: () =>
+      detailOf(hosted, {
+        organizer: { email: 'me@example.com', name: 'Me' },
+        attendees: [{ email: 'other@example.com', name: null, partstat: 'accepted', isMe: false }],
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Hosted/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  expect((await findToast()).textContent).toContain('Only a Reply')
+  expect(sent).toEqual([])
+
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Hosted' })
+  await waitFor(() => expect(popover.textContent).toContain('Organized by Me'))
+  expect(within(popover).queryByRole('button', { name: 'Delete' })).toBeNull()
+  expect(popover.textContent).toContain('Only a Reply can change it.')
+})
+
+test.each([
+  { name: 'read-only', calendarReadOnly: true, gone: false },
+  { name: 'gone', calendarReadOnly: false, gone: true },
+])('an Invitation in a $name Calendar offers no Delete', async (state) => {
+  const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    isInvitation: true,
+    readOnly: true,
+    calendarReadOnly: state.calendarReadOnly,
+  })
+  const sent = serve([invite], {
+    list_calendars: () => [
+      {
+        id: 1,
+        accountId: 1,
+        name: 'Work',
+        gone: state.gone,
+        readOnly: state.calendarReadOnly,
+        color: '#6e56cf',
+      },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Board/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Delete' })
+  expect(sent).toEqual([])
+
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Board' })
+  expect(within(popover).queryByRole('button', { name: 'Delete' })).toBeNull()
+})
+
 test('a gone Calendar Event says its Calendar is gone, not a Reply', async () => {
   const gone = timed('Standup', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
     readOnly: true,

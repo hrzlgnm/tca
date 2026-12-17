@@ -195,8 +195,8 @@ impl AccountSetup {
         if lock(store).find_account(url.as_str(), username)?.is_some() {
             return Err(SetupError::AccountExists);
         }
-        let calendars = dav::calendars(&self.client, &url, &Login { username, password })?;
-        if calendars.is_empty() {
+        let found = dav::calendars(&self.client, &url, &Login { username, password })?;
+        if found.calendars.is_empty() {
             // A plain WebDAV server passes discovery; an Account with
             // nothing to show is no use, and v1 can't create Calendars.
             return Err(SetupError::NoCalendars(url.to_string()));
@@ -212,7 +212,8 @@ impl AccountSetup {
             label: label(form, &url),
         };
         let entry = entry(keyring, &self.app_id, &account)?;
-        let pairs: Vec<_> = calendars
+        let pairs: Vec<_> = found
+            .calendars
             .iter()
             .map(|cal| (cal.href.as_str(), cal.display_name.as_str(), cal.read_only))
             .collect();
@@ -220,6 +221,11 @@ impl AccountSetup {
         // a keyring write is not. Interrupted in between, the Account shows
         // Needs login instead of leaving a password nobody owns.
         let id = store.add_account_with_calendars(&account, &pairs)?;
+        if let Err(err) = store.set_account_user_addresses(id, &found.user_addresses) {
+            // No password is stored yet: leave no half-added Account.
+            store.remove_account(id)?;
+            return Err(err.into());
+        }
         if let Err(err) = entry.set_password(password) {
             store.remove_account(id)?;
             return Err(err.into());
@@ -227,7 +233,11 @@ impl AccountSetup {
         Ok(Added {
             id,
             url: account.base_url,
-            calendars: calendars.into_iter().map(|cal| cal.display_name).collect(),
+            calendars: found
+                .calendars
+                .into_iter()
+                .map(|cal| cal.display_name)
+                .collect(),
         })
     }
 
@@ -270,7 +280,7 @@ impl AccountSetup {
             username: &account.username,
             password,
         };
-        dav::calendars(&self.client, &url, &login)?;
+        let found = dav::calendars(&self.client, &url, &login)?;
         // Held while the password is written: `remove` takes the same lock,
         // so an Account removed meanwhile gets no orphaned password.
         // The same Account, not just the same id: SQLite may hand a removed
@@ -280,6 +290,7 @@ impl AccountSetup {
             return Err(SetupError::UnknownAccount);
         }
         entry(keyring, &self.app_id, &account)?.set_password(password)?;
+        store.set_account_user_addresses(id, &found.user_addresses)?;
         store.set_needs_login(id, false)?;
         Ok(())
     }
@@ -377,6 +388,17 @@ fn candidates(form: &SetupForm) -> Result<Vec<(Url, Via)>, SetupError> {
 
 /// Providers that can't be discovered, by host: `(host, CalDAV URL)`. Empty in v1.
 const KNOWN_PROVIDERS: &[(&str, &str)] = &[];
+
+/// The addresses an Account's user is known by, in the principal's order
+/// (the first is primary): its calendar-user-address-set when discovery
+/// stored it, else its label, which is the user's email address.
+pub(crate) fn account_addresses(account: &StoredAccount) -> Vec<String> {
+    if account.user_addresses.is_empty() {
+        vec![account.account.label.clone()]
+    } else {
+        account.user_addresses.clone()
+    }
+}
 
 /// Parses a URL and applies the TLS rule: https, or http to this machine only.
 pub(crate) fn checked_url(text: &str) -> Result<Url, SetupError> {
