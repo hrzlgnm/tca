@@ -5,11 +5,13 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { afterEach, expect, test } from 'vitest'
 import {
   apiError,
+  bookAbsence,
   deleteEvent,
   getOccurrence,
   getRange,
   createEvent,
   updateEvent,
+  type AbsenceBooking,
   type OccurrenceId,
 } from './api'
 
@@ -66,6 +68,49 @@ test('the display zone defaults to the system zone', async () => {
   await getOccurrence(standup)
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
   expect(calls[0][1].displayZone).toBe(zone)
+})
+
+test('absence commands send the fields the core reads, nulls included', async () => {
+  const calls = record()
+  const booking: AbsenceBooking = {
+    absenceType: 3,
+    startDate: '2026-12-21',
+    endDate: null,
+    halfDay: false,
+    countHours: 2.5,
+    sickNote: false,
+    note: '',
+    publicNote: '',
+    expectedLogin: null,
+  }
+  await bookAbsence(booking)
+  expect(calls).toEqual([['book_absence', { booking }]])
+})
+
+test('an Absence result round-trips through the typed client', async () => {
+  const absence = {
+    id: 77,
+    startDate: '2026-12-21',
+    endDate: '2026-12-21',
+    absenceType: 3,
+    status: 'approved' as const,
+    halfDay: false,
+    countHours: 2.5,
+    countDays: 0.5,
+  }
+  mockIPC(() => absence)
+  const booking = {
+    absenceType: 3,
+    startDate: '2026-12-21',
+    endDate: null,
+    halfDay: false,
+    countHours: 2.5,
+    sickNote: false,
+    note: '',
+    publicNote: '',
+    expectedLogin: null,
+  }
+  expect(await bookAbsence(booking)).toEqual(absence)
 })
 
 test('a rejected mutation reads as its kind and message', async () => {

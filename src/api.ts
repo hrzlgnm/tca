@@ -187,6 +187,52 @@ export const updateTimeEntry = (edit: EntryEdit) => invoke<Booked>('update_time_
 export const deleteTimeEntry = (entryId: number, zone: string) =>
   invoke<null>('delete_time_entry', { entryId, zone })
 
+/** An Absence's approval status, as the Time tracker assigned it (#128). */
+export type AbsenceStatus = 'enquired' | 'approved' | 'declined' | 'approvalCancelled' | 'cancelled'
+
+/** An Absence in the lane (#128): plain calendar dates for the signed-in
+ * login. `endDate` is the resolved end — the start date for a single day. */
+export interface AbsenceView {
+  id: number
+  startDate: string
+  endDate: string
+  /** Clockodo's fixed AbsenceType enum (1–15). */
+  absenceType: number
+  status: AbsenceStatus
+  halfDay: boolean
+  /** The overtime-reduction hours, for the hour-based type only. */
+  countHours?: number | null
+  sickNote?: boolean | null
+  /** The private note: only the user and absence admins see it. */
+  note?: string | null
+  /** The note co-workers see. */
+  publicNote?: string | null
+  /** Working days the Absence covers, as the tracker counts them. */
+  countDays?: number | null
+}
+
+/** One Absence booking (#128): for the signed-in login only. `endDate`
+ * omitted means a single day; no approval status is ever sent. */
+export interface AbsenceBooking {
+  absenceType: number
+  startDate: string
+  endDate?: string | null
+  halfDay: boolean
+  countHours?: number | null
+  sickNote: boolean
+  /** The private note: only the user and absence admins see it. */
+  note: string
+  /** The note co-workers see. */
+  publicNote: string
+  /** The Clockodo login the form opened under: a reconnect refuses, not
+   * redirects, the booking. */
+  expectedLogin: string | null
+}
+
+/** Books one Absence; `timeEntriesChanged` follows. */
+export const bookAbsence = (booking: AbsenceBooking) =>
+  invoke<AbsenceView>('book_absence', { booking })
+
 /** A rejected command's Failure, or one made from whatever else was thrown. */
 export function failure(err: unknown): Failure {
   if (err && typeof err === 'object' && 'kind' in err && 'message' in err) {
@@ -313,6 +359,8 @@ export interface RangeView {
   occurrences: OccurrenceView[]
   /** Left out when `includeTimeEntries` was false. */
   timeEntries?: TimeEntryView[]
+  /** The signed-in login's Absences (#128); left out like the Time entries. */
+  absences?: AbsenceView[]
 }
 
 export type Partstat =

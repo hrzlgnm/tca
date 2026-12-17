@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
 use crate::store::{
-    Store, StoreError, StoredTimeCustomerColor, StoredTimeEntry, StoredTimeTracker,
+    Store, StoreError, StoredAbsence, StoredTimeCustomerColor, StoredTimeEntry, StoredTimeTracker,
 };
 
 /// Clockodo's API root; versions sit below it (`v2/entries`, `v4/users/me`).
@@ -48,6 +48,13 @@ pub enum TrackerError {
     /// Clockodo refused the request (400, 403, 409) and said why;
     /// nothing changed.
     Refused(String),
+    /// Clockodo refused an Absence with a typed 422 (#128), already
+    /// mapped to plain language; `colliding` holds the ids of the
+    /// Absences it collided with, when it said.
+    AbsenceRefused {
+        message: String,
+        colliding: Vec<i64>,
+    },
     /// Clockodo has no such resource (404): kept distinct from a
     /// refusal, because only a 404 proves a deleted entry is gone.
     NotFound(String),
@@ -81,6 +88,7 @@ impl fmt::Display for TrackerError {
             Self::Refused(message) | Self::NotFound(message) | Self::Stale(message) => {
                 f.write_str(message)
             }
+            Self::AbsenceRefused { message, .. } => f.write_str(message),
             Self::Unreachable(what) => write!(f, "could not reach Clockodo: {what}"),
             Self::Uncertain(what) => write!(
                 f,
@@ -103,6 +111,161 @@ fn refusal_message(body: &str, status: reqwest::StatusCode) -> String {
         .and_then(|reply| reply.error.message)
         .filter(|message| !message.trim().is_empty())
         .unwrap_or_else(|| format!("Clockodo refused it ({status})"))
+}
+
+/// A non-success answer all calls understand: 401 and 429 get their own
+/// errors, a refusal carries Clockodo's own message.
+fn refused(status: StatusCode, body: &str, path: &str) -> TrackerError {
+    match status {
+        StatusCode::UNAUTHORIZED => TrackerError::WrongLogin,
+        StatusCode::TOO_MANY_REQUESTS => TrackerError::RateLimited,
+        StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::CONFLICT => {
+            TrackerError::Refused(refusal_message(body, status))
+        }
+        StatusCode::NOT_FOUND => TrackerError::NotFound(refusal_message(body, status)),
+        status => TrackerError::Server(format!("{path} answered {status}")),
+    }
+}
+
+/// One typed Absence refusal (422, #128): Clockodo sends
+/// `{errors: [{error: {type, message, path, details}}]}`; a flat
+/// `{error: {…}}` or listed `{errors: [{…}]}` reads the same way.
+#[derive(Deserialize)]
+struct AbsenceErrorEntry {
+    #[serde(rename = "type", default)]
+    code: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    details: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AbsenceErrorEnvelope {
+    Wrapped { error: AbsenceErrorEntry },
+    Flat(AbsenceErrorEntry),
+}
+
+/// The three shapes an Absence refusal body comes in: the documented
+/// list, or one error flat or wrapped.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AbsenceErrorReply {
+    Listed { errors: Vec<AbsenceErrorEnvelope> },
+    Single { error: AbsenceErrorEntry },
+    Flat(AbsenceErrorEntry),
+}
+
+/// Friendly names for Clockodo's Absence field names (#128).
+fn absence_field(name: &str) -> String {
+    match name {
+        "date_since" => "start date".into(),
+        "date_until" => "end date".into(),
+        "half_day" => "half day".into(),
+        "count_hours" => "hours".into(),
+        "sick_note" => "sick note".into(),
+        "note" => "note".into(),
+        "public_note" => "public note".into(),
+        "type" => "type".into(),
+        other => other.replace('_', " "),
+    }
+}
+
+/// The field names a `FieldsShouldBeEmpty` refusal carries, as Clockodo
+/// sends them: a list of names, a `fields` list, or an object's keys.
+fn refusal_fields(details: Option<&serde_json::Value>) -> Vec<String> {
+    fn names(value: &serde_json::Value) -> Vec<String> {
+        match value {
+            serde_json::Value::Array(items) => items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect(),
+            serde_json::Value::Object(map) => match map.get("fields") {
+                Some(fields) => names(fields),
+                None => map.keys().cloned().collect(),
+            },
+            _ => Vec::new(),
+        }
+    }
+    details.map(names).unwrap_or_default()
+}
+
+/// A 422 body as a plain-language Absence refusal (#128, story 21): the
+/// documented codes map to messages naming the field to change; an
+/// unknown code keeps Clockodo's own message rather than a raw payload.
+fn absence_refusal(body: &str, status: reqwest::StatusCode) -> TrackerError {
+    let unwrap = |envelope: AbsenceErrorEnvelope| match envelope {
+        AbsenceErrorEnvelope::Wrapped { error } => error,
+        AbsenceErrorEnvelope::Flat(error) => error,
+    };
+    let entries: Vec<AbsenceErrorEntry> = match serde_json::from_str::<AbsenceErrorReply>(body) {
+        Ok(AbsenceErrorReply::Listed { errors }) => errors.into_iter().map(unwrap).collect(),
+        Ok(AbsenceErrorReply::Single { error }) => vec![error],
+        Ok(AbsenceErrorReply::Flat(error)) => vec![error],
+        Err(_) => Vec::new(),
+    };
+    let Some(entry) = entries.into_iter().find(|entry| entry.code.is_some()) else {
+        return TrackerError::AbsenceRefused {
+            message: format!("Clockodo refused this Absence ({status})"),
+            colliding: Vec::new(),
+        };
+    };
+    let colliding: Vec<i64> = entry
+        .details
+        .as_ref()
+        .and_then(|details| details.get("colliding_absences"))
+        .and_then(|ids| serde_json::from_value(ids.clone()).ok())
+        .unwrap_or_default();
+    let message = match entry.code.as_deref() {
+        Some("AbsenceCollision") => "An Absence already covers part of this span".to_string(),
+        Some("HalfDayAbsenceTooLong") => {
+            "A half-day Absence can only cover a single day".to_string()
+        }
+        Some("UntilMustBeInSameYear") => {
+            "The end date must be in the same calendar year as the start date; \
+             book each year separately"
+                .to_string()
+        }
+        Some("UntilBeforeSinceIsForbidden") => "The end date is before the start date".to_string(),
+        Some("FieldsShouldBeEmpty") => {
+            let fields = refusal_fields(entry.details.as_ref());
+            if fields.is_empty() {
+                "Some fields are not accepted for this Absence type".to_string()
+            } else {
+                format!(
+                    "Clockodo does not accept {} for this Absence type",
+                    fields
+                        .iter()
+                        .map(|f| absence_field(f))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        }
+        Some("StatusIsForbidden") => {
+            "Clockodo does not allow this Absence for your login".to_string()
+        }
+        Some("CannotManageAbsencesOfUser") => {
+            "Clockodo would not let tca book this Absence for the connected login".to_string()
+        }
+        Some("AbsenceHasToBeDeclined") => {
+            "This Absence has to be declined in Clockodo before it can be deleted there".to_string()
+        }
+        Some("Empty") => match entry.path.as_deref() {
+            Some(path) if !path.is_empty() => {
+                format!("The {} is missing", absence_field(path))
+            }
+            _ => "A required field is empty".to_string(),
+        },
+        _ => entry
+            .message
+            .filter(|message| !message.trim().is_empty())
+            .unwrap_or_else(|| "Clockodo refused this Absence".to_string()),
+    };
+    TrackerError::AbsenceRefused { message, colliding }
 }
 
 impl From<StoreError> for TrackerError {
@@ -195,14 +358,14 @@ impl Api {
             .map_err(|err| TrackerError::Server(err.to_string()))
     }
 
-    /// Sends `request` with the login and application headers. 401 and 429
-    /// get their own errors; a refusal carries Clockodo's own message.
-    fn send<T: DeserializeOwned>(
+    /// Sends `request` with the login and application headers and reads
+    /// its whole answer, status and body, for callers that interpret some
+    /// statuses themselves (the Absence 422, #128).
+    fn exchange(
         &self,
         request: RequestBuilder,
-        path: &str,
         login: Login<'_>,
-    ) -> Result<T, TrackerError> {
+    ) -> Result<(StatusCode, String), TrackerError> {
         let response = request
             .header("Accept", "application/json")
             .header("X-ClockodoApiUser", login.email)
@@ -214,17 +377,23 @@ impl Api {
             .send()?;
         let status = response.status();
         let body = response.text()?;
-        match status {
-            status if status.is_success() => serde_json::from_str(&body)
-                .map_err(|err| TrackerError::Server(format!("{path} sent {err}"))),
-            StatusCode::UNAUTHORIZED => Err(TrackerError::WrongLogin),
-            StatusCode::TOO_MANY_REQUESTS => Err(TrackerError::RateLimited),
-            StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::CONFLICT => {
-                Err(TrackerError::Refused(refusal_message(&body, status)))
-            }
-            StatusCode::NOT_FOUND => Err(TrackerError::NotFound(refusal_message(&body, status))),
-            status => Err(TrackerError::Server(format!("{path} answered {status}"))),
+        Ok((status, body))
+    }
+
+    /// Sends `request` with the login and application headers. 401 and 429
+    /// get their own errors; a refusal carries Clockodo's own message.
+    fn send<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+        path: &str,
+        login: Login<'_>,
+    ) -> Result<T, TrackerError> {
+        let (status, body) = self.exchange(request, login)?;
+        if status.is_success() {
+            return serde_json::from_str(&body)
+                .map_err(|err| TrackerError::Server(format!("{path} sent {err}")));
         }
+        Err(refused(status, &body, path))
     }
 
     /// Every page of an active-only list, each item as Clockodo sends it.
@@ -361,6 +530,73 @@ impl Api {
         let path = format!("v2/entries/{id}");
         let _: serde_json::Value = self.send(self.client.delete(self.url(&path)?), &path, login)?;
         Ok(())
+    }
+
+    /// The user's own Absences starting in `years` (#128): Clockodo
+    /// filters by start year only, so tca asks per year and keeps the
+    /// ones overlapping its window at read time. Other users' Absences
+    /// are never asked for, and any the answer still carries are
+    /// dropped here.
+    fn absences(
+        &self,
+        login: Login<'_>,
+        user_id: i64,
+        years: &[i64],
+    ) -> Result<Vec<StoredAbsence>, TrackerError> {
+        let mut found = Vec::new();
+        for year in years {
+            let reply: AbsencesReply = self.get(
+                "v4/absences",
+                &[
+                    ("filter[users_id]", user_id.to_string()),
+                    ("filter[year]", year.to_string()),
+                ],
+                login,
+            )?;
+            for raw in reply.data {
+                if raw.users_id == user_id
+                    && let Some(absence) = raw.absence()
+                {
+                    found.push(absence);
+                }
+            }
+        }
+        found.sort_by(|a, b| a.since.cmp(&b.since).then(a.id.cmp(&b.id)));
+        found.dedup_by(|a, b| a.id == b.id);
+        Ok(found)
+    }
+
+    /// `POST /v4/absences`: never retried, since it isn't idempotent.
+    /// The approval status is never sent — Clockodo assigns it (#128).
+    fn create_absence(
+        &self,
+        login: Login<'_>,
+        user_id: i64,
+        absence: &NewAbsence,
+    ) -> Result<StoredAbsence, TrackerError> {
+        let path = "v4/absences";
+        let body = serde_json::to_vec(&absence.wire(user_id))
+            .map_err(|err| TrackerError::Server(err.to_string()))?;
+        let request = self
+            .client
+            .post(self.url(path)?)
+            .header("Content-Type", "application/json")
+            .body(body);
+        // Only here is a 422 read as a typed Absence refusal (#128): other
+        // calls keep the generic refusal of `refused`.
+        let (status, body) = self.exchange(request, login)?;
+        if status == StatusCode::UNPROCESSABLE_ENTITY {
+            return Err(absence_refusal(&body, status));
+        }
+        if !status.is_success() {
+            return Err(refused(status, &body, path));
+        }
+        let reply: AbsenceReply = serde_json::from_str(&body)
+            .map_err(|err| TrackerError::Server(format!("{path} sent {err}")))?;
+        reply
+            .data
+            .absence()
+            .ok_or_else(|| TrackerError::Server(format!("{path} answered without a type")))
     }
 
     fn me(&self, login: Login<'_>) -> Result<Me, TrackerError> {
@@ -546,6 +782,161 @@ pub struct Created {
     pub id: i64,
     /// As Clockodo stored it, which may differ from what was asked.
     pub billable: bool,
+}
+
+/// Clockodo's fixed AbsenceType facts tca reads (the spec's enum 1–15,
+/// #128): the overtime reduction is the one hour-based type, and a sick
+/// note may only be recorded for a sick day or a sick day of a child.
+pub const OVERTIME_REDUCTION: i64 = 3;
+/// Every type Clockodo defines: all are offered, unfiltered.
+pub const ABSENCE_TYPES: std::ops::RangeInclusive<i64> = 1..=15;
+
+pub fn is_hour_based(absence_type: i64) -> bool {
+    absence_type == OVERTIME_REDUCTION
+}
+
+pub fn allows_sick_note(absence_type: i64) -> bool {
+    matches!(absence_type, 4 | 5)
+}
+
+/// `POST /v4/absences`'s fields for one booking (#128), already
+/// validated and normalized by the tracking layer: plain calendar
+/// dates, `until` absent for a single day. The half-day flag travels
+/// only when set (never for the hour-based overtime reduction), and a
+/// sick note only where the type allows one; no status is ever sent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewAbsence {
+    pub since: String,
+    pub until: Option<String>,
+    pub absence_type: i64,
+    pub half_day: bool,
+    pub count_hours: Option<f64>,
+    pub sick_note: bool,
+    /// The private note: only the user and absence admins see it.
+    pub note: Option<String>,
+    /// The note co-workers see.
+    pub public_note: Option<String>,
+}
+
+impl NewAbsence {
+    /// The end date as stored: the start date for a single day.
+    fn resolved_until(&self) -> &str {
+        self.until.as_deref().unwrap_or(&self.since)
+    }
+
+    /// Whether `stored` is this booking read back (#128): every field
+    /// that was sent must match, as with a re-read Time entry.
+    fn matches(&self, stored: &StoredAbsence) -> bool {
+        let note = |note: &Option<String>| {
+            note.as_deref()
+                .map(str::trim)
+                .filter(|note| !note.is_empty())
+                .map(str::to_owned)
+        };
+        let sent_note = note(&self.note);
+        let stored_note = note(&stored.note);
+        let sent_public = note(&self.public_note);
+        let stored_public = note(&stored.public_note);
+        stored.since == self.since
+            && stored.until == self.resolved_until()
+            && stored.absence_type == self.absence_type
+            && stored.half_day == self.half_day
+            && stored.count_hours == self.count_hours
+            && stored.sick_note.unwrap_or(false) == self.sick_note
+            && stored_note == sent_note
+            && stored_public == sent_public
+    }
+
+    fn wire(&self, user_id: i64) -> AbsenceWire<'_> {
+        AbsenceWire {
+            date_since: &self.since,
+            // The resolved end always travels: the form's end date is
+            // optional, the tracker's field is not.
+            date_until: self.resolved_until(),
+            absence_type: self.absence_type,
+            users_id: user_id,
+            half_day: self.half_day.then_some(true),
+            count_hours: self.count_hours,
+            sick_note: self.sick_note.then_some(true),
+            note: self.note.as_deref(),
+            public_note: self.public_note.as_deref(),
+        }
+    }
+}
+
+/// `POST /v4/absences`'s body: only the fields that apply are sent.
+#[derive(Serialize)]
+struct AbsenceWire<'a> {
+    date_since: &'a str,
+    date_until: &'a str,
+    #[serde(rename = "type")]
+    absence_type: i64,
+    users_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    half_day: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count_hours: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sick_note: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    public_note: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+struct AbsenceReply {
+    data: RawAbsence,
+}
+
+#[derive(Deserialize)]
+struct AbsencesReply {
+    data: Vec<RawAbsence>,
+}
+
+/// One `AbsenceV4`, day- or hour-based: only the fields the lane reads.
+#[derive(Deserialize)]
+struct RawAbsence {
+    id: i64,
+    users_id: i64,
+    date_since: String,
+    #[serde(default)]
+    date_until: Option<String>,
+    #[serde(rename = "type", default)]
+    absence_type: Option<i64>,
+    status: i64,
+    #[serde(default, alias = "half_day")]
+    is_half_day: bool,
+    #[serde(default)]
+    count_hours: Option<f64>,
+    #[serde(default)]
+    sick_note: Option<bool>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    public_note: Option<String>,
+    #[serde(default)]
+    count_days: Option<f64>,
+}
+
+impl RawAbsence {
+    /// The stored Absence, or `None` when Clockodo masks its type (it
+    /// does that for other users' Absences; tca asks for its own only).
+    fn absence(self) -> Option<StoredAbsence> {
+        Some(StoredAbsence {
+            id: self.id,
+            since: self.date_since.clone(),
+            until: self.date_until.unwrap_or(self.date_since),
+            absence_type: self.absence_type?,
+            status: self.status,
+            half_day: self.is_half_day,
+            count_hours: self.count_hours,
+            sick_note: self.sick_note,
+            note: self.note.filter(|note| !note.trim().is_empty()),
+            public_note: self.public_note.filter(|note| !note.trim().is_empty()),
+            count_days: self.count_days,
+        })
+    }
 }
 
 /// One `EntryV2`, of any type: only the fields the lane reads.
@@ -797,6 +1188,29 @@ impl TimeTracker {
                 None
             }
         };
+        // Absences are best-effort too (#128): an unavailable absences
+        // endpoint keeps the last fetched ones. Clockodo filters them
+        // by the year they start in, so ask for the widened window's
+        // years and the one before: an Absence starting last year can
+        // still run into this one.
+        let first_year: i64 = since.strftime("%Y").to_string().parse().unwrap_or(0);
+        let last_year: i64 = until.strftime("%Y").to_string().parse().unwrap_or(0);
+        let years: Vec<i64> = (first_year.saturating_sub(1)..=last_year).collect();
+        let mut absence_login_refused = false;
+        let absences = match self.api.absences(login, tracker.user_id, &years) {
+            Ok(absences) => Some(absences),
+            // The same refusal a Time-entry read gets: a warm picker cache
+            // must not hide that the key is refused.
+            Err(TrackerError::WrongLogin) => {
+                absence_login_refused =
+                    self.refused(store, &tracker, &api_key, Some(generation))?;
+                None
+            }
+            Err(err) => {
+                eprintln!("tca: Clockodo Absences unavailable; keeping cache: {err}");
+                None
+            }
+        };
         let mut store = lock(store);
         // Connected anew while Clockodo answered: that answer is someone
         // else's, or older than the new connection.
@@ -809,6 +1223,14 @@ impl TimeTracker {
             store.replace_time_entries(since.as_second()..until.as_second(), &entries)?;
         if let Some(customers) = customers {
             changed |= store.replace_time_customer_colors(&customers)?;
+        }
+        if let Some(absences) = absences {
+            changed |= store.replace_absences(&years, &absences)?;
+        }
+        // The Absence read was refused: the good Time-entry answer above is
+        // kept, but the tracker needs login, as after a refused entry read.
+        if absence_login_refused {
+            return Ok(Refresh::LoggedOut);
         }
         Ok(if changed {
             Refresh::Changed
@@ -1180,6 +1602,117 @@ impl TimeTracker {
                 }
                 Err(err) => Err(err),
             }
+        })
+    }
+
+    /// Books one Absence for the connected login (#128). The POST
+    /// isn't idempotent, so an unanswered one is never sent again: the
+    /// user's Absences are read before it and again after a lost
+    /// answer, and an unknown one matching what was sent is the
+    /// booking. A collision names the Absences it hit, by their dates
+    /// where tca already holds them. Answers with the Absence as
+    /// Clockodo stored it — status included — and the user it booked
+    /// as.
+    pub fn create_absence(
+        &self,
+        store: &Mutex<Store>,
+        absence: &NewAbsence,
+        for_user: Option<i64>,
+    ) -> Result<(StoredAbsence, i64), TrackerError> {
+        self.with_login(store, |login, tracker| {
+            // The login the booking started under: if a reconnect replaced
+            // it before this resolution, send nothing, so Clockodo never
+            // stores the Absence under the replacement login.
+            if for_user != Some(tracker.user_id) {
+                return Err(TrackerError::Refused(
+                    "Clockodo was reconnected while booking; nothing was sent, try again".into(),
+                ));
+            }
+            // Both dates are validated here too: a direct Rust caller can
+            // send a malformed one, and it must never reach Clockodo.
+            let date = |text: &str, field: &str| -> Result<jiff::civil::Date, TrackerError> {
+                text.parse().map_err(|_| {
+                    TrackerError::Refused(format!("{field} {text:?} is not a valid date"))
+                })
+            };
+            let since = date(&absence.since, "start date")?;
+            let until = date(absence.resolved_until(), "end date")?;
+            let years: Vec<i64> = [i64::from(since.year()), i64::from(until.year())]
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let known = self.api.absences(login, tracker.user_id, &years)?;
+            let known_ids: Vec<i64> = known.iter().map(|one| one.id).collect();
+            // Reconnected since this login was resolved: send nothing
+            // under the replacement login (its answer would be someone
+            // else's booking). The window after this check is the same
+            // unavoidable one Time-entry booking accepts, covered below
+            // by the post-hoc check.
+            if lock(store).time_tracker()?.map(|now| now.user_id) != Some(tracker.user_id) {
+                return Err(TrackerError::Refused(
+                    "Clockodo was reconnected while booking; nothing was sent, try again".into(),
+                ));
+            }
+            let made = match self.api.create_absence(login, tracker.user_id, absence) {
+                Ok(made) => made,
+                Err(TrackerError::AbsenceRefused { message, colliding }) => {
+                    let dates: Vec<String> = colliding
+                        .iter()
+                        .filter_map(|id| known.iter().find(|one| one.id == *id))
+                        .map(|one| {
+                            if one.since == one.until {
+                                one.since.clone()
+                            } else {
+                                format!("{} to {}", one.since, one.until)
+                            }
+                        })
+                        .collect();
+                    let message = if dates.is_empty() {
+                        message
+                    } else {
+                        format!("{message}: {}", dates.join(", "))
+                    };
+                    return Err(TrackerError::AbsenceRefused { message, colliding });
+                }
+                Err(TrackerError::Unreachable(what) | TrackerError::Server(what)) => {
+                    let found = self
+                        .api
+                        .absences(login, tracker.user_id, &years)
+                        .map_err(|_| TrackerError::Uncertain(what.clone()))?;
+                    match found
+                        .into_iter()
+                        .find(|one| !known_ids.contains(&one.id) && absence.matches(one))
+                    {
+                        Some(made) => made,
+                        // No match does not prove the POST failed (the
+                        // answer was lost, the listing may lag): never
+                        // invite a second POST.
+                        None => return Err(TrackerError::Uncertain(what)),
+                    }
+                }
+                Err(err) => return Err(err),
+            };
+            Ok((made, tracker.user_id))
+        })
+    }
+
+    /// Re-reads the Absences starting in `years` into the cache: the
+    /// reconcile a created-but-unrecorded Absence takes instead of a
+    /// second POST.
+    pub fn adopt_absences(&self, store: &Mutex<Store>, years: &[i64]) -> Result<(), TrackerError> {
+        let generation = *lock(&self.connection_generation);
+        self.with_login(store, |login, tracker| {
+            let absences = self.api.absences(login, tracker.user_id, years)?;
+            let mut store = lock(store);
+            // Reconnected while Clockodo answered: that answer belongs to
+            // the earlier login, whose cache has since been cleared.
+            if *lock(&self.connection_generation) == generation
+                && store.time_tracker()?.map(|now| now.user_id) == Some(tracker.user_id)
+            {
+                store.replace_absences(years, &absences)?;
+            }
+            Ok(())
         })
     }
 

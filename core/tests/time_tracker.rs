@@ -19,17 +19,41 @@ const ME: &str = r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.
 /// Answers each request in turn with `(status, body)`, handing the raw
 /// requests back.
 fn fake_clockodo(replies: Vec<(&'static str, &'static str)>) -> (Url, Receiver<String>) {
+    fake_clockodo_with_absences(replies, ("200 OK", EMPTY_ABSENCES))
+}
+
+/// As [`fake_clockodo`], with the answer Absence reads get: none, unless a
+/// test scripts a refusal.
+fn fake_clockodo_with_absences(
+    replies: Vec<(&'static str, &'static str)>,
+    absence_reply: (&'static str, &'static str),
+) -> (Url, Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
     let (sent, received) = channel();
     std::thread::spawn(move || {
-        for (status, body) in replies {
+        let mut replies = replies.into_iter();
+        loop {
             let Ok((mut conn, _)) = listener.accept() else {
                 return;
             };
             let mut buf = vec![0; 16384];
             let n = conn.read(&mut buf).unwrap_or(0);
-            let _ = sent.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let _ = sent.send(request.clone());
+            // A refresh also reads the user's Absences (#128): answer
+            // those with none, without spending a queued reply, so the
+            // Time-entry scripts above stay unchanged. Any other request
+            // with no reply left ends the thread: the connection closes
+            // and the test fails fast instead of hanging.
+            let (status, body) = if request.contains("/v4/absences") {
+                absence_reply
+            } else {
+                match replies.next() {
+                    Some(reply) => reply,
+                    None => return,
+                }
+            };
             let _ = write!(
                 conn,
                 "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
@@ -239,6 +263,7 @@ const PAGE_2: &str = r#"{"paging":{"items_per_page":2,"current_page":2,"count_pa
    "customers_name":"Acme","projects_name":null,"services_name":"Support","text":null,"billable":0}
  ]}"#;
 const EMPTY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":0},"entries":[]}"#;
+const EMPTY_ABSENCES: &str = r#"{"data":[]}"#;
 const EMPTY_CUSTOMERS: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":0},"data":[]}"#;
 const COLORED_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
  "entries":[
@@ -630,6 +655,34 @@ fn disconnecting_forgets_the_cached_time_entries() {
             .is_empty(),
         "reconnecting the same login does not restore its former override"
     );
+}
+
+#[test]
+fn a_refused_absence_read_marks_the_tracker_needing_login() {
+    let (base, requests) = fake_clockodo_with_absences(
+        vec![
+            ("200 OK", ME),
+            ("200 OK", EMPTY),
+            ("200 OK", EMPTY_CUSTOMERS),
+        ],
+        ("401 Unauthorized", "{}"),
+    );
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+    requests.recv().unwrap();
+    assert_eq!(
+        tracker
+            .refresh(
+                &store,
+                at("2026-12-14T00:00:00Z"),
+                at("2026-12-16T00:00:00Z"),
+            )
+            .unwrap(),
+        Refresh::LoggedOut
+    );
+    assert!(tracker.status(&store).unwrap().unwrap().needs_login);
 }
 
 #[test]

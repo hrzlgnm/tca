@@ -13,8 +13,13 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    clockodo::{NewEntry, Pickers, TimeTracker, TrackerError},
-    contract::{self, ApiError, ErrorKind, OccurrenceId, TimeEntrySnapshot, TimeEntryView},
+    clockodo::{
+        ABSENCE_TYPES, NewAbsence, NewEntry, Pickers, TimeTracker, TrackerError, allows_sick_note,
+        is_hour_based,
+    },
+    contract::{
+        self, AbsenceView, ApiError, ErrorKind, OccurrenceId, TimeEntrySnapshot, TimeEntryView,
+    },
     store::{
         CalendarId, MappingKey, Store, StoredCustomerBookingPreference, StoredMapping,
         StoredTimeEntry, TrackedOccurrence,
@@ -141,6 +146,7 @@ impl From<TrackerError> for ApiError {
                 ErrorKind::NeedsLogin
             }
             TrackerError::Refused(_)
+            | TrackerError::AbsenceRefused { .. }
             | TrackerError::NotFound(_)
             | TrackerError::Stale(_)
             | TrackerError::InvalidEmail => ErrorKind::Validation,
@@ -882,6 +888,273 @@ pub fn delete_time_entry(
     }
     store.remove_time_entry(entry_id)?;
     Ok(())
+}
+
+/// One Absence booking (#128): a span of plain calendar dates for the
+/// signed-in login only. `end_date` absent means a single day; the
+/// hour-based overtime reduction carries `count_hours` instead of a
+/// half day; a sick note travels only for the sick-day types. No
+/// approval status is ever sent — the tracker assigns it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AbsenceBooking {
+    /// Clockodo's fixed AbsenceType enum (1–15).
+    pub absence_type: i64,
+    /// `YYYY-MM-DD` calendar dates, no times and no zone (#128).
+    pub start_date: String,
+    #[serde(default)]
+    pub end_date: Option<String>,
+    #[serde(default)]
+    pub half_day: bool,
+    #[serde(default)]
+    pub count_hours: Option<f64>,
+    #[serde(default)]
+    pub sick_note: bool,
+    /// The private note: only the user and absence admins see it.
+    #[serde(default)]
+    pub note: String,
+    /// The note co-workers see.
+    #[serde(default)]
+    pub public_note: String,
+    /// The Clockodo login the form opened under: a booking is refused,
+    /// not sent, once a reconnect replaced it (the form's day may wait
+    /// behind a running tracker operation).
+    #[serde(default)]
+    pub expected_login: Option<String>,
+}
+
+/// A validated Absence booking, normalized for the wire.
+struct ValidAbsence {
+    since: String,
+    until: Option<String>,
+    absence_type: i64,
+    half_day: bool,
+    count_hours: Option<f64>,
+    sick_note: bool,
+    note: Option<String>,
+    public_note: Option<String>,
+}
+
+/// The day a booking names, or a field-named refusal: dates are plain
+/// calendar dates (`YYYY-MM-DD`), never date-times, so an Absence
+/// cannot shift by a day with the Display zone (#128).
+fn absence_date(text: &str, field: &str) -> Result<jiff::civil::Date, ApiError> {
+    let invalid = || ApiError::validation(format!("{field} {text:?} is not a valid date"));
+    let digits = text.len() == 10
+        && text.as_bytes()[4] == b'-'
+        && text.as_bytes()[7] == b'-'
+        && text
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit());
+    if !digits {
+        return Err(invalid());
+    }
+    text.parse().map_err(|_| invalid())
+}
+
+/// Validates an Absence booking before any tracker call (#128):
+/// end not before start, end in the start's year, half-day only for a
+/// single day, hours within the tracker's bounds (0.01–1000) for
+/// overtime reduction only, a sick note only for a sick day or a sick
+/// day of a child, and a note within the tracker's length. Every
+/// refusal names its field.
+fn validated_absences(booking: &AbsenceBooking) -> Result<ValidAbsence, ApiError> {
+    let since = absence_date(&booking.start_date, "start date")?;
+    let end_text = booking
+        .end_date
+        .as_deref()
+        .filter(|text| !text.trim().is_empty());
+    let until = match end_text {
+        Some(text) => absence_date(text, "end date")?,
+        None => since,
+    };
+    let absence_type = booking.absence_type;
+    if !ABSENCE_TYPES.contains(&absence_type) {
+        return Err(ApiError::validation(
+            "type: choose an Absence type Clockodo offers",
+        ));
+    }
+    if until < since {
+        return Err(ApiError::validation("end date is before the start date"));
+    }
+    if until.year() != since.year() {
+        return Err(ApiError::validation(
+            "end date must be in the same calendar year as the start date; \
+             book each year separately",
+        ));
+    }
+    let multi_day = until > since;
+    if booking.half_day && is_hour_based(absence_type) {
+        return Err(ApiError::validation(
+            "overtime reduction is booked in hours, not as a half day",
+        ));
+    }
+    if booking.half_day && multi_day {
+        return Err(ApiError::validation(
+            "half day can only be booked for a single day: clear the half-day \
+             choice or book one day at a time",
+        ));
+    }
+    let count_hours = if is_hour_based(absence_type) {
+        match booking.count_hours {
+            None => {
+                return Err(ApiError::validation(
+                    "hours: enter the number of hours of overtime reduction",
+                ));
+            }
+            Some(hours) if !hours.is_finite() || !(0.01..=1000.0).contains(&hours) => {
+                return Err(ApiError::validation(
+                    "hours: enter a number of hours between 0.01 and 1000",
+                ));
+            }
+            Some(hours) => Some(hours),
+        }
+    } else if booking.count_hours.is_some() {
+        return Err(ApiError::validation(
+            "hours only apply to overtime reduction",
+        ));
+    } else {
+        None
+    };
+    if booking.sick_note && !allows_sick_note(absence_type) {
+        return Err(ApiError::validation(
+            "a sick note can only be recorded for a sick day or a sick day of a child",
+        ));
+    }
+    let read_note = |text: &str, field: &str| -> Result<Option<String>, ApiError> {
+        let text = text.trim();
+        if text.chars().count() > 512 {
+            return Err(ApiError::validation(format!(
+                "{field} is too long: at most 512 characters"
+            )));
+        }
+        Ok((!text.is_empty()).then(|| text.to_owned()))
+    };
+    let note = read_note(&booking.note, "note")?;
+    let public_note = read_note(&booking.public_note, "public note")?;
+    Ok(ValidAbsence {
+        since: booking.start_date.clone(),
+        until: end_text.map(str::to_owned),
+        absence_type,
+        half_day: booking.half_day,
+        count_hours,
+        sick_note: booking.sick_note,
+        note,
+        public_note,
+    })
+}
+
+/// Books one Absence for the signed-in login (#128), once: validated
+/// core-side first, then an awaited POST that is never blindly
+/// retried. The tracker assigns the approval status; what it stored
+/// is the answer. On success the Absence joins the cache, so the lane
+/// shows it offline too. Colleagues are never booked: the login is
+/// always the connected tracker's own.
+pub fn book_absence(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    booking: &AbsenceBooking,
+) -> Result<AbsenceView, ApiError> {
+    let valid = validated_absences(booking)?;
+    let _one_at_a_time = lock(&tracker.refreshing);
+    // Read after the lock: another operation may have held it while a
+    // reconnect happened, so compare with the login the form opened under.
+    let connected = lock(store).time_tracker()?;
+    if let Some(expected) = &booking.expected_login
+        && connected.as_ref().map(|now| &now.email) != Some(expected)
+    {
+        return Err(ApiError::validation(
+            "Clockodo was reconnected while booking; nothing was sent, try again",
+        ));
+    }
+    let booked_for = connected.map(|now| now.user_id);
+    let (made, booked_as) = tracker.create_absence(
+        store,
+        &NewAbsence {
+            since: valid.since.clone(),
+            until: valid.until.clone(),
+            absence_type: valid.absence_type,
+            half_day: valid.half_day,
+            count_hours: valid.count_hours,
+            sick_note: valid.sick_note,
+            note: valid.note.clone(),
+            public_note: valid.public_note.clone(),
+        },
+        booked_for,
+    )?;
+    if booked_for != Some(booked_as) {
+        return Err(ApiError::new(
+            ErrorKind::BookingUncertain,
+            format!(
+                "Clockodo created Absence #{} under a different login; \
+                 check its Absences in Clockodo before booking again",
+                made.id
+            ),
+        ));
+    }
+    let recorded = {
+        let mut store = lock(store);
+        if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+            return Err(ApiError::new(
+                ErrorKind::BookingUncertain,
+                format!(
+                    "Clockodo created Absence #{} but the account changed before it could be \
+                     recorded locally; refresh the lane instead of booking again",
+                    made.id
+                ),
+            ));
+        }
+        store.record_absence(&made)
+    };
+    if recorded.is_err() {
+        // Clockodo confirmed the Absence but the local write failed:
+        // resync its year into the cache and record once more — never
+        // surface a retryable failure that invites a duplicate POST.
+        // adopt_absences writes nothing when the login changed meanwhile,
+        // and the retry checks the same under its own lock, so the
+        // previous login's Absence never enters the new login's cache.
+        let year: i64 = valid.since[..4].parse().unwrap_or(0);
+        let _ = tracker.adopt_absences(store, &[year]);
+        let mut store = lock(store);
+        if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+            return Err(ApiError::new(
+                ErrorKind::BookingUncertain,
+                format!(
+                    "Clockodo created Absence #{} but the account changed before it could be \
+                     recorded locally; refresh the lane instead of booking again",
+                    made.id
+                ),
+            ));
+        }
+        // The adopted row may already be there, and newer (approved since
+        // the POST): never overwrite it with the POST's older status.
+        if store
+            .absences_overlapping(&made.since, &made.until)?
+            .iter()
+            .all(|one| one.id != made.id)
+        {
+            store.record_absence(&made).map_err(|_| {
+                ApiError::new(
+                    ErrorKind::BookingUncertain,
+                    format!(
+                        "Clockodo created Absence #{} but it could not be recorded locally; \
+                         refresh the lane instead of booking again",
+                        made.id
+                    ),
+                )
+            })?;
+        }
+    }
+    // The cache's row is what the lane shows, and recovery may have adopted
+    // a newer one (approved since the POST): the answer never claims the
+    // POST's older status over it.
+    let stored = lock(store)
+        .absences_overlapping(&made.since, &made.until)?
+        .into_iter()
+        .find(|one| one.id == made.id)
+        .unwrap_or(made);
+    Ok(contract::absence_view(stored))
 }
 
 /// `choice` with the names Clockodo lists for it now, or `staleMapping`

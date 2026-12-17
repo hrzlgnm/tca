@@ -13,9 +13,14 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
 use tca_core::{
     clockodo::{Pickers, Refresh, TrackerError},
-    contract::{self, ApiError, ErrorKind, OccurrenceId, TimeCustomerColorView, events},
+    contract::{
+        self, AbsenceView, ApiError, ErrorKind, OccurrenceId, TimeCustomerColorView, events,
+    },
     store::StoredTimeTracker,
-    tracking::{self, Booked, Booking, Choice, CustomerBookingPreference, EntryEdit, Suggestion},
+    tracking::{
+        self, AbsenceBooking, Booked, Booking, Choice, CustomerBookingPreference, EntryEdit,
+        Suggestion,
+    },
 };
 
 use crate::accounts::{Accounts, Failure};
@@ -52,7 +57,9 @@ impl From<TrackerError> for Failure {
             TrackerError::WrongLogin => "wrongLogin",
             TrackerError::RateLimited => "rateLimited",
             TrackerError::NeedsLogin => "needsLogin",
-            TrackerError::Refused(_) | TrackerError::Stale(_) => "refused",
+            TrackerError::Refused(_)
+            | TrackerError::AbsenceRefused { .. }
+            | TrackerError::Stale(_) => "refused",
             TrackerError::NotFound(_) => "notFound",
             TrackerError::Unreachable(_) | TrackerError::Uncertain(_) | TrackerError::Server(_) => {
                 "server"
@@ -421,6 +428,31 @@ pub async fn update_time_entry(
     // A stale refusal may reconcile the cache before returning an error.
     let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
     edited
+}
+
+/// Books one Absence for the signed-in login (#128): awaited, never
+/// queued, since Clockodo's POST is not idempotent. The tracker
+/// assigns the approval status; tca sends none. The tracking event
+/// invalidates the lane, which re-pulls its Absences with its entries.
+#[tauri::command]
+pub async fn book_absence(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    booking: AbsenceBooking,
+) -> Result<AbsenceView, ApiError> {
+    let booked = tracking(&app, &accounts, move |a| {
+        tracking::book_absence(&a.tracker, store_of(a)?, &booking)
+    })
+    .await;
+    // An uncertain outcome may already have adopted the Absence into
+    // the cache: the lane must hear about it even though booking did
+    // not succeed, as with Time entries.
+    if matches!(&booked, Err(err) if err.kind == ErrorKind::BookingUncertain) {
+        let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    }
+    let booked = booked?;
+    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    Ok(booked)
 }
 
 /// Deletes a Time entry the user is editing (#126); multi-day and

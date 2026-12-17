@@ -22,6 +22,7 @@
     getTrackingSuggestion,
     timeEntrySnapshot,
     updateTimeEntry,
+    type AbsenceView,
     type Booked,
     type Choice,
     type CustomerBookingPreference,
@@ -32,6 +33,7 @@
     type ZonedTime,
   } from '../api'
   import { duration } from './lane'
+  import { absenceSpanText, absenceTypeLabel, blockingAbsence } from './absence'
   import {
     addDays,
     dayShift,
@@ -65,6 +67,7 @@
     anchor,
     target,
     entries,
+    absences = [],
     zone,
     choices,
     onpending,
@@ -81,6 +84,8 @@
     target: TrackTarget
     /** The lane's Time entries, for the overlap warning. */
     entries: TimeEntryView[]
+    /** The lane's Absences (#128): a non-working one blocks new spans. */
+    absences?: AbsenceView[]
     zone: string
     /** The Week view's presentation read-cache for this login (#243). */
     choices: ChoiceCache
@@ -859,6 +864,19 @@
     // Never book a choice the fresh lists have not validated yet (#243).
     if (!pickers || !choice || !times || !bookable) return
     if (entryTarget?.reason && entryTarget.apply === 'update') return
+    // Moving work onto a non-working Absence's day is refused here too
+    // (#128), the same rule as dragging there: only a span that newly lands
+    // on the Absence counts, so an entry already on it stays editable.
+    const landsOn = blockingAbsence(absences, times.start, times.end, zone)
+    // Only an edit in place is covered by the exception: a copy is new work.
+    const alreadyOn =
+      entryTarget?.apply === 'update'
+        ? blockingAbsence(absences, entryTarget.entry.start, entryTarget.entry.end, zone)
+        : null
+    if (landsOn && landsOn.id !== alreadyOn?.id) {
+      error = `Cannot book work on ${absenceSpanText(landsOn)}: ${absenceTypeLabel(landsOn.absenceType)}`
+      return
+    }
     busy = true
     error = null
     // A new Time entry is drawn as a temporary one while Clockodo books it;

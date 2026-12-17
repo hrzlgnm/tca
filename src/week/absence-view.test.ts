@@ -1,0 +1,742 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+// Booking and showing Absences (#128).
+
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { AbsenceView, OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../api'
+import { absenceDateText, absenceSpanText } from './absence'
+import { columns, weekDays } from './layout'
+import WeekView from './WeekView.svelte'
+
+type Args = Record<string, unknown>
+
+const calendars = [{ id: 1, accountId: 1, name: 'Work', gone: false, readOnly: false }]
+const ada: TimeTrackerStatus = {
+  email: 'ada@example.org',
+  userName: 'Ada',
+  needsLogin: false,
+  editLock: null,
+}
+
+function timed(title: string, startUtc: string, endUtc: string): OccurrenceView {
+  const at = (instantUtc: string) => ({ local: '', zoneId: 'UTC', instantUtc })
+  return {
+    id: { calendarId: 1, uid: title, recurrenceId: null },
+    title,
+    allDay: false,
+    start: at(startUtc),
+    end: at(endUtc),
+    isSeries: false,
+    isFirst: false,
+    isOverride: false,
+    isInvitation: false,
+    foreignZone: false,
+    readOnly: false,
+    calendarReadOnly: false,
+    calendarDisabled: false,
+    declined: false,
+    pending: false,
+    conflict: false,
+    trackedEntryId: null,
+  }
+}
+
+const mockups: TimeEntryView = {
+  id: 1,
+  start: '2026-12-14T08:00:00Z',
+  end: '2026-12-14T09:00:00Z',
+  customer: 'Acme',
+  project: 'Website',
+  service: 'Design',
+  text: 'Mockups',
+  billable: true,
+  clipped: false,
+  customerId: 1,
+  projectId: 10,
+  subprojectId: null,
+  serviceId: 5,
+}
+
+/** The Absence Clockodo answers a booking with: enquired, not approved. */
+const bookedAbsence: AbsenceView = {
+  id: 77,
+  startDate: '2026-12-16',
+  endDate: '2026-12-18',
+  absenceType: 1,
+  status: 'enquired',
+  halfDay: false,
+  note: 'Christmas',
+  countDays: 3,
+}
+
+interface Served {
+  tracker?: TimeTrackerStatus | null
+  entries?: TimeEntryView[]
+  occurrences?: OccurrenceView[]
+  absences?: AbsenceView[]
+  bookedAbsence?: AbsenceView
+  bookError?: unknown
+  /** The booking pickers the dialog stepper walks. */
+  pickers?: unknown
+  /** Rejects the Clockodo refresh, as offline does: the cache stays. */
+  refreshError?: unknown
+  /** What `delete_time_entry` rejects with. */
+  deleteError?: unknown
+  /** Holds `book_absence` answers until resolved. */
+  bookGate?: Promise<void>
+}
+
+function serve(served: Served) {
+  const calls: [string, Args][] = []
+  const liveEntries = (served.entries ?? []).map((one) => ({ ...one }))
+  const liveAbsences = (served.absences ?? []).map((one) => ({ ...one }))
+  mockIPC(
+    (cmd, args) => {
+      calls.push([cmd, args as Args])
+      switch (cmd) {
+        case 'list_calendars':
+          return calendars
+        case 'get_range':
+          return {
+            occurrences: served.occurrences ?? [],
+            timeEntries: liveEntries,
+            absences: liveAbsences,
+          }
+        case 'sync_activity':
+          return false
+        case 'sync_outcomes':
+          return []
+        case 'acknowledge_sync_outcome':
+          return true
+        case 'get_clockodo_status':
+          return served.tracker ?? null
+        case 'refresh_time_entries':
+          if (served.refreshError) throw served.refreshError
+          return null
+        case 'get_occurrence': {
+          const { id } = args as { id: OccurrenceView['id'] }
+          const occurrence = (served.occurrences ?? []).find((one) => one.id.uid === id.uid)
+          return {
+            occurrence,
+            calendarName: 'Work',
+            location: null,
+            originalZone: null,
+            organizer: null,
+            attendees: [],
+            replyState: null,
+          }
+        }
+        case 'book_absence': {
+          if (served.bookError) throw served.bookError
+          const made = served.bookedAbsence ?? bookedAbsence
+          const answer = () => {
+            if (!liveAbsences.some((one) => one.id === made.id)) liveAbsences.push({ ...made })
+            return made
+          }
+          return served.bookGate ? served.bookGate.then(answer) : answer()
+        }
+        case 'get_clockodo_pickers':
+        case 'get_clockodo_booking_pickers':
+          return served.pickers ?? { customers: [], projects: [], subprojects: [], services: [] }
+        case 'get_customer_booking_preferences':
+          return []
+        case 'get_tracking_suggestion':
+          return null
+        case 'get_last_used_choice':
+          return null
+        case 'update_time_entry':
+          return { entry: mockups, occurrenceId: null }
+        case 'delete_time_entry': {
+          if (served.deleteError) throw served.deleteError
+          const { entryId } = args as { entryId: number }
+          const index = liveEntries.findIndex((one) => one.id === entryId)
+          if (index >= 0) liveEntries.splice(index, 1)
+          return null
+        }
+        case 'book_tracking':
+          return { entry: { ...mockups, id: 900 }, occurrenceId: null }
+      }
+      throw new Error(`unexpected command ${cmd}`)
+    },
+    { shouldMockEvents: true },
+  )
+  return calls
+}
+
+beforeEach(() => {
+  localStorage.clear()
+  // Wednesday, December 16th, 2026, 10:30 UTC.
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-16T10:30:00Z') })
+})
+
+afterEach(async () => {
+  cleanup()
+  await new Promise((resolve) => setTimeout(resolve))
+  clearMocks()
+  vi.useRealTimers()
+})
+
+test('the palette shortcut opens the form on today, books, and offers no Undo', async () => {
+  const calls = serve({ tracker: ada })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: 'Absence starting Monday' })
+
+  await fireEvent.keyDown(window, { key: 'a' })
+  const dialog = await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  const start = screen.getByLabelText(/Start date/)
+  // Today, in the week shown, is the form's start.
+  expect(start).toHaveProperty('value', '2026-12-16')
+  // The type dropdown is the app's own: a trigger naming the current type.
+  expect(screen.getByRole('button', { name: /^Type/ }).textContent).toContain('Holiday from quota')
+  await fireEvent.input(screen.getByLabelText(/End date/), { target: { value: '2026-12-18' } })
+  const noteInput = screen.getByLabelText(/^Note/)
+  // No UTF-16 maxlength: the 512-character limit is checked on submit.
+  expect(noteInput.getAttribute('maxlength')).toBeNull()
+  await fireEvent.input(noteInput, { target: { value: 'Christmas' } })
+  await fireEvent.input(screen.getByLabelText(/Public note/), {
+    target: { value: 'Office closed' },
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_absence'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_absence')!
+  expect(args.booking).toEqual({
+    absenceType: 1,
+    startDate: '2026-12-16',
+    endDate: '2026-12-18',
+    halfDay: false,
+    countHours: null,
+    sickNote: false,
+    note: 'Christmas',
+    publicNote: 'Office closed',
+    expectedLogin: 'ada@example.org',
+  })
+  // The status Clockodo assigned is the one named; the booking is
+  // read-only afterwards, with no Undo offered.
+  expect(await screen.findByText(/enquired — awaiting approval/)).toBeTruthy()
+  expect(dialog).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Undo|Redo/ })).toBeNull()
+  expect(calls.map(([cmd]) => cmd)).not.toContain('delete_absence')
+  // The booked Absence joins the All-day strip at once, as one bar for its
+  // whole span.
+  expect(
+    await screen.findAllByRole('button', { name: /Holiday from quota, enquired/ }),
+  ).toHaveLength(1)
+})
+
+test('a day header opens the form on that day, and Esc books nothing', async () => {
+  const calls = serve({ tracker: ada })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  expect(screen.getByLabelText(/Start date/)).toHaveProperty('value', '2026-12-14')
+
+  await fireEvent.keyDown(dialog, { key: 'Escape' })
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeNull(),
+  )
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_absence')
+})
+
+test('half-day, hours and sick-note fields follow the chosen type and dates', async () => {
+  serve({ tracker: ada })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+
+  expect(screen.getByLabelText(/Half day/)).toBeTruthy()
+  expect(screen.queryByLabelText(/Hours/)).toBeNull()
+  expect(screen.queryByLabelText(/Sick note/)).toBeNull()
+
+  const pickType = async (label: string) => {
+    await fireEvent.click(screen.getByRole('button', { name: /^Type/ }))
+    await fireEvent.click(await screen.findByRole('button', { name: label }))
+  }
+  await pickType('Reduction of overtime')
+  expect(screen.getByLabelText(/Hours/)).toBeTruthy()
+  expect(screen.queryByLabelText(/Half day/)).toBeNull()
+
+  await pickType('Sick day')
+  expect(screen.getByLabelText(/Sick note/)).toBeTruthy()
+  expect(screen.queryByLabelText(/Hours/)).toBeNull()
+  expect(screen.getByLabelText(/Half day/)).toBeTruthy()
+
+  // A multi-day span takes the half-day choice away.
+  await fireEvent.input(screen.getByLabelText(/End date/), { target: { value: '2026-12-18' } })
+  expect(screen.queryByLabelText(/Half day/)).toBeNull()
+
+  // An end before the start is refused in the form, with nothing booked.
+  await fireEvent.input(screen.getByLabelText(/End date/), { target: { value: '2026-12-13' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
+  expect((await screen.findByRole('alert')).textContent).toContain(
+    'end date is before the start date',
+  )
+})
+
+test('booked Absences shade their days, suppress untracked time, and open read-only', async () => {
+  const holiday: AbsenceView = {
+    id: 1,
+    startDate: '2026-12-14',
+    endDate: '2026-12-16',
+    absenceType: 1,
+    status: 'approved',
+    halfDay: false,
+    note: 'Christmas',
+    countDays: 3,
+  }
+  const sickHalf: AbsenceView = {
+    id: 2,
+    startDate: '2026-12-17',
+    endDate: '2026-12-17',
+    absenceType: 4,
+    status: 'enquired',
+    halfDay: true,
+    sickNote: true,
+  }
+  serve({
+    tracker: ada,
+    absences: [holiday, sickHalf],
+    // A Time entry gives Monday a lane to draw in.
+    entries: [mockups],
+    occurrences: [
+      timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
+      timed('Review', '2026-12-17T14:00:00Z', '2026-12-17T15:00:00Z'),
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  // One bar per Absence in the All-day strip, spanning its dates.
+  const chips = await screen.findAllByRole('button', { name: /Holiday from quota, approved/ })
+  expect(chips).toHaveLength(1)
+  const chip = chips[0]
+  const halfChip = await screen.findByRole('button', { name: /Sick day, enquired/ })
+  expect(halfChip.className).toContain('enquired')
+  // The sick-day family reads in the danger tone; leave does not.
+  expect(halfChip.className).toContain('sick')
+  expect(chip.className).not.toContain('sick')
+  // Monday's planned hour is covered by the Absence, so it is not
+  // hatched as untracked even though the lane is drawn there.
+  expect(screen.queryAllByText('not tracked')).toHaveLength(0)
+
+  await fireEvent.click(chip)
+  const details = await screen.findByRole('dialog', { name: /Absence: Holiday from quota/ })
+  expect(details.textContent).toContain(absenceSpanText(holiday))
+  expect(details.textContent).toContain('approved')
+  expect(details.textContent).toContain('Christmas')
+})
+
+test('tracked time on the span warns without blocking the booking', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  expect(screen.getByText(/already have tracked time/).textContent).toContain(
+    'already have tracked time',
+  )
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_absence'))
+})
+
+test('the warned tracked entry is listed and can be removed from the tracker', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+
+  // Listed in the form with its time, Project and Service.
+  const form = screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  expect(within(form).getByText(/08:00–09:00/).textContent).toContain('Website · Design')
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('delete_time_entry'))
+  const [, args] = calls.find(([cmd]) => cmd === 'delete_time_entry')!
+  expect(args).toEqual({ entryId: 1, zone: 'UTC' })
+  // The warning goes with it, and the Absence form stays open.
+  await waitFor(() => expect(screen.queryByText(/already have tracked time/)).toBeNull())
+  expect(screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeTruthy()
+})
+
+test('a sick day blocks booking work on its days, naming the Absence', async () => {
+  const sick: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-16',
+    endDate: '2026-12-16',
+    absenceType: 4,
+    status: 'approved',
+    halfDay: false,
+  }
+  serve({ tracker: ada, absences: [sick] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Sick day, approved/ })
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect((await screen.findByRole('alert')).textContent).toContain(
+    `Cannot book work on ${absenceDateText('2026-12-16')}: Sick day`,
+  )
+  expect(screen.queryByRole('dialog', { name: 'Book a Time entry in Clockodo' })).toBeNull()
+})
+
+test('a blocked day shows a not-allowed surface that refuses a lane drag', async () => {
+  const sick: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    absenceType: 4,
+    status: 'approved',
+    halfDay: false,
+  }
+  // A Time entry draws Monday's lane, where the press would otherwise book.
+  serve({ tracker: ada, absences: [sick], entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Sick day, approved/ })
+  const overlay = document.querySelector('.absence-block') as HTMLElement
+  expect(overlay).toBeTruthy()
+  expect(overlay.title).toContain('Sick day')
+  expect(getComputedStyle(overlay).cursor).toBe('not-allowed')
+
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const column = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+  const x = ((column.left + column.width * 0.82) / 100) * WIDTH
+  // The press lands on the overlay, as the pointer would.
+  await fireEvent.pointerDown(overlay, { clientX: x, clientY: 12 * HOUR, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { clientX: x, clientY: 14 * HOUR, pointerId: 1 })
+  expect(screen.queryByTestId('lane-preview')).toBeNull()
+  await fireEvent.pointerUp(grid, { clientX: x, clientY: 14 * HOUR, pointerId: 1 })
+  expect(screen.queryByRole('dialog', { name: 'Book a Time entry in Clockodo' })).toBeNull()
+})
+
+test('a Time entry drag onto a blocked day previews nothing and applies nothing', async () => {
+  const sick: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-15',
+    endDate: '2026-12-15',
+    absenceType: 4,
+    status: 'approved',
+    halfDay: false,
+  }
+  const calls = serve({ tracker: ada, absences: [sick], entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const dayColumns = columns(weekDays('2026-12-16'), '2026-12-16')
+  const point = (day: number, hours: number) => ({
+    clientX: ((dayColumns[day].left + dayColumns[day].width * 0.82) / 100) * WIDTH,
+    clientY: hours * HOUR,
+  })
+  const from = point(0, 8.5)
+  // Tuesday, the sick day.
+  const to = point(1, 8.5)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  expect(screen.queryByTestId('entry-preview')).toBeNull()
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+
+  expect((await screen.findByRole('alert')).textContent).toContain('Cannot move work onto')
+  expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
+})
+
+test('the booking dialog refuses moving its span onto a blocked day', async () => {
+  const sick: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-15',
+    endDate: '2026-12-15',
+    absenceType: 4,
+    status: 'approved',
+    halfDay: false,
+  }
+  const calls = serve({
+    tracker: ada,
+    absences: [sick],
+    pickers: {
+      customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+      projects: [],
+      subprojects: [],
+      services: [{ id: 5, name: 'Meetings' }],
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Sick day, approved/ })
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  const day = screen.getByLabelText('Day')
+  await fireEvent.input(day, { target: { value: '2026-12-15' } })
+  await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
+
+  expect(screen.getByRole('alert').textContent).toContain('Cannot book work on')
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+})
+
+test('a half day blocks only its morning for booking', async () => {
+  const sickHalf: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    absenceType: 4,
+    status: 'approved',
+    halfDay: true,
+  }
+  serve({ tracker: ada, absences: [sickHalf], entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Sick day, approved/ })
+  const overlay = document.querySelector('.absence-block') as HTMLElement
+  // The first half of the day only.
+  expect(overlay.style.height).toBe(`${12 * 60}px`)
+})
+
+test('home office is an Absence on a working day: booking stays allowed', async () => {
+  const homeOffice: AbsenceView = {
+    id: 6,
+    startDate: '2026-12-16',
+    endDate: '2026-12-16',
+    absenceType: 8,
+    status: 'approved',
+    halfDay: false,
+  }
+  serve({ tracker: ada, absences: [homeOffice] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Home office, approved/ })
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect(await screen.findByRole('dialog', { name: 'Book a Time entry in Clockodo' })).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('c is not offered for an Event on a sick day, and does nothing', async () => {
+  const sick: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-16',
+    endDate: '2026-12-16',
+    absenceType: 4,
+    status: 'enquired',
+    halfDay: false,
+  }
+  serve({
+    tracker: ada,
+    absences: [sick],
+    occurrences: [timed('Planning', '2026-12-16T10:00:00Z', '2026-12-16T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Planning/ })
+
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  // The status line offers no track key for it.
+  expect(screen.queryByText('track')).toBeNull()
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(screen.queryByRole('dialog', { name: /Track “Planning”/ })).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('c stays offered for an Event on a home office day', async () => {
+  const homeOffice: AbsenceView = {
+    id: 6,
+    startDate: '2026-12-16',
+    endDate: '2026-12-16',
+    absenceType: 8,
+    status: 'approved',
+    halfDay: false,
+  }
+  serve({
+    tracker: ada,
+    absences: [homeOffice],
+    occurrences: [timed('Planning', '2026-12-16T10:00:00Z', '2026-12-16T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Planning/ })
+
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(await screen.findByRole('dialog', { name: 'Track “Planning” in Clockodo' })).toBeTruthy()
+})
+
+test('offline, the last fetched Absences stay visible from the cache', async () => {
+  serve({
+    tracker: ada,
+    refreshError: { kind: 'network', message: 'offline' },
+    absences: [{ ...bookedAbsence, startDate: '2026-12-14', endDate: '2026-12-14' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  expect(await screen.findByRole('button', { name: /Holiday from quota, enquired/ })).toBeTruthy()
+})
+
+test('with no tracker connected, no Absence shows and none can be booked', async () => {
+  serve({
+    tracker: null,
+    absences: [{ ...bookedAbsence, startDate: '2026-12-14', endDate: '2026-12-14' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  // The week behaves as Calendar: no lane, no chips, no day-header button.
+  await screen.findAllByRole('columnheader')
+  expect(screen.queryByRole('button', { name: /Holiday from quota/ })).toBeNull()
+  expect(screen.queryAllByRole('button', { name: /Absence starting/ })).toHaveLength(0)
+  await fireEvent.keyDown(window, { key: 'a' })
+  expect(screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeNull()
+})
+
+test('a tracker that needs login greys Absences and offers no booking', async () => {
+  serve({
+    tracker: { ...ada, needsLogin: true },
+    absences: [{ ...bookedAbsence, startDate: '2026-12-14', endDate: '2026-12-14' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  const chip = await screen.findByRole('button', { name: /Holiday from quota/ })
+  expect(chip.className).toContain('stale')
+  expect(screen.queryAllByRole('button', { name: /Absence starting/ })).toHaveLength(0)
+
+  await fireEvent.keyDown(window, { key: 'a' })
+  expect(screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeNull()
+})
+
+test('a failed removal resyncs the lane and keeps the error visible', async () => {
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    deleteError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('refresh_time_entries'))
+  const cmds = calls.map(([cmd]) => cmd)
+  const deleted = cmds.indexOf('delete_time_entry')
+  expect(cmds.lastIndexOf('refresh_time_entries')).toBeGreaterThan(deleted)
+  expect(screen.getByRole('alert').textContent).toContain('Clockodo did not answer')
+})
+
+test('Ctrl-copying an entry onto its own blocked Absence day is refused', async () => {
+  const sick: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    absenceType: 4,
+    status: 'approved',
+    halfDay: false,
+  }
+  const calls = serve({ tracker: ada, absences: [sick], entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const column = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+  const x = ((column.left + column.width * 0.82) / 100) * WIDTH
+  await fireEvent.pointerDown(run, { clientX: x, clientY: 8.5 * HOUR, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { clientX: x, clientY: 10 * HOUR, ctrlKey: true, pointerId: 1 })
+  // A copy is new work: the "already on this Absence" exception is an
+  // edit's, so the preview agrees with the refused drop.
+  expect(screen.queryByTestId('entry-preview')).toBeNull()
+  await fireEvent.pointerUp(run, { clientX: x, clientY: 10 * HOUR, ctrlKey: true, pointerId: 1 })
+
+  expect((await screen.findByRole('alert')).textContent).toContain('Cannot move work onto')
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+})
+
+test('Enter on a focused Absence bar does not open the selected Event', async () => {
+  const holiday: AbsenceView = {
+    id: 1,
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    absenceType: 1,
+    status: 'approved',
+    halfDay: false,
+  }
+  const calls = serve({
+    tracker: ada,
+    absences: [holiday],
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+
+  const bar = await screen.findByRole('button', { name: /Holiday from quota, approved/ })
+  await fireEvent.keyDown(bar, { key: 'Enter' })
+  expect(calls.map(([cmd]) => cmd)).not.toContain('get_occurrence')
+})
+
+test('an outside press while booking keeps the form open', async () => {
+  let release!: () => void
+  serve({ tracker: ada, bookGate: new Promise<void>((resolve) => (release = resolve)) })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  const form = () => screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  await form()
+  await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
+  // In flight: the busy form cannot be dismissed by an outside press,
+  // so a later uncertain answer still reaches it.
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Book Absence' })).toBeNull())
+  await fireEvent.pointerDown(document.body)
+  expect(form()).toBeTruthy()
+
+  release()
+  await waitFor(() => expect(form()).toBeNull())
+})
+
+test('an overtime reduction does not block work booking', async () => {
+  const overtime: AbsenceView = {
+    id: 9,
+    startDate: '2026-12-16',
+    endDate: '2026-12-16',
+    absenceType: 3,
+    status: 'approved',
+    halfDay: false,
+    countHours: 2,
+  }
+  serve({ tracker: ada, absences: [overtime] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Reduction of overtime, approved/ })
+  // Its hours sit at no known time of day: no blocked surface, and booking opens.
+  expect(document.querySelector('.absence-block')).toBeNull()
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect(await screen.findByRole('dialog', { name: 'Book a Time entry in Clockodo' })).toBeTruthy()
+})
+
+test('a half-day Absence only clashes with the morning', async () => {
+  const afternoon = {
+    ...mockups,
+    start: '2026-12-14T14:00:00Z',
+    end: '2026-12-14T15:00:00Z',
+  }
+  serve({ tracker: ada, entries: [afternoon] })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  expect(screen.getByText(/already have tracked time/)).toBeTruthy()
+  await fireEvent.click(screen.getByLabelText(/Half day/))
+  await waitFor(() => expect(screen.queryByText(/already have tracked time/)).toBeNull())
+})
+
+test('an uncertain booking resyncs the lane and keeps its message', async () => {
+  const calls = serve({
+    tracker: ada,
+    bookError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
+
+  const cmds = calls.map(([cmd]) => cmd)
+  await waitFor(() =>
+    expect(cmds.lastIndexOf('refresh_time_entries')).toBeGreaterThan(cmds.indexOf('book_absence')),
+  )
+  expect(screen.getByRole('alert').textContent).toContain('Clockodo did not answer')
+  // Latched: the same form never posts again.
+  expect(screen.getByRole('button', { name: 'Book Absence' }).hasAttribute('disabled')).toBe(true)
+})
