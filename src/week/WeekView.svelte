@@ -1455,6 +1455,7 @@
     length: number,
   ) {
     const owner = show(occurrence, start, end, length)
+    queuedPreviews.set(key(occurrence), { owner, preview: moved.get(key(occurrence))! })
     const fields: EventFields = { start, end }
     const sent = moving.then(() =>
       change(
@@ -1542,6 +1543,9 @@
    * settles only the preview it drew. */
   const previewOwners = new Map<string, number>()
   let previewGeneration = 0
+  /** The preview of each write still queued, so a cancelled drag can put
+   * it back instead of leaving the core's older position. */
+  const queuedPreviews = new Map<string, { owner: number; preview: Preview }>()
 
   function unmove(occurrence: OccurrenceView) {
     previewOwners.delete(key(occurrence))
@@ -1561,7 +1565,20 @@
     return owner
   }
   function settlePreview(occurrence: OccurrenceView, owner: number) {
-    if (previewOwners.get(key(occurrence)) === owner) unmove(occurrence)
+    const k = key(occurrence)
+    if (queuedPreviews.get(k)?.owner === owner) queuedPreviews.delete(k)
+    if (previewOwners.get(k) === owner) unmove(occurrence)
+  }
+  /** Puts back the preview a cancelled drag took away: a staged Series
+   * first, else the write still queued for the card. */
+  function restorePreview(occurrence: OccurrenceView) {
+    restoreStagedPreview(occurrence)
+    const k = key(occurrence)
+    if (moved.has(k)) return
+    const queued = queuedPreviews.get(k)
+    if (!queued) return
+    moved = new Map(moved).set(k, queued.preview)
+    previewOwners.set(k, queued.owner)
   }
 
   // Keyboard nudges draw at once and save in order: the next press reads
@@ -1819,7 +1836,7 @@
     suppressLaneClick = false
     if (drag?.occurrence) {
       unmove(drag.occurrence)
-      restoreStagedPreview(drag.occurrence)
+      restorePreview(drag.occurrence)
     } else if (drag) ghost = null
     drag = null
   }
@@ -1981,7 +1998,9 @@
     } else if (occurrence && movable(occurrence)) {
       if (drag.kind === 'resize') {
         const end = point > origin.start ? point : shiftWall(origin.start, SNAP)
-        show(occurrence, origin.start, end, wallMinutes(origin.start, end))
+        const length =
+          span(at(occurrence, origin.start, end))?.length ?? wallMinutes(origin.start, end)
+        show(occurrence, origin.start, end, length)
       } else {
         const start = shiftWall(point, -drag.grip)
         show(occurrence, start, shiftWall(start, origin.length), origin.length)
@@ -2032,14 +2051,14 @@
     // keeps its preview (restored below by the caller shape).
     if (!point) {
       unmove(occurrence)
-      return restoreStagedPreview(occurrence)
+      return restorePreview(occurrence)
     }
     const preview = moved.get(key(occurrence))
     const times = span(preview?.card ?? occurrence)
     select(occurrence)
     if (!times || (times.start === was.origin.start && times.end === was.origin.end)) {
       unmove(occurrence)
-      return restoreStagedPreview(occurrence)
+      return restorePreview(occurrence)
     }
     commitMove(occurrence, times.start, times.end, undefined, preview?.length)
   }
@@ -3604,7 +3623,10 @@
     margin: 0;
     display: flex;
     align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
     gap: 6px;
+    max-width: calc(100vw - 28px);
     padding: 6px 12px;
     border-radius: 10px;
     background: var(--surface);

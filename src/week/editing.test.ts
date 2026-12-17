@@ -482,6 +482,44 @@ test('a drag started after a nudge begins from the drawn position', async () => 
   ])
 })
 
+test('cancelling a drag leaves a queued nudge preview in place', async () => {
+  let current = standup()
+  const answers: (() => void)[] = []
+  serve([], {
+    get_range: () => ({ occurrences: [current] }),
+    update_event: (args) => {
+      const { start, end } = args.fields as { start: string; end: string }
+      const moved = timed('Standup', `${start}:00Z`, `${end}:00Z`)
+      return new Promise<MutationResult>((resolve) => {
+        answers.push(() => {
+          current = moved
+          resolve(result([moved]))
+        })
+      })
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+  const label = () => screen.getByRole('article', { current: true }).getAttribute('aria-label')
+  expect(label()).toBe('Standup, 09:15–09:30')
+
+  sizeGrid()
+  const card = screen.getByRole('article', { current: true })
+  card.getBoundingClientRect = () => new DOMRect(0, 9.25 * HOUR, 50, 15)
+  const grid = document.querySelector('.grid')!
+  await fireEvent.pointerDown(card, { ...point(2, 9.25), button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { ...point(2, 10), pointerId: 1 })
+  expect(label()).toBe('Standup, 10:00–10:15')
+
+  // The gesture is taken over: the drag preview goes, the nudge's stays.
+  await fireEvent.pointerCancel(grid, { pointerId: 1 })
+  expect(label()).toBe('Standup, 09:15–09:30')
+  answers[0]()
+  await waitFor(() => expect(label()).toBe('Standup, 09:15–09:30'))
+})
+
 test('a Series nudge stages on the card and asks its scope once, this one first', async () => {
   const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
     id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
