@@ -343,6 +343,11 @@ test('a nudge draws at once, and quick presses accumulate on the card', async ()
   await waitFor(() => expect(answers).toHaveLength(2))
   answers[1]()
   await waitFor(() => expect(label()).toBe('Standup, 09:30–09:45'))
+  // A settled write clears its preview: a later core change shows through.
+  current = timed('Standup', '2026-12-16T10:00:00Z', '2026-12-16T10:15:00Z')
+  await emit('calendarChanged', { calendarIds: [1] })
+  await waitFor(() => expect(label()).toBe('Standup, 10:00–10:15'))
+  expect(document.querySelector('.status')?.textContent).toContain('10:00–10:15')
   expect(screen.getAllByRole('article', { name: /Standup/ })).toHaveLength(1)
   expect(sent.filter(([cmd]) => cmd === 'update_event').map(([, args]) => args.fields)).toEqual([
     { start: '2026-12-16T09:15', end: '2026-12-16T09:30' },
@@ -386,6 +391,11 @@ test('Alt+Shift draws the resized end at once, and quick presses accumulate it',
     { start: '2026-12-16T09:00', end: '2026-12-16T09:30' },
     { start: '2026-12-16T09:00', end: '2026-12-16T09:45' },
   ])
+  // The settled resize preview clears too.
+  current = timed('Standup', '2026-12-16T10:00:00Z', '2026-12-16T10:15:00Z')
+  await emit('calendarChanged', { calendarIds: [1] })
+  await waitFor(() => expect(label()).toBe('Standup, 10:00–10:15'))
+  expect(document.querySelector('.status')?.textContent).toContain('10:00–10:15')
 })
 
 test('a failed nudge takes its preview back and shows the error', async () => {
@@ -518,6 +528,75 @@ test('cancelling a drag leaves a queued nudge preview in place', async () => {
   expect(label()).toBe('Standup, 09:15–09:30')
   answers[0]()
   await waitFor(() => expect(label()).toBe('Standup, 09:15–09:30'))
+})
+
+test('a drag after a fall-back nudge keeps the length the card kept', async () => {
+  vi.setSystemTime(new Date('2026-10-25T10:00:00Z'))
+  // 02:30 summer time to 02:15 winter time, Berlin: 45 real minutes.
+  let current = timed('Shift', '2026-10-25T00:30:00Z', '2026-10-25T01:15:00Z')
+  const answers: (() => void)[] = []
+  const sent = serve([], {
+    get_range: () => ({ occurrences: [current] }),
+    update_event: (args) => {
+      const { start, end } = args.fields as { start: string; end: string }
+      const moved = timed('Shift', `${start}:00Z`, `${end}:00Z`)
+      return new Promise<MutationResult>((resolve) => {
+        answers.push(() => {
+          current = moved
+          resolve(result([moved]))
+        })
+      })
+    },
+  })
+  render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Shift/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+  const card = screen.getByRole('article', { current: true })
+  expect(card.getAttribute('aria-label')).toBe('Shift, 02:45–03:30')
+
+  sizeGrid()
+  card.getBoundingClientRect = () => new DOMRect(0, 2.75 * HOUR, 50, 15)
+  // Sunday 25th is the last shown day: drop the card at 04:00.
+  await drag(card, point(6, 2.75), point(6, 4))
+  answers[0]()
+  await waitFor(() => expect(sent.filter(([cmd]) => cmd === 'update_event')).toHaveLength(2))
+  expect(sent.filter(([cmd]) => cmd === 'update_event')[1][1].fields).toEqual({
+    start: '2026-10-25T04:00',
+    end: '2026-10-25T04:45',
+  })
+  answers[1]()
+})
+
+test('a queued nudge keeps the zone its wall times were computed in', async () => {
+  let current = standup()
+  const answers: (() => void)[] = []
+  const sent = serve([], {
+    get_range: () => ({ occurrences: [current] }),
+    update_event: (args) => {
+      const { start, end } = args.fields as { start: string; end: string }
+      const moved = timed('Standup', `${start}:00Z`, `${end}:00Z`)
+      return new Promise<MutationResult>((resolve) => {
+        answers.push(() => {
+          current = moved
+          resolve(result([moved]))
+        })
+      })
+    },
+  })
+  const view = render(WeekView, { zone: 'Europe/Berlin' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+  await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+  // The display zone changes while the second write waits.
+  await view.rerender({ zone: 'UTC' })
+  answers[0]()
+  await waitFor(() => expect(sent.filter(([cmd]) => cmd === 'update_event')).toHaveLength(2))
+  expect(
+    sent.filter(([cmd]) => cmd === 'update_event').map(([, args]) => args.displayZone),
+  ).toEqual(['Europe/Berlin', 'Europe/Berlin'])
+  answers[1]()
 })
 
 test('a Series nudge stages on the card and asks its scope once, this one first', async () => {

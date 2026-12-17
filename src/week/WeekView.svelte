@@ -1454,13 +1454,16 @@
     scope: Scope,
     length: number,
   ) {
+    // The wall times were computed in this zone; keep it even if the
+    // display zone changes while the write waits behind earlier ones.
+    const targetZone = zone
     const owner = show(occurrence, start, end, length)
     queuedPreviews.set(key(occurrence), { owner, preview: moved.get(key(occurrence))! })
     const fields: EventFields = { start, end }
     const sent = moving.then(() =>
       change(
         `Moved “${occurrence.title}”`,
-        () => updateEvent(occurrence.id, fields, scope, zone),
+        () => updateEvent(occurrence.id, fields, scope, targetZone),
         start,
       ).finally(() => settlePreview(occurrence, owner)),
     )
@@ -1817,7 +1820,9 @@
     if (occurrence) {
       const times = span(occurrence)
       if (!times) return
-      origin = times
+      // A keyboard preview keeps a length its wall span may not show
+      // across a fall-back; the drag must start from that length.
+      origin = { ...times, length: moved.get(key(occurrence))?.length ?? times.length }
       const box = card!.getBoundingClientRect()
       kind = movable(occurrence) && event.clientY > box.bottom - 6 ? 'resize' : 'move'
     }
