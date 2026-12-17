@@ -29,9 +29,9 @@ afterEach(async () => {
   clearMocks()
 })
 
-test('settings show current names, stale saved values and an accessible disabled control', async () => {
+test('settings show current names, stale saved values and an accessible hide-from-picker control', async () => {
   const calls: [string, Record<string, unknown>][] = []
-  let disabledState = true
+  let hiddenFromPickerState = true
   mockIPC(
     (cmd, args) => {
       calls.push([cmd, args as Record<string, unknown>])
@@ -46,7 +46,7 @@ test('settings show current names, stale saved values and an accessible disabled
               project: 'Old project name',
               serviceId: 99,
               service: 'Archived service',
-              disabled: disabledState,
+              hiddenFromPicker: hiddenFromPickerState,
             },
           ]
         case 'get_clockodo_pickers':
@@ -64,8 +64,8 @@ test('settings show current names, stale saved values and an accessible disabled
             subprojects: [],
             services: [{ id: 5, name: 'Meetings' }],
           }
-        case 'set_customer_booking_disabled':
-          disabledState = (args as { disabled: boolean }).disabled
+        case 'set_customer_hidden_from_picker':
+          hiddenFromPickerState = (args as { hiddenFromPicker: boolean }).hiddenFromPicker
           return null
       }
       throw new Error(`unexpected command ${cmd}`)
@@ -75,11 +75,11 @@ test('settings show current names, stale saved values and an accessible disabled
 
   render(TimeCustomerSettings, colorProps)
   expect(await screen.findByText('Acme')).toBeTruthy()
-  const disabled = screen.getByRole('checkbox', { name: 'Hide Acme from booking choices' })
-  await waitFor(() => expect((disabled as HTMLInputElement).checked).toBe(true))
+  const hide = screen.getByRole('checkbox', { name: 'Hide Acme from booking picker' })
+  await waitFor(() => expect((hide as HTMLInputElement).checked).toBe(true))
   const choices = screen.getByText('Show color and booking choices').closest('details')
   expect(choices?.open).toBe(false)
-  await fireEvent.click(disabled)
+  await fireEvent.click(hide)
   await waitFor(() => expect(choices?.open).toBe(true))
 
   const project = await screen.findByRole('combobox', { name: 'Default Project for Acme' })
@@ -93,8 +93,8 @@ test('settings show current names, stale saved values and an accessible disabled
 
   await waitFor(() => {
     expect(calls).toContainEqual([
-      'set_customer_booking_disabled',
-      { customerId: 1, disabled: false },
+      'set_customer_hidden_from_picker',
+      { customerId: 1, hiddenFromPicker: false },
     ])
   })
 })
@@ -116,7 +116,7 @@ test('stale defaults can be cleared when current Clockodo picker data is unavail
               project: projectDefaultSet ? 'Archived project' : null,
               serviceId: null,
               service: null,
-              disabled: false,
+              hiddenFromPicker: false,
             },
           ]
         case 'get_clockodo_pickers':
@@ -156,7 +156,7 @@ test('customers missing from the current bookable list are not customizable', as
               project: 'Old project',
               serviceId: null,
               service: null,
-              disabled: false,
+              hiddenFromPicker: false,
             },
           ]
         case 'get_clockodo_pickers':
@@ -210,7 +210,7 @@ test('rejected preference changes restore their controls', async () => {
               project: 'Website',
               serviceId: 5,
               service: 'Meetings',
-              disabled: false,
+              hiddenFromPicker: false,
             },
           ]
         case 'get_clockodo_pickers':
@@ -240,7 +240,7 @@ test('rejected preference changes restore their controls', async () => {
           }
         case 'set_customer_booking_project_default':
         case 'set_customer_booking_service_default':
-        case 'set_customer_booking_disabled':
+        case 'set_customer_hidden_from_picker':
           throw { kind: 'validation', message: 'Preference rejected' }
       }
       throw new Error(`unexpected command ${cmd}`)
@@ -264,10 +264,10 @@ test('rejected preference changes restore their controls', async () => {
   await screen.findByText('Preference rejected')
   await waitFor(() => expect(service.value).toBe('service:5'))
 
-  const disabled = screen.getByRole('checkbox', {
-    name: 'Hide Acme from booking choices',
+  const hide = screen.getByRole('checkbox', {
+    name: 'Hide Acme from booking picker',
   }) as HTMLInputElement
-  await fireEvent.click(disabled)
+  await fireEvent.click(hide)
   await screen.findByText('Preference rejected')
-  await waitFor(() => expect(disabled.checked).toBe(false))
+  await waitFor(() => expect(hide.checked).toBe(false))
 })

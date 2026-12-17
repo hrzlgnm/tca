@@ -116,8 +116,8 @@
   let changing = $state(false)
   let busy = $state(false)
   let error = $state<string | null>(null)
-  let disabledRememberedCustomer = $state(false)
-  let disabledRememberedName = $state('')
+  let hiddenRememberedCustomer = $state(false)
+  let hiddenRememberedName = $state('')
   let preferenceNotices = $state<string[]>([])
   let customerPickedExplicitly = $state(false)
 
@@ -382,14 +382,15 @@
   function seedFrom(remembered: Choice) {
     customerPickedExplicitly = false
     const usable = pickers ? usableChoice(pickers, remembered) : {}
-    const disabledPreference =
+    const hiddenPreference =
       entryTarget?.apply === 'update'
         ? undefined
         : preferences.find(
-            (preference) => preference.customerId === remembered.customerId && preference.disabled,
+            (preference) =>
+              preference.customerId === remembered.customerId && preference.hiddenFromPicker,
           )
-    disabledRememberedCustomer = !!disabledPreference
-    disabledRememberedName = disabledPreference ? disabledPreference.customer : ''
+    hiddenRememberedCustomer = !!hiddenPreference
+    hiddenRememberedName = hiddenPreference ? hiddenPreference.customer : ''
     customerId = usable.customerId
     projectId = usable.projectId
     subprojectId = usable.subprojectId
@@ -450,7 +451,7 @@
               !preferences.some(
                 (preference) =>
                   preference.customerId === customer.id &&
-                  preference.disabled &&
+                  preference.hiddenFromPicker &&
                   !(
                     entryTarget?.apply === 'update' && entryTarget.entry.customerId === customer.id
                   ),
@@ -523,8 +524,8 @@
       customerId = id!
       projectId = subprojectId = serviceId = undefined
       customerPickedExplicitly = true
-      disabledRememberedCustomer = false
-      disabledRememberedName = ''
+      hiddenRememberedCustomer = false
+      hiddenRememberedName = ''
       preferenceNotices = []
       applyCustomerProjectDefault(id!)
     } else if (step === 'project') {
@@ -864,10 +865,10 @@
           </button>
         {/each}
       </div>
-      {#if disabledRememberedCustomer}
+      {#if hiddenRememberedCustomer}
         <p class="warn" role="note">
-          The remembered Customer {disabledRememberedName} is disabled in tca. Choose an enabled Customer
-          or re-enable it in Time tracker settings.
+          The remembered Customer {hiddenRememberedName} is hidden from the booking picker. Choose another
+          Customer or unhide it in Time tracker settings.
         </p>
       {/if}
       {#each preferenceNotices as notice (notice)}

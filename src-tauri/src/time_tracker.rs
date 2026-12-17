@@ -192,7 +192,7 @@ pub async fn get_clockodo_pickers(
     .await
 }
 
-/// Picker lists for new bookings, excluding Customers disabled locally.
+/// Picker lists for new bookings, excluding Customers hidden from them locally.
 #[tauri::command]
 pub async fn get_clockodo_booking_pickers(
     app: AppHandle,
@@ -267,14 +267,19 @@ pub async fn clear_customer_booking_service_default(
 }
 
 #[tauri::command]
-pub async fn set_customer_booking_disabled(
+pub async fn set_customer_hidden_from_picker(
     app: AppHandle,
     accounts: Shared<'_>,
     customer_id: i64,
-    disabled: bool,
+    hidden_from_picker: bool,
 ) -> Result<(), ApiError> {
     tracking(&app, &accounts, move |a| {
-        tracking::set_customer_booking_disabled(&a.tracker, store_of(a)?, customer_id, disabled)
+        tracking::set_customer_hidden_from_picker(
+            &a.tracker,
+            store_of(a)?,
+            customer_id,
+            hidden_from_picker,
+        )
     })
     .await
 }

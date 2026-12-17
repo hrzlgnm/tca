@@ -11,7 +11,7 @@
     getClockodoPickers,
     getCustomerBookingPreferences,
     onCoreEvent,
-    setCustomerBookingDisabled,
+    setCustomerHiddenFromPicker,
     setCustomerBookingProjectDefault,
     setCustomerBookingServiceDefault,
     type CustomerBookingPreference,
@@ -69,7 +69,7 @@
         project: saved?.project ?? null,
         serviceId: saved?.serviceId ?? null,
         service: saved?.service ?? null,
-        disabled: saved?.disabled ?? false,
+        hiddenFromPicker: saved?.hiddenFromPicker ?? false,
         available: true,
         configured: !!saved,
         color: colors.get(customer.id) ?? null,
@@ -96,7 +96,7 @@
             project: null,
             serviceId: null,
             service: null,
-            disabled: false,
+            hiddenFromPicker: false,
             available: false,
             configured: false,
             color,
@@ -269,11 +269,11 @@
           {#if !row.available}
             <p class="hint">This Customer is no longer in Clockodo’s bookable list.</p>
           {/if}
-          <label class="disabled">
+          <label class="hidden-from-picker">
             <input
               type="checkbox"
-              aria-label="Hide {row.customer} from booking choices"
-              checked={row.disabled}
+              aria-label="Hide {row.customer} from booking picker"
+              checked={row.hiddenFromPicker}
               disabled={!preferencesLoaded ||
                 (!row.available && !row.configured) ||
                 savingCustomer !== null ||
@@ -282,18 +282,20 @@
                 const checkbox = event.currentTarget
                 void save(
                   row.customerId,
-                  () => setCustomerBookingDisabled(row.customerId, checkbox.checked),
+                  () => setCustomerHiddenFromPicker(row.customerId, checkbox.checked),
                   () => {
-                    checkbox.checked = row.disabled
+                    checkbox.checked = row.hiddenFromPicker
                   },
                 )
               }}
             />
-            Hide from booking choices
+            Hide from booking picker
           </label>
-          <details class="customer-choices" open={!row.disabled}>
+          <details class="customer-choices" open={!row.hiddenFromPicker}>
             <summary>
-              {row.disabled ? 'Show color and booking choices' : 'Color and booking choices'}
+              {row.hiddenFromPicker
+                ? 'Show color and booking choices'
+                : 'Color and booking choices'}
             </summary>
             {#if row.color}
               <div class="customer-color">
@@ -578,7 +580,7 @@
     color: var(--fg);
     font: inherit;
   }
-  .disabled {
+  .hidden-from-picker {
     display: flex;
     align-items: center;
     gap: 0.5rem;
