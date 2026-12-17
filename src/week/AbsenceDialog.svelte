@@ -477,27 +477,24 @@
     justify-content: flex-end;
     gap: 8px;
   }
-  /* Cancel is enabled too: full-strength text and edge, not a disabled
-   * look; the accent tint already sets the primary apart. */
+  /* The app's action idiom (as the booking dialog): a line2 border,
+   * transparent fill and fg text for both, the primary's border alone in
+   * the accent. */
   .absence .actions button {
-    padding: 6px 14px;
-    border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent);
+    padding: 5px 10px;
+    border: 1px solid var(--line2);
     border-radius: 8px;
+    background: transparent;
     color: var(--fg);
     font: inherit;
-    font-weight: 500;
+    font-size: 12.5px;
+    cursor: pointer;
   }
   .absence .actions button:hover {
     background: var(--line);
   }
   .absence .actions button[type='submit'] {
-    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-    background: color-mix(in srgb, var(--accent) 18%, transparent);
-    color: var(--fg);
-    font-weight: 600;
-  }
-  .absence .actions button[type='submit']:hover {
-    background: color-mix(in srgb, var(--accent) 26%, transparent);
+    border-color: var(--accent);
   }
   .absence .actions button:disabled {
     opacity: 0.5;
