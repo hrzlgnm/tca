@@ -3160,3 +3160,48 @@ test('a read-only Event shows its Categories but offers no Category field', asyn
   expect(within(chips).getByText('Work')).toBeTruthy()
   expect(within(popover).queryByRole('combobox', { name: 'Category' })).toBeNull()
 })
+
+test('a typed but uncommitted Category is committed on blur and on save', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  const input = within(popover).getByRole('combobox', { name: 'Category' })
+
+  await fireEvent.input(input, { target: { value: 'Blurred' } })
+  await fireEvent.blur(input)
+  expect(
+    within(within(popover).getByRole('list', { name: 'Categories' })).getByText('Blurred'),
+  ).toBeTruthy()
+
+  // Saving from another field commits what is still in the input.
+  await fireEvent.input(input, { target: { value: 'Saved' } })
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), {
+    key: 'Enter',
+  })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect((sent[0][1].fields as EventFields).categories).toEqual(['Blurred', 'Saved'])
+})
+
+test('a failed Category colour read keeps the colours already shown', async () => {
+  let fail = false
+  let reads = 0
+  serve([standup({ categories: ['Work'] })], {
+    get_category_colors: () => {
+      reads++
+      if (fail) throw new Error('offline')
+      return [{ name: 'Work', color: '#6e56cf' }]
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  const dot = () =>
+    screen.getByRole('article', { name: /Standup/ }).querySelector<HTMLElement>('.catdot')!
+  await waitFor(() => expect(dot().style.getPropertyValue('--cat')).toBe('#6e56cf'))
+
+  fail = true
+  await emit('calendarChanged', { calendarIds: [] })
+  await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2))
+  expect(dot().style.getPropertyValue('--cat')).toBe('#6e56cf')
+})

@@ -432,7 +432,7 @@
     const epoch = loginEpoch
     const week = days
     try {
-      const colors = getCategoryColors().catch(() => [])
+      const colors = getCategoryColors().catch(() => null)
       const listed = await listCalendars()
       const range = await getRange({
         fromDate: week[0],

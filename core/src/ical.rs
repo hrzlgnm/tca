@@ -1909,6 +1909,11 @@ impl EventResource {
         }
         if let Some(categories) = &changes.categories {
             set_categories(component, categories);
+            // On an Override a clear keeps an empty line: removing it would
+            // make the Occurrence fall back to the Series' Categories again.
+            if categories.is_empty() {
+                component.push_line(IcalLine::text("CATEGORIES", ""));
+            }
         }
         if let Some(reminders) = changes.reminders.as_deref() {
             set_reminders(component, reminders);

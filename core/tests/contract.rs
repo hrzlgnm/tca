@@ -2503,6 +2503,41 @@ fn an_all_categories_edit_follows_mirroring_overrides_only() {
 }
 
 #[test]
+fn clearing_an_overrides_categories_keeps_it_cleared() {
+    let mut f = fixture();
+    let read = |f: &Fixture, recurrence: &str| {
+        let occurrence = id(f.cal, "weekly@tca", Some(recurrence));
+        json_of(contract::get_occurrence(&f.store, &occurrence, "UTC").unwrap())["occurrence"]
+            ["categories"]
+            .clone()
+    };
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "weekly@tca", None),
+        &EventFields {
+            categories: Some(vec!["Series".into()]),
+            ..EventFields::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "weekly@tca", Some("20261222T100000Z")),
+        &EventFields {
+            categories: Some(vec![]),
+            ..EventFields::default()
+        },
+        Scope::ThisOne,
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(read(&f, "20261222T100000Z"), json!([]));
+    assert_eq!(read(&f, "20261215T100000Z"), json!(["Series"]));
+}
+
+#[test]
 fn clearing_categories_removes_the_property_and_refuses_read_only_events() {
     let mut f = fixture();
     let standup = id(f.cal, "standup@tca", None);
@@ -2628,6 +2663,17 @@ fn category_colours_set_collapse_case_and_clear() {
         ErrorKind::Validation
     );
     contract::set_category_color(&f.store, "Work", None).unwrap();
+    assert_eq!(contract::get_category_colors(&f.store).unwrap(), vec![]);
+
+    // SQLite's NOCASE folds ASCII only; the store still treats non-ASCII
+    // spellings as one Category and keeps the first spelling.
+    contract::set_category_color(&f.store, "École", Some("#6e56cf".into())).unwrap();
+    contract::set_category_color(&f.store, "école", Some("#0b8fd6".into())).unwrap();
+    let colors = contract::get_category_colors(&f.store).unwrap();
+    assert_eq!(colors.len(), 1);
+    assert_eq!(colors[0].name, "École");
+    assert_eq!(colors[0].color, "#0b8fd6");
+    contract::set_category_color(&f.store, "ÉCOLE", None).unwrap();
     assert_eq!(contract::get_category_colors(&f.store).unwrap(), vec![]);
 }
 

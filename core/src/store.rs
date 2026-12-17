@@ -1903,23 +1903,54 @@ impl Store {
     }
 
     /// Sets a Category's colour, keeping the spelling first configured: the
-    /// key is case-insensitive. Returns whether anything changed.
+    /// key is case-insensitive, Unicode included, even though SQLite's
+    /// NOCASE folds ASCII only. Returns whether anything changed.
     pub fn set_category_color(&self, name: &str, color: &str) -> Result<bool, StoreError> {
+        let key = self
+            .category_color_spelling(name)?
+            .unwrap_or_else(|| name.to_owned());
         let changed = self.conn.execute(
             "INSERT INTO category_colors (name, color) VALUES (?1, ?2)
              ON CONFLICT (name) DO UPDATE SET color = excluded.color
              WHERE color <> excluded.color",
-            params![name, color],
+            params![key, color],
         )?;
         Ok(changed == 1)
     }
 
-    /// Clears a Category's colour. Returns whether one was configured.
+    /// Clears a Category's colour, whatever spelling it was stored under.
+    /// Returns whether one was configured.
     pub fn clear_category_color(&self, name: &str) -> Result<bool, StoreError> {
-        let changed = self
-            .conn
-            .execute("DELETE FROM category_colors WHERE name = ?1", [name])?;
-        Ok(changed == 1)
+        let matching = self.category_color_spellings(name)?;
+        let mut changed = false;
+        for spelling in matching {
+            changed |= self
+                .conn
+                .execute("DELETE FROM category_colors WHERE name = ?1", [spelling])?
+                == 1;
+        }
+        Ok(changed)
+    }
+
+    /// The stored spelling of the first colour row naming `name`, Unicode
+    /// case aside.
+    fn category_color_spelling(&self, name: &str) -> Result<Option<String>, StoreError> {
+        Ok(self.category_color_spellings(name)?.into_iter().next())
+    }
+
+    /// Every stored spelling naming `name`, Unicode case aside.
+    fn category_color_spellings(&self, name: &str) -> Result<Vec<String>, StoreError> {
+        let mut stmt = self.conn.prepare("SELECT name FROM category_colors")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let wanted = name.to_lowercase();
+        let mut found = Vec::new();
+        for row in rows {
+            let spelling = row?;
+            if spelling.to_lowercase() == wanted {
+                found.push(spelling);
+            }
+        }
+        Ok(found)
     }
 
     /// Distinct Categories across every stored Event resource, sorted

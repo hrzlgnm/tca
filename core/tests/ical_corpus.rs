@@ -1720,6 +1720,30 @@ SUMMARY:Weekly\r\nCATEGORIES:Mine\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 }
 
 #[test]
+fn clearing_an_overrides_categories_does_not_resurrect_the_series() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\nRRULE:FREQ=WEEKLY;COUNT=2\r\n\
+SUMMARY:Weekly\r\nCATEGORIES:Series\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T100000Z\r\nDTEND:20261222T110000Z\r\n\
+SUMMARY:Weekly\r\nCATEGORIES:Own\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let mut event = EventResource::parse(raw).unwrap();
+    event
+        .try_apply(&Edit::Occurrence {
+            recurrence_id: "20261222T100000Z".into(),
+            changes: Changes {
+                categories: Some(vec![]),
+                ..Changes::default()
+            },
+        })
+        .unwrap();
+    // A cleared Override stays cleared instead of inheriting again.
+    assert_eq!(event.categories("20261222T100000Z"), Vec::<String>::new());
+    assert_eq!(event.categories(""), vec!["Series"]);
+}
+
+#[test]
 fn a_description_edit_touches_only_its_vevent_line_and_keeps_the_alarm_text() {
     let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:alarm@tca\r\nDTSTAMP:20261201T000000Z\r\n\

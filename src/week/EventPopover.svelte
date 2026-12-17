@@ -335,6 +335,11 @@
   const removeCategory = (name: string) => {
     categories = categories.filter((one) => one !== name)
   }
+  /** Commits the typed Category, if any: leaving the field or saving must
+   * not drop it. */
+  function commitCategory() {
+    if (categoryInput.trim()) addCategory(categoryInput)
+  }
   /** Enter and comma commit the typed Category; Backspace on an empty input
    * removes the last chip. Never the form's Enter, which would save. */
   function onCategoryKey(event: KeyboardEvent) {
@@ -488,6 +493,8 @@
   }
 
   function save() {
+    // A typed but uncommitted Category is part of the edit, not lost.
+    commitCategory()
     // A stale Calendar choice (its Calendar went away or became
     // read-only while the popover was open) must not leave as a Move:
     // keep the draft open and say so.
@@ -791,6 +798,7 @@
           list="category-suggestions"
           bind:value={categoryInput}
           onkeydown={onCategoryKey}
+          onblur={commitCategory}
         />
         <datalist id="category-suggestions">
           {#each categoryChoices as category (category)}
@@ -952,6 +960,9 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    max-width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
     border: 1px solid var(--line2);
     border-radius: 999px;
     padding: 2px 7px;
