@@ -446,7 +446,7 @@
     const only = singletonService(pickers, customerId, projectId ?? null, subprojectId ?? null)
     if (only) {
       serviceId = only.id
-      billable = defaultBillable()
+      if (!billablePicked) billable = defaultBillable()
     }
   }
 
@@ -891,13 +891,19 @@
         choices.invalidate()
         try {
           const fresh = await choices.readPickers(pickerKind)
-          if (fresh) pickers = fresh
+          if (fresh) {
+            pickers = fresh
+            listFailures = { ...listFailures, pickers: false }
+          }
         } catch {
           // Keep the lists already shown; the stepper re-asks from the top.
         }
         try {
           const saved = await choices.readPreferences()
-          if (saved) preferences = saved
+          if (saved) {
+            preferences = saved
+            listFailures = { ...listFailures, preferences: false }
+          }
         } catch {
           // Preferences are optional here.
         }

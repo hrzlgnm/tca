@@ -2448,3 +2448,29 @@ test('a picker success does not hide the Retry for a failed preference read (#24
   await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Acme'))
   expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
 })
+
+test('a late singleton preselection does not undo an Alt-B billable change (#243)', async () => {
+  let release!: () => void
+  const calls = serve({
+    tracker: ada,
+    lastUsed: { ...lastUsed, serviceId: 99 },
+    booked: manualBooked,
+    pickersGate: new Promise<void>((resolve) => (release = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('textbox', { name: 'Description' })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'b', altKey: true })
+  release()
+  // The remembered service vanished; the one remaining service is preselected.
+  await screen.findByText('Only available service')
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const args = calls.find(([cmd]) => cmd === 'book_tracking')?.[1] as {
+    booking: { choice: { billable: boolean } }
+  }
+  expect(args.booking.choice.billable).toBe(false)
+})
