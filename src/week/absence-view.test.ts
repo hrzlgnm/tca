@@ -79,6 +79,8 @@ interface Served {
   absences?: AbsenceView[]
   bookedAbsence?: AbsenceView
   bookError?: unknown
+  /** The booking pickers the dialog stepper walks. */
+  pickers?: unknown
   /** Rejects the Clockodo refresh, as offline does: the cache stays. */
   refreshError?: unknown
 }
@@ -131,7 +133,7 @@ function serve(served: Served) {
         }
         case 'get_clockodo_pickers':
         case 'get_clockodo_booking_pickers':
-          return { customers: [], projects: [], subprojects: [], services: [] }
+          return served.pickers ?? { customers: [], projects: [], subprojects: [], services: [] }
         case 'get_customer_booking_preferences':
           return []
         case 'get_tracking_suggestion':
@@ -396,6 +398,39 @@ test('a Time entry drag onto a blocked day previews nothing and applies nothing'
 
   expect((await screen.findByRole('alert')).textContent).toContain('Cannot move work onto')
   expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
+})
+
+test('the booking dialog refuses moving its span onto a blocked day', async () => {
+  const sick: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-15',
+    endDate: '2026-12-15',
+    absenceType: 4,
+    status: 'approved',
+    halfDay: false,
+  }
+  const calls = serve({
+    tracker: ada,
+    absences: [sick],
+    pickers: {
+      customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+      projects: [],
+      subprojects: [],
+      services: [{ id: 5, name: 'Meetings' }],
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Sick day, approved/ })
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  const day = screen.getByLabelText('Day')
+  await fireEvent.input(day, { target: { value: '2026-12-15' } })
+  await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
+
+  expect(screen.getByRole('alert').textContent).toContain('Cannot book work on')
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
 })
 
 test('a half day blocks only its morning for booking', async () => {

@@ -3369,6 +3369,7 @@
         anchor={tracking.anchor}
         target={tracking.target}
         entries={advisoryEntries}
+        {absences}
         {zone}
         choices={choiceCache}
         onpending={project}
