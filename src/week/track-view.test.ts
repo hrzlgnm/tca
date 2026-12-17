@@ -2209,11 +2209,13 @@ test('editing a Time entry shows its fields and choice before Clockodo answers (
   expect(dialog.textContent).toContain('Design')
   expect(dialog.textContent).toContain('08:00–09:00')
   expect(dialog.textContent).toContain('Mockups')
-  expect(await screen.findByRole('button', { name: /^Save/ })).toHaveProperty('disabled', false)
+  // The write waits for the fresh lists: a choice they have not validated
+  // yet is never bookable (#243).
+  expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull()
 
   release()
   await waitFor(() => expect(calls.some(([cmd]) => cmd === 'get_clockodo_pickers')).toBe(true))
-  expect(screen.getByRole('button', { name: /^Save/ })).toHaveProperty('disabled', false)
+  expect(await screen.findByRole('button', { name: /^Save/ })).toHaveProperty('disabled', false)
 })
 
 test('copying a Time entry shows its fields and choice before Clockodo answers (#243)', async () => {
@@ -2293,13 +2295,13 @@ test('clockodoChanged drops the cached choices (#243)', async () => {
   expect(calls.filter(([cmd]) => cmd.includes('pickers'))).toHaveLength(2)
 })
 
-test('a failed picker read keeps the dialog usable and retries on the next open (#243)', async () => {
+test('a failed picker read keeps the dialog usable and retries on request (#243)', async () => {
   const served: Served = {
     tracker: ada,
     lastUsed,
     pickersError: { kind: 'internal', message: 'Clockodo unreachable' },
   }
-  serve(served)
+  const calls = serve(served)
   render(WeekView, { zone: 'UTC' })
 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
@@ -2308,12 +2310,18 @@ test('a failed picker read keeps the dialog usable and retries on the next open 
   expect((await screen.findByRole('alert')).textContent).toContain('Clockodo unreachable')
   // The known fields stay editable; nothing spins or empties.
   expect(screen.getByRole('button', { name: /^Start/ })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
 
+  served.pickersError = undefined
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Acme'))
+
+  // The retried answer is cached: closing and reopening reads nothing new.
   await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  served.pickersError = undefined
   await fireEvent.keyDown(window, { key: 'b' })
   await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Acme'))
+  expect(calls.filter(([cmd]) => cmd.includes('pickers'))).toHaveLength(2)
 })
 
 test('a stale mapping re-reads the lists and falls back to the Service step (#243)', async () => {
@@ -2385,12 +2393,11 @@ test('a late picker answer does not undo an Alt-B billable change (#243)', async
 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
-  await screen.findByRole('button', { name: /^Book/ })
+  await screen.findByRole('textbox', { name: 'Description' })
   // lastUsed is billable; the user turns it off before the lists arrive.
   await fireEvent.keyDown(document.querySelector('.track')!, { key: 'b', altKey: true })
   release()
-  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Acme'))
-  await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const args = calls.find(([cmd]) => cmd === 'book_tracking')?.[1] as {

@@ -13,7 +13,7 @@
      service is available (#127) the service step collapses on forward
      arrival and that service is preselected, shown in the confirm. -->
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import {
     apiError,
     bookTracking,
@@ -135,6 +135,10 @@
   let billablePicked = $state(false)
   /** The picker read failed: show the error, not a still-asking note. */
   let pickersFailed = $state(false)
+  // Elements for deliberate focus moves: a late answer must not steal
+  // focus from a field the user is editing, nor drop it to the page (#243).
+  let trackElement = $state<HTMLElement>()
+  let descriptionInput = $state<HTMLInputElement>()
 
   // The choice so far; `undefined` is not chosen yet.
   let customerId = $state<number | undefined>()
@@ -331,10 +335,9 @@
     to = clamped
   }
 
-  /** Starts the independent answers (#243): each settles what it can, and a
-   * slow or failed one never hides content another provides. */
-  function readChoices() {
-    if (entryChoice) offerSeed(entryChoice)
+  /** Reads (or reuses) the picker lists and preferences; a Retry after a
+   * failure calls it again. */
+  function readLists() {
     if (pickers) {
       reconcile()
     } else {
@@ -372,6 +375,21 @@
           error = `Customer booking preferences could not be loaded: ${apiError(err).message}`
         })
     }
+  }
+
+  /** Re-asks Clockodo after a failed list read: never a loop, only on the
+   * user's explicit Retry (or the next open). */
+  function retryLists() {
+    error = null
+    pickersFailed = false
+    readLists()
+  }
+
+  /** Starts the independent answers (#243): each settles what it can, and a
+   * slow or failed one never hides content another provides. */
+  function readChoices() {
+    if (entryChoice) offerSeed(entryChoice)
+    readLists()
     if (occurrence) {
       void getTrackingSuggestion(occurrence.id)
         .then((suggested) => {
@@ -493,7 +511,7 @@
       subprojectId !== null &&
       !lists.subprojects.some((one) => one.id === subprojectId && one.projectId === projectId)
     ) {
-      fallBack('subproject', () => {
+      fallBack(seq.includes('subproject') ? 'subproject' : 'service', () => {
         subprojectId = serviceId = undefined
       })
       return
@@ -516,6 +534,11 @@
     if (!pickers) return
     if (userPicked) keepPicked(pickers)
     else if (remembered) seedFrom(remembered)
+    // A late answer may have removed the control that had focus (a time
+    // field, an option): keep focus in the dialog instead of on the page.
+    void tick().then(() => {
+      if (document.activeElement === document.body) trackElement?.focus()
+    })
   }
 
   /** Fill from a remembered choice as far as Clockodo still offers it: a
@@ -685,9 +708,11 @@
       serviceId = id!
       billable = defaultBillable()
       stepAt = firstMissingStep()
+      focusConfirmField()
       return
     }
     if (from !== 'service') advanceAfterChoice()
+    focusConfirmField()
   }
 
   function applyCustomerProjectDefault(id: number) {
@@ -792,7 +817,8 @@
   }
 
   async function book() {
-    if (!choice || !times || !bookable) return
+    // Never book a choice the fresh lists have not validated yet (#243).
+    if (!pickers || !choice || !times || !bookable) return
     if (entryTarget?.reason && entryTarget.apply === 'update') return
     busy = true
     error = null
@@ -927,6 +953,26 @@
   const focus = (element: HTMLElement) => {
     element.focus()
   }
+  /** Focuses a field only when focus is idle or outside the dialog: a late
+   * answer must not steal it from a control the user is in (#243). */
+  const focusIfIdle = (element: HTMLElement) => {
+    const active = document.activeElement
+    if (
+      active &&
+      active !== document.body &&
+      active !== trackElement &&
+      active.isConnected &&
+      trackElement?.contains(active)
+    )
+      return
+    element.focus()
+  }
+  /** Moves focus to the confirm field after a user-driven pick reaches it. */
+  function focusConfirmField() {
+    void tick().then(() => {
+      if (confirmOnly || step === 'confirm') descriptionInput?.focus()
+    })
+  }
   /** Focuses the dialog itself only when no field inside claimed focus:
    * attachments run child-first, so the description or search field has
    * already focused by the time this runs (#243). */
@@ -943,10 +989,24 @@
   {/if}
 {/snippet}
 
+<!-- A failed list read is terminal until the user asks again: an explicit
+     Retry, or the next open, never a loop (#243). -->
+{#snippet retryButton()}
+  {#if pickersFailed}
+    <button type="button" onclick={onclose}>Close</button>
+    <button type="button" onclick={retryLists}>Retry</button>
+  {/if}
+{/snippet}
+
 {#snippet descriptionField()}
   <label class="description">
     Description
-    <input bind:value={text} placeholder="What did you work on?" {@attach focus} />
+    <input
+      bind:this={descriptionInput}
+      bind:value={text}
+      placeholder="What did you work on?"
+      {@attach focusIfIdle}
+    />
   </label>
 {/snippet}
 
@@ -987,7 +1047,7 @@
   {onclose}
 >
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="track" {onkeydown} tabindex="-1" {@attach focusIfEmpty}>
+  <div class="track" bind:this={trackElement} {onkeydown} tabindex="-1" {@attach focusIfEmpty}>
     {#if entryTarget?.reason && entryTarget.apply === 'update'}
       <p class="path">
         {entryTarget.entry.customer} › <b>{entryTarget.entry.project ?? 'No project'}</b> ›
@@ -1032,10 +1092,13 @@
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
       <div class="actions">
         {@render deleteEntryButton()}
-        <button type="button" onclick={change}>Change…<kbd>e</kbd></button>
-        <button type="button" class="book" disabled={!bookable || !choice} onclick={book}>
-          {entryTarget?.apply === 'update' ? 'Save' : 'Book'}<kbd>Enter</kbd>
-        </button>
+        {@render retryButton()}
+        <button type="button" onclick={change} disabled={!pickers}>Change…<kbd>e</kbd></button>
+        {#if pickers}
+          <button type="button" class="book" disabled={!bookable || !choice} onclick={book}>
+            {entryTarget?.apply === 'update' ? 'Save' : 'Book'}<kbd>Enter</kbd>
+          </button>
+        {/if}
       </div>
     {:else if pickers}
       <div class="chips">
@@ -1088,24 +1151,7 @@
         </ul>
       {:else}
         {@render descriptionField()}
-        <div class="when">
-          <input
-            type="date"
-            aria-label="Day"
-            value={day}
-            oninput={(event) => setDay(event.currentTarget.value)}
-          />
-          <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
-          {#if occurrence}
-            <input type="date" aria-label="End date" bind:value={toDay} min={day} />
-          {/if}
-          <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
-          <span class="muted length">{duration(length)}</span>
-        </div>
-        <label class="billable">
-          <input type="checkbox" bind:checked={billable} onchange={() => (billablePicked = true)} />
-          Billable <kbd>Alt B</kbd>
-        </label>
+        {@render whenFields()}
         {#if suggestion}
           <p class="muted">
             {changed
@@ -1129,7 +1175,10 @@
       {#if !pickersFailed}<p class="muted">Asking Clockodo…</p>{/if}
       {@render whenFields()}
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
-      <div class="actions">{@render deleteEntryButton()}</div>
+      <div class="actions">
+        {@render deleteEntryButton()}
+        {@render retryButton()}
+      </div>
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
