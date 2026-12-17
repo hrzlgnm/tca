@@ -272,12 +272,14 @@
     {/if}
     <label>
       Note
-      <input type="text" bind:value={note} placeholder="Optional" maxlength="512" />
+      <!-- No maxlength: browsers count UTF-16 units there, the limit is
+           characters, checked on submit with a message. -->
+      <input type="text" bind:value={note} placeholder="Optional" />
       <span class="hint">Only you and absence admins see it</span>
     </label>
     <label>
       Public note
-      <input type="text" bind:value={publicNote} placeholder="Optional" maxlength="512" />
+      <input type="text" bind:value={publicNote} placeholder="Optional" />
       <span class="hint">Visible to co-workers</span>
     </label>
     {#if warning}

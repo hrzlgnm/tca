@@ -192,7 +192,10 @@ test('the palette shortcut opens the form on today, books, and offers no Undo', 
   // The type dropdown is the app's own: a trigger naming the current type.
   expect(screen.getByRole('button', { name: /^Type/ }).textContent).toContain('Holiday from quota')
   await fireEvent.input(screen.getByLabelText(/End date/), { target: { value: '2026-12-18' } })
-  await fireEvent.input(screen.getByLabelText(/^Note/), { target: { value: 'Christmas' } })
+  const noteInput = screen.getByLabelText(/^Note/)
+  // No UTF-16 maxlength: the 512-character limit is checked on submit.
+  expect(noteInput.getAttribute('maxlength')).toBeNull()
+  await fireEvent.input(noteInput, { target: { value: 'Christmas' } })
   await fireEvent.input(screen.getByLabelText(/Public note/), {
     target: { value: 'Office closed' },
   })
