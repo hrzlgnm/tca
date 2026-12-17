@@ -146,6 +146,8 @@ test('the mini-month opens from the title or m, and a day jumps to its week', as
   expect(document.activeElement?.getAttribute('aria-current')).toBe('date')
   await fireEvent.keyDown(window, { key: 'Escape' })
   expect(screen.queryByRole('dialog', { name: 'Pick a week' })).toBeNull()
+  // Focus goes back to the title, the picker's trigger.
+  expect(document.activeElement).toBe(title)
   await fireEvent.keyDown(window, { key: 'm' })
   await fireEvent.click(screen.getByRole('columnheader', { current: 'date' }))
   expect(screen.queryByRole('dialog', { name: 'Pick a week' })).toBeNull()
@@ -155,8 +157,68 @@ test('the mini-month opens from the title or m, and a day jumps to its week', as
   // Days outside the month still show, to finish the weeks.
   await fireEvent.click(screen.getByRole('button', { name: 'Thursday, 7 January 2027' }))
   expect(screen.queryByRole('dialog', { name: 'Pick a week' })).toBeNull()
+  // A picked day closes the picker too, returning focus to the title rather
+  // than to a button that no longer exists.
+  expect(document.activeElement).toBe(title)
   expect(await screen.findByRole('button', { name: /January.*2027.*W1\b/ })).toBeTruthy()
   await vi.waitFor(() => expect(weeksAsked(queries).at(-1)).toBe('2027-01-04'))
+})
+
+test('the mini-month moves with arrow keys, Home and End', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'm' })
+  const focused = () => document.activeElement?.getAttribute('aria-label')
+  expect(focused()).toBe('Wednesday, 16 December 2026')
+  await fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
+  expect(focused()).toBe('Thursday, 17 December 2026')
+  await fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+  expect(focused()).toBe('Thursday, 24 December 2026')
+  await fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+  expect(focused()).toBe('Thursday, 17 December 2026')
+  await fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' })
+  expect(focused()).toBe('Wednesday, 16 December 2026')
+  // Home and End stay on the focused row.
+  await fireEvent.keyDown(document.activeElement!, { key: 'Home' })
+  expect(focused()).toBe('Monday, 14 December 2026')
+  await fireEvent.keyDown(document.activeElement!, { key: 'End' })
+  expect(focused()).toBe('Sunday, 20 December 2026')
+})
+
+test('the mini-month keeps focus at the grid edges instead of clamping sideways', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'm' })
+  const focused = () => document.activeElement?.getAttribute('aria-label')
+  // Up into the first row, then one more Up past the top edge.
+  await fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+  await fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+  expect(focused()).toBe('Wednesday, 2 December 2026')
+  await fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+  expect(focused()).toBe('Wednesday, 2 December 2026')
+  // Down into the last row, then one more Down past the bottom edge.
+  for (let i = 0; i < 5; i++) await fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+  expect(focused()).toBe('Wednesday, 6 January 2027')
+  await fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+  expect(focused()).toBe('Wednesday, 6 January 2027')
+})
+
+test('the command palette still opens after a week is picked with the mouse', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'm' })
+  await fireEvent.click(screen.getByRole('button', { name: 'Thursday, 7 January 2027' }))
+  expect(screen.queryByRole('dialog', { name: 'Pick a week' })).toBeNull()
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
+  expect(document.activeElement).toBe(screen.getByRole('combobox', { name: 'Command' }))
 })
 
 test('the command palette filters as you type and runs the chosen command', async () => {
