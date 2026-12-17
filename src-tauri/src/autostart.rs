@@ -6,22 +6,26 @@
 
 use tauri::AppHandle;
 use tauri_plugin_autostart::ManagerExt;
+use tca_core::contract::{ApiError, ErrorKind};
 
 /// Why the autostart entry couldn't be read or written, in the UI's words.
-fn failure(err: tauri_plugin_autostart::Error) -> String {
-    format!("starting tca at login can't be changed: {err}")
+fn failure(err: tauri_plugin_autostart::Error) -> ApiError {
+    ApiError::new(
+        ErrorKind::Internal,
+        format!("starting tca at login can't be changed: {err}"),
+    )
 }
 
 /// Whether tca is set to start at login.
 #[tauri::command]
-pub fn autostart_status(app: AppHandle) -> Result<bool, String> {
+pub fn get_autostart(app: AppHandle) -> Result<bool, ApiError> {
     app.autolaunch().is_enabled().map_err(failure)
 }
 
 /// Turns starting at login on or off, returning the state the system has
 /// now (the entry is written before it is read back).
 #[tauri::command]
-pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
+pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, ApiError> {
     let launch = app.autolaunch();
     if enabled {
         launch.enable()

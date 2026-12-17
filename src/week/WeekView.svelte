@@ -2374,7 +2374,20 @@
   const switchTheme = () => (theme = toggleTheme())
   // Whether tca starts at login; read from the system, changed by command.
   let autostart = $state(false)
+  // Reads are numbered: a toggle that lands while the mount-time read is in
+  // flight wins over its stale answer.
+  let autostartReads = 0
+  async function readAutostart() {
+    const read = ++autostartReads
+    try {
+      const on = await getAutostart()
+      if (read === autostartReads) autostart = on
+    } catch (err) {
+      if (read === autostartReads) fail(err)
+    }
+  }
   async function toggleAutostart() {
+    autostartReads++
     try {
       autostart = await setAutostart(!autostart)
     } catch (err) {
@@ -2498,7 +2511,7 @@
     ...(runs.length ? [{ label: 'Go to Time entries', run: focusRuns }] : []),
     { label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, key: 'd', run: switchTheme },
     {
-      label: autostart ? 'Stop starting tca at login' : 'Start tca at login',
+      label: autostart ? "Don't start tca at login" : 'Start tca at login',
       run: toggleAutostart,
     },
     {
@@ -2707,10 +2720,7 @@
     const followSystem = () => (theme = currentTheme())
     system?.addEventListener?.('change', followSystem)
     // The login entry is the system's, so read it rather than remember it.
-    void getAutostart().then(
-      (on) => (autostart = on),
-      () => {},
-    )
+    void readAutostart()
     const stopOpen = onCoreEvent<OccurrenceId>(CoreEvent.openOccurrence, async (id) => {
       const mine = ++openRequests
       // Asked to open an Occurrence: go to its week, show its weekend if

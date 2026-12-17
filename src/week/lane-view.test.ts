@@ -88,7 +88,7 @@ function serve(served: Served) {
           return { occurrences: served.occurrences ?? [], timeEntries: served.entries ?? [] }
         case 'sync_activity':
           return false
-        case 'autostart_status':
+        case 'get_autostart':
           return false
         case 'sync_outcomes':
           return []
@@ -532,7 +532,7 @@ test('timeEntriesChanged re-pulls the week, and clockodoChanged re-reads the tra
       if (cmd === 'list_calendars') return calendars
       if (cmd === 'get_range') return { occurrences: [], timeEntries: entries }
       if (cmd === 'sync_activity') return false
-      if (cmd === 'autostart_status') return false
+      if (cmd === 'get_autostart') return false
       if (cmd === 'sync_outcomes') return []
       if (cmd === 'acknowledge_sync_outcome') return true
       if (cmd === 'get_clockodo_status') return tracker

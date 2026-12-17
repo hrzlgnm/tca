@@ -101,6 +101,12 @@ pub fn start(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Whether the tray exists: without one, closing the window must quit and a
+/// `--hidden` launch must still show it.
+pub fn present(app: &AppHandle) -> bool {
+    app.try_state::<TrayStatus>().is_some()
+}
+
 /// Shows the main window, raising it over others: the tray's "Open tca" and
 /// a second launch both land here.
 pub fn show_main_window(app: &AppHandle) {

@@ -59,7 +59,7 @@ function serve(
         return { occurrences: occurrences(query) }
       }
       if (cmd === 'sync_activity' && !more[cmd]) return false
-      if (cmd === 'autostart_status' && !more[cmd]) return false
+      if (cmd === 'get_autostart' && !more[cmd]) return false
       if (cmd === 'sync_outcomes' && !more[cmd]) return []
       if (cmd === 'acknowledge_sync_outcome' && !more[cmd]) return true
       const handler = more[cmd]
@@ -320,6 +320,28 @@ test('Sync now in the palette asks the core to sync', async () => {
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   await fireEvent.click(screen.getByRole('option', { name: /Sync now/ }))
   expect(calls).toContain('sync_now')
+})
+
+test('the palette turns starting at login off, and follows the state the system kept', async () => {
+  const asked: boolean[] = []
+  serve(() => [], {
+    get_autostart: () => true,
+    set_autostart: (args) => {
+      const { enabled } = args as { enabled: boolean }
+      asked.push(enabled)
+      return enabled
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  // The mount-time read said it is on, so the command offers to turn it off.
+  await fireEvent.click(await screen.findByRole('option', { name: /Don't start tca at login/ }))
+  expect(asked).toEqual([false])
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(await screen.findByRole('option', { name: /^Start tca at login/ })).toBeTruthy()
 })
 
 test('a saved Sunday week-start asks for the Sunday-first week and titles it by its Thursday', async () => {

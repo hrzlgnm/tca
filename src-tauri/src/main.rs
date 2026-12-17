@@ -86,21 +86,17 @@ fn main() {
             let background = sync::BackgroundSync::new(app.handle().clone(), accounts);
             app.manage(Arc::clone(&background));
             // The tray comes before the first sync, whose activity it shows.
-            // Without one (no StatusNotifier host) the window still opens,
-            // even on a `--hidden` launch: nothing else could bring it back.
-            let tray_ready = match tray::start(app) {
-                Ok(()) => true,
-                Err(err) => {
-                    eprintln!("tca: the tray icon could not be created: {err}");
-                    false
-                }
-            };
+            if let Err(err) = tray::start(app) {
+                eprintln!("tca: the tray icon could not be created: {err}");
+            }
             // Once everything the page's commands need is in place, and
             // before the first sync, whose outcome nobody hears without it.
+            // A `--hidden` launch stays hidden only with a tray to bring it
+            // back; a second launch also raises it.
             navigation::open_main_window(
                 app,
                 identity::is_dev_build().then_some("tca (dev)"),
-                hidden && tray_ready,
+                hidden && tray::present(app.handle()),
             )?;
             background.start();
             Ok(())
@@ -109,7 +105,7 @@ fn main() {
             // Tray-resident: closing the window hides it, so Reminders and
             // sync keep running. Quitting is the tray's own menu item.
             tauri::WindowEvent::CloseRequested { api, .. }
-                if window.try_state::<tray::TrayStatus>().is_some() =>
+                if tray::present(window.app_handle()) =>
             {
                 api.prevent_close();
                 let _ = window.hide();
@@ -170,7 +166,7 @@ fn main() {
             reminders::get_due_reminders,
             reminders::snooze_reminder,
             reminders::dismiss_reminder,
-            autostart::autostart_status,
+            autostart::get_autostart,
             autostart::set_autostart,
         ])
         .build(tauri::generate_context!())
@@ -181,7 +177,7 @@ fn main() {
             if let tauri::RunEvent::ExitRequested {
                 api, code: None, ..
             } = event
-                && app.try_state::<tray::TrayStatus>().is_some()
+                && tray::present(app)
             {
                 api.prevent_exit();
             }
