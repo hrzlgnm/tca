@@ -642,6 +642,13 @@
     align-items: center;
     justify-content: space-between;
   }
+  /* A long free-text Category wraps instead of widening the row past the
+     dialog and pushing its swatches out of view. */
+  .category .cname {
+    flex: 1 1 10rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
 
   .accounts.compact > ul > li {
     border: 1px solid var(--line);
