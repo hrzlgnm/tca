@@ -2174,7 +2174,7 @@ test('tracking an Event opens with its title and span before Clockodo answers (#
   await fireEvent.keyDown(window, { key: 'c' })
   const dialog = await screen.findByRole('dialog', { name: 'Track “Planning” in Clockodo' })
   // Known at once: the Event's title and span.
-  expect(dialog.textContent).toContain('Planning')
+  expect(screen.getByRole('textbox', { name: 'Description' })).toHaveProperty('value', 'Planning')
   expect(dialog.textContent).toContain('10:00')
   expect(dialog.textContent).toContain('11:00')
 
@@ -2428,4 +2428,23 @@ test('a deletion drops the cached choices (#243)', async () => {
   await fireEvent.click(await screen.findByRole('button', { name: /Review/ }))
   await screen.findByRole('button', { name: /^Save/ })
   expect(calls.filter(([cmd]) => cmd === 'get_clockodo_pickers')).toHaveLength(2)
+})
+
+test('a picker success does not hide the Retry for a failed preference read (#243)', async () => {
+  let release!: () => void
+  serve({
+    tracker: ada,
+    lastUsed,
+    preferencesError: { kind: 'internal', message: 'preference boom' },
+    pickersGate: new Promise<void>((resolve) => (release = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect((await screen.findByRole('alert')).textContent).toContain('preference boom')
+  // The picker answers later: its success must not clear the other failure.
+  release()
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Acme'))
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
 })

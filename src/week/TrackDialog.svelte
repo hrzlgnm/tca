@@ -133,8 +133,10 @@
   let userPicked = $state(false)
   /** The user set Billable themselves: a late answer must not undo it. */
   let billablePicked = $state(false)
-  /** The picker read failed: show the error, not a still-asking note. */
-  let listsFailed = $state(false)
+  /** Which list reads failed: kept apart so one success never hides the
+   * other's error and Retry (#243). */
+  let listFailures = $state({ pickers: false, preferences: false })
+  const listsFailed = $derived(listFailures.pickers || listFailures.preferences)
   // Elements for deliberate focus moves: a late answer must not steal
   // focus from a field the user is editing, nor drop it to the page (#243).
   let trackElement = $state<HTMLElement>()
@@ -346,11 +348,11 @@
         .then((fresh) => {
           if (!fresh) return
           pickers = fresh
-          listsFailed = false
+          listFailures = { ...listFailures, pickers: false }
           reconcile()
         })
         .catch((err) => {
-          listsFailed = true
+          listFailures = { ...listFailures, pickers: true }
           error = apiError(err).message
         })
     }
@@ -369,10 +371,11 @@
               : undefined
           const before = hidden(preferences)
           preferences = fresh
+          listFailures = { ...listFailures, preferences: false }
           if (remembered && !userPicked && before !== hidden(fresh)) seedFrom(remembered)
         })
         .catch((err) => {
-          listsFailed = true
+          listFailures = { ...listFailures, preferences: true }
           error = `Customer booking preferences could not be loaded: ${apiError(err).message}`
         })
     }
@@ -382,7 +385,7 @@
    * user's explicit Retry (or the next open). */
   function retryLists() {
     error = null
-    listsFailed = false
+    listFailures = { pickers: false, preferences: false }
     readLists()
   }
 
@@ -1088,6 +1091,9 @@
       {#if entryTarget?.apply !== 'update'}
         {@render descriptionField()}
       {/if}
+      {#if !pickers && !listsFailed && names.customer && names.service}
+        <p class="muted" role="status">Waiting for Clockodo’s choices before booking…</p>
+      {/if}
       {#if confirmNote}<p class="muted">{confirmNote}</p>{/if}
       {#if entryTarget?.reason && entryTarget.apply === 'create'}<p class="warn" role="note">
           {entryTarget.reason} Copying it here will be refused.
@@ -1174,7 +1180,7 @@
         </div>
       {/if}
     {:else}
-      {#if text}<p class="path">{text}</p>{/if}
+      {@render descriptionField()}
       {#if !listsFailed}<p class="muted" role="status">Asking Clockodo…</p>{/if}
       {@render whenFields()}
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
