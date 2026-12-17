@@ -175,7 +175,7 @@
   async function remove(account: Account) {
     if (account.unsyncedChanges > 0) {
       const ok = window.confirm(
-        `${account.unsyncedChanges} changes in ${account.label} are not synced yet and will be lost. Remove it anyway?`,
+        `${account.unsyncedChanges} changes in ${account.emailAddress} are not synced yet and will be lost. Remove it anyway?`,
       )
       if (!ok) return
     }
@@ -233,7 +233,7 @@
     <ul>
       {#each accounts as account (account.id)}
         <li>
-          <div class="name">{account.label}</div>
+          <div class="name">{account.emailAddress}</div>
           <div class="meta">
             {account.username} · {account.url} · {account.calendars}
             {account.calendars === 1 ? 'Calendar' : 'Calendars'}
@@ -284,7 +284,7 @@
               <fieldset class="row" disabled={loggingIn[account.id]}>
                 <input
                   type="password"
-                  aria-label={`New password for ${account.label}`}
+                  aria-label={`New password for ${account.emailAddress}`}
                   autocomplete="current-password"
                   bind:value={relogin[account.id]}
                 />
@@ -297,7 +297,7 @@
             </p>{/if}
           <button
             class="quiet"
-            aria-label={`Remove ${account.label}`}
+            aria-label={`Remove ${account.emailAddress}`}
             onclick={() => remove(account)}
           >
             Remove

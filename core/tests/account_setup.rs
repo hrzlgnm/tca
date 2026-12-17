@@ -25,6 +25,15 @@ fn form() -> SetupForm {
     }
 }
 
+/// The same login, with an email address typed in: `add` refuses an Account
+/// with no email address, and the rig's login itself is not one.
+fn email_form() -> SetupForm {
+    SetupForm {
+        address: "tca@example.org".into(),
+        ..form()
+    }
+}
+
 /// The URL preview resolves the rig to, which `add` is then given.
 fn previewed() -> String {
     format!("{}/", rig_url())
@@ -57,7 +66,9 @@ fn preview_resolves_the_server_through_well_known_without_a_password() {
 #[test]
 fn adding_saves_the_account_with_every_event_calendar_and_keeps_the_password_in_the_keyring() {
     let (setup, _dir, store) = setup();
-    let added = setup.add(&store, &form(), &previewed(), "tca").unwrap();
+    let added = setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap();
 
     assert_eq!(added.url, format!("{}/", rig_url()));
     assert_eq!(added.calendars, ["Seed"]);
@@ -73,10 +84,38 @@ fn adding_saves_the_account_with_every_event_calendar_and_keeps_the_password_in_
 }
 
 #[test]
+fn the_typed_email_address_names_the_account() {
+    let (setup, _dir, store) = setup();
+    setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap();
+    assert_eq!(
+        listed(&setup, &store)[0].account.email_address,
+        "tca@example.org"
+    );
+}
+
+#[test]
+fn without_an_email_address_nothing_is_added_before_the_server_is_contacted() {
+    let (setup, _dir, store) = setup();
+    // Discovery would fail for this address; the missing email is found first.
+    let no_email = SetupForm {
+        address: "http://127.0.0.1:9/".into(),
+        username: "tca".into(),
+        advanced_url: None,
+    };
+    assert!(matches!(
+        setup.add(&store, &no_email, &previewed(), "tca"),
+        Err(SetupError::NoEmailAddress)
+    ));
+    assert!(listed(&setup, &store).is_empty());
+}
+
+#[test]
 fn a_wrong_password_saves_nothing() {
     let (setup, _dir, store) = setup();
     assert!(matches!(
-        setup.add(&store, &form(), &previewed(), "wrong"),
+        setup.add(&store, &email_form(), &previewed(), "wrong"),
         Err(SetupError::WrongLogin)
     ));
     assert!(listed(&setup, &store).is_empty());
@@ -98,9 +137,11 @@ fn without_a_keyring_setup_stops_and_saves_nothing() {
 #[test]
 fn the_same_login_on_the_same_server_is_added_once() {
     let (setup, _dir, store) = setup();
-    setup.add(&store, &form(), &previewed(), "tca").unwrap();
+    setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap();
     assert!(matches!(
-        setup.add(&store, &form(), &previewed(), "tca"),
+        setup.add(&store, &email_form(), &previewed(), "tca"),
         Err(SetupError::AccountExists)
     ));
 }
@@ -144,7 +185,10 @@ fn the_advanced_url_is_used_when_given() {
 #[test]
 fn an_account_whose_login_was_refused_needs_login_until_it_logs_in_again() {
     let (setup, _dir, store) = setup();
-    let id = setup.add(&store, &form(), &previewed(), "tca").unwrap().id;
+    let id = setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap()
+        .id;
     store.lock().unwrap().set_needs_login(id, true).unwrap();
     assert!(listed(&setup, &store)[0].needs_login);
 
@@ -161,7 +205,10 @@ fn an_account_whose_login_was_refused_needs_login_until_it_logs_in_again() {
 #[test]
 fn removing_an_account_also_removes_its_password() {
     let (setup, _dir, store) = setup();
-    let id = setup.add(&store, &form(), &previewed(), "tca").unwrap().id;
+    let id = setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap()
+        .id;
     let account = listed(&setup, &store)[0].account.clone();
 
     setup.remove(&mut store.lock().unwrap(), id).unwrap();
@@ -172,7 +219,9 @@ fn removing_an_account_also_removes_its_password() {
 #[test]
 fn an_account_whose_password_left_the_keyring_needs_login() {
     let (setup, _dir, store) = setup();
-    setup.add(&store, &form(), &previewed(), "tca").unwrap();
+    setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap();
 
     let fresh_keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     assert!(listed(&AccountSetup::new(Some(fresh_keyring), APP_ID), &store)[0].needs_login);
@@ -186,7 +235,7 @@ fn passwords_are_read_only_from_the_setups_own_app_identifier() {
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     let dev = AccountSetup::new(Some(Arc::clone(&keyring)), DEV_ID);
     let (_dir, store) = new_store();
-    dev.add(&store, &form(), &previewed(), "tca").unwrap();
+    dev.add(&store, &email_form(), &previewed(), "tca").unwrap();
 
     assert!(!listed(&dev, &store)[0].needs_login);
     let release = AccountSetup::new(Some(keyring), APP_ID);
@@ -196,7 +245,10 @@ fn passwords_are_read_only_from_the_setups_own_app_identifier() {
 #[test]
 fn without_a_keyring_accounts_stay_listed_as_needing_login_and_are_kept_until_it_returns() {
     let (setup, _dir, store) = setup();
-    let id = setup.add(&store, &form(), &previewed(), "tca").unwrap().id;
+    let id = setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap()
+        .id;
 
     let no_keyring = AccountSetup::new(None, APP_ID);
     let accounts = listed(&no_keyring, &store);
@@ -219,7 +271,9 @@ fn a_keyring_failure_on_removal_keeps_the_account_to_retry() {
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     let setup = AccountSetup::new(Some(Arc::clone(&keyring)), APP_ID);
     let (_dir, store) = new_store();
-    let added = setup.add(&store, &form(), &previewed(), "tca").unwrap();
+    let added = setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap();
     let entry = keyring
         .build(APP_ID, &format!("tca@{}", added.url), None)
         .unwrap();
@@ -238,9 +292,9 @@ fn a_keyring_failure_on_removal_keeps_the_account_to_retry() {
 #[test]
 fn add_logs_in_at_the_previewed_url_without_discovering_again() {
     let (setup, _dir, store) = setup();
-    // Discovery would fail for this address; add must not try it.
+    // Discovery for this address would fail; add must not try it.
     let unreachable = SetupForm {
-        address: "http://127.0.0.1:9/".into(),
+        address: "tca@example.invalid".into(),
         username: "tca".into(),
         advanced_url: None,
     };
@@ -282,7 +336,7 @@ fn a_server_without_event_calendars_is_not_added() {
 
     let (setup, _dir, store) = setup();
     assert!(matches!(
-        setup.add(&store, &form(), &url, "pw"),
+        setup.add(&store, &email_form(), &url, "pw"),
         Err(SetupError::NoCalendars(_))
     ));
     assert!(listed(&setup, &store).is_empty());
@@ -300,7 +354,7 @@ fn a_keyring_failure_on_add_saves_nothing() {
     cred.set_error(keyring_core::Error::NoStorageAccess("locked".into()));
 
     assert!(matches!(
-        setup.add(&store, &form(), &previewed(), "tca"),
+        setup.add(&store, &email_form(), &previewed(), "tca"),
         Err(SetupError::NoKeyring)
     ));
     assert!(listed(&setup, &store).is_empty());

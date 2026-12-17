@@ -58,7 +58,7 @@ test('a syncStatusChanged event refreshes the list, surfacing a background needs
     list_accounts: () => [
       {
         id: 1,
-        label: 'ada@example.org',
+        emailAddress: 'ada@example.org',
         url: 'https://dav.example.org/',
         username: 'ada',
         calendars: 2,
@@ -87,7 +87,7 @@ test('an email fills the user name, the URL is shown, then the password adds the
       accounts = [
         {
           id: 1,
-          label: 'ada@example.org',
+          emailAddress: 'ada@example.org',
           url: 'https://dav.example.org/',
           username: 'ada',
           calendars: 2,
@@ -155,7 +155,7 @@ test('an Account that needs login says so and takes a new password', async () =>
     list_accounts: () => [
       {
         id: 7,
-        label: 'Work',
+        emailAddress: 'Work',
         url: 'https://dav.example.org/',
         username: 'ada',
         calendars: 1,
@@ -186,7 +186,7 @@ test('removing an Account with unsynced changes warns first and keeps it when de
     list_accounts: () => [
       {
         id: 3,
-        label: 'Work',
+        emailAddress: 'Work',
         url: 'https://dav.example.org/',
         username: 'ada',
         calendars: 1,
@@ -200,7 +200,7 @@ test('removing an Account with unsynced changes warns first and keeps it when de
   render(Accounts)
 
   await fireEvent.click(await screen.findByRole('button', { name: /remove work/i }))
-  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/2 changes .* not synced/i))
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/2 changes in Work .* not synced/i))
   expect(calls.some(([cmd]) => cmd === 'remove_account')).toBe(false)
 
   confirm.mockReturnValue(true)
@@ -287,7 +287,7 @@ test('an older Account list arriving late does not replace a newer one', async (
 
   const account = {
     id: 1,
-    label: 'ada@example.org',
+    emailAddress: 'ada@example.org',
     url: 'https://dav.example.org/',
     username: 'ada',
     calendars: 1,
@@ -330,7 +330,7 @@ test('a failed Account list says so until a later list arrives', async () => {
       return [
         {
           id: 7,
-          label: 'Work',
+          emailAddress: 'Work',
           url: 'https://dav.example.org/',
           username: 'ada',
           calendars: 1,
@@ -361,7 +361,7 @@ test('a second Log in waits for the first to finish', async () => {
     list_accounts: () => [
       {
         id: 7,
-        label: 'Work',
+        emailAddress: 'Work',
         url: 'https://dav.example.org/',
         username: 'ada',
         calendars: 1,
@@ -436,7 +436,7 @@ const calendarRow = (over: Partial<CalendarView> = {}): CalendarView => ({
 
 const oneAccount = {
   id: 7,
-  label: 'Work',
+  emailAddress: 'Work',
   url: 'https://dav.example.org/',
   username: 'ada',
   calendars: 2,

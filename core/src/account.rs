@@ -56,6 +56,9 @@ pub enum SetupError {
     WrongLogin,
     /// The login worked, but the server offers no Calendar for Events there.
     NoCalendars(String),
+    /// Neither the address nor the user name is an email address, so the
+    /// Account would have no identity for Invitations to match.
+    NoEmailAddress,
     /// This login on this server is already an Account.
     AccountExists,
     UnknownAccount,
@@ -82,6 +85,10 @@ impl fmt::Display for SetupError {
                 write!(f, "no calendar server was found: {}", tried.join("; "))
             }
             Self::WrongLogin => f.write_str("the server refused this user name and password"),
+            Self::NoEmailAddress => f.write_str(
+                "no email address given: enter one as the address or user name, so \
+                 Invitations can be matched to the Account",
+            ),
             Self::AccountExists => f.write_str("this login on this server is already added"),
             Self::UnknownAccount => f.write_str("the Account no longer exists"),
             Self::Server(what) => write!(f, "the server failed: {what}"),
@@ -192,6 +199,9 @@ impl AccountSetup {
         let keyring = self.keyring()?;
         let url = checked_url(url)?;
         let username = form.username.trim();
+        // Before any network use: an Account without an email address could
+        // never match an Invitation, so it is not worth logging in for.
+        let email_address = email_address(form)?;
         if lock(store).find_account(url.as_str(), username)?.is_some() {
             return Err(SetupError::AccountExists);
         }
@@ -209,7 +219,7 @@ impl AccountSetup {
         let account = NewAccount {
             base_url: url.to_string(),
             username: username.to_owned(),
-            label: label(form, &url),
+            email_address,
         };
         let entry = entry(keyring, &self.app_id, &account)?;
         let pairs: Vec<_> = found
@@ -345,14 +355,33 @@ fn entry(
     Ok(keyring.build(app_id, &user, None)?)
 }
 
-/// The Account's name: the email address typed in, or else the server's host.
-fn label(form: &SetupForm, url: &Url) -> String {
+/// The Account's email address: the typed address when it is one, else the
+/// user name when that is one. It names the Account and is the fallback
+/// identity for Invitations, so there is no Account without it.
+fn email_address(form: &SetupForm) -> Result<String, SetupError> {
     let address = form.address.trim();
-    if address.contains('@') && !address.contains('/') {
-        address.to_owned()
-    } else {
-        url.host_str().unwrap_or_default().to_owned()
+    if is_email_address(address) {
+        return Ok(address.to_owned());
     }
+    let username = form.username.trim();
+    if is_email_address(username) {
+        return Ok(username.to_owned());
+    }
+    Err(SetupError::NoEmailAddress)
+}
+
+/// Whether `text` is an email address: a single token (no whitespace, no
+/// slash) with exactly one `@`, a non-empty local part and a non-empty
+/// domain. No DNS lookup and no dot in the domain required.
+fn is_email_address(text: &str) -> bool {
+    if text.chars().any(char::is_whitespace) || text.contains('/') {
+        return false;
+    }
+    let mut parts = text.split('@');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(local), Some(domain), None) if !local.is_empty() && !domain.is_empty()
+    )
 }
 
 /// The URLs to try, in discovery order: `.well-known/caldav` on the host, the
@@ -391,12 +420,16 @@ const KNOWN_PROVIDERS: &[(&str, &str)] = &[];
 
 /// The addresses an Account's user is known by, in the principal's order
 /// (the first is primary): its calendar-user-address-set when discovery
-/// stored it, else its label, which is the user's email address.
+/// stored it, else its email address. A stored value that is no email
+/// address (an older Account's host name) identifies nobody: guessing
+/// from it could claim someone else's Invitation.
 pub(crate) fn account_addresses(account: &StoredAccount) -> Vec<String> {
-    if account.user_addresses.is_empty() {
-        vec![account.account.label.clone()]
-    } else {
+    if !account.user_addresses.is_empty() {
         account.user_addresses.clone()
+    } else if is_email_address(&account.account.email_address) {
+        vec![account.account.email_address.clone()]
+    } else {
+        Vec::new()
     }
 }
 
@@ -552,6 +585,47 @@ mod tests {
                 matches!(candidates(&form(bad)), Err(SetupError::InvalidAddress(_))),
                 "{bad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_email_address_comes_from_the_address_else_the_user_name() {
+        assert_eq!(
+            email_address(&form("ada@example.org")).unwrap(),
+            "ada@example.org"
+        );
+        let by_username = SetupForm {
+            address: "https://dav.example.org/".into(),
+            username: "ada@example.org".into(),
+            ..SetupForm::default()
+        };
+        assert_eq!(email_address(&by_username).unwrap(), "ada@example.org");
+        let neither = SetupForm {
+            address: "https://dav.example.org/".into(),
+            username: "ada".into(),
+            ..SetupForm::default()
+        };
+        assert!(matches!(
+            email_address(&neither),
+            Err(SetupError::NoEmailAddress)
+        ));
+    }
+
+    #[test]
+    fn an_email_address_is_one_token_with_one_at_and_both_parts() {
+        for good in ["a@b", "ada@example.org"] {
+            assert!(is_email_address(good), "{good}");
+        }
+        for bad in [
+            "",
+            "ada",
+            "@example.org",
+            "ada@",
+            "a@b@c",
+            "a b@example.org",
+            "a/b@example.org",
+        ] {
+            assert!(!is_email_address(bad), "{bad}");
         }
     }
 }

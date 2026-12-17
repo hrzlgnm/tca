@@ -289,6 +289,12 @@ CREATE TABLE reminder_actions (
 -- a JSON array: the login is not always the address the server knows.
 ALTER TABLE accounts ADD COLUMN user_addresses TEXT NOT NULL DEFAULT '[]';
 "#,
+    r#"
+-- The Account's email address (issue #248). It was `label`, which read as
+-- cosmetic while it is the user's identity for Invitations. Renamed in
+-- place: every row keeps its value, a host name included.
+ALTER TABLE accounts RENAME COLUMN label TO email_address;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -500,7 +506,10 @@ pub fn effective_edit_lock(
 pub struct NewAccount {
     pub base_url: String,
     pub username: String,
-    pub label: String,
+    /// The user's email address: setup guarantees it for new Accounts, and
+    /// Invitation identity falls back to it. An older row may still hold a
+    /// host name, which is ignored as identity.
+    pub email_address: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -779,8 +788,8 @@ impl Store {
 
     pub fn add_account(&self, account: &NewAccount) -> Result<AccountId, StoreError> {
         self.conn.execute(
-            "INSERT INTO accounts (base_url, username, label) VALUES (?1, ?2, ?3)",
-            params![account.base_url, account.username, account.label],
+            "INSERT INTO accounts (base_url, username, email_address) VALUES (?1, ?2, ?3)",
+            params![account.base_url, account.username, account.email_address],
         )?;
         Ok(AccountId(self.conn.last_insert_rowid()))
     }
@@ -794,8 +803,8 @@ impl Store {
     ) -> Result<AccountId, StoreError> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO accounts (base_url, username, label) VALUES (?1, ?2, ?3)",
-            params![account.base_url, account.username, account.label],
+            "INSERT INTO accounts (base_url, username, email_address) VALUES (?1, ?2, ?3)",
+            params![account.base_url, account.username, account.email_address],
         )?;
         let id = tx.last_insert_rowid();
         for (href, display_name, read_only) in calendars {
@@ -829,13 +838,13 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT base_url, username, label FROM accounts WHERE id = ?1",
+                "SELECT base_url, username, email_address FROM accounts WHERE id = ?1",
                 params![id.0],
                 |row| {
                     Ok(NewAccount {
                         base_url: row.get(0)?,
                         username: row.get(1)?,
-                        label: row.get(2)?,
+                        email_address: row.get(2)?,
                     })
                 },
             )
@@ -845,7 +854,7 @@ impl Store {
     /// Every Account, oldest first.
     pub fn accounts(&self) -> Result<Vec<StoredAccount>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT a.id, a.base_url, a.username, a.label, a.needs_login,
+            "SELECT a.id, a.base_url, a.username, a.email_address, a.needs_login,
                     (SELECT count(*) FROM calendars c WHERE c.account_id = a.id),
                     (SELECT count(*) FROM pending_changes p
                        JOIN calendars c ON c.id = p.calendar_id
@@ -859,7 +868,7 @@ impl Store {
                 account: NewAccount {
                     base_url: row.get(1)?,
                     username: row.get(2)?,
-                    label: row.get(3)?,
+                    email_address: row.get(3)?,
                 },
                 needs_login: row.get(4)?,
                 calendars: row.get(5)?,
@@ -3682,13 +3691,7 @@ mod tests {
         {
             let before = MIGRATIONS.len() - 1;
             let store = Store::open_with(&path, &MIGRATIONS[..before]).unwrap();
-            let account = store
-                .add_account(&super::NewAccount {
-                    base_url: "https://dav.example.org/".into(),
-                    username: "me".into(),
-                    label: "Work".into(),
-                })
-                .unwrap();
+            let account = add_account_at(&store, "me@example.org");
             for i in 0..8 {
                 store
                     .conn
@@ -3710,6 +3713,22 @@ mod tests {
                 "#6e56cf",
             ]
         );
+    }
+
+    #[test]
+    fn renaming_the_account_label_column_keeps_every_stored_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        // An older row could hold a host name, not an address: the
+        // rename must keep it verbatim rather than drop or rewrite it.
+        let id = {
+            let store = Store::open_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
+            add_account_at(&store, "dav.example.org")
+        };
+        let store = Store::open(&path).unwrap();
+        let account = store.account(id).unwrap().unwrap();
+        assert_eq!(account.email_address, "dav.example.org");
+        assert_eq!(account.username, "me");
     }
 
     #[test]
@@ -3741,15 +3760,38 @@ mod tests {
 BEGIN:VEVENT\r\nUID:a@tca\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261214T090000Z\r\n\
 DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
+    /// Adds an Account the way the schema at `migrations` spells it: a
+    /// truncated historical schema names the column `label`, the current one
+    /// `email_address`.
+    fn add_account_at(store: &Store, email_address: &str) -> AccountId {
+        let has_email_address = {
+            let mut stmt = store.conn.prepare("PRAGMA table_info(accounts)").unwrap();
+            let names = stmt.query_map([], |row| row.get::<_, String>(1)).unwrap();
+            names
+                .into_iter()
+                .any(|name| name.unwrap() == "email_address")
+        };
+        let column = if has_email_address {
+            "email_address"
+        } else {
+            "label"
+        };
+        store
+            .conn
+            .execute(
+                &format!(
+                    "INSERT INTO accounts (base_url, username, {column}) \
+                     VALUES ('https://dav.example.org/', 'me', ?1)"
+                ),
+                params![email_address],
+            )
+            .unwrap();
+        AccountId(store.conn.last_insert_rowid())
+    }
+
     fn store_with_a_pending_change(path: &Path, migrations: &[&str]) -> Store {
         let store = Store::open_with(path, migrations).unwrap();
-        let account = store
-            .add_account(&NewAccount {
-                base_url: "https://dav.example.org/".into(),
-                username: "me".into(),
-                label: "Work".into(),
-            })
-            .unwrap();
+        let account = add_account_at(&store, "me@example.org");
         // Raw, so the fixture also seeds a store truncated to an old schema
         // version, whose `calendars` table lacks later columns (they take
         // their migration defaults, as a historical row's would).

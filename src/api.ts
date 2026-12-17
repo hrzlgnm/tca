@@ -25,7 +25,7 @@ export interface Added {
 
 export interface Account {
   id: number
-  label: string
+  emailAddress: string
   url: string
   username: string
   calendars: number
@@ -379,7 +379,7 @@ export interface PendingChangeView {
 
 export interface AccountStatus {
   accountId: number
-  label: string
+  emailAddress: string
   needsLogin: boolean
   pending: number
   conflicts: number

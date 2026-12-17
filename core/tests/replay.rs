@@ -41,7 +41,7 @@ fn account(store: &Mutex<Store>) -> AccountId {
         .add_account(&NewAccount {
             base_url: format!("{}/", rig_url()),
             username: RIG_USER.into(),
-            label: "Rig".into(),
+            email_address: "Rig".into(),
         })
         .unwrap()
 }
@@ -1153,7 +1153,7 @@ fn fake_store(base: &str) -> (tempfile::TempDir, Mutex<Store>, Credentials, Cale
         .add_account(&NewAccount {
             base_url: base.into(),
             username: "me".into(),
-            label: "Fake".into(),
+            email_address: "Fake".into(),
         })
         .unwrap();
     let cal = store.add_calendar(account_id, "/cal/", "Fake").unwrap();

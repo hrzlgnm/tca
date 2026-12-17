@@ -88,6 +88,7 @@ impl From<SetupError> for Failure {
             SetupError::NoKeyring => ("noKeyring", vec![]),
             SetupError::NeedsServerUrl { tried } => ("needsServerUrl", tried),
             SetupError::WrongLogin => ("wrongLogin", vec![]),
+            SetupError::NoEmailAddress => ("noEmailAddress", vec![]),
             SetupError::AccountExists => ("accountExists", vec![]),
             SetupError::UnknownAccount => ("unknownAccount", vec![]),
             SetupError::Server(_) => ("server", vec![]),
@@ -121,7 +122,7 @@ pub struct Added {
 #[serde(rename_all = "camelCase")]
 pub struct Account {
     id: i64,
-    label: String,
+    email_address: String,
     url: String,
     username: String,
     calendars: u32,
@@ -201,7 +202,7 @@ pub async fn list_accounts(accounts: Shared<'_>) -> Result<Vec<Account>, Failure
             .into_iter()
             .map(|stored| Account {
                 id: stored.id.raw(),
-                label: stored.account.label,
+                email_address: stored.account.email_address,
                 url: stored.account.base_url,
                 username: stored.account.username,
                 calendars: stored.calendars,

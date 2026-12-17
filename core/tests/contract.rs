@@ -88,19 +88,19 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    // The address typed at setup becomes the Account's label, as it does in
-    // the app: that is where an Invitation finds the user.
-    fixture_labeled("me@example.org")
+    // The address typed at setup becomes the Account's email address, as it
+    // does in the app: that is where an Invitation finds the user.
+    fixture_for_address("me@example.org")
 }
 
-fn fixture_labeled(label: &str) -> Fixture {
+fn fixture_for_address(email_address: &str) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
     let account = store
         .add_account(&NewAccount {
             base_url: "https://dav.example.org/".into(),
             username: "me@example.org".into(),
-            label: label.into(),
+            email_address: email_address.into(),
         })
         .unwrap();
     let cal = store
@@ -714,7 +714,7 @@ fn deleting_an_invitation_where_i_am_not_an_attendee_is_refused() {
     // An address that matches no attendee: the Event may be someone else's
     // Invitation to someone else, so the delete is refused rather than
     // guessed.
-    let mut f = fixture_labeled("stranger@example.org");
+    let mut f = fixture_for_address("stranger@example.org");
     let err = contract::delete_event(
         &mut f.store,
         &id(f.cal, "invite@tca", None),
@@ -866,7 +866,7 @@ fn sync_status_counts_changes_per_account() {
     let status = json_of(contract::get_sync_status(&f.store).unwrap());
     assert_eq!(status["pending"], 1);
     assert_eq!(status["conflicts"], 0);
-    assert_eq!(status["accounts"][0]["label"], "me@example.org");
+    assert_eq!(status["accounts"][0]["emailAddress"], "me@example.org");
     assert_eq!(status["accounts"][0]["needsLogin"], false);
     assert_eq!(status["accounts"][0]["pending"], 1);
 }
@@ -1447,7 +1447,7 @@ fn an_id_held_past_its_accounts_removal_never_names_a_newer_calendar() {
         .add_account(&NewAccount {
             base_url: "https://dav.example.org/".into(),
             username: "me@example.org".into(),
-            label: "Work".into(),
+            email_address: "Work".into(),
         })
         .unwrap();
     let cal = f
@@ -2557,7 +2557,7 @@ fn moving_to_another_calendar_is_refused_across_accounts_and_scopes() {
         .add_account(&NewAccount {
             base_url: "https://dav.example.org/".into(),
             username: "other@example.org".into(),
-            label: "Foreign".into(),
+            email_address: "Foreign".into(),
         })
         .unwrap();
     let foreign = f
