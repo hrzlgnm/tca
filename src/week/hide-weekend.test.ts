@@ -278,6 +278,15 @@ test('two quick Alt+ArrowRights step Friday to Monday, then Tuesday', async () =
   let arrive: (() => void) | null = null
   let current = friday()
   const calls = serve(() => [current], {
+    get_occurrence: () => ({
+      occurrence: current,
+      calendarName: 'Work',
+      location: null,
+      originalZone: 'UTC',
+      organizer: null,
+      attendees: [],
+      replyState: null,
+    }),
     update_event: (args) => {
       const { start, end } = args.fields as { start: string; end: string }
       const moved = timed('Review', `${start}:00Z`, `${end}:00Z`)
@@ -297,6 +306,14 @@ test('two quick Alt+ArrowRights step Friday to Monday, then Tuesday', async () =
   await fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true })
   await fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true })
   await waitFor(() => expect(moves()).toHaveLength(1))
+  // The second press already draws Tuesday: the popover opens on the
+  // drawn day, not on the core's Friday.
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Review' })
+  expect((within(popover).getByLabelText('Day') as HTMLInputElement).value).toBe('2026-12-22')
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), {
+    key: 'Escape',
+  })
   arrive!()
   await waitFor(() => expect(moves()).toHaveLength(2))
   expect(moves()[0][1].fields).toEqual({ start: '2026-12-21T14:00', end: '2026-12-21T15:00' })
@@ -324,8 +341,13 @@ test('a queued resize that would end on the hidden Saturday is refused at the se
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Late/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
+  const label = () => screen.getByRole('article', { current: true }).getAttribute('aria-label')
   await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true, shiftKey: true })
+  const firstEnd = label()
+  // The second step would end on the hidden Saturday: refused before it
+  // is drawn.
   await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true, shiftKey: true })
+  expect(label()).toBe(firstEnd)
   await waitFor(() => expect(moves()).toHaveLength(1))
   arrive!()
   await new Promise((resolve) => setTimeout(resolve, 200))
