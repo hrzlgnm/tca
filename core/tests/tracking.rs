@@ -423,7 +423,7 @@ fn customer_booking_preferences_survive_reopening_the_local_store() {
 }
 
 #[test]
-fn a_disabled_customer_is_only_hidden_from_pickers_and_still_books() {
+fn a_disabled_customer_still_books() {
     let picker_round = PICKERS[..4].to_vec();
     let f = fixture([picker_round, PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
     tracking::set_customer_booking_disabled(&f.tracker, &f.store, 1, true).unwrap();
