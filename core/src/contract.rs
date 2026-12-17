@@ -1492,6 +1492,30 @@ fn tail_href_for(store: &Store, local: &LocalEvent) -> Result<String, ApiError> 
     ))
 }
 
+/// A free href for an Event named `base` in `calendar`: `base.ics` when
+/// nothing holds it, else `base-2.ics`, `base-3.ics`, … as a create's
+/// would be. A tombstone counts as held: a Pending change still owns it
+/// until it settles.
+fn free_href_in(store: &Store, calendar: CalendarId, base: &str) -> Result<String, ApiError> {
+    let calendar = store
+        .calendar(calendar)?
+        .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
+    for n in 1..1000 {
+        let name = if n == 1 {
+            base.to_owned()
+        } else {
+            format!("{base}-{n}")
+        };
+        let href = format!("{}/{name}.ics", calendar.href.trim_end_matches('/'));
+        if store.server_copy(calendar.id, &href)?.is_none() {
+            return Ok(href);
+        }
+    }
+    Err(ApiError::validation(
+        "no free name for the Event in this Calendar",
+    ))
+}
+
 /// Moves the whole Event `local` (with `changes` applied) to another
 /// Calendar of the same Account and queues the move as one change.
 #[allow(clippy::too_many_arguments)]
@@ -1519,12 +1543,20 @@ fn move_event(
         ));
     }
     let file = local.href.rsplit('/').next().unwrap_or("event.ics");
-    let target_href = format!("{}/{}", target.href.trim_end_matches('/'), file);
-    if store.server_copy(target_calendar, &target_href)?.is_some() {
-        return Err(ApiError::validation(
-            "that Calendar already has an Event with this name",
-        ));
-    }
+    let base = file.trim_end_matches(".ics");
+    let preferred_href = format!("{}/{}", target.href.trim_end_matches('/'), file);
+    let target_href = match store.server_copy(target_calendar, &preferred_href)? {
+        None => preferred_href,
+        // A tombstone is not a live Event: an earlier move (moving back)
+        // or delete still owns that href until it settles, so take the
+        // next free name instead of refusing the move.
+        Some(copy) if copy.deleted => free_href_in(store, target_calendar, base)?,
+        Some(_) => {
+            return Err(ApiError::validation(
+                "that Calendar already has an Event with this name",
+            ));
+        }
+    };
     if store.local_event(target_calendar, &id.uid)?.is_some() {
         return Err(ApiError::validation("that Calendar already has this Event"));
     }

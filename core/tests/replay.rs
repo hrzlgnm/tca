@@ -5176,6 +5176,47 @@ fn chained_moves_settle_in_order_without_losing_the_event() {
 }
 
 #[test]
+fn a_move_back_to_its_original_calendar_settles_without_losing_the_event() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let a = scratch(&store, id, "back-a");
+    let b = scratch(&store, id, "back-b");
+    let a_href = seeded(&store, id, &a.href, "a.ics", &event("a@tca"));
+    let b_href = format!("{}a.ics", b.href);
+    pending::queue_move(
+        &mut lock(&store),
+        &target(a.cal, &a_href),
+        b.cal,
+        &b_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+    // Back home before the first move settled: its old href is still held
+    // by the tombstone, so the second move lands under a fresh name.
+    let back_href = format!("{}a-2.ics", a.href);
+    pending::queue_move(
+        &mut lock(&store),
+        &target(b.cal, &b_href),
+        a.cal,
+        &back_href,
+        &event("a@tca"),
+        &event("a@tca"),
+        None,
+    )
+    .unwrap();
+
+    let _ = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!(report.conflicts, 0, "{report:?}");
+    assert!(rig_get(&format!("{}{a_href}", rig_url())).is_none());
+    assert!(rig_get(&format!("{}{b_href}", rig_url())).is_none());
+    assert!(rig_get(&format!("{}{back_href}", rig_url())).is_some());
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
 fn a_move_recreates_a_destination_whose_cached_row_was_purged() {
     let (_dir, store) = rig();
     let id = account(&store);
