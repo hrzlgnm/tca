@@ -972,3 +972,33 @@ test('the shown week follows today into a new week, unless another week was pick
   await vi.waitFor(() => expect(queries.at(-1)?.fromDate).toBe('2026-12-28'))
   expect(screen.getByRole('button', { name: /W53/ })).toBeTruthy()
 })
+
+test('Ctrl+K and Escape reach the palette even when its input lost focus', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  expect(document.activeElement).toBe(input)
+
+  // Another surface takes the focus while the palette stays open, as the
+  // mini-month does when it is opened over it.
+  await fireEvent.click(screen.getByRole('button', { name: /December/ }))
+  expect(screen.getByRole('dialog', { name: 'Pick a week' })).toBeTruthy()
+  expect(document.activeElement).not.toBe(input)
+
+  // Ctrl+K brings the keyboard back to the palette rather than doing nothing.
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(document.activeElement).toBe(input)
+
+  // The Commands button does too.
+  input.blur()
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  expect(document.activeElement).toBe(input)
+
+  // And Escape closes it from outside the input, so it is never a trap.
+  input.blur()
+  await fireEvent.keyDown(window, { key: 'Escape' })
+  expect(screen.queryByRole('dialog', { name: 'Commands' })).toBeNull()
+})

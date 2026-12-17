@@ -2237,9 +2237,22 @@
   let theme = $state(currentTheme())
   const switchTheme = () => (theme = toggleTheme())
 
+  /** The open palette's input, the only stop that types commands. */
+  const paletteInput = () => document.querySelector<HTMLInputElement>('.palette input')
+  function closePalette() {
+    palette = false
+    paletteWeekStarts = false
+    paletteQuery = ''
+  }
   function openPalette() {
     picking = false
     paletteWeekStarts = false
+    // Already open (e.g. its input lost focus to another surface): bring
+    // the keyboard back to it instead of leaving it open but deaf.
+    if (palette) {
+      paletteInput()?.focus()
+      return
+    }
     palette = true
   }
   const commands = $derived<Command[]>([
@@ -2411,6 +2424,20 @@
     // (#134 review).
     const onSwitch = (event.target as Element | null)?.closest?.('.viewswitch button')
     if (onSwitch && ['Enter', ' ', 'Tab'].includes(event.key)) return
+    // The palette owns Escape and Ctrl+K even when its input lost focus
+    // (to the mini-month, say): it is the topmost surface, so these must
+    // reach it rather than be swallowed as "the palette is open".
+    if (palette && !paused && !editing && !asking && !tracking && !typing(event.target)) {
+      if (event.key === 'Escape') {
+        closePalette()
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        paletteInput()?.focus()
+        return
+      }
+    }
     // The popover and the scope prompt take their own keys.
     if (paused || palette || editing || asking || tracking || typing(event.target)) return
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -3194,11 +3221,7 @@
       commands={paletteWeekStarts ? weekStartCommands : commands}
       create={createFromPalette}
       bind:query={paletteQuery}
-      onclose={() => {
-        palette = false
-        paletteWeekStarts = false
-        paletteQuery = ''
-      }}
+      onclose={closePalette}
     />
   {/if}
 </div>

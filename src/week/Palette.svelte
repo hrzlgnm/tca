@@ -78,7 +78,12 @@
     event.preventDefault()
   }
 
-  const focus = (input: HTMLInputElement) => input.focus()
+  const focus = (element: HTMLInputElement) => element.focus()
+  let input = $state<HTMLInputElement>()
+  /** Focuses on every intro, including one that reverses a closing
+   * transition. The attachment alone runs only when the element is
+   * created, so a palette reopened mid-close would stay open but deaf. */
+  const refocus = () => input?.focus()
 </script>
 
 <div
@@ -91,9 +96,11 @@
   class="palette"
   role="dialog"
   aria-label="Commands"
+  onintrostart={refocus}
   transition:fly={{ x: '-50%', y: -8, duration: motion(160), easing: cubicOut }}
 >
   <input
+    bind:this={input}
     {@attach focus}
     bind:value={query}
     oninput={() => (chosen = 0)}
