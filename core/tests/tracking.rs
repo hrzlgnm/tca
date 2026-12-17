@@ -1364,6 +1364,258 @@ fn a_lost_answer_never_takes_an_entry_that_was_there_before_the_post() {
 }
 
 #[test]
+fn prefetched_picker_lists_serve_later_reads_without_another_request() {
+    // One round of replies only: a refetch on the later read would have
+    // nothing to answer it. The prefetch is what a dialog opened after
+    // startup or connecting reads (#214) — it must land in the cache the
+    // dialog reads.
+    let f = fixture(PICKERS[..4].to_vec());
+
+    f.tracker.prefetch_pickers(&f.store).unwrap();
+    for _ in 0..4 {
+        f.requests.recv().unwrap();
+    }
+
+    let listed = tracking::pickers(&f.tracker, &f.store).unwrap();
+    assert_eq!(
+        listed
+            .customers
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Acme", "Globex"]
+    );
+    assert!(f.requests.try_recv().is_err(), "the later read refetched");
+}
+
+#[test]
+fn concurrent_picker_warmups_share_one_fetch() {
+    // The first warm-up is held at the customers request while a second
+    // arrives (a dialog opening during the background warm-up, #214): it
+    // must reuse the in-flight fetch, not start another. One round of
+    // replies only, so a second fetch has nothing to answer it.
+    let mut f = fixture_gated(PICKERS[..4].to_vec(), 1);
+    let tracker = &f.tracker;
+    let store = &f.store;
+
+    std::thread::scope(|scope| {
+        let warming = scope.spawn(|| tracker.prefetch_pickers(store));
+        // The gated customers request: the first warm-up is in flight.
+        let request = f.requests.recv().unwrap();
+        assert!(request.starts_with("GET /api/v3/customers?"), "{request}");
+
+        let (calling, called) = channel();
+        let dialog = scope.spawn(move || {
+            calling.send(()).unwrap();
+            tracking::pickers(tracker, store)
+        });
+        called.recv().unwrap();
+        f.release.take().unwrap().send(()).unwrap();
+
+        warming.join().unwrap().unwrap();
+        let listed = dialog.join().unwrap().unwrap();
+        assert_eq!(
+            listed
+                .customers
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Acme", "Globex"]
+        );
+    });
+
+    let mut requests = Vec::new();
+    while let Ok(request) = f.requests.try_recv() {
+        requests.push(request);
+    }
+    assert_eq!(requests.len(), 3, "one fetch, after the gated customers");
+}
+
+#[test]
+fn a_warmup_replaced_mid_fetch_answers_for_the_new_login_not_the_old() {
+    // A warm-up in flight while the login is replaced (#214): its answer
+    // belongs to the previous login and must neither be returned nor
+    // cached for the new one — the read answers with the new login's
+    // lists, fetched for it.
+    const ME_OTHER: &str =
+        r#"{"data":{"id":43,"name":"Grace Hopper","email":"grace@example.org"}}"#;
+    const OTHER_CUSTOMERS: &str = r#"{"paging":{"items_per_page":5000,"current_page":1,"count_pages":1,"count_items":1},
+"data":[{"id":9,"name":"Initech","active":true,"billable_default":true,"service_assignments":[]}]}"#;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
+    let (customer_started, wait_for_customer) = channel();
+    let (release_customer, wait_to_release) = channel();
+    let (seen, requests) = channel::<String>();
+    let server = std::thread::spawn(move || {
+        let reply = |conn: &mut std::net::TcpStream, body: &str| {
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        };
+        let (mut initial_login, _) = listener.accept().unwrap();
+        seen.send(read_request(&mut initial_login)).unwrap();
+        reply(&mut initial_login, ME);
+
+        let (mut customers, _) = listener.accept().unwrap();
+        seen.send(read_request(&mut customers)).unwrap();
+        customer_started.send(()).unwrap();
+        let customer_response = std::thread::spawn(move || {
+            wait_to_release.recv().unwrap();
+            reply(&mut customers, CUSTOMERS);
+        });
+
+        let (mut reconnected_login, _) = listener.accept().unwrap();
+        seen.send(read_request(&mut reconnected_login)).unwrap();
+        reply(&mut reconnected_login, ME_OTHER);
+
+        // The replaced warm-up's remaining lists, then the new login's
+        // own round, its customers naming Initech.
+        for body in [
+            PROJECTS,
+            SUBPROJECTS,
+            SERVICES,
+            OTHER_CUSTOMERS,
+            PROJECTS,
+            SUBPROJECTS,
+            SERVICES,
+        ] {
+            let (mut picker, _) = listener.accept().unwrap();
+            seen.send(read_request(&mut picker)).unwrap();
+            reply(&mut picker, body);
+        }
+        customer_response.join().unwrap();
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    let tracker = TimeTracker::new(Some(keyring), base, APP_ID);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+
+    std::thread::scope(|scope| {
+        let warming = scope.spawn(|| tracker.prefetch_pickers(&store));
+        wait_for_customer.recv().unwrap();
+        tracker.disconnect(&store).unwrap();
+        tracker
+            .connect(&store, "grace@example.org", "other-key")
+            .unwrap();
+        release_customer.send(()).unwrap();
+        warming.join().unwrap().unwrap();
+    });
+    server.join().unwrap();
+
+    // By the time the warm-up returned it had fetched the new login's
+    // lists itself: the replaced login's four lists, then its own four.
+    // (The two logins are the GETs that are not picker lists.)
+    let picker_gets = requests
+        .try_iter()
+        .filter(|request| {
+            ["customers", "projects", "subprojects", "services"]
+                .iter()
+                .any(|list| request.contains(list))
+        })
+        .count();
+    assert_eq!(picker_gets, 8, "the warm-up fetched for the new login");
+
+    let listed = tracking::pickers(&tracker, &store).unwrap();
+    assert_eq!(
+        listed
+            .customers
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Initech"]
+    );
+}
+
+#[test]
+fn a_refused_replaced_login_does_not_report_needs_login_for_the_new_one() {
+    // The previous login's key is refused while its fetch is in flight and
+    // the login was replaced meanwhile (#214 review): that refusal is not
+    // the new connection's, so a dialog read must answer for the new login
+    // instead of reporting needs-login.
+    const ME_OTHER: &str =
+        r#"{"data":{"id":43,"name":"Grace Hopper","email":"grace@example.org"}}"#;
+    const OTHER_CUSTOMERS: &str = r#"{"paging":{"items_per_page":5000,"current_page":1,"count_pages":1,"count_items":1},
+"data":[{"id":9,"name":"Initech","active":true,"billable_default":true,"service_assignments":[]}]}"#;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
+    let (customer_started, wait_for_customer) = channel();
+    let (release_customer, wait_to_release) = channel();
+    let server = std::thread::spawn(move || {
+        let reply = |conn: &mut std::net::TcpStream, status: &str, body: &str| {
+            write!(
+                conn,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        };
+        let (mut initial_login, _) = listener.accept().unwrap();
+        let _ = read_request(&mut initial_login);
+        reply(&mut initial_login, "200 OK", ME);
+
+        let (mut customers, _) = listener.accept().unwrap();
+        let _ = read_request(&mut customers);
+        customer_started.send(()).unwrap();
+        let customer_response = std::thread::spawn(move || {
+            wait_to_release.recv().unwrap();
+            // The old login's key is gone: Clockodo refuses it.
+            reply(&mut customers, "401 Unauthorized", "{}");
+        });
+
+        let (mut reconnected_login, _) = listener.accept().unwrap();
+        let _ = read_request(&mut reconnected_login);
+        reply(&mut reconnected_login, "200 OK", ME_OTHER);
+
+        for body in [OTHER_CUSTOMERS, PROJECTS, SUBPROJECTS, SERVICES] {
+            let (mut picker, _) = listener.accept().unwrap();
+            let _ = read_request(&mut picker);
+            reply(&mut picker, "200 OK", body);
+        }
+        customer_response.join().unwrap();
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    let tracker = TimeTracker::new(Some(keyring), base, APP_ID);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+
+    std::thread::scope(|scope| {
+        let dialog = scope.spawn(|| tracking::pickers(&tracker, &store));
+        wait_for_customer.recv().unwrap();
+        tracker.disconnect(&store).unwrap();
+        tracker
+            .connect(&store, "grace@example.org", "other-key")
+            .unwrap();
+        release_customer.send(()).unwrap();
+
+        let listed = dialog.join().unwrap().unwrap();
+        assert_eq!(
+            listed
+                .customers
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Initech"]
+        );
+    });
+    server.join().unwrap();
+}
+
+#[test]
 fn the_picker_lists_are_cached_for_display_but_booking_refetches_them() {
     // First the dialog's lists, then the booking's fresh fetch (and the
     // span check and the entry itself). The second dialog read must be

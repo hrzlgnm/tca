@@ -639,6 +639,10 @@ pub struct TimeTracker {
     /// rejection of a stale choice remains the backstop. Cleared when the
     /// tracker connects or disconnects.
     picker_cache: Mutex<Option<(i64, Pickers)>>,
+    /// Serializes picker-list fetches: a warm-up in flight (#214) is the
+    /// one fetch, and every other reader waits for it and rereads the
+    /// cache instead of starting a duplicate.
+    picker_fetch: Mutex<()>,
     /// Bumped on connect/disconnect so in-flight reads from an earlier
     /// connection cannot repopulate its caches or invalidate the new login.
     connection_generation: Mutex<u64>,
@@ -655,6 +659,7 @@ impl TimeTracker {
             api: Api::new(base, app_id),
             refreshing: Mutex::new(()),
             picker_cache: Mutex::new(None),
+            picker_fetch: Mutex::new(()),
             connection_generation: Mutex::new(0),
         }
     }
@@ -865,31 +870,101 @@ impl TimeTracker {
     /// fetched now (and cached). Display and preselection read these; the
     /// pre-booking recheck uses [`Self::fresh_pickers`] instead.
     pub fn pickers(&self, store: &Mutex<Store>) -> Result<Pickers, TrackerError> {
-        let current = lock(store).time_tracker()?;
-        if let Some((user_id, cached)) = lock(&self.picker_cache).as_ref()
-            && current
-                .as_ref()
-                .is_some_and(|tracker| !tracker.needs_login && tracker.user_id == *user_id)
-        {
-            return Ok(cached.clone());
+        if let Some(cached) = self.cached_pickers(store)? {
+            return Ok(cached);
         }
-        self.fresh_pickers(store)
+        // One fetch at a time (#214): whoever waits behind a warm-up
+        // rereads the cache it filled instead of fetching again.
+        let _one_fetch = lock(&self.picker_fetch);
+        loop {
+            if let Some(cached) = self.cached_pickers(store)? {
+                return Ok(cached);
+            }
+            let started = *lock(&self.connection_generation);
+            match self.fetch_pickers(store) {
+                Ok((generation, user_id, fetched)) => {
+                    if self.seed_picker_cache(store, generation, user_id, &fetched) {
+                        return Ok(fetched);
+                    }
+                }
+                // The previous login's key was refused while the login was
+                // replaced (#214 review): that is not the new connection's
+                // refusal, so ask again for the login that replaced it.
+                Err(TrackerError::NeedsLogin) if *lock(&self.connection_generation) != started => {}
+                Err(err) => return Err(err),
+            }
+            // Replaced or disconnected while Clockodo answered: what was
+            // fetched is the previous login's and must not be shown for
+            // the current one. Fetch again for whoever is connected now
+            // (or fail as needs-login when nobody is).
+        }
     }
 
     /// The picker lists fetched fresh from Clockodo, reseeding the cache —
     /// unless the cache was cleared while the fetch was in flight, in
     /// which case what was fetched belongs to the previous connection.
+    /// Callers that must not act on a replaced login check the
+    /// connection generation themselves (#126 review).
     pub fn fresh_pickers(&self, store: &Mutex<Store>) -> Result<Pickers, TrackerError> {
+        let _one_fetch = lock(&self.picker_fetch);
+        let (generation, user_id, fetched) = self.fetch_pickers(store)?;
+        self.seed_picker_cache(store, generation, user_id, &fetched);
+        Ok(fetched)
+    }
+
+    /// Caches `fetched` for `user_id` unless the connection changed
+    /// since the fetch started, saying whether it cached. The store is
+    /// read first and held across the generation check and the write,
+    /// in `connect`/`disconnect`'s lock order: they replace the stored
+    /// tracker before bumping the generation, so a fetch for the
+    /// previous login can't seed after the new one is stored, and an
+    /// invalidation racing the fetch either lands first (and this
+    /// refuses) or waits and then clears what was seeded.
+    fn seed_picker_cache(
+        &self,
+        store: &Mutex<Store>,
+        generation: u64,
+        user_id: i64,
+        fetched: &Pickers,
+    ) -> bool {
+        let store = lock(store);
+        if !store.time_tracker().is_ok_and(|now| {
+            now.is_some_and(|tracker| !tracker.needs_login && tracker.user_id == user_id)
+        }) {
+            return false;
+        }
+        if *lock(&self.connection_generation) != generation {
+            return false;
+        }
+        *lock(&self.picker_cache) = Some((user_id, fetched.clone()));
+        true
+    }
+
+    /// The cached picker lists, when they were fetched for the connected
+    /// user and that user does not need login again.
+    fn cached_pickers(&self, store: &Mutex<Store>) -> Result<Option<Pickers>, TrackerError> {
+        let current = lock(store).time_tracker()?;
+        Ok(lock(&self.picker_cache)
+            .as_ref()
+            .filter(|(user_id, _)| {
+                current
+                    .as_ref()
+                    .is_some_and(|tracker| !tracker.needs_login && tracker.user_id == *user_id)
+            })
+            .map(|(_, cached)| cached.clone()))
+    }
+
+    /// One picker-list fetch under the connected login, with the
+    /// connection generation it started in. The caller holds
+    /// [`Self::picker_fetch`].
+    fn fetch_pickers(&self, store: &Mutex<Store>) -> Result<(u64, i64, Pickers), TrackerError> {
         let generation = *lock(&self.connection_generation);
         let fetched = self.with_login(store, |login, tracker| {
             self.api
                 .pickers(login)
                 .map(|lists| (tracker.user_id, lists))
         })?;
-        if *lock(&self.connection_generation) == generation {
-            *lock(&self.picker_cache) = Some(fetched.clone());
-        }
-        Ok(fetched.1)
+        Ok((generation, fetched.0, fetched.1))
     }
 
     pub(crate) fn connection_generation(&self) -> u64 {
@@ -897,9 +972,11 @@ impl TimeTracker {
     }
 
     /// Drops the cached picker lists and invalidates fetches in flight.
+    /// The generation moves first, so a fetch seeding concurrently
+    /// either refuses against the new generation or is cleared here.
     fn invalidate_picker_cache(&self) {
-        *lock(&self.picker_cache) = None;
         *lock(&self.connection_generation) += 1;
+        *lock(&self.picker_cache) = None;
     }
 
     /// Populates the picker cache if it is empty, so the booking dialog
