@@ -2299,7 +2299,7 @@ fn moving_a_two_day_all_day_event_back_and_forth_is_not_refused() {
         DTSTAMP:20261201T000000Z\r\n\
         DTSTART;VALUE=DATE:20261217\r\n\
         DTEND;VALUE=DATE:20261219\r\n\
-        SUMMARY:Offsite\r\n\
+        SUMMARY:Two-day offsite\r\n\
         END:VEVENT\r\n\
         END:VCALENDAR\r\n";
     f.store
@@ -2339,7 +2339,7 @@ fn moving_a_two_day_all_day_event_back_and_forth_is_not_refused() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|occurrence| occurrence["title"] == "Offsite")
+            .any(|occurrence| occurrence["title"] == "Two-day offsite")
     );
 }
 
