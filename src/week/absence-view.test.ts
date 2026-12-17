@@ -85,6 +85,8 @@ interface Served {
   refreshError?: unknown
   /** What `delete_time_entry` rejects with. */
   deleteError?: unknown
+  /** Holds `book_absence` answers until resolved. */
+  bookGate?: Promise<void>
 }
 
 function serve(served: Served) {
@@ -130,8 +132,11 @@ function serve(served: Served) {
         case 'book_absence': {
           if (served.bookError) throw served.bookError
           const made = served.bookedAbsence ?? bookedAbsence
-          if (!liveAbsences.some((one) => one.id === made.id)) liveAbsences.push({ ...made })
-          return made
+          const answer = () => {
+            if (!liveAbsences.some((one) => one.id === made.id)) liveAbsences.push({ ...made })
+            return made
+          }
+          return served.bookGate ? served.bookGate.then(answer) : answer()
         }
         case 'get_clockodo_pickers':
         case 'get_clockodo_booking_pickers':
@@ -657,4 +662,22 @@ test('Enter on a focused Absence bar does not open the selected Event', async ()
   const bar = await screen.findByRole('button', { name: /Holiday from quota, approved/ })
   await fireEvent.keyDown(bar, { key: 'Enter' })
   expect(calls.map(([cmd]) => cmd)).not.toContain('get_occurrence')
+})
+
+test('an outside press while booking keeps the form open', async () => {
+  let release!: () => void
+  serve({ tracker: ada, bookGate: new Promise<void>((resolve) => (release = resolve)) })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  const form = () => screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  await form()
+  await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
+  // In flight: the busy form cannot be dismissed by an outside press,
+  // so a later uncertain answer still reaches it.
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Book Absence' })).toBeNull())
+  await fireEvent.pointerDown(document.body)
+  expect(form()).toBeTruthy()
+
+  release()
+  await waitFor(() => expect(form()).toBeNull())
 })

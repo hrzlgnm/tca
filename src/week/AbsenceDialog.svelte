@@ -197,6 +197,7 @@
   label="Book an Absence in Clockodo"
   width={340}
   initialFocus
+  closeOnOutsidePointer={!busy}
   {onclose}
   {onkeydown}
 >
@@ -486,8 +487,8 @@
     margin: 0;
     padding: 6px 8px;
     border-radius: 6px;
-    background: color-mix(in srgb, #d9473f 14%, transparent);
-    color: #d9473f;
+    background: color-mix(in srgb, var(--danger) 14%, transparent);
+    color: var(--danger);
   }
   .absence .actions {
     display: flex;

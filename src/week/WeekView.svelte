@@ -2982,7 +2982,7 @@
               title="Book an Absence"
               onclick={(event) => bookAbsenceFrom(column.day, event.currentTarget)}
             >
-              + Absence
+              +
             </button>
           {/if}
         </div>
@@ -3709,6 +3709,9 @@
     gap: 8px;
     padding: 12px 10px 0;
     box-sizing: border-box;
+    /* A narrow column never spills into the next one: the tracked total
+     * shrinks (with an ellipsis) before anything overflows. */
+    overflow: hidden;
     transition:
       left 0.25s,
       width 0.25s;
@@ -4038,10 +4041,14 @@
 
   /* The Time-entry lane (decision #16): quieter than Events. */
   .head .tracked {
+    min-width: 0;
     margin-left: auto;
+    overflow: hidden;
     font-size: 0.75em;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .head .tracked b {
     color: var(--fg);
@@ -4162,14 +4169,20 @@
     pointer-events: auto;
     cursor: pointer;
   }
-  /* Booking an Absence from a day's header (#128). */
+  /* Booking an Absence from a day's header (#128): a compact + that fits
+   * a narrow column, its aria-label naming the day. */
   .book-absence {
+    flex: none;
+    align-self: center;
+    min-width: 24px;
+    min-height: 24px;
     margin-left: auto;
-    padding: 1px 6px;
+    padding: 0 6px;
     border: 1px solid var(--line2);
     border-radius: 6px;
     color: var(--muted);
-    font-size: 0.72em;
+    font-size: 0.9em;
+    line-height: 1;
     white-space: nowrap;
     cursor: pointer;
   }
