@@ -32,6 +32,7 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
   return {
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
+    description: null,
     allDay: false,
     start: at(startUtc),
     end: at(endUtc),

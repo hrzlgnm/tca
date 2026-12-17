@@ -131,9 +131,10 @@ impl Intent {
     /// never apply, so it becomes the user's to discard.
     pub fn from_stored(kind: &str, intent: &Value) -> Option<Self> {
         let version = intent.get("v").and_then(Value::as_i64);
-        // v2 only ever marks Changes (see `with_changes`).
+        // v2 and v3 only ever mark Changes (see `with_changes`).
         if version != Some(1)
-            && !(version == Some(2) && matches!(kind, "edit" | "override" | "move" | "split"))
+            && !(matches!(version, Some(2) | Some(3))
+                && matches!(kind, "edit" | "override" | "move" | "split"))
         {
             return None;
         }
@@ -341,6 +342,9 @@ impl Intent {
                         .location
                         .as_ref()
                         .is_none_or(|location| event.location("").unwrap_or_default() == *location)
+                    && changes.description.as_ref().is_none_or(|description| {
+                        event.description("").unwrap_or_default() == *description
+                    })
                     && changes
                         .times
                         .is_none_or(|times| {
@@ -433,6 +437,10 @@ fn changes_in(intent: &Value) -> Changes {
             .get("location")
             .and_then(Value::as_str)
             .map(str::to_owned),
+        description: intent
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         times: instant("start").zip(instant("end")),
         reminders: intent
             .get("reminders")
@@ -454,7 +462,8 @@ fn changes_in(intent: &Value) -> Changes {
 
 /// Adds `changes` and the payload version to `payload`. Version 2 marks
 /// Changes an older reader would misapply: All-day endpoints given as
-/// instants, or a switch of kind.
+/// instants, or a switch of kind. Version 3 adds a description, which a
+/// v2 reader accepts but silently drops.
 fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
     let mut version = 1;
     if let Some(changes) = changes {
@@ -464,12 +473,16 @@ fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
         if let Some(location) = &changes.location {
             payload["location"] = json!(location);
         }
+        if let Some(description) = &changes.description {
+            payload["description"] = json!(description);
+            version = 3;
+        }
         if let Some((start, end)) = changes.times {
             payload["start"] = json!(start);
             payload["end"] = json!(end);
             if changes.all_day {
                 payload["all_day"] = json!(true);
-                version = 2;
+                version = version.max(2);
             }
         }
         if let Some(reminders) = &changes.reminders {
@@ -480,7 +493,7 @@ fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
                 Kind::AllDay => "all_day".to_owned(),
                 Kind::Timed(zone) => format!("timed:{zone}"),
             });
-            version = 2;
+            version = version.max(2);
         }
     }
     payload["v"] = json!(version);

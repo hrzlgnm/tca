@@ -1127,6 +1127,38 @@ fn a_reverted_split_is_not_promoted_when_its_head_create_is_cancelled() {
 }
 
 #[test]
+fn a_description_is_stored_as_v3_and_read_back() {
+    use tca_core::ical::{Changes, Edit, Kind};
+    use tca_core::intent::Intent;
+    let intent = Intent::Edit(Edit::Update(Changes {
+        description: Some("Agenda".into()),
+        ..Changes::default()
+    }));
+    let (name, payload) = intent.to_stored();
+    // v2 would be accepted by the older reader, which drops the description.
+    assert_eq!(payload["v"], 3, "{payload}");
+    assert_eq!(Intent::from_stored(name, &payload), Some(intent));
+
+    // A combined edit stays v3 even beside v2's own markers.
+    let combined = Intent::Edit(Edit::Update(Changes {
+        description: Some("Agenda".into()),
+        times: Some((1_797_465_600, 1_797_552_000)),
+        kind: Some(Kind::AllDay),
+        all_day: true,
+        ..Changes::default()
+    }));
+    let (name, payload) = combined.to_stored();
+    assert_eq!(payload["v"], 3, "{payload}");
+    assert!(Intent::from_stored(name, &payload).is_some());
+
+    // v3 marks Changes only, like v2.
+    assert_eq!(
+        Intent::from_stored("delete", &serde_json::json!({"v": 3})),
+        None
+    );
+}
+
+#[test]
 fn a_switch_of_kind_is_stored_as_v2_and_read_back() {
     use tca_core::ical::{Changes, Edit, Kind};
     use tca_core::intent::Intent;

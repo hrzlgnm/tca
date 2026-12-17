@@ -360,6 +360,7 @@ fn get_range_joins_a_week_in_time_order_with_zoned_times() {
         json!({
             "id": {"calendarId": f.cal.raw(), "uid": "standup@tca", "recurrenceId": null},
             "title": "Standup",
+            "description": null,
             "allDay": false,
             "start": {
                 "local": "2026-12-14T09:00:00",
@@ -1040,6 +1041,7 @@ fn create_event_refuses_a_gone_calendar() {
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
+            description: None,
             all_day: false,
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
@@ -1176,6 +1178,7 @@ fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
+            description: None,
             all_day: false,
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
@@ -1205,6 +1208,7 @@ fn held_changes_on_a_disabled_calendar_leave_status_but_not_the_removal_count() 
             calendar_id: f.cal.raw(),
             title: "Held".into(),
             location: None,
+            description: None,
             all_day: false,
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
@@ -1580,6 +1584,7 @@ fn fields(title: Option<&str>, location: Option<&str>, times: Option<(&str, &str
         calendar_id: None,
         title: title.map(Into::into),
         location: location.map(Into::into),
+        description: None,
         start: times.map(|(start, _)| start.into()),
         end: times.map(|(_, end)| end.into()),
         reminders: None,
@@ -2075,6 +2080,7 @@ fn create_event_queues_a_new_event_that_shows_at_once() {
         calendar_id: f.cal.raw(),
         title: "Lunch, with Ana".into(),
         location: Some("Café Lotte".into()),
+        description: None,
         all_day: false,
         start: "2026-12-18T13:00".into(),
         end: "2026-12-18T14:00".into(),
@@ -2102,6 +2108,7 @@ fn create_event_validates_before_queueing_anything() {
         calendar_id,
         title: title.into(),
         location: None,
+        description: None,
         all_day: false,
         start: start.into(),
         end: end.into(),
@@ -2156,6 +2163,203 @@ fn update_event_sets_and_clears_the_location() {
     .unwrap();
     let detail = json_of(contract::get_occurrence(&f.store, &standup, "UTC").unwrap());
     assert_eq!(detail["location"], Value::Null);
+}
+
+#[test]
+fn update_event_sets_changes_and_clears_the_description() {
+    let mut f = fixture();
+    let standup = id(f.cal, "standup@tca", None);
+    let edit = |f: &mut Fixture, text: &str| {
+        contract::update_event(
+            &mut f.store,
+            &standup,
+            &EventFields {
+                description: Some(text.into()),
+                ..EventFields::default()
+            },
+            Scope::All,
+            "UTC",
+        )
+    };
+    let detail =
+        |f: &Fixture| json_of(contract::get_occurrence(&f.store, &standup, "UTC").unwrap());
+    let card = |f: &Fixture| {
+        let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
+        range["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|one| one["id"]["uid"] == "standup@tca")
+            .cloned()
+            .unwrap()
+    };
+    edit(&mut f, "Agenda, one; two\\three\nnext line").unwrap();
+    assert_eq!(
+        detail(&f)["description"],
+        "Agenda, one; two\\three\nnext line"
+    );
+    assert_eq!(
+        card(&f)["description"],
+        "Agenda, one; two\\three\nnext line"
+    );
+    edit(&mut f, "Changed").unwrap();
+    assert_eq!(detail(&f)["description"], "Changed");
+    edit(&mut f, "").unwrap();
+    assert_eq!(detail(&f)["description"], Value::Null);
+    assert_eq!(card(&f)["description"], Value::Null);
+}
+
+#[test]
+fn create_event_writes_a_description_and_skips_an_empty_one() {
+    let mut f = fixture();
+    let new = NewEvent {
+        calendar_id: f.cal.raw(),
+        title: "Kickoff".into(),
+        location: None,
+        description: Some("Agenda:\n- one\n- two".into()),
+        all_day: false,
+        start: "2026-12-18T13:00".into(),
+        end: "2026-12-18T14:00".into(),
+        reminders: None,
+    };
+    let created = contract::create_event(&mut f.store, &new, "UTC").unwrap();
+    let id = created.upserted[0].id.clone();
+    let detail = json_of(contract::get_occurrence(&f.store, &id, "UTC").unwrap());
+    assert_eq!(detail["description"], "Agenda:\n- one\n- two");
+
+    // Whitespace-only is empty: no DESCRIPTION line is written.
+    let blank = NewEvent {
+        title: "Blank".into(),
+        description: Some("   ".into()),
+        ..new
+    };
+    let created = contract::create_event(&mut f.store, &blank, "UTC").unwrap();
+    let id = created.upserted[0].id.clone();
+    let detail = json_of(contract::get_occurrence(&f.store, &id, "UTC").unwrap());
+    assert_eq!(detail["description"], Value::Null);
+
+    // The All-day branch trims exactly like the timed one.
+    let all_day = NewEvent {
+        calendar_id: f.cal.raw(),
+        title: "Trip".into(),
+        location: None,
+        description: Some("  Pack, then go  ".into()),
+        all_day: true,
+        start: "2026-12-18".into(),
+        end: "2026-12-19".into(),
+        reminders: None,
+    };
+    let created = contract::create_event(&mut f.store, &all_day, "UTC").unwrap();
+    let id = created.upserted[0].id.clone();
+    let detail = json_of(contract::get_occurrence(&f.store, &id, "UTC").unwrap());
+    assert_eq!(detail["description"], "Pack, then go");
+    let blank = NewEvent {
+        title: "Blank trip".into(),
+        description: Some("   ".into()),
+        ..all_day
+    };
+    let created = contract::create_event(&mut f.store, &blank, "UTC").unwrap();
+    let id = created.upserted[0].id.clone();
+    let detail = json_of(contract::get_occurrence(&f.store, &id, "UTC").unwrap());
+    assert_eq!(detail["description"], Value::Null);
+}
+
+#[test]
+fn a_description_only_edit_is_not_a_reminder_only_edit() {
+    let mut f = fixture();
+    // An Invitation allows Reminder-only changes, never a field edit.
+    let invite = id(f.cal, "invite@tca", None);
+    let err = contract::update_event(
+        &mut f.store,
+        &invite,
+        &EventFields {
+            description: Some("Mine".into()),
+            ..EventFields::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+}
+
+#[test]
+fn this_one_description_edit_leaves_the_rest_of_the_series_alone() {
+    let mut f = fixture();
+    let read = |f: &Fixture, recurrence: Option<&str>| {
+        let occurrence = id(f.cal, "weekly@tca", recurrence);
+        json_of(contract::get_occurrence(&f.store, &occurrence, "UTC").unwrap())["description"]
+            .clone()
+    };
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "weekly@tca", Some("20261229T100000Z")),
+        &EventFields {
+            description: Some("Only this".into()),
+            ..EventFields::default()
+        },
+        Scope::ThisOne,
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(read(&f, Some("20261229T100000Z")), "Only this");
+    assert_eq!(read(&f, Some("20270105T100000Z")), Value::Null);
+    assert_eq!(read(&f, Some("20261222T100000Z")), Value::Null);
+    assert_eq!(read(&f, Some("20261215T100000Z")), Value::Null);
+}
+
+#[test]
+fn all_description_edits_follow_the_override_rule() {
+    let mut f = fixture();
+    let read = |f: &Fixture, recurrence: Option<&str>| {
+        let occurrence = id(f.cal, "weekly@tca", recurrence);
+        json_of(contract::get_occurrence(&f.store, &occurrence, "UTC").unwrap())["description"]
+            .clone()
+    };
+    let edit_all = |f: &mut Fixture, text: &str| {
+        contract::update_event(
+            &mut f.store,
+            &id(f.cal, "weekly@tca", None),
+            &EventFields {
+                description: Some(text.into()),
+                ..EventFields::default()
+            },
+            Scope::All,
+            "UTC",
+        )
+        .unwrap()
+    };
+    edit_all(&mut f, "Series");
+    // The Override takes the same text as its own line.
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "weekly@tca", Some("20261222T100000Z")),
+        &EventFields {
+            description: Some("Series".into()),
+            ..EventFields::default()
+        },
+        Scope::ThisOne,
+        "UTC",
+    )
+    .unwrap();
+    // An Override that still carries the old text follows the Primary...
+    edit_all(&mut f, "Next");
+    assert_eq!(read(&f, Some("20261222T100000Z")), "Next");
+    // ...while one that changed it individually keeps its own.
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "weekly@tca", Some("20261222T100000Z")),
+        &EventFields {
+            description: Some("Mine".into()),
+            ..EventFields::default()
+        },
+        Scope::ThisOne,
+        "UTC",
+    )
+    .unwrap();
+    edit_all(&mut f, "Last");
+    assert_eq!(read(&f, Some("20261222T100000Z")), "Mine");
+    assert_eq!(read(&f, Some("20261229T100000Z")), "Last");
 }
 
 #[test]
@@ -2386,6 +2590,7 @@ fn writes_to_a_read_only_calendar_are_refused_and_queue_nothing() {
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
+            description: None,
             all_day: false,
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
@@ -2716,6 +2921,7 @@ fn moving_a_not_yet_synced_event_can_be_discarded() {
             calendar_id: f.cal.raw(),
             title: "Draft".into(),
             location: None,
+            description: None,
             all_day: false,
             start: "2026-12-17T13:00".into(),
             end: "2026-12-17T14:00".into(),

@@ -272,6 +272,8 @@ export type Moment = ZonedTime | string
 export interface OccurrenceView {
   id: OccurrenceId
   title: string
+  /** Its description, when it has one: the week card shows it directly. */
+  description: string | null
   allDay: boolean
   start: Moment
   end: Moment
@@ -382,6 +384,7 @@ export interface OccurrenceDetail {
   occurrence: OccurrenceView
   calendarName: string
   location: string | null
+  description: string | null
   originalZone: string | null
   organizer: PersonView | null
   attendees: AttendeeView[]
@@ -506,12 +509,13 @@ export const getOccurrence = (id: OccurrenceId, zone = displayZone()) =>
 export type WallTime = string
 
 /** What an edit sets; a field left out stays as it is. An empty
- * location removes it. */
+ * location or description removes it. */
 export interface EventFields {
   /** Another Calendar of the same Account: move the whole Event there. */
   calendarId?: number
   title?: string
   location?: string
+  description?: string
   /** A wall-clock edit, or an exact zoned endpoint for repeated-hour times. */
   start?: WallTime | ZonedTime
   end?: WallTime | ZonedTime
@@ -525,6 +529,7 @@ export interface NewEvent {
   calendarId: number
   title: string
   location?: string
+  description?: string
   allDay?: boolean
   start: WallTime | ZonedTime
   end: WallTime | ZonedTime

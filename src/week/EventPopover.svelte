@@ -2,9 +2,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 
 <!-- The only form for an Event (decision #12): title, day, start–end,
-     location and Calendar, anchored beside its card. Enter saves; on a
-     Series Occurrence the scope is asked here after. Invitations and
-     other read-only Events show their details, without the form. -->
+     location, description and Calendar, anchored beside its card. Enter
+     saves; on a Series Occurrence the scope is asked here after.
+     Invitations and other read-only Events show their details, without the
+     form. -->
 <script lang="ts" module>
   import type {
     CalendarView,
@@ -22,6 +23,7 @@
     start: WallTime
     end: WallTime
     location: string
+    description: string
     reminders?: number[]
     calendarId: number
     /** How long it really lasts, in minutes: across a fall-back the
@@ -96,6 +98,7 @@
   // refills only what wasn't typed over.
   let title = $state('')
   let location = $state('')
+  let description = $state('')
   let day = $state('')
   let endDay = $state('')
   let toDay = $state('')
@@ -151,6 +154,7 @@
         filled && now !== was ? now : value
       title = keep(title, filled?.title, next.title)
       location = keep(location, filled?.location, next.location)
+      description = keep(description, filled?.description, next.description)
       day = keep(day, filled ? splitWall(filled.start).day : undefined, splitWall(next.start).day)
       alignedDay = keep(
         alignedDay,
@@ -389,6 +393,9 @@
     if (isNew ? location.trim() : location.trim() !== draft.location) {
       changed.location = location.trim()
     }
+    if (isNew ? description.trim() : description.trim() !== draft.description.trim()) {
+      changed.description = description.trim()
+    }
     if (!allDay && (isNew || timesTouched || switchingKind)) {
       changed.start = endpoint(
         start,
@@ -466,8 +473,11 @@
     event.preventDefault()
   }
 
+  // Enter in the Description textarea starts a new line, never saves.
   const ownsEnter = (target: EventTarget | null) =>
-    target instanceof HTMLButtonElement || target instanceof HTMLSelectElement
+    target instanceof HTMLButtonElement ||
+    target instanceof HTMLSelectElement ||
+    target instanceof HTMLTextAreaElement
   const focus = (element: HTMLElement) => element.focus()
   const focusTitle = (input: HTMLInputElement) => {
     input.focus()
@@ -525,6 +535,7 @@
         {/if}
       </p>
       {#if detail?.location}<p>{detail.location}</p>{/if}
+      {#if detail?.description}<p class="description">{detail.description}</p>{/if}
       <p class="muted">{calendarName}</p>
       {#if detail?.organizer}
         <p class="muted">Organized by {detail.organizer.name ?? detail.organizer.email}</p>
@@ -686,6 +697,8 @@
         {/if}
       {/if}
       <input aria-label="Location" placeholder="Location" bind:value={location} />
+      <textarea aria-label="Description" placeholder="Description" rows="3" bind:value={description}
+      ></textarea>
       {#if detail?.meetingUrl}
         <div class="actions">
           <button
@@ -759,7 +772,8 @@
     outline: none;
   }
   input,
-  select {
+  select,
+  textarea {
     box-sizing: border-box;
     width: 100%;
     padding: 6px 8px;
@@ -817,6 +831,10 @@
   }
   .muted {
     color: var(--muted);
+  }
+  .description {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .reminders {
     display: flex;

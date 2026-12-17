@@ -198,6 +198,9 @@ impl From<String> for TimeEdit {
 pub struct OccurrenceView {
     pub id: OccurrenceId,
     pub title: String,
+    /// The Occurrence's description, when it has one: the week card shows
+    /// it without asking for the detail.
+    pub description: Option<String>,
     pub all_day: bool,
     pub start: Moment,
     pub end: Moment,
@@ -441,6 +444,7 @@ pub struct OccurrenceDetail {
     pub occurrence: OccurrenceView,
     pub calendar_name: String,
     pub location: Option<String>,
+    pub description: Option<String>,
     /// The zone the Event was written in; `null` for Floating and All-day.
     pub original_zone: Option<String>,
     pub organizer: Option<PersonView>,
@@ -1170,6 +1174,10 @@ pub fn get_occurrence(
             .event
             .location(&written)
             .filter(|location| !location.is_empty()),
+        description: local
+            .event
+            .description(&written)
+            .filter(|description| !description.is_empty()),
         original_zone: one.zone.clone(),
         organizer: people.organizer.as_ref().map(|party| PersonView {
             email: party.email(),
@@ -1203,6 +1211,8 @@ pub struct EventFields {
     pub title: Option<String>,
     /// Empty removes the location.
     pub location: Option<String>,
+    /// Empty removes the description.
+    pub description: Option<String>,
     pub start: Option<TimeEdit>,
     pub end: Option<TimeEdit>,
     #[serde(default)]
@@ -1222,6 +1232,8 @@ pub struct NewEvent {
     pub title: String,
     #[serde(default)]
     pub location: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
     #[serde(default)]
     pub all_day: bool,
     /// Wall clock `YYYY-MM-DDTHH:MM`, or DATE `YYYY-MM-DD` when all_day.
@@ -1274,6 +1286,10 @@ pub fn create_event(
         Changes {
             summary: Some(new.title.trim().to_owned()),
             location: new.location.clone(),
+            description: new
+                .description
+                .as_deref()
+                .map(|description| description.trim().to_owned()),
             times: None,
             reminders: new.reminders.clone(),
             ..Changes::default()
@@ -1284,6 +1300,7 @@ pub fn create_event(
                 calendar_id: None,
                 title: Some(new.title.clone()),
                 location: new.location.clone(),
+                description: new.description.clone(),
                 start: Some(new.start.clone()),
                 end: Some(new.end.clone()),
                 reminders: new.reminders.clone(),
@@ -1352,6 +1369,7 @@ pub fn update_event(
     }
     if fields.title.is_none()
         && fields.location.is_none()
+        && fields.description.is_none()
         && fields.start.is_none()
         && fields.end.is_none()
         && fields.reminders.is_none()
@@ -1362,6 +1380,7 @@ pub fn update_event(
     }
     let reminder_only = fields.title.is_none()
         && fields.location.is_none()
+        && fields.description.is_none()
         && fields.start.is_none()
         && fields.end.is_none()
         && fields.calendar_id.is_none()
@@ -1870,6 +1889,10 @@ fn changes_of(fields: &EventFields, clock: &TimeZone, all_day: bool) -> Result<C
             .location
             .as_deref()
             .map(|location| location.trim().to_owned()),
+        description: fields
+            .description
+            .as_deref()
+            .map(|description| description.trim().to_owned()),
         times,
         reminders: fields.reminders.clone(),
         all_day: all_day && times.is_some(),
@@ -2467,6 +2490,11 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
             )
         }
     };
+    let written = one
+        .recurrence_id
+        .as_deref()
+        .and_then(|identity| local.event.written_recurrence_id(identity))
+        .unwrap_or_default();
     OccurrenceView {
         id: OccurrenceId {
             calendar_id: local.calendar.raw(),
@@ -2474,6 +2502,10 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
             recurrence_id: one.recurrence_id.clone(),
         },
         title: one.occurrence.summary.clone(),
+        description: local
+            .event
+            .description(&written)
+            .filter(|description| !description.is_empty()),
         all_day,
         start,
         end,

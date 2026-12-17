@@ -32,6 +32,7 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId: numb
   return {
     id: { calendarId, uid: title, recurrenceId: null },
     title,
+    description: null,
     allDay: false,
     start: at(startUtc),
     end: at(endUtc),
