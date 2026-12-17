@@ -1027,12 +1027,13 @@ test('clicking a lane entry edits it without offering Undo (#126)', async () => 
 })
 
 test('an entry can still be edited when saved preference loading fails', async () => {
-  const calls = serve({
+  const served: Served = {
     tracker: ada,
     entries: [mockups],
     pickers: entryPickers,
     preferencesError: { kind: 'internal', message: 'local preference read failed' },
-  })
+  }
+  const calls = serve(served)
   render(WeekView, { zone: 'UTC' })
 
   await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
@@ -1042,6 +1043,16 @@ test('an entry can still be edited when saved preference loading fails', async (
       'Customer booking preferences could not be loaded: local preference read failed',
     ),
   ).toBeTruthy()
+  // A preferences-only failure is retryable too, not just a picker one.
+  served.preferencesError = undefined
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByText(
+        'Customer booking preferences could not be loaded: local preference read failed',
+      ),
+    ).toBeNull(),
+  )
   await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))

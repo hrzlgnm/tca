@@ -134,7 +134,7 @@
   /** The user set Billable themselves: a late answer must not undo it. */
   let billablePicked = $state(false)
   /** The picker read failed: show the error, not a still-asking note. */
-  let pickersFailed = $state(false)
+  let listsFailed = $state(false)
   // Elements for deliberate focus moves: a late answer must not steal
   // focus from a field the user is editing, nor drop it to the page (#243).
   let trackElement = $state<HTMLElement>()
@@ -346,11 +346,11 @@
         .then((fresh) => {
           if (!fresh) return
           pickers = fresh
-          pickersFailed = false
+          listsFailed = false
           reconcile()
         })
         .catch((err) => {
-          pickersFailed = true
+          listsFailed = true
           error = apiError(err).message
         })
     }
@@ -372,6 +372,7 @@
           if (remembered && !userPicked && before !== hidden(fresh)) seedFrom(remembered)
         })
         .catch((err) => {
+          listsFailed = true
           error = `Customer booking preferences could not be loaded: ${apiError(err).message}`
         })
     }
@@ -381,7 +382,7 @@
    * user's explicit Retry (or the next open). */
   function retryLists() {
     error = null
-    pickersFailed = false
+    listsFailed = false
     readLists()
   }
 
@@ -788,6 +789,8 @@
   }
 
   function change() {
+    // The stepper needs the lists; the Change button says so too.
+    if (!pickers) return
     changing = true
     userPicked = true
     error = null
@@ -923,7 +926,7 @@
       if (event.key === 'Enter') {
         event.preventDefault()
         void book()
-      } else if (event.key === 'e' && !typing) {
+      } else if (event.key === 'e' && !typing && pickers) {
         event.preventDefault()
         change()
       }
@@ -992,7 +995,7 @@
 <!-- A failed list read is terminal until the user asks again: an explicit
      Retry, or the next open, never a loop (#243). -->
 {#snippet retryButton()}
-  {#if pickersFailed}
+  {#if listsFailed}
     <button type="button" onclick={onclose}>Close</button>
     <button type="button" onclick={retryLists}>Retry</button>
   {/if}
@@ -1079,7 +1082,7 @@
             </span>{/if}{entryTarget?.apply === 'update' ? ` · ${text}` : ''}
         </p>
       {:else}
-        {#if !pickersFailed}<p class="muted">Asking Clockodo…</p>{/if}
+        {#if !listsFailed}<p class="muted" role="status">Asking Clockodo…</p>{/if}
         {@render whenFields()}
       {/if}
       {#if entryTarget?.apply !== 'update'}
@@ -1172,7 +1175,7 @@
       {/if}
     {:else}
       {#if text}<p class="path">{text}</p>{/if}
-      {#if !pickersFailed}<p class="muted">Asking Clockodo…</p>{/if}
+      {#if !listsFailed}<p class="muted" role="status">Asking Clockodo…</p>{/if}
       {@render whenFields()}
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
       <div class="actions">
