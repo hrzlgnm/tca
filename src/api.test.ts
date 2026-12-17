@@ -80,6 +80,7 @@ test('absence commands send the fields the core reads, nulls included', async ()
     countHours: 2.5,
     sickNote: false,
     note: '',
+    publicNote: '',
   }
   await bookAbsence(booking)
   expect(calls).toEqual([['book_absence', { booking }]])
@@ -106,6 +107,7 @@ test('an Absence result round-trips through the typed client, nullable end date 
     countHours: 2.5,
     sickNote: false,
     note: '',
+    publicNote: '',
   }
   expect(await bookAbsence(booking)).toEqual(absence)
 })

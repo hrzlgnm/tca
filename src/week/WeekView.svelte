@@ -3338,6 +3338,7 @@
         {#if absence.countHours != null}<p>{absence.countHours} hours of overtime reduction</p>{/if}
         {#if absence.sickNote}<p>Sick note recorded</p>{/if}
         {#if absence.note}<p class="text">{absence.note}</p>{/if}
+        {#if absence.publicNote}<p class="text public">{absence.publicNote}</p>{/if}
       </div>
     </Popover>
   {/if}

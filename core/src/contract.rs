@@ -356,6 +356,9 @@ pub struct AbsenceView {
     pub sick_note: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The note co-workers see.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_note: Option<String>,
     /// Working days the Absence covers, as the tracker counts them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count_days: Option<f64>,
@@ -373,6 +376,7 @@ pub(crate) fn absence_view(absence: StoredAbsence) -> AbsenceView {
         count_hours: absence.count_hours,
         sick_note: absence.sick_note,
         note: absence.note,
+        public_note: absence.public_note,
         count_days: absence.count_days,
     }
 }

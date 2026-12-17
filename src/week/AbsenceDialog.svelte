@@ -54,6 +54,7 @@
   let hours = $state('')
   let sickNote = $state(false)
   let note = $state('')
+  let publicNote = $state('')
   let busy = $state(false)
   let error = $state<string | null>(null)
   /** A booking Clockodo never answered for: never offer it again from
@@ -144,6 +145,9 @@
     }
     // Counted as the core counts: characters, not UTF-16 units.
     if ([...note.trim()].length > 512) return 'note is too long: at most 512 characters'
+    if ([...publicNote.trim()].length > 512) {
+      return 'public note is too long: at most 512 characters'
+    }
     return null
   }
 
@@ -165,6 +169,7 @@
       countHours: showHours ? Number(hours) : null,
       sickNote: showSickNote && sickNote,
       note: note.trim(),
+      publicNote: publicNote.trim(),
     }
     try {
       onbooked(await bookAbsence(booking))
@@ -261,6 +266,12 @@
     <label>
       Note
       <input type="text" bind:value={note} placeholder="Optional" maxlength="512" />
+      <span class="hint">Only you and absence admins see it</span>
+    </label>
+    <label>
+      Public note
+      <input type="text" bind:value={publicNote} placeholder="Optional" maxlength="512" />
+      <span class="hint">Visible to co-workers</span>
     </label>
     {#if warning}
       <div class="warn" role="status">

@@ -315,6 +315,7 @@ CREATE TABLE absences (
     count_hours  REAL,
     sick_note    INTEGER,
     note         TEXT,
+    public_note  TEXT,
     count_days   REAL
 );
 CREATE INDEX absences_since ON absences (date_since);
@@ -446,7 +447,8 @@ fn stored_absence_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredAbsence
         count_hours: row.get(6)?,
         sick_note: row.get(7)?,
         note: row.get(8)?,
-        count_days: row.get(9)?,
+        public_note: row.get(9)?,
+        count_days: row.get(10)?,
     })
 }
 
@@ -458,20 +460,20 @@ fn upsert_absence(
     Ok(tx.execute(
         "INSERT INTO absences
              (id, date_since, date_until, type, status, half_day,
-              count_hours, sick_note, note, count_days)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+              count_hours, sick_note, note, public_note, count_days)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT (id) DO UPDATE SET
              date_since = excluded.date_since, date_until = excluded.date_until,
              type = excluded.type, status = excluded.status,
              half_day = excluded.half_day, count_hours = excluded.count_hours,
              sick_note = excluded.sick_note, note = excluded.note,
-             count_days = excluded.count_days
+             public_note = excluded.public_note, count_days = excluded.count_days
          WHERE (date_since, date_until, type, status, half_day,
-                count_hours, sick_note, note, count_days)
+                count_hours, sick_note, note, public_note, count_days)
              IS NOT (excluded.date_since, excluded.date_until,
                      excluded.type, excluded.status, excluded.half_day,
                      excluded.count_hours, excluded.sick_note, excluded.note,
-                     excluded.count_days)",
+                     excluded.public_note, excluded.count_days)",
         params![
             absence.id,
             absence.since,
@@ -482,6 +484,7 @@ fn upsert_absence(
             absence.count_hours,
             absence.sick_note,
             absence.note,
+            absence.public_note,
             absence.count_days
         ],
     )? > 0)
@@ -533,7 +536,10 @@ pub struct StoredAbsence {
     pub half_day: bool,
     pub count_hours: Option<f64>,
     pub sick_note: Option<bool>,
+    /// The private note: only the user and absence admins see it.
     pub note: Option<String>,
+    /// The note co-workers see.
+    pub public_note: Option<String>,
     pub count_days: Option<f64>,
 }
 
@@ -1462,7 +1468,7 @@ impl Store {
     ) -> Result<Vec<StoredAbsence>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, date_since, date_until, type, status, half_day,
-                    count_hours, sick_note, note, count_days
+                    count_hours, sick_note, note, public_note, count_days
              FROM absences WHERE date_since <= ?2 AND date_until >= ?1
              ORDER BY date_since, id",
         )?;

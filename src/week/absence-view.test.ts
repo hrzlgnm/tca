@@ -182,7 +182,10 @@ test('the palette shortcut opens the form on today, books, and offers no Undo', 
   // The type dropdown is the app's own: a trigger naming the current type.
   expect(screen.getByRole('button', { name: 'Type' }).textContent).toContain('Holiday from quota')
   await fireEvent.input(screen.getByLabelText(/End date/), { target: { value: '2026-12-18' } })
-  await fireEvent.input(screen.getByLabelText(/Note/), { target: { value: 'Christmas' } })
+  await fireEvent.input(screen.getByLabelText(/^Note/), { target: { value: 'Christmas' } })
+  await fireEvent.input(screen.getByLabelText(/Public note/), {
+    target: { value: 'Office closed' },
+  })
   await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_absence'))
@@ -195,6 +198,7 @@ test('the palette shortcut opens the form on today, books, and offers no Undo', 
     countHours: null,
     sickNote: false,
     note: 'Christmas',
+    publicNote: 'Office closed',
   })
   // The status Clockodo assigned is the one named; the booking is
   // read-only afterwards, with no Undo offered.

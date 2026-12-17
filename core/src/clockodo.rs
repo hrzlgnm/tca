@@ -811,7 +811,10 @@ pub struct NewAbsence {
     pub half_day: bool,
     pub count_hours: Option<f64>,
     pub sick_note: bool,
+    /// The private note: only the user and absence admins see it.
     pub note: Option<String>,
+    /// The note co-workers see.
+    pub public_note: Option<String>,
 }
 
 impl NewAbsence {
@@ -823,16 +826,16 @@ impl NewAbsence {
     /// Whether `stored` is this booking read back (#128): every field
     /// that was sent must match, as with a re-read Time entry.
     fn matches(&self, stored: &StoredAbsence) -> bool {
-        let sent_note = self
-            .note
-            .as_deref()
-            .map(str::trim)
-            .filter(|note| !note.is_empty());
-        let stored_note = stored
-            .note
-            .as_deref()
-            .map(str::trim)
-            .filter(|note| !note.is_empty());
+        let note = |note: &Option<String>| {
+            note.as_deref()
+                .map(str::trim)
+                .filter(|note| !note.is_empty())
+                .map(str::to_owned)
+        };
+        let sent_note = note(&self.note);
+        let stored_note = note(&stored.note);
+        let sent_public = note(&self.public_note);
+        let stored_public = note(&stored.public_note);
         stored.since == self.since
             && stored.until == self.resolved_until()
             && stored.absence_type == self.absence_type
@@ -840,6 +843,7 @@ impl NewAbsence {
             && stored.count_hours == self.count_hours
             && stored.sick_note.unwrap_or(false) == self.sick_note
             && stored_note == sent_note
+            && stored_public == sent_public
     }
 
     fn wire(&self, user_id: i64) -> AbsenceWire<'_> {
@@ -854,6 +858,7 @@ impl NewAbsence {
             count_hours: self.count_hours,
             sick_note: self.sick_note.then_some(true),
             note: self.note.as_deref(),
+            public_note: self.public_note.as_deref(),
         }
     }
 }
@@ -874,6 +879,8 @@ struct AbsenceWire<'a> {
     sick_note: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    public_note: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -906,6 +913,8 @@ struct RawAbsence {
     #[serde(default)]
     note: Option<String>,
     #[serde(default)]
+    public_note: Option<String>,
+    #[serde(default)]
     count_days: Option<f64>,
 }
 
@@ -923,6 +932,7 @@ impl RawAbsence {
             count_hours: self.count_hours,
             sick_note: self.sick_note,
             note: self.note.filter(|note| !note.trim().is_empty()),
+            public_note: self.public_note.filter(|note| !note.trim().is_empty()),
             count_days: self.count_days,
         })
     }

@@ -910,8 +910,12 @@ pub struct AbsenceBooking {
     pub count_hours: Option<f64>,
     #[serde(default)]
     pub sick_note: bool,
+    /// The private note: only the user and absence admins see it.
     #[serde(default)]
     pub note: String,
+    /// The note co-workers see.
+    #[serde(default)]
+    pub public_note: String,
 }
 
 /// A validated Absence booking, normalized for the wire.
@@ -923,6 +927,7 @@ struct ValidAbsence {
     count_hours: Option<f64>,
     sick_note: bool,
     note: Option<String>,
+    public_note: Option<String>,
 }
 
 /// The day a booking names, or a field-named refusal: dates are plain
@@ -1012,12 +1017,17 @@ fn validated_absences(booking: &AbsenceBooking) -> Result<ValidAbsence, ApiError
             "a sick note can only be recorded for a sick day or a sick day of a child",
         ));
     }
-    let note = booking.note.trim();
-    if note.chars().count() > 512 {
-        return Err(ApiError::validation(
-            "note is too long: at most 512 characters",
-        ));
-    }
+    let read_note = |text: &str, field: &str| -> Result<Option<String>, ApiError> {
+        let text = text.trim();
+        if text.chars().count() > 512 {
+            return Err(ApiError::validation(format!(
+                "{field} is too long: at most 512 characters"
+            )));
+        }
+        Ok((!text.is_empty()).then(|| text.to_owned()))
+    };
+    let note = read_note(&booking.note, "note")?;
+    let public_note = read_note(&booking.public_note, "public note")?;
     Ok(ValidAbsence {
         since: booking.start_date.clone(),
         until: end_text.map(str::to_owned),
@@ -1025,7 +1035,8 @@ fn validated_absences(booking: &AbsenceBooking) -> Result<ValidAbsence, ApiError
         half_day: booking.half_day,
         count_hours,
         sick_note: booking.sick_note,
-        note: (!note.is_empty()).then(|| note.to_owned()),
+        note,
+        public_note,
     })
 }
 
@@ -1053,6 +1064,7 @@ pub fn book_absence(
             count_hours: valid.count_hours,
             sick_note: valid.sick_note,
             note: valid.note.clone(),
+            public_note: valid.public_note.clone(),
         },
     )?;
     if booked_for != Some(booked_as) {

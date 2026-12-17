@@ -1369,7 +1369,7 @@ const NO_ABSENCES: &str = r#"{"data":[]}"#;
 
 /// The Absence Clockodo made for the Christmas booking, status as the
 /// tracker assigned it: enquired, awaiting approval.
-const CHRISTMAS_ABSENCE: &str = r#"{"data":{"id":77,"users_id":42,"date_since":"2026-12-21","date_until":"2026-12-25","type":1,"status":0,"is_half_day":false,"count_days":5,"count_hours":null,"sick_note":null,"note":"Christmas","public_note":null}}"#;
+const CHRISTMAS_ABSENCE: &str = r#"{"data":{"id":77,"users_id":42,"date_since":"2026-12-21","date_until":"2026-12-25","type":1,"status":0,"is_half_day":false,"count_days":5,"count_hours":null,"sick_note":null,"note":"Christmas","public_note":"Office closed"}}"#;
 
 fn absence_booking() -> AbsenceBooking {
     AbsenceBooking {
@@ -1380,6 +1380,7 @@ fn absence_booking() -> AbsenceBooking {
         count_hours: None,
         sick_note: false,
         note: "Christmas".into(),
+        public_note: "Office closed".into(),
     }
 }
 
@@ -1406,7 +1407,7 @@ fn booking_an_absence_posts_once_for_the_signed_in_user_without_a_status() {
         json_of(&booked),
         json!({"id": 77, "startDate": "2026-12-21", "endDate": "2026-12-25",
                "absenceType": 1, "status": "enquired", "halfDay": false,
-               "note": "Christmas", "countDays": 5.0})
+               "note": "Christmas", "publicNote": "Office closed", "countDays": 5.0})
     );
 
     let requests = drained(&f);
@@ -1418,7 +1419,8 @@ fn booking_an_absence_posts_once_for_the_signed_in_user_without_a_status() {
     assert_eq!(
         body,
         json!({"date_since": "2026-12-21", "date_until": "2026-12-25",
-               "type": 1, "users_id": 42, "note": "Christmas"})
+               "type": 1, "users_id": 42, "note": "Christmas",
+               "public_note": "Office closed"})
     );
 
     // Joined into the range with the tracking ask, omitted without it.
@@ -1459,7 +1461,8 @@ fn a_single_day_half_day_absence_with_a_sick_note_sends_the_start_as_end() {
     assert_eq!(
         body,
         json!({"date_since": "2026-12-21", "date_until": "2026-12-21", "type": 4,
-               "users_id": 42, "half_day": true, "sick_note": true})
+               "users_id": 42, "half_day": true, "sick_note": true,
+               "public_note": "Office closed"})
     );
 }
 
@@ -1479,7 +1482,7 @@ fn overtime_reduction_carries_hours_and_no_half_day() {
     assert_eq!(
         body,
         json!({"date_since": "2026-12-21", "date_until": "2026-12-21", "type": 3,
-               "users_id": 42, "count_hours": 2.5})
+               "users_id": 42, "count_hours": 2.5, "public_note": "Office closed"})
     );
 }
 
@@ -1636,7 +1639,7 @@ fn a_lost_absence_answer_resyncs_instead_of_posting_twice() {
         ("DROP", ""),
         (
             "200 OK",
-            r#"{"data":[{"id":77,"users_id":42,"date_since":"2026-12-21","date_until":"2026-12-25","type":1,"status":0,"is_half_day":false,"count_days":5,"count_hours":null,"sick_note":null,"note":"Christmas","public_note":null}]}"#,
+            r#"{"data":[{"id":77,"users_id":42,"date_since":"2026-12-21","date_until":"2026-12-25","type":1,"status":0,"is_half_day":false,"count_days":5,"count_hours":null,"sick_note":null,"note":"Christmas","public_note":"Office closed"}]}"#,
         ),
     ]);
 

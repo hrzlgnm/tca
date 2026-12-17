@@ -203,7 +203,10 @@ export interface AbsenceView {
   /** The overtime-reduction hours, for the hour-based type only. */
   countHours?: number | null
   sickNote?: boolean | null
+  /** The private note: only the user and absence admins see it. */
   note?: string | null
+  /** The note co-workers see. */
+  publicNote?: string | null
   /** Working days the Absence covers, as the tracker counts them. */
   countDays?: number | null
 }
@@ -217,7 +220,10 @@ export interface AbsenceBooking {
   halfDay: boolean
   countHours?: number | null
   sickNote: boolean
+  /** The private note: only the user and absence admins see it. */
   note: string
+  /** The note co-workers see. */
+  publicNote: string
 }
 
 /** Books one Absence; `timeEntriesChanged` follows. */
