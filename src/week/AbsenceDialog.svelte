@@ -13,12 +13,13 @@
   import {
     apiError,
     bookAbsence,
+    deleteTimeEntry,
     type AbsenceBooking,
     type AbsenceView,
     type TimeEntryView,
   } from '../api'
   import { ABSENCE_TYPES, absenceDateText, absenceTypeInfo } from './absence'
-  import { addDays, wallAt, type IsoDate } from './layout'
+  import { addDays, wallAt, zonedInstant, type IsoDate } from './layout'
   import Popover from './Popover.svelte'
 
   let {
@@ -27,6 +28,7 @@
     entries,
     zone,
     onbooked,
+    onremoved,
     onclose,
   }: {
     anchor: Element | null
@@ -36,6 +38,8 @@
     entries: TimeEntryView[]
     zone: string
     onbooked: (absence: AbsenceView) => void
+    /** A clashing Time entry was deleted from the tracker. */
+    onremoved?: (entryId: number) => void
     onclose: () => void
   } = $props()
 
@@ -80,26 +84,49 @@
     typeTrigger?.focus()
   }
 
-  /** Tracked Time entries already on the span (#128, story 20): a
-   * warning that informs but never blocks. */
-  const warning = $derived.by(() => {
+  /** Tracked Time entries already on the span (#128, story 20), listed
+   * with a Remove each: the warning informs but never blocks the booking,
+   * and removing the work is the user's own choice. */
+  const clashing = $derived.by(() => {
     const iso = /^\d{4}-\d{2}-\d{2}$/
-    if (!iso.test(startDate) || !iso.test(resolvedEnd) || resolvedEnd < startDate) return null
-    const trackedDays = new Set<string>()
-    for (const entry of entries) {
-      const from = wallAt(entry.start, zone).slice(0, 10)
-      const to = wallAt(entry.end, zone).slice(0, 10)
-      for (let day = from; day <= to; day = addDays(day, 1)) trackedDays.add(day)
+    if (!iso.test(startDate) || !iso.test(resolvedEnd) || resolvedEnd < startDate) {
+      return []
     }
-    const clash: string[] = []
-    for (let day = startDate; day <= resolvedEnd && clash.length <= 31; day = addDays(day, 1)) {
-      if (trackedDays.has(day)) clash.push(day)
-    }
-    if (!clash.length) return null
-    const shown = clash.slice(0, 3).map(absenceDateText).join(', ')
-    const more = clash.length > 3 ? ` and ${clash.length - 3} more` : ''
+    const from = Date.parse(zonedInstant(`${startDate}T00:00`, zone))
+    const to = Date.parse(zonedInstant(`${addDays(resolvedEnd, 1)}T00:00`, zone))
+    return entries
+      .filter((entry) => Date.parse(entry.start) < to && Date.parse(entry.end) > from)
+      .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
+  })
+  const clashDays = $derived([
+    ...new Set(clashing.map((entry) => wallAt(entry.start, zone).slice(0, 10))),
+  ])
+  const warning = $derived.by(() => {
+    if (!clashDays.length) return null
+    const shown = clashDays.slice(0, 3).map(absenceDateText).join(', ')
+    const more = clashDays.length > 3 ? ` and ${clashDays.length - 3} more` : ''
     return `You already have tracked time on ${shown}${more}. Booking the Absence does not remove it.`
   })
+
+  /** Entries whose removal is in flight, and why the last one failed. */
+  let removing = $state<ReadonlySet<number>>(new Set())
+  let removalError = $state<string | null>(null)
+  async function removeEntry(entry: TimeEntryView) {
+    // A projection is not in Clockodo yet: nothing to delete.
+    if (entry.id < 0 || removing.has(entry.id)) return
+    removing = new Set(removing).add(entry.id)
+    removalError = null
+    try {
+      await deleteTimeEntry(entry.id, zone)
+      onremoved?.(entry.id)
+    } catch (err) {
+      removalError = apiError(err).message
+    } finally {
+      const next = new Set(removing)
+      next.delete(entry.id)
+      removing = next
+    }
+  }
 
   /** The form's own refusals, in the core's words (#128): what the form
    * lets through, the core refuses again before asking Clockodo. */
@@ -235,7 +262,33 @@
       Note
       <input type="text" bind:value={note} placeholder="Optional" maxlength="512" />
     </label>
-    {#if warning}<p class="warn" role="status">{warning}</p>{/if}
+    {#if warning}
+      <div class="warn" role="status">
+        <p>{warning}</p>
+        <ul>
+          {#each clashing as entry (entry.id)}
+            {@const from = wallAt(entry.start, zone).slice(11, 16)}
+            {@const to = wallAt(entry.end, zone).slice(11, 16)}
+            {@const day = absenceDateText(wallAt(entry.start, zone).slice(0, 10))}
+            <li>
+              <span class="entry-text">
+                {day}, {from}–{to} · {[entry.project ?? entry.customer, entry.service]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+              <button
+                type="button"
+                disabled={entry.id < 0 || removing.has(entry.id) || busy}
+                onclick={() => void removeEntry(entry)}
+              >
+                {entry.id < 0 ? 'Booking…' : removing.has(entry.id) ? 'Removing…' : 'Remove'}
+              </button>
+            </li>
+          {/each}
+        </ul>
+        {#if removalError}<p class="error" role="alert">{removalError}</p>{/if}
+      </div>
+    {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">
       <button type="button" disabled={busy} onclick={onclose}>Cancel</button>
@@ -361,6 +414,51 @@
     border-radius: 6px;
     background: color-mix(in srgb, #d97706 16%, transparent);
     color: var(--warn);
+  }
+  .absence .warn p {
+    margin: 0;
+  }
+  .absence .warn ul {
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .absence .warn li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--fg);
+    font-weight: 400;
+  }
+  .absence .warn .entry-text {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .absence .warn li button {
+    flex: none;
+    padding: 2px 8px;
+    border: 1px solid var(--line2);
+    border-radius: 6px;
+    color: var(--muted);
+    font: inherit;
+    font-size: 0.92em;
+    cursor: pointer;
+  }
+  .absence .warn li button:hover:not(:disabled) {
+    background: var(--line);
+    color: var(--fg);
+  }
+  .absence .warn li button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .absence .warn .error {
+    margin-top: 6px;
   }
   .absence .error {
     margin: 0;

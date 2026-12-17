@@ -4,7 +4,7 @@
 // Booking and showing Absences (#128).
 
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { AbsenceView, OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../api'
 import { absenceDateText, absenceSpanText } from './absence'
@@ -142,6 +142,12 @@ function serve(served: Served) {
           return null
         case 'update_time_entry':
           return { entry: mockups, occurrenceId: null }
+        case 'delete_time_entry': {
+          const { entryId } = args as { entryId: number }
+          const index = liveEntries.findIndex((one) => one.id === entryId)
+          if (index >= 0) liveEntries.splice(index, 1)
+          return null
+        }
       }
       throw new Error(`unexpected command ${cmd}`)
     },
@@ -315,6 +321,25 @@ test('tracked time on the span warns without blocking the booking', async () => 
 
   await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_absence'))
+})
+
+test('the warned tracked entry is listed and can be removed from the tracker', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+
+  // Listed in the form with its time, Project and Service.
+  const form = screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  expect(within(form).getByText(/08:00–09:00/).textContent).toContain('Website · Design')
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('delete_time_entry'))
+  const [, args] = calls.find(([cmd]) => cmd === 'delete_time_entry')!
+  expect(args).toEqual({ entryId: 1, zone: 'UTC' })
+  // The warning goes with it, and the Absence form stays open.
+  await waitFor(() => expect(screen.queryByText(/already have tracked time/)).toBeNull())
+  expect(screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeTruthy()
 })
 
 test('a sick day blocks booking work on its days, naming the Absence', async () => {

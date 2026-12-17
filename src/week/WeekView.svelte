@@ -3349,6 +3349,10 @@
       entries={advisoryEntries}
       {zone}
       onbooked={absenceBooked}
+      onremoved={(entryId) => {
+        timeEntries = timeEntries.filter((entry) => entry.id !== entryId)
+        load()
+      }}
       onclose={() => (bookingAbsence = null)}
     />
   {/if}
