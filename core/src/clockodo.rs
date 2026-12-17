@@ -639,6 +639,10 @@ pub struct TimeTracker {
     /// rejection of a stale choice remains the backstop. Cleared when the
     /// tracker connects or disconnects.
     picker_cache: Mutex<Option<(i64, Pickers)>>,
+    /// Serializes picker-list fetches: a warm-up in flight (#214) is the
+    /// one fetch, and every other reader waits for it and rereads the
+    /// cache instead of starting a duplicate.
+    picker_fetch: Mutex<()>,
     /// Bumped on connect/disconnect so in-flight reads from an earlier
     /// connection cannot repopulate its caches or invalidate the new login.
     connection_generation: Mutex<u64>,
@@ -655,6 +659,7 @@ impl TimeTracker {
             api: Api::new(base, app_id),
             refreshing: Mutex::new(()),
             picker_cache: Mutex::new(None),
+            picker_fetch: Mutex::new(()),
             connection_generation: Mutex::new(0),
         }
     }
@@ -865,31 +870,67 @@ impl TimeTracker {
     /// fetched now (and cached). Display and preselection read these; the
     /// pre-booking recheck uses [`Self::fresh_pickers`] instead.
     pub fn pickers(&self, store: &Mutex<Store>) -> Result<Pickers, TrackerError> {
-        let current = lock(store).time_tracker()?;
-        if let Some((user_id, cached)) = lock(&self.picker_cache).as_ref()
-            && current
-                .as_ref()
-                .is_some_and(|tracker| !tracker.needs_login && tracker.user_id == *user_id)
-        {
-            return Ok(cached.clone());
+        if let Some(cached) = self.cached_pickers(store)? {
+            return Ok(cached);
         }
-        self.fresh_pickers(store)
+        // One fetch at a time (#214): whoever waits behind a warm-up
+        // rereads the cache it filled instead of fetching again.
+        let _one_fetch = lock(&self.picker_fetch);
+        loop {
+            if let Some(cached) = self.cached_pickers(store)? {
+                return Ok(cached);
+            }
+            let (generation, user_id, fetched) = self.fetch_pickers(store)?;
+            if *lock(&self.connection_generation) == generation {
+                *lock(&self.picker_cache) = Some((user_id, fetched.clone()));
+                return Ok(fetched);
+            }
+            // Replaced or disconnected while Clockodo answered: what was
+            // fetched is the previous login's and must not be shown for
+            // the current one. Fetch again for whoever is connected now
+            // (or fail as needs-login when nobody is).
+        }
     }
 
     /// The picker lists fetched fresh from Clockodo, reseeding the cache —
     /// unless the cache was cleared while the fetch was in flight, in
     /// which case what was fetched belongs to the previous connection.
+    /// Callers that must not act on a replaced login check the
+    /// connection generation themselves (#126 review).
     pub fn fresh_pickers(&self, store: &Mutex<Store>) -> Result<Pickers, TrackerError> {
+        let _one_fetch = lock(&self.picker_fetch);
+        let (generation, user_id, fetched) = self.fetch_pickers(store)?;
+        if *lock(&self.connection_generation) == generation {
+            *lock(&self.picker_cache) = Some((user_id, fetched.clone()));
+        }
+        Ok(fetched)
+    }
+
+    /// The cached picker lists, when they were fetched for the connected
+    /// user and that user does not need login again.
+    fn cached_pickers(&self, store: &Mutex<Store>) -> Result<Option<Pickers>, TrackerError> {
+        let current = lock(store).time_tracker()?;
+        Ok(lock(&self.picker_cache)
+            .as_ref()
+            .filter(|(user_id, _)| {
+                current
+                    .as_ref()
+                    .is_some_and(|tracker| !tracker.needs_login && tracker.user_id == *user_id)
+            })
+            .map(|(_, cached)| cached.clone()))
+    }
+
+    /// One picker-list fetch under the connected login, with the
+    /// connection generation it started in. The caller holds
+    /// [`Self::picker_fetch`].
+    fn fetch_pickers(&self, store: &Mutex<Store>) -> Result<(u64, i64, Pickers), TrackerError> {
         let generation = *lock(&self.connection_generation);
         let fetched = self.with_login(store, |login, tracker| {
             self.api
                 .pickers(login)
                 .map(|lists| (tracker.user_id, lists))
         })?;
-        if *lock(&self.connection_generation) == generation {
-            *lock(&self.picker_cache) = Some(fetched.clone());
-        }
-        Ok(fetched.1)
+        Ok((generation, fetched.0, fetched.1))
     }
 
     pub(crate) fn connection_generation(&self) -> u64 {
