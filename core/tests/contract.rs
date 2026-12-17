@@ -721,6 +721,47 @@ fn reply_event_this_one_answers_the_override_it_makes() {
 }
 
 #[test]
+fn retry_reply_resends_the_waiting_answer_and_its_scope() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let invite = id(f.cal, "invite@tca", None);
+    contract::reply_event(
+        &mut f.store,
+        &invite,
+        contract::Partstat::Tentative,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let before = f.store.pending_changes().unwrap();
+    contract::retry_reply(&mut f.store, &invite, "UTC").unwrap();
+    let after = f.store.pending_changes().unwrap();
+    // The same intent is amended in place, not duplicated.
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].id, before[0].id);
+    assert!(after[0].intent.to_string().contains("TENTATIVE"));
+}
+
+#[test]
+fn retry_reply_without_a_waiting_change_resends_the_stored_answer() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let answered = INVITE.replace(
+        "ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION:",
+        "ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:",
+    );
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), answered.as_bytes())
+        .unwrap();
+    let invite = id(f.cal, "invite@tca", None);
+    contract::retry_reply(&mut f.store, &invite, "UTC").unwrap();
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].intent.to_string().contains("ACCEPTED"));
+    assert!(changes[0].target.recurrence_id.is_empty());
+}
+
+#[test]
 fn get_occurrence_finds_a_series_occurrence_outside_any_visible_range() {
     let f = fixture();
     let detail = json_of(

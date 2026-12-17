@@ -38,6 +38,7 @@
     refreshTimeEntries,
     removeCalendar,
     replyEvent,
+    retryReply,
     setAutostart,
     setCalendarHidden,
     syncNow,
@@ -1545,6 +1546,14 @@
       partstat === 'accepted' ? 'Accepted' : partstat === 'tentative' ? 'Maybe' : 'Declined'
     const result = await change(`${label} “${occurrence.title}”`, () =>
       replyEvent(occurrence.id, partstat, scope, zone),
+    )
+    if (result) await refreshDetail()
+  }
+
+  /** Re-sends a failed Reply exactly as it was queued. */
+  async function retry(occurrence: OccurrenceView) {
+    const result = await change(`Retried the Reply to “${occurrence.title}”`, () =>
+      retryReply(occurrence.id, zone),
     )
     if (result) await refreshDetail()
   }
@@ -3570,6 +3579,9 @@
           : undefined}
         onreply={editing.occurrence?.isInvitation
           ? (partstat, scope) => editing?.occurrence && reply(editing.occurrence, partstat, scope)
+          : undefined}
+        onretry={editing.occurrence?.isInvitation
+          ? () => editing?.occurrence && retry(editing.occurrence)
           : undefined}
       />
     {/key}

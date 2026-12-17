@@ -74,6 +74,7 @@
     onclose,
     ontrack,
     onreply,
+    onretry,
   }: {
     anchor: Element | null
     /** `null` for an Event not created yet. */
@@ -95,6 +96,8 @@
     ontrack?: () => void
     /** Answers the Invitation; left out when it can't be answered. */
     onreply?: (partstat: Partstat, scope: Scope) => void
+    /** Re-sends a failed Reply. */
+    onretry?: () => void
   } = $props()
 
   const time = (wall: WallTime) => wall.slice(11, 16)
@@ -209,12 +212,6 @@
   // A Reply waiting on its scope: a Series occurrence asks "this one" or all.
   let askingReply = $state<Partstat | null>(null)
   const myAttendee = $derived(detail?.attendees.find((attendee) => attendee.isMe) ?? null)
-  /** A Reply needs a scheduling server and a Calendar tca may write. */
-  const replyable = $derived(
-    !!detail?.replySupported && !occurrence?.calendarReadOnly && !occurrence?.calendarDisabled,
-  )
-  /** Replies go to the answered Occurrence when it has its own identity. */
-  const replyScope = (): Scope => (occurrence?.id.recurrenceId ? 'thisOne' : 'all')
   function sendReply(partstat: Partstat) {
     if (!onreply) return
     if (occurrence?.isSeries) askingReply = partstat
@@ -231,6 +228,8 @@
       !occurrence?.calendarDisabled &&
       choices.some((calendar) => calendar.id === occurrence?.id.calendarId),
   )
+  /** A Reply needs a scheduling server and a Calendar tca may write. */
+  const replyable = $derived(!!detail?.replySupported && calendarWritable)
   // Moving an Event reaches only its own Account's Calendars: the move
   // is one change, created and deleted under one Account's sync.
   const accountId = $derived(
@@ -686,9 +685,7 @@
                   ? 'Reply sent'
                   : 'Reply failed'}
               {#if detail.replyState === 'failed' && myAttendee.partstat !== 'needsAction' && myAttendee.partstat !== 'unknown'}
-                <button type="button" onclick={() => onreply?.(myAttendee!.partstat, replyScope())}>
-                  Retry
-                </button>
+                <button type="button" onclick={() => onretry?.()}>Retry</button>
               {/if}
             </span>
           {/if}

@@ -959,6 +959,22 @@ impl Sync {
         wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
         let url = resource_url_for(creds, calendar, &change.target.href)?;
+        // A Reply's read-back is checked against the answer itself, and
+        // teaches the Account whether its server writes SCHEDULE-STATUS
+        // (decision #22), so the user's addresses are read once up front.
+        let me = if intent.is_reply() {
+            let store = lock(store);
+            let mut addresses = store.account_user_addresses(creds.account)?;
+            if addresses.is_empty() {
+                addresses = store
+                    .account(creds.account)?
+                    .map(|account| vec![account.email_address])
+                    .unwrap_or_default();
+            }
+            addresses
+        } else {
+            Vec::new()
+        };
         for _ in 0..REPLAYS {
             let before = lock(store).server_copy(calendar.id, &change.target.href)?;
             let before_etag = before.as_ref().and_then(|row| row.etag.clone());
@@ -1018,6 +1034,18 @@ impl Sync {
             // An edit that can't apply over the fresh copy must not PUT
             // that copy unchanged: it is the user's Conflict to settle.
             if let Err(err) = intent.replay_over(&mut event) {
+                // A Reply whose attendee left the Invitation has nothing to
+                // answer: drop it silently, as a deleted Invitation's Reply
+                // is dropped (decision #9).
+                if intent.is_reply()
+                    && matches!(
+                        &err,
+                        crate::intent::ReplayError::Edit(EditError::AttendeeGone)
+                    )
+                {
+                    lock(store).remove_change_at_revision(change.id, change.revision)?;
+                    return Ok(Outcome::Pushed);
+                }
                 use crate::ical::SplitError;
                 let reason: String = match &err {
                     crate::intent::ReplayError::Split(split) => match split {
@@ -1060,6 +1088,24 @@ impl Sync {
                     // when the read-back actually carries the edit;
                     // otherwise it may be the pre-write copy and the
                     // intent stays queued for a later sync.
+                    if intent.is_reply() {
+                        // The learned flag (decision #22): the latest Reply
+                        // body says whether this server writes
+                        // SCHEDULE-STATUS, self-correcting either way.
+                        lock(store).set_account_schedule_status_written(
+                            creds.account,
+                            has_schedule_status(&stored.raw),
+                        )?;
+                        // A 2xx alone is not enough for a Reply: the answer
+                        // must show in the read-back, or it failed (Retry),
+                        // never a silent "sent".
+                        if !reply_persisted(&stored.raw, intent, &change.target.recurrence_id, &me)
+                        {
+                            return Ok(Outcome::Conflict(pending::REPLY_NOT_STORED.into()));
+                        }
+                        lock(store).remove_change_at_revision(change.id, change.revision)?;
+                        return Ok(Outcome::Pushed);
+                    }
                     // Settle only on what we actually wrote: the
                     // read-back, canonicalized by a parse round-trip
                     // on both sides, must equal the bytes sent. Field
@@ -2685,6 +2731,29 @@ fn parse_fresh(raw: &[u8]) -> Result<EventResource, ()> {
     EventResource::parse(raw).map_err(|_| ())
 }
 
+/// Whether a resource body carries any `SCHEDULE-STATUS` parameter, which is
+/// what the learned per-Account flag records (decision #22).
+fn has_schedule_status(raw: &[u8]) -> bool {
+    String::from_utf8_lossy(raw)
+        .to_ascii_uppercase()
+        .contains("SCHEDULE-STATUS")
+}
+
+/// Whether a Reply's answer shows on the user's line of the read-back: a 2xx
+/// PUT that did not store it is a failed Reply, not a sent one (#22 rule 3).
+fn reply_persisted(raw: &[u8], intent: &Intent, recurrence_id: &str, me: &[String]) -> bool {
+    let Intent::Edit(crate::ical::Edit::SetPartstat { partstat, .. }) = intent else {
+        return false;
+    };
+    parse_fresh(raw).is_ok_and(|event| {
+        event
+            .people(recurrence_id)
+            .me(me)
+            .and_then(|party| party.partstat.as_deref())
+            .is_some_and(|found| found.eq_ignore_ascii_case(partstat))
+    })
+}
+
 /// The URL of one stored resource path on this Account's server.
 fn resource_url_for(
     creds: &Credentials,
@@ -2950,4 +3019,44 @@ fn resource_url(calendar: &Url, path: &str) -> Result<Url, SyncError> {
     calendar
         .join(path)
         .map_err(|_| SyncError::Setup(format!("the resource path {path:?} does not resolve")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_schedule_status_is_seen_anywhere_in_a_body() {
+        assert!(has_schedule_status(
+            b"ORGANIZER;SCHEDULE-STATUS=1.1:mailto:chair@example.org\r\n"
+        ));
+        assert!(!has_schedule_status(
+            b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"
+        ));
+    }
+
+    #[test]
+    fn a_reply_is_persisted_only_when_my_line_carries_the_answer() {
+        let raw = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+            BEGIN:VEVENT\r\nUID:x@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T090000Z\r\nORGANIZER:mailto:chair@example.org\r\n\
+            ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let me = ["me@example.org".to_owned()];
+        let answer = |partstat: &str| {
+            Intent::Edit(crate::ical::Edit::SetPartstat {
+                attendee: "mailto:me@example.org".into(),
+                partstat: partstat.into(),
+                recurrence_id: String::new(),
+            })
+        };
+        assert!(reply_persisted(raw, &answer("ACCEPTED"), "", &me));
+        assert!(!reply_persisted(raw, &answer("DECLINED"), "", &me));
+        // Another address's answer is not the user's.
+        assert!(!reply_persisted(
+            raw,
+            &answer("ACCEPTED"),
+            "",
+            &["other@example.org".to_owned()]
+        ));
+    }
 }

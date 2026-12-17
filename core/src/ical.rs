@@ -135,6 +135,13 @@ pub struct People {
     pub attendees: Vec<Party>,
 }
 
+impl People {
+    /// The attendee who is any of the user's addresses `me`.
+    pub fn me(&self, me: &[String]) -> Option<&Party> {
+        self.attendees.iter().find(|party| party.is_me(me))
+    }
+}
+
 /// An alert the user asked to receive at a set time before an Occurrence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reminder {

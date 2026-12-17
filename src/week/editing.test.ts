@@ -1826,7 +1826,7 @@ test('a failed Reply offers Retry with the same answer', async () => {
   await waitFor(() => expect(within(popover).getByRole('button', { name: 'Retry' })).toBeTruthy())
   await fireEvent.click(within(popover).getByRole('button', { name: 'Retry' }))
   await waitFor(() => expect(sent).toHaveLength(1))
-  expect(sent[0][1]).toMatchObject({ partstat: 'accepted', scope: 'all' })
+  expect(sent[0]).toEqual(['retry_reply', { id: invite.id, displayZone: 'UTC' }])
 })
 
 test('Delete on a selected Invitation deletes the whole resource, gone at once', async () => {

@@ -573,6 +573,9 @@ export const replyEvent = (
   scope: Scope,
   zone = displayZone(),
 ) => invoke<MutationResult>('reply_event', { id, partstat, scope, displayZone: zone })
+/** Re-sends the failed Reply exactly as it was (or the stored answer). */
+export const retryReply = (id: OccurrenceId, zone = displayZone()) =>
+  invoke<MutationResult>('retry_reply', { id, displayZone: zone })
 export const listPendingChanges = () => invoke<PendingChangeView[]>('list_pending_changes')
 export const discardPendingChange = (changeId: number) =>
   invoke<null>('discard_pending_change', { changeId })

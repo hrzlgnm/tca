@@ -259,6 +259,24 @@ pub async fn reply_event(
 }
 
 #[tauri::command]
+pub async fn retry_reply(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    background: crate::sync::SharedSync<'_>,
+    id: OccurrenceId,
+    display_zone: String,
+) -> Result<MutationResult, ApiError> {
+    let calendar = id.calendar_id;
+    let result = with_store(&accounts, move |store| {
+        contract::retry_reply(store, &id, &display_zone)
+    })
+    .await?;
+    announce(&app, vec![calendar]);
+    background.queue_calendar(CalendarId::from_raw(calendar));
+    Ok(result)
+}
+
+#[tauri::command]
 pub async fn delete_event(
     app: AppHandle,
     accounts: Shared<'_>,

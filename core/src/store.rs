@@ -335,6 +335,13 @@ CREATE TABLE category_colors (
 -- Without it a Reply could never reach the organizer: the UI disables it.
 ALTER TABLE accounts ADD COLUMN scheduling_available INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- Whether the Account's server writes SCHEDULE-STATUS, learned from real
+-- Replies (decision #22): NULL until one completes, 1 when a body carried
+-- it, 0 when a completed Reply PUT+GET carried none. Self-correcting: any
+-- later body with SCHEDULE-STATUS flips it back to 1.
+ALTER TABLE accounts ADD COLUMN schedule_status_written INTEGER;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -653,6 +660,9 @@ pub struct StoredAccount {
     pub user_addresses: Vec<String>,
     /// The principal offers CalDAV scheduling, so a Reply can be delivered.
     pub scheduling_available: bool,
+    /// Whether the server writes `SCHEDULE-STATUS`; `None` until a completed
+    /// Reply tells (decision #22).
+    pub schedule_status_written: Option<bool>,
     pub calendars: u32,
     /// The server refused the stored login; the user has to log in again.
     pub needs_login: bool,
@@ -977,7 +987,7 @@ impl Store {
                     (SELECT count(*) FROM pending_changes p
                        JOIN calendars c ON c.id = p.calendar_id
                       WHERE c.account_id = a.id AND p.state IN ('pending', 'conflict')),
-                    a.user_addresses, a.scheduling_available
+                    a.user_addresses, a.scheduling_available, a.schedule_status_written
                FROM accounts a ORDER BY a.id",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -993,6 +1003,7 @@ impl Store {
                 unsynced_changes: row.get(6)?,
                 user_addresses: addresses(row.get(7)?),
                 scheduling_available: row.get(8)?,
+                schedule_status_written: row.get(9)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1017,6 +1028,20 @@ impl Store {
         self.conn.execute(
             "UPDATE accounts SET scheduling_available = ?2 WHERE id = ?1",
             params![id.0, available],
+        )?;
+        Ok(())
+    }
+
+    /// Learns whether the Account's server writes `SCHEDULE-STATUS` from a
+    /// completed Reply's body (decision #22); the latest Reply wins.
+    pub fn set_account_schedule_status_written(
+        &self,
+        id: AccountId,
+        written: bool,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE accounts SET schedule_status_written = ?2 WHERE id = ?1",
+            params![id.0, written],
         )?;
         Ok(())
     }

@@ -1180,9 +1180,7 @@ pub fn get_occurrence(
     let reply_supported = facts.invitation
         && context.scheduling(local.calendar)
         && people
-            .attendees
-            .iter()
-            .find(|party| party.is_me(me))
+            .me(me)
             .is_some_and(|party| !asks_client_to_schedule(party));
     Ok(OccurrenceDetail {
         occurrence: view(&local, &one, &facts, &display),
@@ -2064,13 +2062,16 @@ pub fn reply_event(
     let context = Context::of(store)?;
     let local = editable(store, &context, id, scope, Write::Reply)?;
     let me = context.me(local.calendar);
-    // The component this Occurrence's answer belongs on: its Override's lines
-    // when it has one, the Primary's otherwise, as written by the resource.
-    let written = id
-        .recurrence_id
-        .as_deref()
-        .and_then(|identity| local.event.written_recurrence_id(identity))
-        .unwrap_or_default();
+    // The component this answer belongs on: "all" answers the master, "this
+    // one" the Occurrence's Override (its lines as the resource writes them).
+    let written = match scope {
+        Scope::All => String::new(),
+        _ => id
+            .recurrence_id
+            .as_deref()
+            .and_then(|identity| local.event.written_recurrence_id(identity))
+            .unwrap_or_default(),
+    };
     let people = local.event.people(&written);
     let mine = people
         .attendees
@@ -2120,6 +2121,95 @@ pub fn reply_event(
         upserted: upserted(store, &context, id, &display),
         removed: vec![],
     })
+}
+
+/// Re-sends the answer to an Invitation after a failure: the waiting Reply
+/// exactly (its own target and PARTSTAT, a Conflict included), else the
+/// stored answer re-PUT from the component that carries it.
+pub fn retry_reply(
+    store: &mut Store,
+    id: &OccurrenceId,
+    display_zone: &str,
+) -> Result<MutationResult, ApiError> {
+    let display = self::display_zone(display_zone)?;
+    let context = Context::of(store)?;
+    let local = editable(store, &context, id, Scope::All, Write::Reply)?;
+    let me = context.me(local.calendar);
+    let written = id
+        .recurrence_id
+        .as_deref()
+        .and_then(|identity| local.event.written_recurrence_id(identity))
+        .unwrap_or_default();
+    // A waiting Reply keeps its exact target and answer, so retrying a
+    // whole-Series answer never turns it into an Occurrence one.
+    if let Some(change) = store.pending_changes()?.into_iter().rev().find(|change| {
+        change.kind == "reply"
+            && change.target.calendar == local.calendar
+            && change.target.href == local.href
+            && (change.target.recurrence_id.is_empty()
+                || change
+                    .target
+                    .recurrence_id
+                    .trim()
+                    .eq_ignore_ascii_case(written.trim()))
+            && change.state != ChangeState::Reverted
+    }) && let Some(crate::intent::Intent::Edit(Edit::SetPartstat {
+        attendee, partstat, ..
+    })) = crate::intent::Intent::from_stored(&change.kind, &change.intent)
+    {
+        pending::queue_reply(store, &change.target, &attendee, &partstat).map_err(pending_error)?;
+        return Ok(MutationResult {
+            upserted: upserted(store, &context, id, &display),
+            removed: vec![],
+        });
+    }
+    // Nothing waits: re-PUT the stored answer from the component that has it.
+    let scoped = !written.is_empty() && local.event.people(&written).me(me).is_some_and(answered);
+    let recurrence_id = if scoped { written } else { String::new() };
+    let people = local.event.people(&recurrence_id);
+    let mine = people.me(me).ok_or_else(|| {
+        ApiError::new(
+            ErrorKind::ReadOnly,
+            "tca can't tell which attendee you are in this Account; \
+             sync it or give it an email address",
+        )
+    })?;
+    let answer = match partstat(mine.partstat.as_deref()) {
+        Partstat::Accepted => "ACCEPTED",
+        Partstat::Tentative => "TENTATIVE",
+        Partstat::Declined => "DECLINED",
+        _ => return Err(ApiError::validation("there is no Reply to retry")),
+    };
+    if asks_client_to_schedule(mine) {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            "this Invitation asks the calendar client to send its Reply, which tca doesn't do",
+        ));
+    }
+    if !context.scheduling(local.calendar) {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            "this server has no CalDAV scheduling, so a Reply couldn't reach the organizer",
+        ));
+    }
+    let target = Target {
+        calendar: local.calendar,
+        href: local.href.clone(),
+        recurrence_id,
+    };
+    pending::queue_reply(store, &target, &mine.address, answer).map_err(pending_error)?;
+    Ok(MutationResult {
+        upserted: upserted(store, &context, id, &display),
+        removed: vec![],
+    })
+}
+
+/// Whether a party already carries one of the three answers.
+fn answered(party: &crate::ical::Party) -> bool {
+    matches!(
+        partstat(party.partstat.as_deref()),
+        Partstat::Accepted | Partstat::Tentative | Partstat::Declined
+    )
 }
 
 /// Drops a Pending change or Conflict: the server copy stands again.
@@ -2462,11 +2552,16 @@ fn editable(
     if id.recurrence_id.is_some() && find_placed(&local, id, &TimeZone::UTC).is_none() {
         return Err(ApiError::not_found("that Occurrence no longer exists"));
     }
+    // Only an incoming Invitation is the user's to answer.
+    if matches!(write, Write::Reply) && !context.is_invitation(&local) {
+        return Err(ApiError::validation(
+            "only an Invitation from someone else can be answered",
+        ));
+    }
     if local.event.organizer_with_attendees() {
         let may_change = match write {
             Write::Reminders => true,
-            // Only an incoming Invitation is the user's to answer.
-            Write::Reply => context.is_invitation(&local),
+            Write::Reply => true,
             // An incoming Invitation is the one Event with attendees the
             // user may delete whole; one they organize stays read-only.
             Write::Delete if !context.is_invitation(&local) => false,
@@ -2485,18 +2580,9 @@ fn editable(
         if !may_change {
             return Err(ApiError::new(
                 ErrorKind::ReadOnly,
-                if matches!(write, Write::Reply) {
-                    "only an Invitation from someone else can be answered"
-                } else {
-                    "an Event with attendees can't be changed in tca yet, only answered"
-                },
+                "an Event with attendees can't be changed in tca yet, only answered",
             ));
         }
-    }
-    if matches!(write, Write::Reply) && !context.is_invitation(&local) {
-        return Err(ApiError::validation(
-            "only an Invitation from someone else can be answered",
-        ));
     }
     if scope != Scope::All && (id.recurrence_id.is_none() || !local.event.is_series()) {
         return Err(ApiError::validation(
@@ -2565,7 +2651,7 @@ struct Context {
     /// The user's addresses per Calendar, from its Account.
     me_by_calendar: HashMap<i64, Vec<String>>,
     /// Accounts whose principal offers CalDAV scheduling.
-    scheduling_accounts: HashSet<i64>,
+    scheduling_calendars: HashSet<i64>,
     /// Booked Occurrences' Time entries, per Event (Calendar and UID),
     /// then per recurrence identity (empty for a one-off).
     tracked: HashMap<(i64, String), HashMap<String, i64>>,
@@ -2606,7 +2692,7 @@ impl Context {
             unwritable_calendars: HashSet::new(),
             disabled_calendars: HashSet::new(),
             me_by_calendar: HashMap::new(),
-            scheduling_accounts: HashSet::new(),
+            scheduling_calendars: HashSet::new(),
             tracked: HashMap::new(),
         };
         for (occurrence, entry) in store.tracked_occurrences()? {
@@ -2635,7 +2721,7 @@ impl Context {
             }
             context.me_by_calendar.insert(calendar.id.raw(), me);
             if scheduling.contains(&calendar.account.raw()) {
-                context.scheduling_accounts.insert(calendar.id.raw());
+                context.scheduling_calendars.insert(calendar.id.raw());
             }
         }
         Ok(context)
@@ -2650,7 +2736,7 @@ impl Context {
 
     /// Whether the Account behind `calendar` can deliver scheduling messages.
     fn scheduling(&self, calendar: CalendarId) -> bool {
-        self.scheduling_accounts.contains(&calendar.raw())
+        self.scheduling_calendars.contains(&calendar.raw())
     }
 
     /// Whether the Event is an Invitation: organized by someone else and
@@ -2839,7 +2925,7 @@ fn reply_state(
             _ => ReplyState::Pending,
         }));
     }
-    let Some(mine) = people.attendees.iter().find(|party| party.is_me(me)) else {
+    let Some(mine) = people.me(me) else {
         return Ok(None);
     };
     let failed = people
