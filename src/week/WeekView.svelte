@@ -35,7 +35,6 @@
     onCoreEvent,
     refreshTimeEntries,
     removeCalendar,
-    setCalendarColor,
     setCalendarHidden,
     syncNow,
     timeEntrySnapshot,
@@ -59,7 +58,6 @@
   } from '../api'
   import {
     addDays,
-    CALENDAR_COLORS,
     cardBox,
     clockText,
     columns,
@@ -338,28 +336,6 @@
 
   const colorOf = $derived(new Map(calendars.map((calendar) => [calendar.id, calendar.color])))
 
-  // The legend's colour picker: which Calendar's swatches are open (by id,
-  // so reloads and completions are always read back through `calendars`),
-  // and where (relative to the header) the panel hangs below its dot.
-  let colorForId = $state<number | null>(null)
-  const colorFor = $derived(calendars.find((c) => c.id === colorForId) ?? null)
-  let colorAt = $state<{ x: number; y: number }>({ x: 0, y: 0 })
-  // Calendars whose colour change is in flight: their pickers stay shut
-  // until the core answer lands, so a second pick can't be silently
-  // discarded by comparing against the pre-change colour.
-  let colorPending = $state<ReadonlySet<number>>(new Set())
-  function toggleColorPicker(calendar: CalendarView, event: MouseEvent) {
-    if (colorForId === calendar.id) {
-      colorForId = null
-      return
-    }
-    if (colorPending.has(calendar.id)) return
-    const target = event.currentTarget as HTMLElement
-    const dot = target.getBoundingClientRect()
-    const head = target.closest('header')!.getBoundingClientRect()
-    colorAt = { x: dot.left - head.left, y: dot.bottom - head.top + 6 }
-    colorForId = calendar.id
-  }
   /** Calendars kept out of the grid: hidden ones (view-only: sync,
    * Reminders, search and the explicit Calendar pickers ignore hiding;
    * only implicit defaults skip them) and Disabled ones (dormant: nothing
@@ -395,28 +371,6 @@
       calendars.filter((c) => c.hidden && !c.gone && !c.disabled).map((c) => c.id),
       false,
     )
-  function focusDot(calendarId: number) {
-    document.querySelector<HTMLElement>(`[data-color-for="${calendarId}"]`)?.focus()
-  }
-  async function pickColor(calendar: CalendarView, color: string) {
-    colorForId = null
-    if (color === calendar.color) {
-      focusDot(calendar.id)
-      return
-    }
-    colorPending = new Set(colorPending).add(calendar.id)
-    try {
-      await setCalendarColor(calendar.id, color)
-      calendars = calendars.map((c) => (c.id === calendar.id ? { ...c, color } : c))
-    } catch (cause) {
-      fail(cause)
-    } finally {
-      const pending = new Set(colorPending)
-      pending.delete(calendar.id)
-      colorPending = pending
-    }
-    focusDot(calendar.id)
-  }
   const nowAt = $derived(wallClock(now, zone))
 
   // Loads can finish out of order; only the newest may show.
@@ -629,16 +583,10 @@
     pickGrid?.querySelectorAll<HTMLButtonElement>('.mmd')[next]?.focus()
   }
 
-  // A click anywhere but the popover and its title closes it; likewise the
-  // colour picker, whose panel hangs in the header beside the legend.
+  // A click anywhere but the mini-month popover closes it.
   function onclick(event: MouseEvent) {
     if (!(event.target instanceof Element)) return
     if (picking && !event.target.closest('.mm, .month')) picking = false
-    if (colorForId !== null && !event.target.closest('.legend, .swatches')) {
-      const id = colorForId
-      colorForId = null
-      focusDot(id)
-    }
   }
 
   function pickWeek(day: IsoDate) {
@@ -2422,17 +2370,6 @@
       entryDrag = null
       laneDrag = null
     }
-    if (event.key === 'Escape' && colorFor) {
-      const id = colorFor.id
-      colorForId = null
-      focusDot(id)
-      return
-    }
-    // The picker's own buttons keep their native keys (Tab between
-    // swatches, Enter/Space to pick) while it is open.
-    if (colorFor && (event.target as Element | null)?.closest?.('.cdot, .swatches')) {
-      return
-    }
     if (laneOpen) {
       if (event.key === 'Escape') laneOpen = null
       return
@@ -2792,18 +2729,8 @@
               ? 'Read-only Calendar'
               : undefined}
         >
-          {#if calendar.gone}
-            <span class="cdot" aria-hidden="true"></span>
-          {:else}
-            <button
-              class="cdot"
-              data-color-for={calendar.id}
-              aria-label="Colour of {calendar.name}"
-              aria-haspopup="true"
-              aria-expanded={colorFor?.id === calendar.id}
-              onclick={(event) => toggleColorPicker(calendar, event)}
-            ></button>
-          {/if}{#if calendar.gone}{calendar.name} — gone from server{:else}<button
+          <span class="cdot" aria-hidden="true"></span>{#if calendar.gone}{calendar.name} — gone from
+            server{:else}<button
               class="cname"
               aria-pressed={!calendar.hidden}
               onclick={() => toggleHidden(calendar)}
@@ -2813,23 +2740,6 @@
         </li>
       {/each}
     </ul>
-    {#if colorFor}
-      <span
-        class="swatches"
-        role="group"
-        aria-label="Colour of {colorFor.name}"
-        style="left:{colorAt.x}px; top:{colorAt.y}px"
-      >
-        {#each CALENDAR_COLORS as swatch (swatch)}
-          <button
-            style="background:{swatch}"
-            aria-label="Use colour {swatch} for {colorFor.name}"
-            aria-pressed={colorFor.color === swatch}
-            onclick={() => pickColor(colorFor!, swatch)}
-          ></button>
-        {/each}
-      </span>
-    {/if}
     <!-- Always mounted so the live region announces reliably, and inside the
          header so a sync never shifts the grid. -->
     <span class="syncing" role="status">{syncing ? 'Syncing…' : ''}</span>
@@ -3447,37 +3357,6 @@
     margin-right: 6px;
     vertical-align: 1px;
     padding: 0;
-  }
-  button.cdot {
-    border: none;
-    cursor: pointer;
-  }
-  button.cdot:hover {
-    outline: 2px solid color-mix(in srgb, var(--c) 55%, transparent);
-    outline-offset: 2px;
-  }
-  .swatches {
-    position: absolute;
-    z-index: 50;
-    display: flex;
-    gap: 6px;
-    padding: 8px;
-    background: var(--surface);
-    border: 1px solid var(--line2);
-    border-radius: 12px;
-    box-shadow: 0 20px 50px rgb(0 0 0 / 0.18);
-  }
-  .swatches button {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    border: 1px solid rgb(0 0 0 / 0.18);
-    padding: 0;
-    cursor: pointer;
-  }
-  .swatches button[aria-pressed='true'] {
-    outline: 2px solid var(--fg);
-    outline-offset: 2px;
   }
   .cmd {
     flex: none;

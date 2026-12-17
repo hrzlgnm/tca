@@ -423,6 +423,22 @@ export function apiError(err: unknown): ApiError {
 /** The system zone, passed with every query: travel needs no cache bust. */
 export const displayZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 
+/**
+ * The Calendar colours a user may pick from (#144), in assignment order,
+ * named for people who can't tell the swatches apart by sight alone. The
+ * hex values mirror the core's `CALENDAR_COLORS` and its backfill
+ * migration; keep in sync.
+ */
+export const CALENDAR_COLORS = [
+  { name: 'Violet', hex: '#6e56cf' },
+  { name: 'Blue', hex: '#0b8fd6' },
+  { name: 'Green', hex: '#12a37f' },
+  { name: 'Amber', hex: '#d98a0b' },
+  { name: 'Red', hex: '#d9473f' },
+  { name: 'Pink', hex: '#d63f8c' },
+  { name: 'Slate', hex: '#5a7d8f' },
+]
+
 export const listCalendars = () => invoke<CalendarView[]>('list_calendars')
 export const setCalendarColor = (calendarId: number, color: string) =>
   invoke<null>('set_calendar_color', { calendarId, color })

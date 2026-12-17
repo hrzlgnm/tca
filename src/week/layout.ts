@@ -489,20 +489,6 @@ export function clockText(hours: number): string {
   return `${String(h).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
 }
 
-/**
- * The Calendar colours a user may pick from (#144), in assignment order.
- * Mirrors the core's `CALENDAR_COLORS` and its backfill migration; keep in sync.
- */
-export const CALENDAR_COLORS = [
-  '#6e56cf',
-  '#0b8fd6',
-  '#12a37f',
-  '#d98a0b',
-  '#d9473f',
-  '#d63f8c',
-  '#5a7d8f',
-]
-
 /** Clockodo CustomerColor codes, rendered as quiet tints matching its timetable palette. */
 export const TIME_CUSTOMER_COLORS = [
   { code: 1, name: 'Blood orange', hex: '#ee9163' },

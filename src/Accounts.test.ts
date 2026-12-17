@@ -3,7 +3,7 @@
 
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { emit } from '@tauri-apps/api/event'
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import Accounts from './Accounts.svelte'
 import type { CalendarView } from './api'
@@ -579,6 +579,167 @@ test('saving a Display name sends it for that Calendar; blank clears it server-s
       { calendarId: 1, displayName: 'Mine' },
     ]),
   )
+})
+
+test('picking a Calendar colour saves it at once and leaves other Calendars alone', async () => {
+  let calendars = [
+    calendarRow({ id: 1, name: 'Work', color: '#6e56cf' }),
+    calendarRow({ id: 2, name: 'Home', color: '#0b8fd6' }),
+  ]
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => calendars,
+    set_calendar_color: (args) => {
+      const { calendarId, color } = args as Args
+      calendars = calendars.map((c) => (c.id === calendarId ? { ...c, color: color as string } : c))
+      return null
+    },
+  })
+  render(Accounts)
+
+  const work = await screen.findByRole('group', { name: 'Colour of Work' })
+  expect(
+    within(work)
+      .getByRole('button', { name: 'Use colour Violet for Work' })
+      .getAttribute('aria-pressed'),
+  ).toBe('true')
+  await fireEvent.click(within(work).getByRole('button', { name: 'Use colour Pink for Work' }))
+
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(['set_calendar_color', { calendarId: 1, color: '#d63f8c' }]),
+  )
+  await vi.waitFor(() =>
+    expect(
+      within(screen.getByRole('group', { name: 'Colour of Work' }))
+        .getByRole('button', {
+          name: 'Use colour Pink for Work',
+        })
+        .getAttribute('aria-pressed'),
+    ).toBe('true'),
+  )
+  // The other Calendar keeps its own stored colour.
+  expect(
+    within(screen.getByRole('group', { name: 'Colour of Home' }))
+      .getByRole('button', {
+        name: 'Use colour Blue for Home',
+      })
+      .getAttribute('aria-pressed'),
+  ).toBe('true')
+})
+
+test('Read-only and Disabled Calendars keep colour choices, gone Calendars have none', async () => {
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [
+      calendarRow({ id: 1, name: 'Shared', readOnly: true }),
+      calendarRow({ id: 2, name: 'Off', disabled: true }),
+      calendarRow({ id: 3, name: 'Old', gone: true }),
+    ],
+    set_calendar_color: () => null,
+  })
+  render(Accounts)
+
+  const shared = await screen.findByRole('group', { name: 'Colour of Shared' })
+  const off = screen.getByRole('group', { name: 'Colour of Off' })
+  expect(screen.queryByRole('group', { name: 'Colour of Old' })).toBeNull()
+
+  await fireEvent.click(within(shared).getByRole('button', { name: 'Use colour Pink for Shared' }))
+  await fireEvent.click(within(off).getByRole('button', { name: 'Use colour Amber for Off' }))
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(['set_calendar_color', { calendarId: 1, color: '#d63f8c' }]),
+  )
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(['set_calendar_color', { calendarId: 2, color: '#d98a0b' }]),
+  )
+})
+
+test('a Calendar keeps its swatches disabled while its colour save is in flight', async () => {
+  let color = '#6e56cf'
+  let settle: ((value: unknown) => void) | undefined
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [calendarRow({ color })],
+    set_calendar_color: (args) => {
+      color = (args as Args).color as string
+      return new Promise((resolve) => (settle = resolve))
+    },
+  })
+  render(Accounts)
+
+  const swatch = async (name: string) =>
+    within(await screen.findByRole('group', { name: 'Colour of Work' })).getByRole('button', {
+      name,
+    })
+  const next = await swatch('Use colour Pink for Work')
+  next.focus()
+  await fireEvent.click(next)
+  // The swatch stays focusable while its save runs, so keyboard focus
+  // is not dropped to the body.
+  expect(next.getAttribute('aria-disabled')).toBe('true')
+  expect(document.activeElement).toBe(next)
+  // Picking the displayed colour again would be compared against the stale
+  // list and dropped: it waits instead.
+  await fireEvent.click(await swatch('Use colour Violet for Work'))
+  expect(calls.filter(([cmd]) => cmd === 'set_calendar_color')).toHaveLength(1)
+
+  settle?.(null)
+  await vi.waitFor(() =>
+    expect(
+      within(screen.getByRole('group', { name: 'Colour of Work' }))
+        .getByRole('button', { name: 'Use colour Pink for Work' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true'),
+  )
+  expect((await swatch('Use colour Violet for Work')).getAttribute('aria-disabled')).toBe('false')
+})
+
+test('a saved colour stays shown when the refreshed list fails', async () => {
+  let lists = 0
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => {
+      lists++
+      if (lists > 1) throw new Error('calendars boom')
+      return [calendarRow()]
+    },
+    set_calendar_color: () => null,
+  })
+  render(Accounts)
+
+  const work = await screen.findByRole('group', { name: 'Colour of Work' })
+  await fireEvent.click(within(work).getByRole('button', { name: 'Use colour Pink for Work' }))
+
+  // The save succeeded; a failed re-read must not bring the stale colour back.
+  await vi.waitFor(() =>
+    expect(
+      within(screen.getByRole('group', { name: 'Colour of Work' }))
+        .getByRole('button', { name: 'Use colour Pink for Work' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true'),
+  )
+})
+
+test('a failed colour save is reported and the stored colour stays selected', async () => {
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [calendarRow()],
+    set_calendar_color: () => {
+      throw { kind: 'internal', message: 'colour boom' }
+    },
+  })
+  render(Accounts)
+
+  const work = await screen.findByRole('group', { name: 'Colour of Work' })
+  await fireEvent.click(within(work).getByRole('button', { name: 'Use colour Pink for Work' }))
+
+  expect((await screen.findByRole('alert')).textContent?.trim()).toBe('colour boom')
+  expect(
+    within(screen.getByRole('group', { name: 'Colour of Work' }))
+      .getByRole('button', {
+        name: 'Use colour Violet for Work',
+      })
+      .getAttribute('aria-pressed'),
+  ).toBe('true')
 })
 
 test('toggling Advanced after a server was found forgets it and the password', async () => {
