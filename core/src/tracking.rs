@@ -509,7 +509,6 @@ pub fn book(
         .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
     let pickers = tracker.fresh_pickers(store)?;
     ensure_same_tracker(&lock(store), &picker_tracker)?;
-    ensure_customer_enabled(store, booking.choice.customer_id, false)?;
     let mapping = named(&booking.choice, &pickers)?;
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (time_since, time_until) = (utc(since), utc(until));
@@ -739,11 +738,6 @@ pub fn update_time_entry(
             "Clockodo was reconnected while saving: pick the entry up again",
         ));
     }
-    ensure_customer_enabled(
-        store,
-        edit.choice.customer_id,
-        current.customer_id == Some(edit.choice.customer_id),
-    )?;
     let mapping = match named(&edit.choice, &pickers) {
         Ok(mapping) => mapping,
         // If Clockodo has since archived the existing project or service,
@@ -951,27 +945,6 @@ fn named(choice: &Choice, pickers: &Pickers) -> Result<StoredMapping, ApiError> 
         service: service.name.clone(),
         billable: choice.billable,
     })
-}
-
-fn ensure_customer_enabled(
-    store: &Mutex<Store>,
-    customer_id: i64,
-    allow_existing_disabled: bool,
-) -> Result<(), ApiError> {
-    let store = lock(store);
-    let tracker = store
-        .time_tracker()?
-        .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
-    let disabled = store
-        .time_customer_booking_preference(tracker.user_id, customer_id)?
-        .is_some_and(|preference| preference.disabled);
-    if disabled && !allow_existing_disabled {
-        return Err(ApiError::new(
-            ErrorKind::StaleMapping,
-            "this Customer is disabled in tca; re-enable it in Time tracker settings or choose another Customer",
-        ));
-    }
-    Ok(())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

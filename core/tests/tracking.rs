@@ -423,15 +423,13 @@ fn customer_booking_preferences_survive_reopening_the_local_store() {
 }
 
 #[test]
-fn booking_a_disabled_customer_is_refused_with_an_actionable_error() {
+fn a_disabled_customer_is_only_hidden_from_pickers_and_still_books() {
     let picker_round = PICKERS[..4].to_vec();
-    let f = fixture([picker_round.clone(), picker_round].concat());
+    let f = fixture([picker_round, PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
     tracking::set_customer_booking_disabled(&f.tracker, &f.store, 1, true).unwrap();
 
-    let err = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::StaleMapping);
-    assert!(err.message.contains("disabled"));
-    assert!(err.message.contains("re-enable"));
+    let booked = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    assert_eq!(booked.entry.customer_id, Some(1));
 }
 
 #[test]
