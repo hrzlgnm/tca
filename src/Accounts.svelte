@@ -302,14 +302,15 @@
                     </form>
                   </div>
                   <div class="swatches" role="group" aria-label={`Colour of ${calendar.name}`}>
-                    {#each CALENDAR_COLORS as swatch (swatch)}
+                    {#each CALENDAR_COLORS as swatch (swatch.hex)}
                       <button
                         type="button"
-                        style="--swatch:{swatch}"
-                        aria-label={`Use colour ${swatch} for ${calendar.name}`}
-                        aria-pressed={calendar.color === swatch}
+                        style="--swatch:{swatch.hex}"
+                        aria-label={`Use colour ${swatch.name} for ${calendar.name}`}
+                        title={swatch.name}
+                        aria-pressed={calendar.color === swatch.hex}
                         aria-disabled={colorPending.has(calendar.id)}
-                        onclick={() => pickColor(calendar, swatch)}
+                        onclick={() => pickColor(calendar, swatch.hex)}
                       ></button>
                     {/each}
                   </div>

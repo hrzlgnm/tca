@@ -600,10 +600,10 @@ test('picking a Calendar colour saves it at once and leaves other Calendars alon
   const work = await screen.findByRole('group', { name: 'Colour of Work' })
   expect(
     within(work)
-      .getByRole('button', { name: 'Use colour #6e56cf for Work' })
+      .getByRole('button', { name: 'Use colour Violet for Work' })
       .getAttribute('aria-pressed'),
   ).toBe('true')
-  await fireEvent.click(within(work).getByRole('button', { name: 'Use colour #d63f8c for Work' }))
+  await fireEvent.click(within(work).getByRole('button', { name: 'Use colour Pink for Work' }))
 
   await vi.waitFor(() =>
     expect(calls).toContainEqual(['set_calendar_color', { calendarId: 1, color: '#d63f8c' }]),
@@ -612,7 +612,7 @@ test('picking a Calendar colour saves it at once and leaves other Calendars alon
     expect(
       within(screen.getByRole('group', { name: 'Colour of Work' }))
         .getByRole('button', {
-          name: 'Use colour #d63f8c for Work',
+          name: 'Use colour Pink for Work',
         })
         .getAttribute('aria-pressed'),
     ).toBe('true'),
@@ -621,7 +621,7 @@ test('picking a Calendar colour saves it at once and leaves other Calendars alon
   expect(
     within(screen.getByRole('group', { name: 'Colour of Home' }))
       .getByRole('button', {
-        name: 'Use colour #0b8fd6 for Home',
+        name: 'Use colour Blue for Home',
       })
       .getAttribute('aria-pressed'),
   ).toBe('true')
@@ -643,10 +643,8 @@ test('Read-only and Disabled Calendars keep colour choices, gone Calendars have 
   const off = screen.getByRole('group', { name: 'Colour of Off' })
   expect(screen.queryByRole('group', { name: 'Colour of Old' })).toBeNull()
 
-  await fireEvent.click(
-    within(shared).getByRole('button', { name: 'Use colour #d63f8c for Shared' }),
-  )
-  await fireEvent.click(within(off).getByRole('button', { name: 'Use colour #d98a0b for Off' }))
+  await fireEvent.click(within(shared).getByRole('button', { name: 'Use colour Pink for Shared' }))
+  await fireEvent.click(within(off).getByRole('button', { name: 'Use colour Amber for Off' }))
   await vi.waitFor(() =>
     expect(calls).toContainEqual(['set_calendar_color', { calendarId: 1, color: '#d63f8c' }]),
   )
@@ -672,7 +670,7 @@ test('a Calendar keeps its swatches disabled while its colour save is in flight'
     within(await screen.findByRole('group', { name: 'Colour of Work' })).getByRole('button', {
       name,
     })
-  const next = await swatch('Use colour #d63f8c for Work')
+  const next = await swatch('Use colour Pink for Work')
   next.focus()
   await fireEvent.click(next)
   // The swatch stays focusable while its save runs, so keyboard focus
@@ -681,18 +679,18 @@ test('a Calendar keeps its swatches disabled while its colour save is in flight'
   expect(document.activeElement).toBe(next)
   // Picking the displayed colour again would be compared against the stale
   // list and dropped: it waits instead.
-  await fireEvent.click(await swatch('Use colour #6e56cf for Work'))
+  await fireEvent.click(await swatch('Use colour Violet for Work'))
   expect(calls.filter(([cmd]) => cmd === 'set_calendar_color')).toHaveLength(1)
 
   settle?.(null)
   await vi.waitFor(() =>
     expect(
       within(screen.getByRole('group', { name: 'Colour of Work' }))
-        .getByRole('button', { name: 'Use colour #d63f8c for Work' })
+        .getByRole('button', { name: 'Use colour Pink for Work' })
         .getAttribute('aria-pressed'),
     ).toBe('true'),
   )
-  expect((await swatch('Use colour #6e56cf for Work')).getAttribute('aria-disabled')).toBe('false')
+  expect((await swatch('Use colour Violet for Work')).getAttribute('aria-disabled')).toBe('false')
 })
 
 test('a saved colour stays shown when the refreshed list fails', async () => {
@@ -709,13 +707,13 @@ test('a saved colour stays shown when the refreshed list fails', async () => {
   render(Accounts)
 
   const work = await screen.findByRole('group', { name: 'Colour of Work' })
-  await fireEvent.click(within(work).getByRole('button', { name: 'Use colour #d63f8c for Work' }))
+  await fireEvent.click(within(work).getByRole('button', { name: 'Use colour Pink for Work' }))
 
   // The save succeeded; a failed re-read must not bring the stale colour back.
   await vi.waitFor(() =>
     expect(
       within(screen.getByRole('group', { name: 'Colour of Work' }))
-        .getByRole('button', { name: 'Use colour #d63f8c for Work' })
+        .getByRole('button', { name: 'Use colour Pink for Work' })
         .getAttribute('aria-pressed'),
     ).toBe('true'),
   )
@@ -732,13 +730,13 @@ test('a failed colour save is reported and the stored colour stays selected', as
   render(Accounts)
 
   const work = await screen.findByRole('group', { name: 'Colour of Work' })
-  await fireEvent.click(within(work).getByRole('button', { name: 'Use colour #d63f8c for Work' }))
+  await fireEvent.click(within(work).getByRole('button', { name: 'Use colour Pink for Work' }))
 
   expect((await screen.findByRole('alert')).textContent?.trim()).toBe('colour boom')
   expect(
     within(screen.getByRole('group', { name: 'Colour of Work' }))
       .getByRole('button', {
-        name: 'Use colour #6e56cf for Work',
+        name: 'Use colour Violet for Work',
       })
       .getAttribute('aria-pressed'),
   ).toBe('true')
