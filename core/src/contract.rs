@@ -797,6 +797,8 @@ pub fn snooze_reminder(
 }
 
 /// Records that a Reminder was fired once, so later ticks do not repeat it.
+/// A Snooze or Dismiss already recorded for it is a newer decision (a
+/// notification button, while a long plan ran unlocked) and is kept.
 pub fn mark_reminder_fired(
     store: &Store,
     calendar_id: i64,
@@ -807,11 +809,19 @@ pub fn mark_reminder_fired(
     let trigger: Timestamp = trigger_at
         .parse()
         .map_err(|err| ApiError::validation(format!("bad trigger instant: {err}")))?;
+    let calendar = CalendarId::from_raw(calendar_id);
+    let recurrence_id = recurrence_id.unwrap_or_default();
+    if store
+        .reminder_action(calendar, uid, recurrence_id, trigger.as_second())?
+        .is_some_and(|action| matches!(action.action.as_str(), "snooze" | "dismiss"))
+    {
+        return Ok(());
+    }
     store
         .set_reminder_action(
-            CalendarId::from_raw(calendar_id),
+            calendar,
             uid,
-            recurrence_id.unwrap_or_default(),
+            recurrence_id,
             trigger.as_second(),
             "fired",
             None,

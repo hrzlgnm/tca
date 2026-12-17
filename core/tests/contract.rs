@@ -195,6 +195,57 @@ fn due_reminders_include_pending_edits_but_skip_hidden_and_cancelled_events() {
 }
 
 #[test]
+fn marking_a_reminder_fired_keeps_a_newer_snooze_or_dismiss() {
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\n\
+    VERSION:2.0\r\n\
+    PRODID:-//tca//tests//EN\r\n\
+    BEGIN:VEVENT\r\n\
+    UID:reminder@tca\r\n\
+    DTSTAMP:20261201T000000Z\r\n\
+    DTSTART:20261214T100000Z\r\n\
+    DTEND:20261214T110000Z\r\n\
+    SUMMARY:Planning\r\n\
+    BEGIN:VALARM\r\n\
+    ACTION:DISPLAY\r\n\
+    DESCRIPTION:Reminder\r\n\
+    TRIGGER:-PT10M\r\n\
+    END:VALARM\r\n\
+    END:VEVENT\r\n\
+    END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/reminder.ics",
+            Some("\"2\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+
+    let trigger = "2026-12-14T09:50:00Z";
+    let trigger_at: jiff::Timestamp = trigger.parse().unwrap();
+    let until: jiff::Timestamp = "2026-12-14T09:55:00Z".parse().unwrap();
+    contract::snooze_reminder(
+        &f.store,
+        f.cal.raw(),
+        "reminder@tca",
+        None,
+        trigger,
+        "2026-12-14T09:55:00Z",
+    )
+    .unwrap();
+    // A plan computed before the Snooze must not overwrite it as fired.
+    contract::mark_reminder_fired(&f.store, f.cal.raw(), "reminder@tca", None, trigger).unwrap();
+    let action = f
+        .store
+        .reminder_action(f.cal, "reminder@tca", "", trigger_at.as_second())
+        .unwrap()
+        .expect("the snooze is still recorded");
+    assert_eq!(action.action, "snooze");
+    assert_eq!(action.snooze_until, Some(until.as_second()));
+}
+
+#[test]
 fn reminder_only_edits_are_refused_on_a_read_only_calendar() {
     let mut f = fixture();
     f.store.set_calendar_read_only(f.cal, true).unwrap();
