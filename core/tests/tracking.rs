@@ -178,7 +178,7 @@ fn fixture_me_gated(
         .add_account(&NewAccount {
             base_url: "https://dav.example.org/".into(),
             username: "me@example.org".into(),
-            label: "Work".into(),
+            email_address: "Work".into(),
         })
         .unwrap();
     let cal = store

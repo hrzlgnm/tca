@@ -285,6 +285,9 @@ pub(crate) fn calendars(
         .filter(|href| {
             href.get(..7)
                 .is_some_and(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
+                // An empty `mailto:` names no address: kept, it would look
+                // like an identity and hide the Account email fallback.
+                && href.get(7..).is_some_and(|address| !address.is_empty())
         })
         .collect();
     // RFC 4791 6.2.1: calendar-home-set holds any number of hrefs, e.g. a
@@ -1805,6 +1808,7 @@ mod tests {
                               <d:href>/me/</d:href><d:href>/team/</d:href></c:calendar-home-set>\
                               <c:calendar-user-address-set>\
                               <d:href>mailto:me@example.org</d:href>\
+                              <d:href>mailto:</d:href>\
                               <d:href>/p/</d:href></c:calendar-user-address-set></d:prop>\
                               <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
                         .to_owned(),
@@ -1839,7 +1843,7 @@ mod tests {
         assert_eq!(
             found.user_addresses,
             ["mailto:me@example.org"],
-            "only the principal's mailto addresses are read"
+            "only the principal's non-empty mailto addresses are read"
         );
     }
 }

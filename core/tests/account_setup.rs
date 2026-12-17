@@ -4,7 +4,12 @@
 //! Account setup (decision #13) against the hermetic Radicale rig
 //! (`docker compose up -d --wait radicale`), with an in-memory keyring.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    sync::{Arc, Mutex},
+    thread,
+};
 
 use keyring_core::{CredentialStore, mock};
 use tca_core::account::{AccountSetup, SetupError, SetupForm, Via};
@@ -22,6 +27,24 @@ fn form() -> SetupForm {
         address: rig_url(),
         username: "tca".into(),
         advanced_url: None,
+    }
+}
+
+/// The same login, with an email address typed in: setup refuses an Account
+/// with no email address, and the rig's login itself is not one.
+fn email_form() -> SetupForm {
+    SetupForm {
+        address: "tca@example.org".into(),
+        ..form()
+    }
+}
+
+/// Points discovery at the rig by its URL while the user name supplies the
+/// email address.
+fn preview_form() -> SetupForm {
+    SetupForm {
+        username: "tca@example.org".into(),
+        ..form()
     }
 }
 
@@ -46,10 +69,52 @@ fn listed(setup: &AccountSetup, store: &Mutex<Store>) -> Vec<StoredAccount> {
     setup.accounts(store).unwrap()
 }
 
+/// A local DAV server answering every request with `body` as a 207
+/// multistatus, at the URL it returns. Any login is accepted.
+fn serve(body: &'static str) -> String {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", server.local_addr().unwrap());
+    thread::spawn(move || {
+        for conn in server.incoming() {
+            let mut conn = conn.unwrap();
+            let mut request = [0; 8192];
+            let _ = conn.read(&mut request);
+            let response = format!(
+                "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = conn.write_all(response.as_bytes());
+        }
+    });
+    url
+}
+
+/// A plain WebDAV server: no calendars for Events.
+const NO_CALENDARS: &str = r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+
+/// One principal with one Event Calendar, everything at `/`.
+const ONE_CALENDAR: &str = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:response>
+    <d:href>/</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:current-user-principal><d:href>/</d:href></d:current-user-principal>
+        <c:calendar-home-set><d:href>/</d:href></c:calendar-home-set>
+        <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>
+        <d:displayname>Seed</d:displayname>
+        <c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+</d:multistatus>"#;
+
 #[test]
 fn preview_resolves_the_server_through_well_known_without_a_password() {
     let (setup, _dir, _store) = setup();
-    let preview = setup.preview(&form()).unwrap();
+    let preview = setup.preview(&preview_form()).unwrap();
     assert_eq!(preview.via, Via::WellKnown);
     assert_eq!(preview.url, format!("{}/", rig_url()));
 }
@@ -57,7 +122,9 @@ fn preview_resolves_the_server_through_well_known_without_a_password() {
 #[test]
 fn adding_saves_the_account_with_every_event_calendar_and_keeps_the_password_in_the_keyring() {
     let (setup, _dir, store) = setup();
-    let added = setup.add(&store, &form(), &previewed(), "tca").unwrap();
+    let added = setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap();
 
     assert_eq!(added.url, format!("{}/", rig_url()));
     assert_eq!(added.calendars, ["Seed"]);
@@ -73,10 +140,42 @@ fn adding_saves_the_account_with_every_event_calendar_and_keeps_the_password_in_
 }
 
 #[test]
+fn the_typed_email_address_names_the_account() {
+    let (setup, _dir, store) = setup();
+    setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap();
+    assert_eq!(
+        listed(&setup, &store)[0].account.email_address,
+        "tca@example.org"
+    );
+}
+
+#[test]
+fn without_an_email_address_nothing_is_added_before_the_server_is_contacted() {
+    let (setup, _dir, store) = setup();
+    // Discovery would fail for this address; the missing email is found first.
+    let no_email = SetupForm {
+        address: "http://127.0.0.1:9/".into(),
+        username: "tca".into(),
+        advanced_url: None,
+    };
+    assert!(matches!(
+        setup.preview(&no_email),
+        Err(SetupError::NoEmailAddress)
+    ));
+    assert!(matches!(
+        setup.add(&store, &no_email, &previewed(), "tca"),
+        Err(SetupError::NoEmailAddress)
+    ));
+    assert!(listed(&setup, &store).is_empty());
+}
+
+#[test]
 fn a_wrong_password_saves_nothing() {
     let (setup, _dir, store) = setup();
     assert!(matches!(
-        setup.add(&store, &form(), &previewed(), "wrong"),
+        setup.add(&store, &email_form(), &previewed(), "wrong"),
         Err(SetupError::WrongLogin)
     ));
     assert!(listed(&setup, &store).is_empty());
@@ -98,9 +197,11 @@ fn without_a_keyring_setup_stops_and_saves_nothing() {
 #[test]
 fn the_same_login_on_the_same_server_is_added_once() {
     let (setup, _dir, store) = setup();
-    setup.add(&store, &form(), &previewed(), "tca").unwrap();
+    setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap();
     assert!(matches!(
-        setup.add(&store, &form(), &previewed(), "tca"),
+        setup.add(&store, &email_form(), &previewed(), "tca"),
         Err(SetupError::AccountExists)
     ));
 }
@@ -110,7 +211,7 @@ fn an_unreachable_server_asks_for_the_advanced_url_and_says_what_failed() {
     let (setup, _dir, _store) = setup();
     let unreachable = SetupForm {
         address: "http://127.0.0.1:9/".into(),
-        username: "tca".into(),
+        username: "tca@example.org".into(),
         advanced_url: None,
     };
     let Err(SetupError::NeedsServerUrl { tried }) = setup.preview(&unreachable) else {
@@ -144,7 +245,10 @@ fn the_advanced_url_is_used_when_given() {
 #[test]
 fn an_account_whose_login_was_refused_needs_login_until_it_logs_in_again() {
     let (setup, _dir, store) = setup();
-    let id = setup.add(&store, &form(), &previewed(), "tca").unwrap().id;
+    let id = setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap()
+        .id;
     store.lock().unwrap().set_needs_login(id, true).unwrap();
     assert!(listed(&setup, &store)[0].needs_login);
 
@@ -161,7 +265,10 @@ fn an_account_whose_login_was_refused_needs_login_until_it_logs_in_again() {
 #[test]
 fn removing_an_account_also_removes_its_password() {
     let (setup, _dir, store) = setup();
-    let id = setup.add(&store, &form(), &previewed(), "tca").unwrap().id;
+    let id = setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap()
+        .id;
     let account = listed(&setup, &store)[0].account.clone();
 
     setup.remove(&mut store.lock().unwrap(), id).unwrap();
@@ -172,7 +279,9 @@ fn removing_an_account_also_removes_its_password() {
 #[test]
 fn an_account_whose_password_left_the_keyring_needs_login() {
     let (setup, _dir, store) = setup();
-    setup.add(&store, &form(), &previewed(), "tca").unwrap();
+    setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap();
 
     let fresh_keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     assert!(listed(&AccountSetup::new(Some(fresh_keyring), APP_ID), &store)[0].needs_login);
@@ -186,7 +295,7 @@ fn passwords_are_read_only_from_the_setups_own_app_identifier() {
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     let dev = AccountSetup::new(Some(Arc::clone(&keyring)), DEV_ID);
     let (_dir, store) = new_store();
-    dev.add(&store, &form(), &previewed(), "tca").unwrap();
+    dev.add(&store, &email_form(), &previewed(), "tca").unwrap();
 
     assert!(!listed(&dev, &store)[0].needs_login);
     let release = AccountSetup::new(Some(keyring), APP_ID);
@@ -196,7 +305,10 @@ fn passwords_are_read_only_from_the_setups_own_app_identifier() {
 #[test]
 fn without_a_keyring_accounts_stay_listed_as_needing_login_and_are_kept_until_it_returns() {
     let (setup, _dir, store) = setup();
-    let id = setup.add(&store, &form(), &previewed(), "tca").unwrap().id;
+    let id = setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap()
+        .id;
 
     let no_keyring = AccountSetup::new(None, APP_ID);
     let accounts = listed(&no_keyring, &store);
@@ -219,7 +331,9 @@ fn a_keyring_failure_on_removal_keeps_the_account_to_retry() {
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     let setup = AccountSetup::new(Some(Arc::clone(&keyring)), APP_ID);
     let (_dir, store) = new_store();
-    let added = setup.add(&store, &form(), &previewed(), "tca").unwrap();
+    let added = setup
+        .add(&store, &email_form(), &previewed(), "tca")
+        .unwrap();
     let entry = keyring
         .build(APP_ID, &format!("tca@{}", added.url), None)
         .unwrap();
@@ -238,9 +352,9 @@ fn a_keyring_failure_on_removal_keeps_the_account_to_retry() {
 #[test]
 fn add_logs_in_at_the_previewed_url_without_discovering_again() {
     let (setup, _dir, store) = setup();
-    // Discovery would fail for this address; add must not try it.
+    // Discovery for this address would fail; add must not try it.
     let unreachable = SetupForm {
-        address: "http://127.0.0.1:9/".into(),
+        address: "tca@example.invalid".into(),
         username: "tca".into(),
         advanced_url: None,
     };
@@ -256,36 +370,45 @@ fn add_logs_in_at_the_previewed_url_without_discovering_again() {
 
 #[test]
 fn a_server_without_event_calendars_is_not_added() {
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        thread,
-    };
-
-    // A plain WebDAV server: every PROPFIND answers 207 with no calendars.
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/", server.local_addr().unwrap());
-    thread::spawn(move || {
-        for conn in server.incoming() {
-            let mut conn = conn.unwrap();
-            let mut request = [0; 8192];
-            let _ = conn.read(&mut request);
-            let body = r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
-            let response = format!(
-                "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = conn.write_all(response.as_bytes());
-        }
-    });
-
+    let url = serve(NO_CALENDARS);
     let (setup, _dir, store) = setup();
     assert!(matches!(
-        setup.add(&store, &form(), &url, "pw"),
+        setup.add(&store, &email_form(), &url, "pw"),
         Err(SetupError::NoCalendars(_))
     ));
     assert!(listed(&setup, &store).is_empty());
+}
+
+#[test]
+fn a_url_address_with_an_email_user_name_stores_the_user_name() {
+    let url = serve(ONE_CALENDAR);
+    let (setup, _dir, store) = setup();
+    let form = SetupForm {
+        address: url.clone(),
+        username: "ada@example.org".into(),
+        advanced_url: None,
+    };
+    setup.add(&store, &form, &url, "pw").unwrap();
+    assert_eq!(
+        listed(&setup, &store)[0].account.email_address,
+        "ada@example.org"
+    );
+}
+
+#[test]
+fn the_typed_email_address_wins_over_the_user_name() {
+    let url = serve(ONE_CALENDAR);
+    let (setup, _dir, store) = setup();
+    let form = SetupForm {
+        address: "typed@example.org".into(),
+        username: "user@example.org".into(),
+        advanced_url: None,
+    };
+    setup.add(&store, &form, &url, "pw").unwrap();
+    assert_eq!(
+        listed(&setup, &store)[0].account.email_address,
+        "typed@example.org"
+    );
 }
 
 #[test]
@@ -300,7 +423,7 @@ fn a_keyring_failure_on_add_saves_nothing() {
     cred.set_error(keyring_core::Error::NoStorageAccess("locked".into()));
 
     assert!(matches!(
-        setup.add(&store, &form(), &previewed(), "tca"),
+        setup.add(&store, &email_form(), &previewed(), "tca"),
         Err(SetupError::NoKeyring)
     ));
     assert!(listed(&setup, &store).is_empty());

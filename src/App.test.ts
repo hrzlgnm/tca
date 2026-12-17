@@ -8,7 +8,7 @@ import App from './App.svelte'
 
 const account = {
   id: 1,
-  label: 'me@example.org',
+  emailAddress: 'me@example.org',
   username: 'me',
   url: 'https://dav.example.org/',
   calendars: 1,
@@ -120,11 +120,11 @@ test('Accounts shows loading until the list arrives each time it opens', async (
     const dialog = await screen.findByRole('dialog', { name: 'Accounts' })
     await vi.waitFor(() => expect(replies).toHaveLength(i + 1))
     expect(within(dialog).getByRole('status').textContent).toBe('Loading accounts…')
-    expect(within(dialog).queryByText(account.label)).toBeNull()
+    expect(within(dialog).queryByText(account.emailAddress)).toBeNull()
 
     delayed = false
     replies[i]([account])
-    expect(await within(dialog).findByText(account.label)).toBeTruthy()
+    expect(await within(dialog).findByText(account.emailAddress)).toBeTruthy()
     expect(within(dialog).queryByText('Loading accounts…')).toBeNull()
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Back to the calendar' }))
     await vi.waitFor(() =>

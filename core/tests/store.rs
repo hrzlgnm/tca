@@ -28,7 +28,7 @@ fn calendar(store: &Store) -> CalendarId {
         .add_account(&NewAccount {
             base_url: "https://dav.example.org/".into(),
             username: "me".into(),
-            label: "Work".into(),
+            email_address: "Work".into(),
         })
         .unwrap();
     store
@@ -86,7 +86,7 @@ fn a_store_calendar_starts_not_gone() {
         .add_account(&NewAccount {
             base_url: "https://dav.example.org/".into(),
             username: "me".into(),
-            label: "Work".into(),
+            email_address: "Work".into(),
         })
         .unwrap();
     store.add_calendar(account, "/work/", "Work").unwrap();
@@ -106,7 +106,7 @@ fn new_calendars_get_the_first_unused_colours_and_a_chosen_colour_persists() {
             .add_account(&NewAccount {
                 base_url: "https://dav.example.org/".into(),
                 username: "me".into(),
-                label: "Work".into(),
+                email_address: "Work".into(),
             })
             .unwrap();
         let first = store.add_calendar(account, "/work/", "Work").unwrap();
@@ -157,7 +157,7 @@ fn colour_assignment_reuses_a_freed_colour_and_cycles_when_the_palette_is_exhaus
         .add_account(&NewAccount {
             base_url: "https://dav.example.org/".into(),
             username: "me".into(),
-            label: "Work".into(),
+            email_address: "Work".into(),
         })
         .unwrap();
     let colors = || {
@@ -337,7 +337,7 @@ fn work_account() -> NewAccount {
     NewAccount {
         base_url: "https://dav.example.org/".into(),
         username: "me".into(),
-        label: "Work".into(),
+        email_address: "Work".into(),
     }
 }
 
@@ -441,7 +441,7 @@ fn calendars_lists_the_calendars_of_one_account_only() {
         .add_account(&NewAccount {
             base_url: "https://dav.example.org/".into(),
             username: "me".into(),
-            label: "Work".into(),
+            email_address: "Work".into(),
         })
         .unwrap();
     assert!(store.calendars(account).unwrap().is_empty());
@@ -453,7 +453,7 @@ fn calendars_lists_the_calendars_of_one_account_only() {
         .add_account(&NewAccount {
             base_url: "https://dav.example.org/".into(),
             username: "you".into(),
-            label: "Home".into(),
+            email_address: "Home".into(),
         })
         .unwrap();
     store
@@ -485,7 +485,7 @@ fn refresh_calendar_renames_adds_and_removes_by_href_without_reusing_ids() {
         .add_account(&NewAccount {
             base_url: "https://dav.example.org/".into(),
             username: "me".into(),
-            label: "Work".into(),
+            email_address: "Work".into(),
         })
         .unwrap();
     let work = store.add_calendar(account, "/work/", "Old name").unwrap();
@@ -544,7 +544,7 @@ fn a_gone_calendar_keeps_pending_work_as_a_calendar_gone_conflict_until_removed(
         .add_account(&NewAccount {
             base_url: "https://dav.example.org/".into(),
             username: "me".into(),
-            label: "Work".into(),
+            email_address: "Work".into(),
         })
         .unwrap();
     let calendar = store.add_calendar(account, "/work/", "Work").unwrap();

@@ -62,7 +62,7 @@ fn store_with(raw: &[u8], href: &str) -> (tempfile::TempDir, Store, CalendarId) 
         .add_account(&NewAccount {
             base_url: "https://dav.example.org/".into(),
             username: "me".into(),
-            label: "Work".into(),
+            email_address: "Work".into(),
         })
         .unwrap();
     let cal = store

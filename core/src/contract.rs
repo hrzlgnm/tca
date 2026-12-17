@@ -431,7 +431,7 @@ pub struct PendingChangeView {
 #[serde(rename_all = "camelCase")]
 pub struct AccountStatus {
     pub account_id: i64,
-    pub label: String,
+    pub email_address: String,
     pub needs_login: bool,
     pub pending: u32,
     pub conflicts: u32,
@@ -1863,7 +1863,7 @@ pub fn get_sync_status(store: &Store) -> Result<SyncStatus, ApiError> {
         status.conflicts += counts.conflict;
         status.accounts.push(AccountStatus {
             account_id: account.id.raw(),
-            label: account.account.label,
+            email_address: account.account.email_address,
             needs_login: account.needs_login,
             pending: counts.pending,
             conflicts: counts.conflict,
