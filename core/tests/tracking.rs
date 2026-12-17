@@ -274,7 +274,7 @@ fn customer_booking_preferences_keep_project_and_service_defaults_independent() 
 
     tracking::set_customer_project_default(&f.tracker, &f.store, 1, Some(10)).unwrap();
     tracking::set_customer_service_default(&f.tracker, &f.store, 1, 6).unwrap();
-    tracking::set_customer_booking_disabled(&f.tracker, &f.store, 1, true).unwrap();
+    tracking::set_customer_hidden_from_picker(&f.tracker, &f.store, 1, true).unwrap();
 
     let preference = tracking::customer_booking_preferences(&f.store)
         .unwrap()
@@ -287,7 +287,7 @@ fn customer_booking_preferences_keep_project_and_service_defaults_independent() 
     assert_eq!(preference.project.as_deref(), Some("tca"));
     assert_eq!(preference.service_id, Some(6));
     assert_eq!(preference.service.as_deref(), Some("Development"));
-    assert!(preference.disabled);
+    assert!(preference.hidden_from_picker);
 
     tracking::set_customer_project_default(&f.tracker, &f.store, 1, None).unwrap();
     let preference = tracking::customer_booking_preferences(&f.store)
@@ -298,7 +298,7 @@ fn customer_booking_preferences_keep_project_and_service_defaults_independent() 
     assert!(preference.project_default_set);
     assert_eq!(preference.project_id, None);
     assert_eq!(preference.service_id, Some(6));
-    assert!(preference.disabled);
+    assert!(preference.hidden_from_picker);
 
     tracking::clear_customer_project_default(&f.store, 1).unwrap();
     let preference = tracking::customer_booking_preferences(&f.store)
@@ -308,7 +308,7 @@ fn customer_booking_preferences_keep_project_and_service_defaults_independent() 
         .unwrap();
     assert!(!preference.project_default_set);
     assert_eq!(preference.service_id, Some(6));
-    assert!(preference.disabled);
+    assert!(preference.hidden_from_picker);
     assert!(
         f.requests
             .try_iter()
@@ -336,11 +336,11 @@ fn customer_booking_defaults_reject_projects_from_another_customer_and_unknown_s
 }
 
 #[test]
-fn customer_booking_preferences_are_login_scoped_and_disabled_customers_leave_booking_pickers() {
+fn customer_booking_preferences_are_login_scoped_and_hidden_customers_leave_booking_pickers() {
     let picker_round = PICKERS[..4].to_vec();
     let f = fixture([picker_round, vec![("200 OK", ME), ("200 OK", ME)]].concat());
     tracking::set_customer_project_default(&f.tracker, &f.store, 1, Some(10)).unwrap();
-    tracking::set_customer_booking_disabled(&f.tracker, &f.store, 1, true).unwrap();
+    tracking::set_customer_hidden_from_picker(&f.tracker, &f.store, 1, true).unwrap();
 
     let booking_pickers = tracking::booking_pickers(&f.tracker, &f.store).unwrap();
     assert_eq!(
@@ -386,7 +386,7 @@ fn customer_booking_preferences_are_login_scoped_and_disabled_customers_leave_bo
 #[test]
 fn disconnecting_discards_customer_booking_preferences_even_after_same_login_reconnects() {
     let f = fixture([PICKERS[..4].to_vec(), vec![("200 OK", ME)]].concat());
-    tracking::set_customer_booking_disabled(&f.tracker, &f.store, 1, true).unwrap();
+    tracking::set_customer_hidden_from_picker(&f.tracker, &f.store, 1, true).unwrap();
     f.tracker.disconnect(&f.store).unwrap();
     assert_eq!(
         tracking::customer_booking_preferences(&f.store)
@@ -423,15 +423,13 @@ fn customer_booking_preferences_survive_reopening_the_local_store() {
 }
 
 #[test]
-fn booking_a_disabled_customer_is_refused_with_an_actionable_error() {
+fn a_hidden_customer_still_books() {
     let picker_round = PICKERS[..4].to_vec();
-    let f = fixture([picker_round.clone(), picker_round].concat());
-    tracking::set_customer_booking_disabled(&f.tracker, &f.store, 1, true).unwrap();
+    let f = fixture([picker_round, PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
+    tracking::set_customer_hidden_from_picker(&f.tracker, &f.store, 1, true).unwrap();
 
-    let err = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::StaleMapping);
-    assert!(err.message.contains("disabled"));
-    assert!(err.message.contains("re-enable"));
+    let booked = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    assert_eq!(booked.entry.customer_id, Some(1));
 }
 
 #[test]

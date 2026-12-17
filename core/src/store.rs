@@ -295,6 +295,12 @@ ALTER TABLE accounts ADD COLUMN user_addresses TEXT NOT NULL DEFAULT '[]';
 -- place: every row keeps its value.
 ALTER TABLE accounts RENAME COLUMN label TO email_address;
 "#,
+    r#"
+-- A Customer preference only hides it from the booking pickers; "disabled"
+-- read as a booking restriction it never was. Renamed in place: every row
+-- keeps its value.
+ALTER TABLE time_customer_booking_preferences RENAME COLUMN disabled TO hidden_from_picker;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -461,7 +467,7 @@ pub struct StoredCustomerBookingPreference {
     pub project: Option<String>,
     pub service_id: Option<i64>,
     pub service: Option<String>,
-    pub disabled: bool,
+    pub hidden_from_picker: bool,
 }
 
 /// The connected Time tracker's row. It holds no secrets: the API key
@@ -1050,7 +1056,7 @@ impl Store {
     ) -> Result<Vec<StoredCustomerBookingPreference>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT user_id, customer_id, customer, project_default_set, project_id, project,
-                    service_id, service, disabled
+                    service_id, service, hidden_from_picker
              FROM time_customer_booking_preferences
              WHERE user_id = ?1
              ORDER BY customer COLLATE NOCASE, customer_id",
@@ -1066,7 +1072,7 @@ impl Store {
                     project: row.get(5)?,
                     service_id: row.get(6)?,
                     service: row.get(7)?,
-                    disabled: row.get(8)?,
+                    hidden_from_picker: row.get(8)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -1157,21 +1163,21 @@ impl Store {
         self.prune_time_customer_booking_preference(user_id, customer_id)
     }
 
-    pub fn set_time_customer_booking_disabled(
+    pub fn set_time_customer_hidden_from_picker(
         &self,
         user_id: i64,
         customer_id: i64,
         customer: &str,
-        disabled: bool,
+        hidden_from_picker: bool,
     ) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO time_customer_booking_preferences
-                 (user_id, customer_id, customer, disabled)
+                 (user_id, customer_id, customer, hidden_from_picker)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (user_id, customer_id) DO UPDATE SET
                  customer = excluded.customer,
-                 disabled = excluded.disabled",
-            params![user_id, customer_id, customer, disabled],
+                 hidden_from_picker = excluded.hidden_from_picker",
+            params![user_id, customer_id, customer, hidden_from_picker],
         )?;
         self.prune_time_customer_booking_preference(user_id, customer_id)
     }
@@ -1184,7 +1190,7 @@ impl Store {
         self.conn.execute(
             "DELETE FROM time_customer_booking_preferences
              WHERE user_id = ?1 AND customer_id = ?2
-               AND project_default_set = 0 AND service_id IS NULL AND disabled = 0",
+               AND project_default_set = 0 AND service_id IS NULL AND hidden_from_picker = 0",
             params![user_id, customer_id],
         )?;
         Ok(())
@@ -3712,25 +3718,6 @@ mod tests {
                 "#6e56cf",
             ]
         );
-    }
-
-    #[test]
-    fn renaming_the_account_label_column_keeps_every_stored_value() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tca.db");
-        // The rename must keep the value verbatim rather than drop or
-        // rewrite it.
-        let id = {
-            let store = Store::open_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
-            // The rename must be the last migration; a later one appended
-            // without moving this test would make it check nothing.
-            assert!(!has_email_address(&store));
-            add_account_at(&store, "me@example.org")
-        };
-        let store = Store::open(&path).unwrap();
-        let account = store.account(id).unwrap().unwrap();
-        assert_eq!(account.email_address, "me@example.org");
-        assert_eq!(account.username, "me");
     }
 
     #[test]

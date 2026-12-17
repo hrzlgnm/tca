@@ -117,7 +117,7 @@ export interface CustomerBookingPreference {
   project: string | null
   serviceId: number | null
   service: string | null
-  disabled: boolean
+  hiddenFromPicker: boolean
 }
 
 export const getCustomerBookingPreferences = () =>
@@ -130,8 +130,8 @@ export const setCustomerBookingServiceDefault = (customerId: number, serviceId: 
   invoke<null>('set_customer_booking_service_default', { customerId, serviceId })
 export const clearCustomerBookingServiceDefault = (customerId: number) =>
   invoke<null>('clear_customer_booking_service_default', { customerId })
-export const setCustomerBookingDisabled = (customerId: number, disabled: boolean) =>
-  invoke<null>('set_customer_booking_disabled', { customerId, disabled })
+export const setCustomerHiddenFromPicker = (customerId: number, hiddenFromPicker: boolean) =>
+  invoke<null>('set_customer_hidden_from_picker', { customerId, hiddenFromPicker })
 
 /** What to book on: the ids a Tracking mapping stores. `billable` is asked
  * for; Clockodo may decide otherwise. */
@@ -173,7 +173,7 @@ export interface Booked {
 
 /** These reject with an ApiError. */
 export const getClockodoPickers = () => invoke<Pickers>('get_clockodo_pickers')
-/** The customer list for a new booking, excluding locally disabled Customers. */
+/** The customer list for a new booking, excluding Customers hidden from it locally. */
 export const getClockodoBookingPickers = () => invoke<Pickers>('get_clockodo_booking_pickers')
 export const getTrackingSuggestion = (occurrenceId: OccurrenceId) =>
   invoke<Suggestion | null>('get_tracking_suggestion', { occurrenceId })

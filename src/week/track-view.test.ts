@@ -402,7 +402,7 @@ test('selecting a Customer applies its saved Project and Service defaults before
         project: 'tca',
         serviceId: 6,
         service: 'Development',
-        disabled: false,
+        hiddenFromPicker: false,
       },
     ],
   })
@@ -432,7 +432,7 @@ test('selecting a Customer applies its saved Project and Service defaults before
   })
 })
 
-test('a disabled Customer in an Event mapping is explained and not preselected', async () => {
+test('a Customer hidden from the picker in an Event mapping is explained and not preselected', async () => {
   const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
   serve({
     tracker: ada,
@@ -454,7 +454,7 @@ test('a disabled Customer in an Event mapping is explained and not preselected',
         project: null,
         serviceId: null,
         service: null,
-        disabled: true,
+        hiddenFromPicker: true,
       },
     ],
     pickers: {
@@ -470,7 +470,9 @@ test('a disabled Customer in an Event mapping is explained and not preselected',
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
 
-  expect(await screen.findByText(/remembered Customer Acme is disabled/)).toBeTruthy()
+  expect(
+    await screen.findByText(/remembered Customer Acme is hidden from the booking picker/),
+  ).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Globex' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Acme' })).toBeNull()
   expect(screen.queryByRole('button', { name: /^Book/ })).toBeNull()
@@ -490,7 +492,7 @@ test('an unavailable Service default is explained even when a singleton can be s
         project: null,
         serviceId: 99,
         service: 'Archived',
-        disabled: false,
+        hiddenFromPicker: false,
       },
     ],
   })
@@ -534,7 +536,7 @@ test('a seeded Customer does not apply its Service default after choosing a repl
         project: null,
         serviceId: 6,
         service: 'Development',
-        disabled: false,
+        hiddenFromPicker: false,
       },
     ],
     pickers: {
