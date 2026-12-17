@@ -439,19 +439,24 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* An enabled action, not a disabled one: full-strength text and edge,
+   * turning to the danger tone on hover, since it deletes. */
   .absence .warn li button {
     flex: none;
     padding: 2px 8px;
-    border: 1px solid var(--line2);
+    border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent);
     border-radius: 6px;
-    color: var(--muted);
+    background: color-mix(in srgb, var(--surface) 70%, transparent);
+    color: var(--fg);
     font: inherit;
     font-size: 0.92em;
+    font-weight: 500;
     cursor: pointer;
   }
   .absence .warn li button:hover:not(:disabled) {
-    background: var(--line);
-    color: var(--fg);
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+    border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+    color: var(--danger);
   }
   .absence .warn li button:disabled {
     opacity: 0.5;
@@ -472,17 +477,18 @@
     justify-content: flex-end;
     gap: 8px;
   }
+  /* Cancel is enabled too: full-strength text and edge, not a disabled
+   * look; the accent tint already sets the primary apart. */
   .absence .actions button {
     padding: 6px 14px;
-    border: 1px solid var(--line2);
+    border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent);
     border-radius: 8px;
-    color: var(--muted);
+    color: var(--fg);
     font: inherit;
     font-weight: 500;
   }
   .absence .actions button:hover {
     background: var(--line);
-    color: var(--fg);
   }
   .absence .actions button[type='submit'] {
     border-color: color-mix(in srgb, var(--accent) 55%, transparent);
