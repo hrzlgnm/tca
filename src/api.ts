@@ -224,6 +224,9 @@ export interface AbsenceBooking {
   note: string
   /** The note co-workers see. */
   publicNote: string
+  /** The Clockodo login the form opened under: a reconnect refuses, not
+   * redirects, the booking. */
+  expectedLogin: string | null
 }
 
 /** Books one Absence; `timeEntriesChanged` follows. */

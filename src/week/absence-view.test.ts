@@ -212,6 +212,7 @@ test('the palette shortcut opens the form on today, books, and offers no Undo', 
     sickNote: false,
     note: 'Christmas',
     publicNote: 'Office closed',
+    expectedLogin: 'ada@example.org',
   })
   // The status Clockodo assigned is the one named; the booking is
   // read-only afterwards, with no Undo offered.

@@ -14,7 +14,7 @@ use jiff::Timestamp;
 use keyring_core::{CredentialStore, mock};
 use serde_json::{Value, json};
 use tca_core::{
-    clockodo::TimeTracker,
+    clockodo::{NewAbsence, TimeTracker, TrackerError},
     contract::{self, ErrorKind, OccurrenceId, RangeQuery, TimeEntrySnapshot},
     store::{CalendarId, NewAccount, Store, StoredTimeEntry},
     tracking::{self, AbsenceBooking, Booking, Choice, EntryEdit},
@@ -1381,6 +1381,7 @@ fn absence_booking() -> AbsenceBooking {
         sick_note: false,
         note: "Christmas".into(),
         public_note: "Office closed".into(),
+        expected_login: Some("ada@example.org".into()),
     }
 }
 
@@ -1980,4 +1981,37 @@ fn the_picker_lists_are_cached_for_display_but_booking_refetches_them() {
     assert_eq!(tracking::pickers(&f.tracker, &f.store).unwrap(), listed);
 
     tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+}
+
+#[test]
+fn a_malformed_absence_date_is_refused_before_any_request() {
+    let f = fixture(vec![]);
+    let malformed = NewAbsence {
+        since: "2026-12-21".into(),
+        // A direct Rust caller can send an explicitly empty end date.
+        until: Some(String::new()),
+        absence_type: 1,
+        half_day: false,
+        count_hours: None,
+        sick_note: false,
+        note: None,
+        public_note: None,
+    };
+    let err = f
+        .tracker
+        .create_absence(&f.store, &malformed, Some(42))
+        .unwrap_err();
+    assert!(matches!(err, TrackerError::Refused(_)), "{err:?}");
+    assert!(drained(&f).is_empty(), "nothing may reach Clockodo");
+}
+
+#[test]
+fn a_booking_whose_form_login_was_replaced_is_refused_before_any_request() {
+    let f = fixture(vec![]);
+    let mut booking = absence_booking();
+    booking.expected_login = Some("someone-else@example.org".into());
+    let err = tracking::book_absence(&f.tracker, &f.store, &booking).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(err.message.contains("reconnected"), "{}", err.message);
+    assert!(drained(&f).is_empty(), "nothing may reach Clockodo");
 }

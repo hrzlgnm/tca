@@ -388,6 +388,10 @@
 
   // Loads can finish out of order; only the newest may show.
   let loads = 0
+  /** Bumped whenever the connection may have changed: a load begun under
+   * an older one is discarded, so it cannot restore the previous login's
+   * Absences after they were dropped. */
+  let loginEpoch = $state(0)
   // Pending until the calendarChanged listener is registered (onMount
   // resolves it once registration completes); the load effect waits on
   // this very promise — one created up front, so an effect running
@@ -400,6 +404,7 @@
   })
   async function load() {
     const current = ++loads
+    const epoch = loginEpoch
     const week = days
     try {
       const listed = await listCalendars()
@@ -410,7 +415,7 @@
         displayZone: zone,
         includeTimeEntries: true,
       })
-      if (current !== loads) return
+      if (current !== loads || epoch !== loginEpoch) return
       calendars = listed
       calendarsLoaded = true
       occurrences = range.occurrences
@@ -1086,9 +1091,6 @@
     if (!open) return null
     return absences.find((one) => one.id === open.id) ?? null
   })
-  /** Bumped whenever the connection may have changed: an answer started
-   * under an older one is ignored. */
-  let loginEpoch = $state(0)
   const absenceBookable = $derived(!!tracker && !tracker.needsLogin && view !== 'calendar')
   function bookAbsenceFrom(day: IsoDate, anchor: Element | null) {
     if (!absenceBookable) return
@@ -3391,6 +3393,7 @@
       anchor={opening.anchor}
       start={opening.start}
       entries={advisoryEntries}
+      login={tracker?.email ?? null}
       {zone}
       onbooked={(absence) => absenceBooked(absence, opening)}
       onremoved={(entryId) => {

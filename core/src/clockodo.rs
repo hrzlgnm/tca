@@ -1628,11 +1628,17 @@ impl TimeTracker {
                     "Clockodo was reconnected while booking; nothing was sent, try again".into(),
                 ));
             }
-            // A malformed date (a direct Rust caller can send one) yields no
-            // year filter instead of a panic.
-            let years: Vec<i64> = [absence.since.as_str(), absence.resolved_until()]
-                .iter()
-                .filter_map(|date| date.get(..4)?.parse().ok())
+            // Both dates are validated here too: a direct Rust caller can
+            // send a malformed one, and it must never reach Clockodo.
+            let date = |text: &str, field: &str| -> Result<jiff::civil::Date, TrackerError> {
+                text.parse().map_err(|_| {
+                    TrackerError::Refused(format!("{field} {text:?} is not a valid date"))
+                })
+            };
+            let since = date(&absence.since, "start date")?;
+            let until = date(absence.resolved_until(), "end date")?;
+            let years: Vec<i64> = [i64::from(since.year()), i64::from(until.year())]
+                .into_iter()
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
                 .collect();

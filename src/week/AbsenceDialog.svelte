@@ -26,6 +26,7 @@
     anchor,
     start,
     entries,
+    login,
     zone,
     onbooked,
     onremoved,
@@ -37,6 +38,8 @@
     start: IsoDate
     /** The lane's Time entries, for the already-tracked warning. */
     entries: TimeEntryView[]
+    /** The connected Clockodo login: the booking is refused if it changes. */
+    login: string | null
     zone: string
     onbooked: (absence: AbsenceView) => void
     /** A clashing Time entry was deleted from the tracker. */
@@ -181,6 +184,7 @@
       sickNote: showSickNote && sickNote,
       note: note.trim(),
       publicNote: publicNote.trim(),
+      expectedLogin: login,
     }
     try {
       onbooked(await bookAbsence(booking))

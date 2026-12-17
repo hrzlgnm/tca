@@ -916,6 +916,11 @@ pub struct AbsenceBooking {
     /// The note co-workers see.
     #[serde(default)]
     pub public_note: String,
+    /// The Clockodo login the form opened under: a booking is refused,
+    /// not sent, once a reconnect replaced it (the form's day may wait
+    /// behind a running tracker operation).
+    #[serde(default)]
+    pub expected_login: Option<String>,
 }
 
 /// A validated Absence booking, normalized for the wire.
@@ -1053,7 +1058,17 @@ pub fn book_absence(
 ) -> Result<AbsenceView, ApiError> {
     let valid = validated_absences(booking)?;
     let _one_at_a_time = lock(&tracker.refreshing);
-    let booked_for = lock(store).time_tracker()?.map(|now| now.user_id);
+    // Read after the lock: another operation may have held it while a
+    // reconnect happened, so compare with the login the form opened under.
+    let connected = lock(store).time_tracker()?;
+    if let Some(expected) = &booking.expected_login
+        && connected.as_ref().map(|now| &now.email) != Some(expected)
+    {
+        return Err(ApiError::validation(
+            "Clockodo was reconnected while booking; nothing was sent, try again",
+        ));
+    }
+    let booked_for = connected.map(|now| now.user_id);
     let (made, booked_as) = tracker.create_absence(
         store,
         &NewAbsence {

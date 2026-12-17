@@ -81,6 +81,7 @@ test('absence commands send the fields the core reads, nulls included', async ()
     sickNote: false,
     note: '',
     publicNote: '',
+    expectedLogin: null,
   }
   await bookAbsence(booking)
   expect(calls).toEqual([['book_absence', { booking }]])
@@ -107,6 +108,7 @@ test('an Absence result round-trips through the typed client', async () => {
     sickNote: false,
     note: '',
     publicNote: '',
+    expectedLogin: null,
   }
   expect(await bookAbsence(booking)).toEqual(absence)
 })
