@@ -1563,6 +1563,27 @@ test('a cleared Day field disables booking instead of breaking the dialog', asyn
   expect(screen.getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', true)
 })
 
+test('a cleared Day still moves an edited entry whole onto the next pick (#207)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'tca' }))
+  // Clearing the Day field must not lose the End day's anchor.
+  await fireEvent.input(await screen.findByLabelText('Day'), { target: { value: '' } })
+  await fireEvent.input(screen.getByLabelText('Day'), { target: { value: '2026-12-16' } })
+  await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({
+    entryId: 1,
+    start: '2026-12-16T08:00:00Z',
+    end: '2026-12-16T09:00:00Z',
+  })
+})
+
 test('editing a 23:30 manual span times stays on the same day (#126 review)', async () => {
   vi.setSystemTime(new Date('2026-12-16T23:30:00Z'))
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })

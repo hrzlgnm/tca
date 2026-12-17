@@ -1757,6 +1757,22 @@ test('moving the Day moves the End date with it (#207)', async () => {
   expect(sent[0][1].fields).toEqual({ start: '2026-12-18T09:00', end: '2026-12-18T09:15' })
 })
 
+test('a cleared Day still shifts the End date for the next pick (#207)', async () => {
+  const sent = serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  // Clearing the Day field must not lose the End date's anchor.
+  await fireEvent.input(within(popover).getByLabelText('Day'), { target: { value: '' } })
+  await fireEvent.input(within(popover).getByLabelText('Day'), {
+    target: { value: '2026-12-18' },
+  })
+  expect((within(popover).getByLabelText('End date') as HTMLInputElement).value).toBe('2026-12-18')
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1].fields).toMatchObject({ start: '2026-12-18T09:00', end: '2026-12-18T09:15' })
+})
+
 test('the End date can be set onto another day by hand (#207)', async () => {
   const sent = serve([standup()])
   render(WeekView, { zone: 'UTC' })

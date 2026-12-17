@@ -166,6 +166,10 @@
    * Only an Event shows it: entries are single-day (ADR 0007), so theirs
    * just follows the Day. */
   let toDay = $state(endWall.slice(0, 10))
+  // The day the End date is aligned to: the Day field can be cleared
+  // midway, so a shift is computed from the last valid day, not the
+  // possibly emptied field (#207).
+  let alignedDay = startWall.slice(0, 10)
   let from = $state(startWall.slice(11, 16))
   let to = $state(endWall.slice(11, 16))
   let text = $state(seed.title)
@@ -173,8 +177,9 @@
   /** Moving the Day moves the End day with it, so a span keeps its
    * length across midnight (#207). */
   function setDay(next: string) {
-    const shift = dayShift(day, next)
+    const shift = dayShift(alignedDay, next)
     if (shift && target.kind !== 'manual') toDay = addDays(toDay, shift)
+    if (/^\d{4}-\d{2}-\d{2}$/.test(next)) alignedDay = next
     day = next
   }
 

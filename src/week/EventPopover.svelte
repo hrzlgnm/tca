@@ -96,6 +96,10 @@
   let day = $state('')
   let endDay = $state('')
   let toDay = $state('')
+  // The day the End date is aligned to: the Day field can be cleared
+  // midway, so a shift is computed from the last valid day, not the
+  // possibly emptied field (#207).
+  let alignedDay = $state('')
   let from = $state('')
   let to = $state('')
   let startPass = $state(0)
@@ -145,6 +149,11 @@
       title = keep(title, filled?.title, next.title)
       location = keep(location, filled?.location, next.location)
       day = keep(day, filled ? splitWall(filled.start).day : undefined, splitWall(next.start).day)
+      alignedDay = keep(
+        alignedDay,
+        filled ? splitWall(filled.start).day : undefined,
+        splitWall(next.start).day,
+      )
       const lastDay = (value: Draft) => {
         const start = value.start.slice(0, 10)
         const days = (Date.parse(value.end.slice(0, 10)) - Date.parse(start)) / 86_400_000
@@ -211,8 +220,9 @@
   /** Moving the Day moves the End day with it, so an Event keeps its
    * span across midnight (#207). */
   function setDay(next: string) {
-    const shift = dayShift(day, next)
+    const shift = dayShift(alignedDay, next)
     if (shift) toDay = addDays(toDay, shift)
+    if (/^\d{4}-\d{2}-\d{2}$/.test(next)) alignedDay = next
     day = next
   }
   const endWall = $derived.by(() => {
@@ -596,6 +606,7 @@
                 from = '09:00'
                 to = '10:00'
                 toDay = day
+                alignedDay = day
               }
               // Offsets just chosen for one kind would fire at unintended
               // times on the other, so a new Event starts them over. An
