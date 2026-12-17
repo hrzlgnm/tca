@@ -2062,7 +2062,7 @@ pub fn reply_event(
     let context = Context::of(store)?;
     let local = editable(store, &context, id, scope, Write::Reply)?;
     let me = context.me(local.calendar);
-    // The component this answer belongs on: "all" answers the master, "this
+    // The component this answer belongs on: "all" answers the Primary, "this
     // one" the Occurrence's Override (its lines as the resource writes them).
     let written = match scope {
         Scope::All => String::new(),
