@@ -8,6 +8,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { AbsenceView, OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../api'
 import { absenceDateText, absenceSpanText } from './absence'
+import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
@@ -137,6 +138,8 @@ function serve(served: Served) {
           return null
         case 'get_last_used_choice':
           return null
+        case 'update_time_entry':
+          return { entry: mockups, occurrenceId: null }
       }
       throw new Error(`unexpected command ${cmd}`)
     },
@@ -327,6 +330,89 @@ test('a sick day blocks booking work on its days, naming the Absence', async () 
     `Cannot book work on ${absenceDateText('2026-12-16')}: Sick day`,
   )
   expect(screen.queryByRole('dialog', { name: 'Book a Time entry in Clockodo' })).toBeNull()
+})
+
+test('a blocked day shows a not-allowed surface that refuses a lane drag', async () => {
+  const sick: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    absenceType: 4,
+    status: 'approved',
+    halfDay: false,
+  }
+  // A Time entry draws Monday's lane, where the press would otherwise book.
+  serve({ tracker: ada, absences: [sick], entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Sick day, approved/ })
+  const overlay = document.querySelector('.absence-block') as HTMLElement
+  expect(overlay).toBeTruthy()
+  expect(overlay.title).toContain('Sick day')
+  expect(getComputedStyle(overlay).cursor).toBe('not-allowed')
+
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const column = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+  const x = ((column.left + column.width * 0.82) / 100) * WIDTH
+  // The press lands on the overlay, as the pointer would.
+  await fireEvent.pointerDown(overlay, { clientX: x, clientY: 12 * HOUR, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(grid, { clientX: x, clientY: 14 * HOUR, pointerId: 1 })
+  expect(screen.queryByTestId('lane-preview')).toBeNull()
+  await fireEvent.pointerUp(grid, { clientX: x, clientY: 14 * HOUR, pointerId: 1 })
+  expect(screen.queryByRole('dialog', { name: 'Book a Time entry in Clockodo' })).toBeNull()
+})
+
+test('a Time entry drag onto a blocked day previews nothing and applies nothing', async () => {
+  const sick: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-15',
+    endDate: '2026-12-15',
+    absenceType: 4,
+    status: 'approved',
+    halfDay: false,
+  }
+  const calls = serve({ tracker: ada, absences: [sick], entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  const HOUR = 60
+  const WIDTH = 700
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, WIDTH, 24 * HOUR)
+  const dayColumns = columns(weekDays('2026-12-16'), '2026-12-16')
+  const point = (day: number, hours: number) => ({
+    clientX: ((dayColumns[day].left + dayColumns[day].width * 0.82) / 100) * WIDTH,
+    clientY: hours * HOUR,
+  })
+  const from = point(0, 8.5)
+  // Tuesday, the sick day.
+  const to = point(1, 8.5)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  expect(screen.queryByTestId('entry-preview')).toBeNull()
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+
+  expect((await screen.findByRole('alert')).textContent).toContain('Cannot move work onto')
+  expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
+})
+
+test('a half day blocks only its morning for booking', async () => {
+  const sickHalf: AbsenceView = {
+    id: 5,
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    absenceType: 4,
+    status: 'approved',
+    halfDay: true,
+  }
+  serve({ tracker: ada, absences: [sickHalf], entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Sick day, approved/ })
+  const overlay = document.querySelector('.absence-block') as HTMLElement
+  // The first half of the day only.
+  expect(overlay.style.height).toBe(`${12 * 60}px`)
 })
 
 test('home office is an Absence on a working day: booking stays allowed', async () => {

@@ -7,7 +7,7 @@
 // login may not book, and the core maps that refusal to plain words.
 
 import type { AbsenceStatus, AbsenceView } from '../api'
-import { addDays, wallAt, zonedInstant } from './layout'
+import { addDays, wallAt, zonedInstant, type IsoDate } from './layout'
 
 /** One Absence type Clockodo offers, with the tracker's meaning kept in
  * its label: the sick-day variants never blur into one another. */
@@ -87,6 +87,15 @@ export const absenceCovers = (absence: AbsenceView): boolean =>
 export const absenceBlocksWork = (absence: AbsenceView): boolean =>
   absence.absenceType !== 8 && absence.absenceType !== 9
 
+/** The Absence statuses that still count as an Absence: a declined or
+ * cancelled request is not one. */
+const standing = (absence: AbsenceView): boolean =>
+  absence.status === 'enquired' || absence.status === 'approved'
+
+/** The Absences that stand in the way of working: the non-working ones. */
+const workBlocking = (absences: AbsenceView[]): AbsenceView[] =>
+  absences.filter((absence) => standing(absence) && absenceBlocksWork(absence))
+
 /** The Absence blocking a work booking `start..end` (RFC 3339 instants),
  * if any: an enquired or approved non-working Absence overlapping it.
  * A half day covers its day's first half, as it already does for
@@ -100,9 +109,7 @@ export function blockingAbsence(
   const from = Date.parse(start)
   const to = Date.parse(end)
   if (!(to > from)) return null
-  const covering = absences.filter(
-    (absence) => absenceCovers(absence) && absenceBlocksWork(absence),
-  )
+  const covering = workBlocking(absences)
   if (!covering.length) return null
   const at = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z')
   const firstDay = wallAt(at(from), zone).slice(0, 10)
@@ -118,6 +125,30 @@ export function blockingAbsence(
     if (hit) return hit
   }
   return null
+}
+
+/** One shown day a non-working Absence blocks for work booking, in hours
+ * of that day: the whole day, or the first half of a half day. */
+export interface BlockedSpan {
+  day: number
+  start: number
+  end: number
+  absence: AbsenceView
+}
+
+/** Each shown day blocked by an enquired or approved non-working Absence
+ * (#128): the lane refuses booking there and shows a not-allowed cursor. */
+export function blockedSpans(absences: AbsenceView[], days: IsoDate[]): BlockedSpan[] {
+  const blocking = workBlocking(absences)
+  const spans: BlockedSpan[] = []
+  days.forEach((day, index) => {
+    for (const absence of blocking) {
+      if (absence.startDate <= day && day <= absence.endDate) {
+        spans.push({ day: index, start: 0, end: absence.halfDay ? 12 : 24, absence })
+      }
+    }
+  })
+  return spans
 }
 
 /** A plain calendar date as shown (`21 Dec 2026`): read at UTC noon so

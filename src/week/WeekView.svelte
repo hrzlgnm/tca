@@ -104,6 +104,7 @@
     absenceSpanText,
     absenceStatusText,
     absenceTypeLabel,
+    blockedSpans,
     blockingAbsence,
     bookedAbsenceText,
   } from './absence'
@@ -731,6 +732,13 @@
     view === 'entries'
       ? new Set(visibleDays.map((_, day) => day))
       : new Set(runs.map((run) => run.day)),
+  )
+  /** Days a non-working Absence blocks (#128): drawn over the lane with a
+   * not-allowed cursor, so the refusal is visible before a press. */
+  const blocked = $derived(
+    tracker && view !== 'calendar'
+      ? blockedSpans(absences, visibleDays).filter((span) => laneDays.has(span.day))
+      : [],
   )
   const notTracked = $derived(
     view !== 'calendar'
@@ -1831,6 +1839,10 @@
     if (!entryDrag?.travelled || !entryDrag.point) return null
     const placed = entryPlacement(entryDrag.entry, entryDrag.offset, entryDrag.point)
     if (!placed) return null
+    // Over a blocked day nothing previews (#128): the drop would be refused.
+    const landsOn = blockingAbsence(absences, placed.start, placed.end, zone)
+    const alreadyOn = blockingAbsence(absences, entryDrag.entry.start, entryDrag.entry.end, zone)
+    if (landsOn && landsOn.id !== alreadyOn?.id) return null
     // From the placed instant, as the drop books it, not the pointer's
     // wall label: they differ across a DST transition (#134 review).
     const startAt = splitWall(wallAt(placed.start, zone))
@@ -1848,6 +1860,9 @@
 
   function onGridDown(event: PointerEvent) {
     if (event.button !== 0 || asking) return
+    // A blocked day refuses the gesture itself (#128): its not-allowed
+    // overlay is the cursor, and no lane drag starts under it.
+    if ((event.target as Element).closest('.absence-block')) return
     // A bookable span is a button of its own: its click tracks the Event,
     // never an empty-lane booking (#134 review).
     if ((event.target as Element).closest('button.untracked:not(:disabled)')) return
@@ -1968,6 +1983,17 @@
     if (!placement) return
     const { startWall, start, end } = placement
     const span = { start, end }
+    // A drop onto a blocked day is refused, naming the Absence (#128) —
+    // unless the entry already lies on that same Absence, which is only an
+    // edit within its day. The press itself is blocked by the overlay.
+    const landsOn = blockingAbsence(absences, start, end, zone)
+    const alreadyOn = blockingAbsence(absences, entry.start, entry.end, zone)
+    if (landsOn && landsOn.id !== alreadyOn?.id) {
+      sayError(
+        `Cannot move work onto ${absenceSpanText(landsOn)}: ${absenceTypeLabel(landsOn.absenceType)}`,
+      )
+      return
+    }
     const placed = { ...entry, ...span }
     if (event.shiftKey) {
       openEntry(placed, event.ctrlKey ? 'create' : 'update', grid ?? null, entry)
@@ -2158,6 +2184,7 @@
 
   function onGridDouble(event: MouseEvent) {
     if (view === 'entries') return
+    if ((event.target as Element).closest('.absence-block')) return
     if ((event.target as Element).closest('[data-key]')) return
     const point = pointAt(event.clientX, event.clientY)
     if (!point) return
@@ -3020,6 +3047,17 @@
             class="col"
             class:today={column.day === today}
             style="left:{column.left}%; width:{column.width}%"
+          ></div>
+        {/each}
+        <!-- A non-working Absence's days (#128): the lane's not-allowed
+             surface, above the hatching but below the Time entries. -->
+        {#each blocked as span (span.absence.id + '/block/' + span.day)}
+          {@const box = laneBox(cols[span.day], laneShare)}
+          <div
+            class="absence-block"
+            title="Cannot book work: {absenceTypeLabel(span.absence.absenceType)}"
+            style="top:{span.start * HOUR}px; height:{(span.end - span.start) *
+              HOUR}px; left:{box.left}%; width:{box.width}%"
           ></div>
         {/each}
         {#key days[0]}
@@ -4082,6 +4120,18 @@
   }
   .book-absence:hover {
     color: var(--fg);
+  }
+  /* A day a non-working Absence blocks (#128): quietly hatched, with the
+   * not-allowed cursor saying the refusal before a press. */
+  .absence-block {
+    position: absolute;
+    z-index: 1;
+    cursor: not-allowed;
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--muted) 9%, transparent) 0 4px,
+      transparent 4px 8px
+    );
   }
   .ev .check {
     margin-right: 4px;
