@@ -3,7 +3,7 @@
 
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { emit } from '@tauri-apps/api/event'
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import Accounts from './Accounts.svelte'
 import type { CalendarView } from './api'
@@ -579,6 +579,91 @@ test('saving a Display name sends it for that Calendar; blank clears it server-s
       { calendarId: 1, displayName: 'Mine' },
     ]),
   )
+})
+
+test('picking a Calendar colour saves it at once and leaves other Calendars alone', async () => {
+  let calendars = [
+    calendarRow({ id: 1, name: 'Work', color: '#6e56cf' }),
+    calendarRow({ id: 2, name: 'Home', color: '#0b8fd6' }),
+  ]
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => calendars,
+    set_calendar_color: (args) => {
+      const { calendarId, color } = args as Args
+      calendars = calendars.map((c) => (c.id === calendarId ? { ...c, color: color as string } : c))
+      return null
+    },
+  })
+  render(Accounts)
+
+  const work = await screen.findByRole('group', { name: 'Colour of Work' })
+  expect(
+    within(work)
+      .getByRole('button', { name: 'Use colour #6e56cf for Work' })
+      .getAttribute('aria-pressed'),
+  ).toBe('true')
+  await fireEvent.click(within(work).getByRole('button', { name: 'Use colour #d63f8c for Work' }))
+
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(['set_calendar_color', { calendarId: 1, color: '#d63f8c' }]),
+  )
+  await vi.waitFor(() =>
+    expect(
+      within(screen.getByRole('group', { name: 'Colour of Work' }))
+        .getByRole('button', {
+          name: 'Use colour #d63f8c for Work',
+        })
+        .getAttribute('aria-pressed'),
+    ).toBe('true'),
+  )
+  // The other Calendar keeps its own stored colour.
+  expect(
+    within(screen.getByRole('group', { name: 'Colour of Home' }))
+      .getByRole('button', {
+        name: 'Use colour #0b8fd6 for Home',
+      })
+      .getAttribute('aria-pressed'),
+  ).toBe('true')
+})
+
+test('Read-only and Disabled Calendars keep colour choices, gone Calendars have none', async () => {
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [
+      calendarRow({ id: 1, name: 'Shared', readOnly: true }),
+      calendarRow({ id: 2, name: 'Off', disabled: true }),
+      calendarRow({ id: 3, name: 'Old', gone: true }),
+    ],
+  })
+  render(Accounts)
+
+  expect(await screen.findByRole('group', { name: 'Colour of Shared' })).toBeTruthy()
+  expect(screen.getByRole('group', { name: 'Colour of Off' })).toBeTruthy()
+  expect(screen.queryByRole('group', { name: 'Colour of Old' })).toBeNull()
+})
+
+test('a failed colour save is reported and the stored colour stays selected', async () => {
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [calendarRow()],
+    set_calendar_color: () => {
+      throw { kind: 'internal', message: 'colour boom' }
+    },
+  })
+  render(Accounts)
+
+  const work = await screen.findByRole('group', { name: 'Colour of Work' })
+  await fireEvent.click(within(work).getByRole('button', { name: 'Use colour #d63f8c for Work' }))
+
+  expect((await screen.findByRole('alert')).textContent?.trim()).toBe('colour boom')
+  expect(
+    within(screen.getByRole('group', { name: 'Colour of Work' }))
+      .getByRole('button', {
+        name: 'Use colour #6e56cf for Work',
+      })
+      .getAttribute('aria-pressed'),
+  ).toBe('true')
 })
 
 test('toggling Advanced after a server was found forgets it and the password', async () => {

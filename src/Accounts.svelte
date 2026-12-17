@@ -3,6 +3,7 @@
   import AccountsLoading from './AccountsLoading.svelte'
   import {
     addAccount,
+    CALENDAR_COLORS,
     CoreEvent,
     failure,
     listAccounts,
@@ -11,6 +12,7 @@
     onCoreEvent,
     previewAccountSetup,
     removeAccount,
+    setCalendarColor,
     setCalendarDisabled,
     setCalendarDisplayName,
     type Account,
@@ -216,6 +218,19 @@
       }
       await refresh()
     })
+
+  // Colour is a local display preference: a click saves it at once, and
+  // the row always shows what the store kept, a failed save included.
+  const pickColor = (calendar: CalendarView, color: string) => {
+    if (color === calendar.color) return
+    return run(async () => {
+      try {
+        await setCalendarColor(calendar.id, color)
+      } finally {
+        await refresh()
+      }
+    })
+  }
 </script>
 
 <section class="accounts" class:compact aria-labelledby="accounts-title">
@@ -273,6 +288,17 @@
                       />
                       <button type="submit">Save</button>
                     </form>
+                  </div>
+                  <div class="swatches" role="group" aria-label={`Colour of ${calendar.name}`}>
+                    {#each CALENDAR_COLORS as swatch (swatch)}
+                      <button
+                        type="button"
+                        style="background:{swatch}"
+                        aria-label={`Use colour ${swatch} for ${calendar.name}`}
+                        aria-pressed={calendar.color === swatch}
+                        onclick={() => pickColor(calendar, swatch)}
+                      ></button>
+                    {/each}
                   </div>
                 {/if}
               </li>
@@ -434,6 +460,23 @@
   .badge {
     color: var(--accent);
     font-weight: 600;
+  }
+  .swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+  .swatches button {
+    width: 1.125rem;
+    height: 1.125rem;
+    border-radius: 50%;
+    border: 1px solid rgb(0 0 0 / 0.18);
+    padding: 0;
+    cursor: pointer;
+  }
+  .swatches button[aria-pressed='true'] {
+    outline: 2px solid var(--fg);
+    outline-offset: 2px;
   }
 
   .accounts.compact > ul > li {
