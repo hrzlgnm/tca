@@ -55,8 +55,8 @@ export type PickerKind = 'full' | 'booking'
  * when the login, connection or Clockodo data behind it changes. */
 export interface ChoiceCache {
   /** The cached answer, without reading; null until one succeeded. */
-  pickers(kind: PickerKind): Pickers | null
-  preferences(): CustomerBookingPreference[] | null
+  cachedPickers(kind: PickerKind): Pickers | null
+  cachedPreferences(): CustomerBookingPreference[] | null
   /** The cached answer or the one pending read; null once its login or
    * connection generation was replaced, so a stale answer is never shown. */
   readPickers(kind: PickerKind): Promise<Pickers | null>
@@ -76,8 +76,8 @@ export function createChoiceCache(loaders: {
   let preferenceRead: Promise<CustomerBookingPreference[] | null> | null = null
 
   return {
-    pickers: (kind) => pickerAnswers[kind] ?? null,
-    preferences: () => preferenceAnswer,
+    cachedPickers: (kind) => pickerAnswers[kind] ?? null,
+    cachedPreferences: () => preferenceAnswer,
     readPickers: (kind) => {
       const answer = pickerAnswers[kind]
       if (answer) return Promise.resolve(answer)

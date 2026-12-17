@@ -110,14 +110,15 @@
    * a new booking the one with disabled Customers already filtered out. */
   const pickerKind: PickerKind = entryTarget?.apply === 'update' ? 'full' : 'booking'
 
-  let pickers = $state<Pickers | null>(untrack(() => choices.pickers(pickerKind)))
-  let preferences = $state<CustomerBookingPreference[]>(untrack(() => choices.preferences() ?? []))
+  let pickers = $state<Pickers | null>(untrack(() => choices.cachedPickers(pickerKind)))
+  let preferences = $state<CustomerBookingPreference[]>(
+    untrack(() => choices.cachedPreferences() ?? []),
+  )
   let suggestion = $state<Suggestion | null>(null)
   /** Manual booking's pre-fill: the most recent successful booking's
    * choice (#126), never a Tracking mapping. */
   let lastUsed = $state<Choice | null>(null)
   /** An entry being edited pre-fills from its own choice instead. */
-  let entrySeed = $state<Choice | null>(entryChoice)
   let changing = $state(false)
   let busy = $state(false)
   let error = $state<string | null>(null)
@@ -130,6 +131,10 @@
    * later answers never undo an explicit pick (#243). */
   let remembered = $state<Choice | null>(entryChoice)
   let userPicked = $state(false)
+  /** The user set Billable themselves: a late answer must not undo it. */
+  let billablePicked = $state(false)
+  /** The picker read failed: show the error, not a still-asking note. */
+  let pickersFailed = $state(false)
 
   // The choice so far; `undefined` is not chosen yet.
   let customerId = $state<number | undefined>()
@@ -338,20 +343,30 @@
         .then((fresh) => {
           if (!fresh) return
           pickers = fresh
+          pickersFailed = false
           reconcile()
         })
         .catch((err) => {
+          pickersFailed = true
           error = apiError(err).message
         })
     }
-    if (choices.preferences() === null) {
+    if (choices.cachedPreferences() === null) {
       void choices
         .readPreferences()
         .then((fresh) => {
           if (!fresh) return
+          // Only a changed hidden flag can affect the shown seed; an
+          // unchanged answer leaves the open dialog untouched (#243).
+          const hidden = (prefs: CustomerBookingPreference[]) =>
+            remembered
+              ? prefs.find(
+                  (one) => one.customerId === remembered!.customerId && one.hiddenFromPicker,
+                )?.customer
+              : undefined
+          const before = hidden(preferences)
           preferences = fresh
-          // A hidden remembered Customer is only known once these arrive.
-          if (remembered) offerSeed(remembered)
+          if (remembered && !userPicked && before !== hidden(fresh)) seedFrom(remembered)
         })
         .catch((err) => {
           error = `Customer booking preferences could not be loaded: ${apiError(err).message}`
@@ -417,17 +432,22 @@
     )
   }
 
-  /** Shows a remembered choice before the lists can validate it: the ids are
-   * known, the names may still be missing (#243). */
-  function seedOptimistic(choice: Choice) {
+  /** Says why a remembered Customer is not offered, when it is hidden. */
+  function showHidden(choice: Choice) {
     const hidden = hiddenPreferenceOf(choice)
     hiddenRememberedCustomer = !!hidden
     hiddenRememberedName = hidden?.customer ?? ''
+  }
+
+  /** Shows a remembered choice before the lists can validate it: the ids are
+   * known, the names may still be missing (#243). */
+  function seedOptimistic(choice: Choice) {
+    showHidden(choice)
     customerId = choice.customerId
     projectId = choice.projectId
     subprojectId = choice.subprojectId
     serviceId = choice.serviceId
-    billable = choice.billable
+    if (!billablePicked) billable = choice.billable
     changing = false
     stepAt = 0
   }
@@ -446,11 +466,16 @@
    * it rather than booking a vanished id (#243). */
   function keepPicked(lists: Pickers) {
     const seq = stepsFor(lists, projectId ?? null)
-    if (customerId === undefined || !lists.customers.some((one) => one.id === customerId)) {
-      customerId = undefined
-      projectId = subprojectId = serviceId = undefined
+    const fallBack = (to: Step, clear: () => void) => {
+      clear()
       changing = true
-      stepAt = 0
+      stepAt = Math.max(0, seq.indexOf(to))
+    }
+    if (customerId === undefined || !lists.customers.some((one) => one.id === customerId)) {
+      fallBack('customer', () => {
+        customerId = undefined
+        projectId = subprojectId = serviceId = undefined
+      })
       return
     }
     if (
@@ -458,9 +483,9 @@
       projectId !== null &&
       !lists.projects.some((one) => one.id === projectId && one.customerId === customerId)
     ) {
-      projectId = subprojectId = serviceId = undefined
-      changing = true
-      stepAt = Math.max(0, seq.indexOf('project'))
+      fallBack('project', () => {
+        projectId = subprojectId = serviceId = undefined
+      })
       return
     }
     if (
@@ -468,9 +493,9 @@
       subprojectId !== null &&
       !lists.subprojects.some((one) => one.id === subprojectId && one.projectId === projectId)
     ) {
-      subprojectId = serviceId = undefined
-      changing = true
-      stepAt = Math.max(0, seq.indexOf('subproject'))
+      fallBack('subproject', () => {
+        subprojectId = serviceId = undefined
+      })
       return
     }
     if (
@@ -479,9 +504,9 @@
         (one) => one.id === serviceId,
       )
     ) {
-      serviceId = undefined
-      changing = true
-      stepAt = Math.max(0, seq.indexOf('service'))
+      fallBack('service', () => {
+        serviceId = undefined
+      })
     }
   }
 
@@ -500,19 +525,18 @@
   function seedFrom(remembered: Choice) {
     customerPickedExplicitly = false
     const usable = pickers ? usableChoice(pickers, remembered) : {}
-    const hiddenPreference = hiddenPreferenceOf(remembered)
-    hiddenRememberedCustomer = !!hiddenPreference
-    hiddenRememberedName = hiddenPreference ? hiddenPreference.customer : ''
+    showHidden(remembered)
     customerId = usable.customerId
     projectId = usable.projectId
     subprojectId = usable.subprojectId
     serviceId = usable.serviceId
-    billable = remembered.billable
+    if (!billablePicked) billable = remembered.billable
     const serviceBefore = serviceId
     preselectSingleton()
     // A singleton replacing a deselected remembered service keeps the
     // remembered billable; only a fresh pick re-defaults it.
-    if (serviceBefore === undefined && serviceId !== undefined) billable = remembered.billable
+    if (!billablePicked && serviceBefore === undefined && serviceId !== undefined)
+      billable = remembered.billable
     const seq = pickers ? stepsFor(pickers, projectId ?? null) : []
     const at = firstMissingStep()
     if (at >= seq.length) {
@@ -540,7 +564,7 @@
   const changed = $derived(
     !!suggestion && !!choice && JSON.stringify(choice) !== JSON.stringify({ ...suggestion.choice }),
   )
-  const confirmOnly = $derived(!!(suggestion ?? lastUsed ?? entrySeed) && !changing)
+  const confirmOnly = $derived(!!(suggestion ?? lastUsed ?? entryChoice) && !changing)
   /** The confirm line's note under the choice: why this service, if the
    * suggestion or last-used choice named a different one. */
   const confirmNote = $derived.by(() => {
@@ -862,6 +886,7 @@
     if (event.altKey && event.key.toLowerCase() === 'b') {
       event.preventDefault()
       billable = !billable
+      billablePicked = true
       return
     }
     const typing = (event.target as HTMLElement).tagName === 'INPUT'
@@ -944,7 +969,8 @@
     <span class="muted length">{duration(length)}</span>
   </div>
   <label class="billable">
-    <input type="checkbox" bind:checked={billable} /> Billable <kbd>Alt B</kbd>
+    <input type="checkbox" bind:checked={billable} onchange={() => (billablePicked = true)} />
+    Billable <kbd>Alt B</kbd>
   </label>
 {/snippet}
 
@@ -978,7 +1004,7 @@
       <div class="actions">
         <button type="button" onclick={onclose}>Close</button>
       </div>
-    {:else if confirmOnly && (suggestion || lastUsed || entrySeed)}
+    {:else if confirmOnly && (suggestion || lastUsed || entryChoice)}
       {#if names.customer && names.service}
         <p class="path">
           {names.customer} › <b>{names.project ?? 'No project'}</b>{#if names.subproject}
@@ -993,7 +1019,7 @@
             </span>{/if}{entryTarget?.apply === 'update' ? ` · ${text}` : ''}
         </p>
       {:else}
-        <p class="muted">Asking Clockodo…</p>
+        {#if !pickersFailed}<p class="muted">Asking Clockodo…</p>{/if}
         {@render whenFields()}
       {/if}
       {#if entryTarget?.apply !== 'update'}
@@ -1077,7 +1103,8 @@
           <span class="muted length">{duration(length)}</span>
         </div>
         <label class="billable">
-          <input type="checkbox" bind:checked={billable} /> Billable <kbd>Alt B</kbd>
+          <input type="checkbox" bind:checked={billable} onchange={() => (billablePicked = true)} />
+          Billable <kbd>Alt B</kbd>
         </label>
         {#if suggestion}
           <p class="muted">
@@ -1099,7 +1126,7 @@
       {/if}
     {:else}
       {#if text}<p class="path">{text}</p>{/if}
-      <p class="muted">Asking Clockodo…</p>
+      {#if !pickersFailed}<p class="muted">Asking Clockodo…</p>{/if}
       {@render whenFields()}
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
       <div class="actions">{@render deleteEntryButton()}</div>

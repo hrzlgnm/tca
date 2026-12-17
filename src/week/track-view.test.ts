@@ -2254,6 +2254,8 @@ test('a second open reuses the picker and preference answers (#243)', async () =
 
   await fireEvent.keyDown(window, { key: 'b' })
   await screen.findByRole('button', { name: /^Book/ })
+  // The cached answer is shown at once, not just reused silently.
+  expect(screen.getByRole('dialog').textContent).toContain('Acme')
 
   expect(calls.filter(([cmd]) => cmd.includes('pickers'))).toHaveLength(1)
   expect(calls.filter(([cmd]) => cmd === 'get_customer_booking_preferences')).toHaveLength(1)
@@ -2341,4 +2343,71 @@ test('a stale mapping re-reads the lists and falls back to the Service step (#24
 
   expect((await screen.findByRole('alert')).textContent).toContain('no longer offers')
   expect(await screen.findByRole('textbox', { name: 'Search service' })).toBeTruthy()
+})
+
+test('the full and booking picker lists are cached separately (#243)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+  const reads = (cmd: string) => calls.filter(([each]) => each === cmd).length
+
+  // The editor reads the full list.
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await screen.findByRole('button', { name: /^Save/ })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(reads('get_clockodo_pickers')).toBe(1)
+  expect(reads('get_clockodo_booking_pickers')).toBe(0)
+
+  // A new booking reads the booking list, never reconstructing it.
+  await fireEvent.keyDown(window, { key: 'b' })
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Acme'))
+  expect(reads('get_clockodo_booking_pickers')).toBe(1)
+  expect(reads('get_clockodo_pickers')).toBe(1)
+
+  // Each kind reuses its own answer.
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await fireEvent.click(screen.getByRole('button', { name: /Acme · Website/ }))
+  await screen.findByRole('button', { name: /^Save/ })
+  expect(reads('get_clockodo_pickers')).toBe(1)
+  expect(reads('get_clockodo_booking_pickers')).toBe(1)
+})
+
+test('a late picker answer does not undo an Alt-B billable change (#243)', async () => {
+  let release!: () => void
+  const calls = serve({
+    tracker: ada,
+    lastUsed,
+    booked: manualBooked,
+    pickersGate: new Promise<void>((resolve) => (release = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('button', { name: /^Book/ })
+  // lastUsed is billable; the user turns it off before the lists arrive.
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'b', altKey: true })
+  release()
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Acme'))
+  await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const args = calls.find(([cmd]) => cmd === 'book_tracking')?.[1] as {
+    booking: { choice: { billable: boolean } }
+  }
+  expect(args.booking.choice.billable).toBe(false)
+})
+
+test('a deletion drops the cached choices (#243)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups, review], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Mockups/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: /Mockups/ })).toBeNull())
+  // The editor closed with the deletion: opening another entry reads again.
+  await fireEvent.click(await screen.findByRole('button', { name: /Review/ }))
+  await screen.findByRole('button', { name: /^Save/ })
+  expect(calls.filter(([cmd]) => cmd === 'get_clockodo_pickers')).toHaveLength(2)
 })
