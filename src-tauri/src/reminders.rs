@@ -132,25 +132,39 @@ fn plan(
     from: Timestamp,
     to: Timestamp,
 ) {
-    let Ok(store) = accounts.store.as_ref() else {
-        return;
-    };
-    let store = lock(store);
-    let Ok(reminders) = contract::get_due_reminders(
-        &store,
-        &format_instant(from),
-        &format_instant(to),
-        &display_zone(),
-    ) else {
-        return;
-    };
-    drop(store);
-
-    if reminders.len() > 3 {
+    // The startup catch-up spans a year, and expanding every Event over it
+    // takes seconds: take the store's data once and plan after releasing it,
+    // so the week view's reads are never stuck behind Reminder planning.
+    let source = {
         let Ok(store) = accounts.store.as_ref() else {
             return;
         };
         let store = lock(store);
+        contract::ReminderSource::read(&store)
+    };
+    let Ok(source) = source else {
+        return;
+    };
+    let Ok(reminders) = source.due(&format_instant(from), &format_instant(to), &display_zone())
+    else {
+        return;
+    };
+
+    let mark_fired = |reminder: &ReminderView| {
+        let Ok(store) = accounts.store.as_ref() else {
+            return;
+        };
+        let store = lock(store);
+        let _ = contract::mark_reminder_fired(
+            &store,
+            reminder.calendar_id,
+            &reminder.uid,
+            reminder.recurrence_id.as_deref(),
+            &reminder.trigger_at,
+        );
+    };
+
+    if reminders.len() > 3 {
         let id = runtime.id();
         runtime.remember_summary(id);
         if app
@@ -163,23 +177,13 @@ fn plan(
             .is_ok()
         {
             for reminder in &reminders {
-                let _ = contract::mark_reminder_fired(
-                    &store,
-                    reminder.calendar_id,
-                    &reminder.uid,
-                    reminder.recurrence_id.as_deref(),
-                    &reminder.trigger_at,
-                );
+                mark_fired(reminder);
             }
         }
         return;
     }
 
-    let Ok(store) = accounts.store.as_ref() else {
-        return;
-    };
-    let store = lock(store);
-    for reminder in reminders {
+    for reminder in &reminders {
         let id = runtime.id();
         runtime.remember(
             id,
@@ -214,7 +218,7 @@ fn plan(
             .notification()
             .builder()
             .id(id)
-            .title(reminder.title)
+            .title(reminder.title.clone())
             .action_type_id(if reminder.meeting_url.is_some() {
                 "tca-reminder-meeting"
             } else {
@@ -224,13 +228,7 @@ fn plan(
             builder = builder.body(body);
         }
         if builder.show().is_ok() {
-            let _ = contract::mark_reminder_fired(
-                &store,
-                reminder.calendar_id,
-                &reminder.uid,
-                reminder.recurrence_id.as_deref(),
-                &reminder.trigger_at,
-            );
+            mark_fired(reminder);
         }
     }
 }
