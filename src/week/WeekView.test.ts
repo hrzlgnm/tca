@@ -1007,6 +1007,41 @@ test('Ctrl+K and Escape reach the palette even when its input lost focus', async
   expect(document.activeElement).toBe(screen.getByRole('button', { name: /Commands/ }))
 })
 
+test('Enter on the Commands button activates it instead of the selected Event', async () => {
+  serve(() => [standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+
+  // Tab selects the Event, then the palette opens and closes onto the
+  // Commands button, which now holds the focus.
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.keyDown(input, { key: 'Escape' })
+  const button = screen.getByRole('button', { name: /Commands/ })
+  expect(document.activeElement).toBe(button)
+
+  // Not prevented: Enter is the button's own activation, not the
+  // selection's "open the Event".
+  expect(await fireEvent.keyDown(button, { key: 'Enter' })).toBe(true)
+})
+
+test('Escape over the palette and mini-month closes the mini-month first', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.click(screen.getByRole('button', { name: /December/ }))
+  expect(screen.getByRole('dialog', { name: 'Pick a week' })).toBeTruthy()
+
+  await fireEvent.keyDown(window, { key: 'Escape' })
+  expect(screen.queryByRole('dialog', { name: 'Pick a week' })).toBeNull()
+  expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
+  expect(document.activeElement).toBe(input)
+})
+
 test('a command that reopens the palette keeps its input focused', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })

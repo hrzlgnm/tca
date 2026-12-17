@@ -2456,12 +2456,22 @@
     // (#134 review).
     const onSwitch = (event.target as Element | null)?.closest?.('.viewswitch button')
     if (onSwitch && ['Enter', ' ', 'Tab'].includes(event.key)) return
+    // The Commands button keeps its native keys too: closing the palette
+    // hands it the focus, and Enter there must reopen it, not act on the
+    // selected Event.
+    const onCommands = (event.target as Element | null)?.closest?.('button.cmd')
+    if (onCommands && ['Enter', ' '].includes(event.key)) return
     // The palette owns Escape and Ctrl+K even when its input lost focus
     // (to the mini-month, say): it is the topmost surface, so these must
     // reach it rather than be swallowed as "the palette is open".
     if (palette && !paused && !editing && !asking && !tracking && !typing(event.target)) {
       if (event.key === 'Escape') {
-        closePalette()
+        // The mini-month can be open over it: close that first, as Ctrl+K
+        // does, keeping the palette and what was typed in it.
+        if (picking) {
+          picking = false
+          paletteInput()?.focus()
+        } else closePalette()
         return
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
