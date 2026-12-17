@@ -114,7 +114,7 @@ function serve(served: Served) {
         case 'get_category_colors':
           return []
         case 'sync_outcomes':
-        return []
+          return []
         case 'acknowledge_sync_outcome':
           return true
         case 'get_clockodo_status':
