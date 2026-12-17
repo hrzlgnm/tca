@@ -1415,6 +1415,53 @@ fn refresh_keeps_a_disabled_calendar_missing_from_the_server_until_re_enabled() 
 }
 
 #[test]
+fn refresh_stores_the_principals_addresses_in_order() {
+    const PRINCIPAL: &str = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:response><d:href>/</d:href><d:propstat><d:prop>
+    <d:current-user-principal><d:href>/p/</d:href></d:current-user-principal>
+  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#;
+    const HOME: &str = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:response><d:href>/p/</d:href><d:propstat><d:prop>
+    <c:calendar-home-set><d:href>/cal/</d:href></c:calendar-home-set>
+    <c:calendar-user-address-set>
+      <d:href>mailto:primary@example.org</d:href>
+      <d:href>mailto:alias@example.org</d:href>
+    </c:calendar-user-address-set>
+  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#;
+    const CALENDARS: &str = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:response><d:href>/cal/</d:href><d:propstat><d:prop>
+    <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>
+    <d:displayname>Fake</d:displayname>
+  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#;
+    let exchange = |path, body| Exchange {
+        method: "PROPFIND",
+        path,
+        status: "207 Multi-Status",
+        body,
+        headers: vec![],
+    };
+    let (base, _requests) = scripted(vec![
+        exchange("/", PRINCIPAL),
+        exchange("/p/", HOME),
+        exchange("/cal/", CALENDARS),
+    ]);
+    let (_dir, store, creds, _cal) = fake_store(&base, "/cal/");
+
+    Sync::new().refresh_account(&store, &creds).unwrap();
+    assert_eq!(
+        lock(&store).account_user_addresses(creds.account).unwrap(),
+        ["mailto:primary@example.org", "mailto:alias@example.org"],
+        "in the server's order: the first is primary"
+    );
+}
+
+#[test]
 fn a_network_path_href_is_refused_before_any_fetch() {
     // An absolute href whose path starts with `//` would swap the host when
     // joined back: refuse it instead of sending the password elsewhere. The
