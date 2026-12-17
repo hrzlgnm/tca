@@ -522,8 +522,9 @@ impl AccountId {
 pub struct StoredAccount {
     pub id: AccountId,
     pub account: NewAccount,
-    /// The user's addresses from the principal's calendar-user-address-set,
-    /// as the server wrote them and in its order: the first is primary.
+    /// The user's `mailto:` addresses from the principal's
+    /// calendar-user-address-set, as the server wrote them and in its
+    /// order: the first is primary.
     pub user_addresses: Vec<String>,
     pub calendars: u32,
     /// The server refused the stored login; the user has to log in again.

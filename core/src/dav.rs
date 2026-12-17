@@ -259,8 +259,10 @@ pub(crate) struct RemoteCalendar {
 #[derive(Debug)]
 pub(crate) struct Discovery {
     pub calendars: Vec<RemoteCalendar>,
-    /// The principal's `calendar-user-address-set`, as it wrote them and
-    /// in its order: the first is the user's primary address.
+    /// The `mailto:` entries of the principal's `calendar-user-address-set`,
+    /// as it wrote them and in its order: the first is the user's primary
+    /// address. Servers also list URLs there (Nextcloud its base URL), which
+    /// name no address the user could be an attendee by.
     pub user_addresses: Vec<String>,
 }
 
@@ -278,7 +280,13 @@ pub(crate) fn calendars(
         .transpose()?
         .unwrap_or(url);
     let (principal, body) = multistatus(client, &principal, 0, HOME_SET, login)?;
-    let user_addresses = hrefs_in(&body, CALDAV, "calendar-user-address-set")?;
+    let user_addresses = hrefs_in(&body, CALDAV, "calendar-user-address-set")?
+        .into_iter()
+        .filter(|href| {
+            href.get(..7)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
+        })
+        .collect();
     // RFC 4791 6.2.1: calendar-home-set holds any number of hrefs, e.g. a
     // personal and a team home; read them all, each on this server.
     let mut homes = hrefs_in(&body, CALDAV, "calendar-home-set")?
@@ -1830,8 +1838,8 @@ mod tests {
         assert_eq!(names, ["Work", "Ops"]);
         assert_eq!(
             found.user_addresses,
-            ["mailto:me@example.org", "/p/"],
-            "the principal's own addresses are read"
+            ["mailto:me@example.org"],
+            "only the principal's mailto addresses are read"
         );
     }
 }
