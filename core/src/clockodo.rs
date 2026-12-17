@@ -883,7 +883,7 @@ impl TimeTracker {
             let started = *lock(&self.connection_generation);
             match self.fetch_pickers(store) {
                 Ok((generation, user_id, fetched)) => {
-                    if self.seed_picker_cache(generation, user_id, &fetched) {
+                    if self.seed_picker_cache(store, generation, user_id, &fetched) {
                         return Ok(fetched);
                     }
                 }
@@ -908,18 +908,32 @@ impl TimeTracker {
     pub fn fresh_pickers(&self, store: &Mutex<Store>) -> Result<Pickers, TrackerError> {
         let _one_fetch = lock(&self.picker_fetch);
         let (generation, user_id, fetched) = self.fetch_pickers(store)?;
-        self.seed_picker_cache(generation, user_id, &fetched);
+        self.seed_picker_cache(store, generation, user_id, &fetched);
         Ok(fetched)
     }
 
     /// Caches `fetched` for `user_id` unless the connection changed
-    /// since the fetch started, saying whether it cached. The
-    /// generation is held across the write, so an invalidation racing
-    /// the fetch either lands first (and this refuses) or waits and
-    /// then clears what was seeded — never the other way round.
-    fn seed_picker_cache(&self, generation: u64, user_id: i64, fetched: &Pickers) -> bool {
-        let current = lock(&self.connection_generation);
-        if *current != generation {
+    /// since the fetch started, saying whether it cached. The store is
+    /// read first and held across the generation check and the write,
+    /// in `connect`/`disconnect`'s lock order: they replace the stored
+    /// tracker before bumping the generation, so a fetch for the
+    /// previous login can't seed after the new one is stored, and an
+    /// invalidation racing the fetch either lands first (and this
+    /// refuses) or waits and then clears what was seeded.
+    fn seed_picker_cache(
+        &self,
+        store: &Mutex<Store>,
+        generation: u64,
+        user_id: i64,
+        fetched: &Pickers,
+    ) -> bool {
+        let store = lock(store);
+        if !store.time_tracker().is_ok_and(|now| {
+            now.is_some_and(|tracker| !tracker.needs_login && tracker.user_id == user_id)
+        }) {
+            return false;
+        }
+        if *lock(&self.connection_generation) != generation {
             return false;
         }
         *lock(&self.picker_cache) = Some((user_id, fetched.clone()));
