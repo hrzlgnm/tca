@@ -41,9 +41,19 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import CalendarPicker from './CalendarPicker.svelte'
-  import { addDays, shiftWall, splitWall, zonedInstants } from './layout'
+  import {
+    addDays,
+    dayShift,
+    keptOrOnQuarterHour,
+    quarterHourAfter,
+    shiftWall,
+    splitWall,
+    wallMinutes,
+    zonedInstants,
+  } from './layout'
   import Popover from './Popover.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
+  import TimeField from './TimeField.svelte'
 
   let {
     anchor,
@@ -73,13 +83,11 @@
 
   const time = (wall: WallTime) => wall.slice(11, 16)
   let allDay = $state(false)
-  // How many midnights the Event runs past, kept when its day changes.
-  // An All-day Event switched to timed starts over on one day.
-  const extraDays = $derived(
-    occurrence?.allDay && !allDay
-      ? 0
-      : (Date.parse(draft.end.slice(0, 10)) - Date.parse(draft.start.slice(0, 10))) / 86_400_000,
-  )
+  // The day the End time sits on: seeded from the draft, moved along with
+  // the Day, and written by a rolled-over End pick (#207). An All-day
+  // draft has no end clock, so its End day is the day itself.
+  const endDayOf = (value: Draft) =>
+    occurrence?.allDay ? splitWall(value.start).day : splitWall(value.end).day
 
   // The form starts from the draft; a new draft (the location arriving)
   // refills only what wasn't typed over.
@@ -87,6 +95,11 @@
   let location = $state('')
   let day = $state('')
   let endDay = $state('')
+  let toDay = $state('')
+  // The day the End date is aligned to: the Day field can be cleared
+  // midway, so a shift is computed from the last valid day, not the
+  // possibly emptied field (#207).
+  let alignedDay = $state('')
   let from = $state('')
   let to = $state('')
   let startPass = $state(0)
@@ -136,12 +149,18 @@
       title = keep(title, filled?.title, next.title)
       location = keep(location, filled?.location, next.location)
       day = keep(day, filled ? splitWall(filled.start).day : undefined, splitWall(next.start).day)
+      alignedDay = keep(
+        alignedDay,
+        filled ? splitWall(filled.start).day : undefined,
+        splitWall(next.start).day,
+      )
       const lastDay = (value: Draft) => {
         const start = value.start.slice(0, 10)
         const days = (Date.parse(value.end.slice(0, 10)) - Date.parse(start)) / 86_400_000
         return addDays(start, Math.max(days - 1, 0))
       }
       endDay = keep(endDay, filled ? lastDay(filled) : undefined, lastDay(next))
+      toDay = keep(toDay, filled ? endDayOf(filled) : undefined, endDayOf(next))
       from = keep(from, filled ? time(filled.start) : undefined, time(next.start))
       to = keep(to, filled ? time(filled.end) : undefined, time(next.end))
       startPass = keep(
@@ -197,23 +216,31 @@
    * Occurrence ids and exclusions would have to switch with it. */
   const canSwitchKind = $derived(isNew || !occurrence?.isSeries)
   const switchingKind = $derived(!isNew && allDay !== wasAllDay)
-  /** The five-minute grid applies while both times sit on it; an
-   * untouched off-grid time must not block the submit (native step
-   * validation runs before `onsubmit`) for a title-only change. */
-  const gridStep = $derived.by(() => {
-    const onGrid = (value: string) => {
-      const minutes = Number(value.slice(3, 5))
-      return value === '' || (Number.isFinite(minutes) && minutes % 5 === 0)
-    }
-    return onGrid(from) && onGrid(to) ? 300 : 'any'
-  })
   const startInstants = $derived(day && from ? zonedInstants(`${day}T${from}`, zone) : [])
+  /** Moving the Day moves the End day with it, so an Event keeps its
+   * span across midnight (#207). A cleared End date is incomplete input:
+   * no arithmetic on it until a valid date is back. */
+  function setDay(next: string) {
+    const shift = dayShift(alignedDay, next)
+    if (shift && toDay) toDay = addDays(toDay, shift)
+    if (/^\d{4}-\d{2}-\d{2}$/.test(next)) alignedDay = next
+    day = next
+  }
   const endWall = $derived.by(() => {
-    if (!day || !from || !to) return ''
+    if (!day || !from || !to || !toDay) return ''
     const start = `${day}T${from}`
-    let end = `${addDays(day, extraDays)}T${to}`
+    let end = `${toDay}T${to}`
     const clockKept = from === time(draft.start) && to === time(draft.end)
-    if (clockKept && day !== splitWall(draft.start).day && draft.length !== undefined) {
+    // The duration rule holds only while the End date still follows the
+    // Day; an End date set by hand passes through the ordering below (#207).
+    const endFollowsDay =
+      toDay === addDays(endDayOf(draft), dayShift(splitWall(draft.start).day, day))
+    if (
+      clockKept &&
+      endFollowsDay &&
+      day !== splitWall(draft.start).day &&
+      draft.length !== undefined
+    ) {
       return shiftWall(start, draft.length)
     }
     // A pass-only edit must leave the original wall endpoints intact, even
@@ -236,7 +263,7 @@
   })
   const endInstants = $derived.by(() => {
     if (!endWall) return []
-    const intended = `${addDays(day, extraDays)}T${to}`
+    const intended = `${toDay}T${to}`
     const options = zonedInstants(intended, zone)
     const start = startInstants[startPass] ?? startInstants[0]
     return intended < endWall &&
@@ -246,6 +273,28 @@
       ? options
       : zonedInstants(endWall, zone)
   })
+
+  /** A picked time must leave a span: a start at or past the end pushes
+   * the end a quarter hour past it, and an end at the start does too; an
+   * end strictly before the start rolls onto the next day, shown on its
+   * End date — unless a repeated hour may still order it (#207). */
+  function pickedTime(which: 'start' | 'end', next: string) {
+    if (which === 'start') from = next
+    else to = next
+    if (!day || allDay) return
+    const end = `${toDay}T${to}`
+    const span = wallMinutes(`${day}T${from}`, end)
+    if (span > 0) return
+    if (zonedInstants(end, zone).length === 2) return
+    if (which === 'start' || span === 0) {
+      const next = quarterHourAfter(from)
+      // A clamp past midnight carries the End date with it (#207).
+      if (next <= from) toDay = addDays(day, 1)
+      to = next
+      return
+    }
+    toDay = addDays(day, 1)
+  }
 
   function toggleReminder(minutes: number) {
     reminderOffsets = reminderOffsets.includes(minutes)
@@ -282,8 +331,20 @@
     }
     // Enter saves without the form's own checks: an emptied field is
     // caught here, before it is read as a date.
-    if (!allDay && (!day || !from || !to)) {
+    if (!allDay && (!day || !from || !to || !toDay)) {
       error = 'Give it a day and times'
+      return null
+    }
+    // Only a time the user changed must land on the quarter-hour grid: an
+    // off-grid time carried through an edit is kept as it is (#207).
+    if (
+      !allDay &&
+      !(
+        keptOrOnQuarterHour(from, draft.start.slice(11, 16)) &&
+        keptOrOnQuarterHour(to, draft.end.slice(11, 16))
+      )
+    ) {
+      error = 'Times must be in 15-minute steps'
       return null
     }
     const start = `${day}T${from}`
@@ -293,6 +354,7 @@
       day !== splitWall(draft.start).day ||
       from !== draft.start.slice(11, 16) ||
       to !== draft.end.slice(11, 16) ||
+      toDay !== endDayOf(draft) ||
       (typeof occurrence?.start === 'object' &&
         occurrence.start.zoneId !== null &&
         startInstants.length === 2 &&
@@ -553,6 +615,8 @@
                 // An All-day Event has no times of its own to restore.
                 from = '09:00'
                 to = '10:00'
+                toDay = day
+                alignedDay = day
               }
               // Offsets just chosen for one kind would fire at unintended
               // times on the other, so a new Event starts them over. An
@@ -578,10 +642,16 @@
         </label>
       {:else}
         <div class="when">
-          <input type="date" aria-label="Day" bind:value={day} required />
-          <input type="time" aria-label="Start" bind:value={from} step={gridStep} required />
-          <span aria-hidden="true">–</span>
-          <input type="time" aria-label="End" bind:value={to} step={gridStep} required />
+          <input
+            type="date"
+            aria-label="Day"
+            value={day}
+            required
+            oninput={(event) => setDay(event.currentTarget.value)}
+          />
+          <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
+          <input type="date" aria-label="End date" bind:value={toDay} min={day} required />
+          <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
         </div>
         {#if startInstants.length === 2 && !(typeof occurrence?.start === 'object' && occurrence.start.zoneId === null)}
           <label class="pass">
@@ -712,16 +782,16 @@
     white-space: nowrap;
   }
   .when {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
     gap: 6px;
+    align-items: center;
   }
   .when input[type='date'] {
-    flex: 1.4 1 8.5rem;
+    grid-column: 1;
   }
-  .when input[type='time'] {
-    flex: 1 1 5rem;
+  .when > :global(.time-field) {
+    grid-column: 2;
   }
   h2 {
     margin: 0;

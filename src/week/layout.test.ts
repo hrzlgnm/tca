@@ -7,7 +7,9 @@ import {
   cardBox,
   columns,
   isoWeek,
+  keptOrOnQuarterHour,
   monthGrid,
+  onQuarterHour,
   placeAllDay,
   placeTimed,
   resolveWeekRule,
@@ -435,6 +437,20 @@ test('a repeated hour returns both exact instants', () => {
     '2026-10-25T01:30:00Z',
   ])
   expect(zonedInstants('2026-10-25T03:30', 'Europe/Berlin')).toEqual(['2026-10-25T02:30:00Z'])
+})
+
+test('a time sits on the quarter-hour grid unless its minutes are off it', () => {
+  expect(onQuarterHour('09:15')).toBe(true)
+  expect(onQuarterHour('23:45')).toBe(true)
+  expect(onQuarterHour('00:00')).toBe(true)
+  expect(onQuarterHour('09:07')).toBe(false)
+  expect(onQuarterHour('')).toBe(false)
+})
+
+test('a kept time may be off the grid; a changed one must be on it', () => {
+  expect(keptOrOnQuarterHour('09:07', '09:07')).toBe(true)
+  expect(keptOrOnQuarterHour('09:07', '09:00')).toBe(false)
+  expect(keptOrOnQuarterHour('09:15', '09:00')).toBe(true)
 })
 
 test('wall times count on across midnight and back to instants in a zone', () => {

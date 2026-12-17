@@ -37,6 +37,9 @@
   import { duration } from './lane'
   import {
     addDays,
+    dayShift,
+    keptOrOnQuarterHour,
+    quarterHourAfter,
     shiftWall,
     splitWall,
     wallAt,
@@ -45,6 +48,7 @@
     type WallTime,
   } from './layout'
   import Popover from './Popover.svelte'
+  import TimeField from './TimeField.svelte'
   import {
     allowedServices,
     choiceOfEntry,
@@ -157,36 +161,54 @@
    * shifts start and end together, which is how an entry is edited
    * onto another day (#126); seeded from the span or entry. */
   let day = $state(startWall.slice(0, 10))
+  /** The day the End time sits on: seeded from the span or entry, moved
+   * along with the Day, and written by a rolled-over End pick (#207).
+   * Only an Event shows it: entries are single-day (ADR 0007), so theirs
+   * just follows the Day. */
+  let toDay = $state(endWall.slice(0, 10))
+  // The day the End date is aligned to: the Day field can be cleared
+  // midway, so a shift is computed from the last valid day, not the
+  // possibly emptied field (#207).
+  let alignedDay = startWall.slice(0, 10)
   let from = $state(startWall.slice(11, 16))
   let to = $state(endWall.slice(11, 16))
   let text = $state(seed.title)
+
+  /** Moving the Day moves the End day with it, so a span keeps its
+   * length across midnight (#207). A cleared End date is incomplete
+   * input: no arithmetic on it until a valid date is back. */
+  function setDay(next: string) {
+    const shift = dayShift(alignedDay, next)
+    if (shift && toDay && target.kind !== 'manual') toDay = addDays(toDay, shift)
+    if (/^\d{4}-\d{2}-\d{2}$/.test(next)) alignedDay = next
+    day = next
+  }
 
   /** The wall times the two fields name; the end keeps the Event's
    * midnights, and an end before the start runs into the next day. */
   const times = $derived.by(() => {
     // A field being typed in (or cleared) names no time yet.
     const hhmm = /^\d\d:\d\d$/
-    if (!hhmm.test(from) || !hhmm.test(to) || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
+    const iso = /^\d{4}-\d{2}-\d{2}$/
+    if (
+      !hhmm.test(from) ||
+      !hhmm.test(to) ||
+      !iso.test(day) ||
+      (target.kind !== 'manual' && !iso.test(toDay))
+    )
+      return null
     const start: WallTime = `${day}T${from}`
-    // The end's day follows the entered End, not the seed span: moving
-    // Start must not drag End into tomorrow, which would book a
-    // manual entry of a day or more (#126 review). An End of 00:00
-    // before the Start still means the coming midnight.
+    // An End of 00:00 before the Start still means the coming midnight.
     // Manual booking: the end stays on the start day (00:00 alone
     // means the coming midnight), so an entered End before Start is
     // refused below, never a near-24h span (#126 review). Event and
-    // entry targets keep their seeded end day, shifted with Day.
-    const seededEndDay = endWall.slice(0, 10)
-    const dayShift = Math.round(
-      (Date.parse(`${day}T00:00:00Z`) - Date.parse(`${startWall.slice(0, 10)}T00:00:00Z`)) /
-        86_400_000,
-    )
+    // entry targets sit on their own End day (#207).
     const endDay =
       target.kind === 'manual'
         ? to < from
           ? splitWall(shiftWall(`${day}T00:00`, 1440)).day
           : day
-        : addDays(seededEndDay, dayShift)
+        : toDay
     let end: WallTime = `${endDay}T${to}`
     // An Event's end at or before its start rolls to the next day, as
     // before; a manual Time entry is single-day and simply does not
@@ -212,11 +234,11 @@
     // only the other endpoint was edited (#126 review).
     const keepStart =
       entryTarget && day === startWall.slice(0, 10) && from === startWall.slice(11, 16)
-    // End untouched means Day and its clock field still show the seeded
+    // End untouched means its Day and clock field still show the seeded
     // values: across a DST fold the end label can precede the start
-    // label, which the endDay derivation above would misread as
-    // tomorrow — the original instant is the only sane value then.
-    const keepEnd = entryTarget && to === endWall.slice(11, 16) && day === startWall.slice(0, 10)
+    // label, which the endDay rule above would misread as tomorrow —
+    // the original instant is the only sane value then.
+    const keepEnd = entryTarget && to === endWall.slice(11, 16) && toDay === endWall.slice(0, 10)
     return {
       start: keepStart ? entryTarget!.entry.start : zonedInstant(start, zone),
       end: keepEnd ? entryTarget!.entry.end : zonedInstant(end, zone),
@@ -237,10 +259,62 @@
         )
       : null,
   )
+  /** Only a time the user changes must land on the quarter-hour grid: the
+   * seeded span or entry time may be off-grid and is kept as it is (#207). */
+  const timesOnGrid = $derived(
+    keptOrOnQuarterHour(from, startWall.slice(11, 16)) &&
+      keptOrOnQuarterHour(to, endWall.slice(11, 16)),
+  )
   /** Clockodo may have booked it already (`bookingUncertain`): booking
    * again here could book it twice, so only the lane can tell. */
   let uncertain = $state(false)
-  const bookable = $derived(!busy && !uncertain && length > 0)
+  const bookable = $derived(!busy && !uncertain && length > 0 && timesOnGrid)
+
+  /** A picked time must leave a span that can book (#207): any other end
+   * at or before the start moves to the quarter hour after it — an
+   * Event's end strictly before its start rolls onto the next day, shown
+   * on its End date. An untouched seed is never rewritten, only a pick. */
+  function pickedTime(which: 'start' | 'end', next: string) {
+    if (which === 'start') from = next
+    else to = next
+    if (target.kind === 'manual') {
+      // The manual rule refuses an end before the start on the same day;
+      // midnight alone still means the coming one.
+      if (to > from || to === '00:00') return
+    } else if (entryTarget) {
+      // An entry is single-day: its End day follows the Day, with the
+      // next day kept only for the midnight endpoint (ADR 0007). This
+      // also drops a next day an earlier clamp carried past midnight
+      // once the clocks leave it again (#207).
+      toDay = to === '00:00' ? addDays(day, 1) : day
+      // The span that would save, with each unchanged endpoint keeping
+      // the entry's own instant: across a fall-back the labels can
+      // invert while the instants stay ordered (#207).
+      const start =
+        from === startWall.slice(11, 16) && day === startWall.slice(0, 10)
+          ? entryTarget.entry.start
+          : zonedInstant(`${day}T${from}`, zone)
+      const end =
+        to === endWall.slice(11, 16) && toDay === endWall.slice(0, 10)
+          ? entryTarget.entry.end
+          : zonedInstant(`${toDay}T${to}`, zone)
+      if (Date.parse(end) - Date.parse(start) > 0) return
+    } else if (occurrence) {
+      const span = wallMinutes(`${day}T${from}`, `${toDay}T${to}`)
+      if (span > 0) return
+      // An end strictly before the start rolls into the next day, shown
+      // on its End date.
+      if (which === 'end' && span < 0) {
+        toDay = addDays(day, 1)
+        return
+      }
+    }
+    const clamped = quarterHourAfter(from)
+    // A clamp past midnight carries the End date with it; a manual span
+    // has none, midnight alone still means the coming one (#207).
+    if (clamped <= from && target.kind !== 'manual') toDay = addDays(day, 1)
+    to = clamped
+  }
 
   void (async () => {
     try {
@@ -827,11 +901,18 @@
       {:else}
         {@render descriptionField()}
         <div class="when">
-          <input type="date" bind:value={day} aria-label="Day" />
-          <input type="time" bind:value={from} aria-label="Start" />
-          <span>–</span>
-          <input type="time" bind:value={to} aria-label="End" />
-          <span class="muted">{duration(length)}</span>
+          <input
+            type="date"
+            aria-label="Day"
+            value={day}
+            oninput={(event) => setDay(event.currentTarget.value)}
+          />
+          <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
+          {#if occurrence}
+            <input type="date" aria-label="End date" bind:value={toDay} min={day} />
+          {/if}
+          <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
+          <span class="muted length">{duration(length)}</span>
         </div>
         <label class="billable">
           <input type="checkbox" bind:checked={billable} /> Billable <kbd>Alt B</kbd>
@@ -908,6 +989,7 @@
     cursor: default;
   }
   input:not([type='checkbox']) {
+    box-sizing: border-box;
     padding: 5px 8px;
     border-radius: 8px;
     border: 1px solid var(--line2);
@@ -938,10 +1020,21 @@
     background: var(--line);
   }
   .when {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
     gap: 6px;
+    align-items: center;
+  }
+  .when input[type='date'] {
+    grid-column: 1;
+    padding: 6px 8px;
+  }
+  .when > :global(.time-field) {
+    grid-column: 2;
+  }
+  .length {
+    grid-column: 2;
+    justify-self: end;
   }
   .description {
     display: flex;
