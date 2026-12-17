@@ -628,19 +628,65 @@ test('picking a Calendar colour saves it at once and leaves other Calendars alon
 })
 
 test('Read-only and Disabled Calendars keep colour choices, gone Calendars have none', async () => {
-  serve({
+  const calls = serve({
     list_accounts: () => [oneAccount],
     list_calendars: () => [
       calendarRow({ id: 1, name: 'Shared', readOnly: true }),
       calendarRow({ id: 2, name: 'Off', disabled: true }),
       calendarRow({ id: 3, name: 'Old', gone: true }),
     ],
+    set_calendar_color: () => null,
   })
   render(Accounts)
 
-  expect(await screen.findByRole('group', { name: 'Colour of Shared' })).toBeTruthy()
-  expect(screen.getByRole('group', { name: 'Colour of Off' })).toBeTruthy()
+  const shared = await screen.findByRole('group', { name: 'Colour of Shared' })
+  const off = screen.getByRole('group', { name: 'Colour of Off' })
   expect(screen.queryByRole('group', { name: 'Colour of Old' })).toBeNull()
+
+  await fireEvent.click(
+    within(shared).getByRole('button', { name: 'Use colour #d63f8c for Shared' }),
+  )
+  await fireEvent.click(within(off).getByRole('button', { name: 'Use colour #d98a0b for Off' }))
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(['set_calendar_color', { calendarId: 1, color: '#d63f8c' }]),
+  )
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(['set_calendar_color', { calendarId: 2, color: '#d98a0b' }]),
+  )
+})
+
+test('a Calendar keeps its swatches disabled while its colour save is in flight', async () => {
+  let color = '#6e56cf'
+  let settle: ((value: unknown) => void) | undefined
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [calendarRow({ color })],
+    set_calendar_color: (args) => {
+      color = (args as Args).color as string
+      return new Promise((resolve) => (settle = resolve))
+    },
+  })
+  render(Accounts)
+
+  const swatch = async (name: string) =>
+    within(await screen.findByRole('group', { name: 'Colour of Work' })).getByRole('button', {
+      name,
+    })
+  await fireEvent.click(await swatch('Use colour #d63f8c for Work'))
+  // Picking the displayed colour again would be compared against the stale
+  // list and dropped: it waits instead.
+  await fireEvent.click(await swatch('Use colour #6e56cf for Work'))
+  expect(calls.filter(([cmd]) => cmd === 'set_calendar_color')).toHaveLength(1)
+
+  settle?.(null)
+  await vi.waitFor(() =>
+    expect(
+      within(screen.getByRole('group', { name: 'Colour of Work' }))
+        .getByRole('button', { name: 'Use colour #d63f8c for Work' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true'),
+  )
+  expect((await swatch('Use colour #6e56cf for Work')).matches(':disabled')).toBe(false)
 })
 
 test('a failed colour save is reported and the stored colour stays selected', async () => {

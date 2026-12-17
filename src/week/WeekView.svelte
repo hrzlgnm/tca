@@ -583,8 +583,7 @@
     pickGrid?.querySelectorAll<HTMLButtonElement>('.mmd')[next]?.focus()
   }
 
-  // A click anywhere but the mini-month popover closes it and the month
-  // button takes focus back.
+  // A click anywhere but the mini-month popover closes it.
   function onclick(event: MouseEvent) {
     if (!(event.target instanceof Element)) return
     if (picking && !event.target.closest('.mm, .month')) picking = false

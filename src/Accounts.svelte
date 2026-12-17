@@ -221,13 +221,21 @@
 
   // Colour is a local display preference: a click saves it at once, and
   // the row always shows what the store kept, a failed save included.
+  // Calendars with a save in flight keep their swatches disabled until the
+  // refreshed list lands, so a second pick can't be compared against the
+  // stale colour and silently discarded.
+  let colorPending = $state<ReadonlySet<number>>(new Set())
   const pickColor = (calendar: CalendarView, color: string) => {
-    if (color === calendar.color) return
+    if (color === calendar.color || colorPending.has(calendar.id)) return
+    colorPending = new Set(colorPending).add(calendar.id)
     return run(async () => {
       try {
         await setCalendarColor(calendar.id, color)
       } finally {
         await refresh()
+        const pending = new Set(colorPending)
+        pending.delete(calendar.id)
+        colorPending = pending
       }
     })
   }
@@ -296,6 +304,7 @@
                         style="background:{swatch}"
                         aria-label={`Use colour ${swatch} for ${calendar.name}`}
                         aria-pressed={calendar.color === swatch}
+                        disabled={colorPending.has(calendar.id)}
                         onclick={() => pickColor(calendar, swatch)}
                       ></button>
                     {/each}
