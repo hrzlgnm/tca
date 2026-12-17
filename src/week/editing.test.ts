@@ -1764,6 +1764,26 @@ test('an Invitation that supports Replies answers from its details', async () =>
   ])
 })
 
+test('reply shortcuts match by letter, so Caps Lock still answers', async () => {
+  const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    isInvitation: true,
+    readOnly: true,
+  })
+  const sent = serve([invite], {
+    get_occurrence: () =>
+      detailOf(invite, {
+        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
+        replySupported: true,
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Board')
+  await waitFor(() => expect(within(popover).getByRole('button', { name: /Accept/ })).toBeTruthy())
+  await fireEvent.keyDown(popover.querySelector('.details')!, { key: 'M' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1]).toMatchObject({ partstat: 'tentative' })
+})
+
 test('a Series Invitation asks which Occurrences a Reply reaches', async () => {
   const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
     isInvitation: true,

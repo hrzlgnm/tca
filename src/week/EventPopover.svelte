@@ -552,12 +552,14 @@
       !event.metaKey &&
       !event.altKey
     ) {
+      // Caps Lock (or Shift) still answers: the key is matched by letter.
+      const pressed = event.key.toLowerCase()
       const answer =
-        event.key === 'a'
+        pressed === 'a'
           ? 'accepted'
-          : event.key === 'm'
+          : pressed === 'm'
             ? 'tentative'
-            : event.key === 'x'
+            : pressed === 'x'
               ? 'declined'
               : null
       if (!answer) return
@@ -685,17 +687,19 @@
               {answer.label}<kbd>{answer.key}</kbd>
             </button>
           {/each}
-          {#if detail.replyState}
-            <span class="muted reply-state" role="status">
+          <!-- Always mounted, text only: a live region announces changes
+               reliably, and a button inside it would not be its content. -->
+          <span class="muted reply-state" role="status">
+            {#if detail.replyState}
               {detail.replyState === 'pending'
                 ? 'Reply pending…'
                 : detail.replyState === 'sent'
                   ? 'Reply sent'
                   : 'Reply failed'}
-              {#if detail.replyState === 'failed'}
-                <button type="button" onclick={() => onretry?.()}>Retry</button>
-              {/if}
-            </span>
+            {/if}
+          </span>
+          {#if detail.replyState === 'failed'}
+            <button type="button" onclick={() => onretry?.()}>Retry</button>
           {/if}
           {#if !detail.replySupported}
             <p class="muted">

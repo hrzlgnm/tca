@@ -4106,10 +4106,14 @@
     transform: translateY(-1px);
     box-shadow: 0 6px 16px rgb(0 0 0 / 0.12);
   }
-  /* A declined Invitation stays visible, muted: still there to re-answer. */
+  /* A declined Invitation stays visible, muted: still there to re-answer.
+   * Its colours are mixed down instead of the whole element's opacity, so
+   * the title and time keep their contrast in both themes. */
   .ev.declined,
   .ad.declined {
-    opacity: 0.55;
+    background: color-mix(in srgb, var(--c) 5%, var(--surface));
+    border-color: color-mix(in srgb, var(--c) 14%, transparent);
+    color: var(--muted);
   }
   .ev.movable {
     cursor: grab;
