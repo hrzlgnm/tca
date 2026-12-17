@@ -427,7 +427,7 @@ test('a run opens its editor, pre-filled from the entry (#126)', async () => {
     expect(editor.textContent).toContain(text)
   }
   expect(editor.textContent).not.toContain('Light green')
-  expect(within(editor).getByRole('button', { name: /^Save/ })).toBeTruthy()
+  expect(await within(editor).findByRole('button', { name: /^Save/ })).toBeTruthy()
   await fireEvent.keyDown(editor.querySelector('.track')!, { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })

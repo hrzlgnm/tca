@@ -106,14 +106,22 @@ interface Served {
   landedOnUncertain?: TimeEntryView
   /** What `get_tracking_suggestion` answers. */
   suggestion?: unknown
+  /** Holds the suggestion answer until resolved (#243). */
+  suggestionGate?: Promise<void>
   /** What `get_last_used_choice` answers (#126). */
   lastUsed?: unknown
   /** How many initial `get_clockodo_status` reads fail (#126 review). */
   statusFailures?: number
   /** What `get_clockodo_pickers` answers, instead of the one-service lists. */
   pickers?: unknown
+  /** Rejects the picker read (until unset, so a later open retries). */
+  pickersError?: unknown
+  /** Holds picker answers until resolved (#243). */
+  pickersGate?: Promise<void>
   preferences?: unknown[]
   preferencesError?: unknown
+  /** Holds preference answers until resolved (#243). */
+  preferencesGate?: Promise<void>
   /** What `book_tracking` rejects with, instead of answering. */
   bookError?: unknown
   updateError?: unknown
@@ -165,7 +173,9 @@ function serve(served: Served) {
           }
         }
         case 'get_tracking_suggestion':
-          return served.suggestion ?? null
+          return served.suggestionGate
+            ? served.suggestionGate.then(() => served.suggestion ?? null)
+            : (served.suggestion ?? null)
         case 'get_last_used_choice':
           return served.lastUsed ?? null
         case 'update_time_entry': {
@@ -196,18 +206,22 @@ function serve(served: Served) {
           return served.deleteGate ? served.deleteGate.then(remove) : remove()
         }
         case 'get_clockodo_pickers':
-        case 'get_clockodo_booking_pickers':
-          return (
+        case 'get_clockodo_booking_pickers': {
+          if (served.pickersError) throw served.pickersError
+          const answer = () =>
             served.pickers ?? {
               customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
               projects: [],
               subprojects: [],
               services: [{ id: 5, name: 'Meetings' }],
             }
-          )
-        case 'get_customer_booking_preferences':
+          return served.pickersGate ? served.pickersGate.then(answer) : answer()
+        }
+        case 'get_customer_booking_preferences': {
           if (served.preferencesError) throw served.preferencesError
-          return served.preferences ?? []
+          const answer = () => served.preferences ?? []
+          return served.preferencesGate ? served.preferencesGate.then(answer) : answer()
+        }
         case 'book_tracking': {
           if (served.landedBeforeAnswer) live.push(served.landedBeforeAnswer)
           const answer = () => {
@@ -1017,12 +1031,13 @@ test('clicking a lane entry edits it without offering Undo (#126)', async () => 
 })
 
 test('an entry can still be edited when saved preference loading fails', async () => {
-  const calls = serve({
+  const served: Served = {
     tracker: ada,
     entries: [mockups],
     pickers: entryPickers,
     preferencesError: { kind: 'internal', message: 'local preference read failed' },
-  })
+  }
+  const calls = serve(served)
   render(WeekView, { zone: 'UTC' })
 
   await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
@@ -1032,6 +1047,16 @@ test('an entry can still be edited when saved preference loading fails', async (
       'Customer booking preferences could not be loaded: local preference read failed',
     ),
   ).toBeTruthy()
+  // A preferences-only failure is retryable too, not just a picker one.
+  served.preferencesError = undefined
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByText(
+        'Customer booking preferences could not be loaded: local preference read failed',
+      ),
+    ).toBeNull(),
+  )
   await fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
@@ -2133,4 +2158,449 @@ test('c in the popover tracks from the read-only details, and is only a letter i
   await fireEvent.keyDown(within(details).getByRole('document'), { key: 'c' })
   expect(await screen.findByRole('dialog', { name: 'Track “Invite” in Clockodo' })).toBeTruthy()
   expect(screen.queryByRole('dialog', { name: 'Invite' })).toBeNull()
+})
+
+// Opening the dialog immediately (#243): local data first, Clockodo's
+// answers fill in as they arrive, and later opens reuse them.
+
+test('tracking an Event opens with its title and span before Clockodo answers (#243)', async () => {
+  let release!: () => void
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  serve({
+    tracker: ada,
+    occurrences: [planning],
+    pickersGate: new Promise<void>((resolve) => (release = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  const dialog = await screen.findByRole('dialog', { name: 'Track “Planning” in Clockodo' })
+  // Known at once: the Event's title and span.
+  expect(screen.getByRole('textbox', { name: 'Description' })).toHaveProperty('value', 'Planning')
+  expect(dialog.textContent).toContain('10:00')
+  expect(dialog.textContent).toContain('11:00')
+
+  release()
+  expect(await screen.findByRole('button', { name: 'Acme' })).toBeTruthy()
+})
+
+test('a manual Time entry is editable before the picker answers (#243)', async () => {
+  let release!: () => void
+  serve({
+    tracker: ada,
+    lastUsed,
+    pickersGate: new Promise<void>((resolve) => (release = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  // The clicked span and the description are there before the lists.
+  await screen.findByRole('textbox', { name: 'Description' })
+  expect(screen.getByRole('button', { name: /^Start/ })).toBeTruthy()
+  expect(screen.getByRole('button', { name: /^End/ })).toBeTruthy()
+
+  release()
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Acme'))
+  expect(screen.getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', false)
+})
+
+test('editing a Time entry shows its fields and choice before Clockodo answers (#243)', async () => {
+  let release!: () => void
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    pickers: entryPickers,
+    pickersGate: new Promise<void>((resolve) => (release = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(dialog.textContent).toContain('Acme')
+  expect(dialog.textContent).toContain('Website')
+  expect(dialog.textContent).toContain('Design')
+  expect(dialog.textContent).toContain('08:00–09:00')
+  expect(dialog.textContent).toContain('Mockups')
+  // The known fields stay editable while the lists are pending.
+  expect(screen.getByRole('button', { name: /^Start/ })).toBeTruthy()
+  expect(screen.getByRole('button', { name: /^End/ })).toBeTruthy()
+  // The write waits for the fresh lists: a choice they have not validated
+  // yet is never bookable (#243).
+  expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull()
+
+  release()
+  await waitFor(() => expect(calls.some(([cmd]) => cmd === 'get_clockodo_pickers')).toBe(true))
+  expect(await screen.findByRole('button', { name: /^Save/ })).toHaveProperty('disabled', false)
+})
+
+test('copying a Time entry shows its fields and choice before Clockodo answers (#243)', async () => {
+  let release!: () => void
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    pickers: entryPickers,
+    pickersGate: new Promise<void>((resolve) => (release = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(12)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, ctrlKey: true, shiftKey: true, pointerId: 1 })
+
+  const dialog = await screen.findByRole('dialog', { name: 'Copy a Time entry in Clockodo' })
+  expect(dialog.textContent).toContain('Acme')
+  expect(dialog.textContent).toContain('11:30–12:30')
+  const description = await screen.findByRole('textbox', { name: 'Description' })
+  expect(description).toHaveProperty('value', 'Mockups')
+  release()
+  expect(await screen.findByRole('button', { name: /^Book/ })).toBeTruthy()
+})
+
+test('a second open reuses the picker and preference answers (#243)', async () => {
+  const calls = serve({ tracker: ada, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('button', { name: /^Book/ })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('button', { name: /^Book/ })
+  // The cached answer is shown at once, not just reused silently.
+  expect(screen.getByRole('dialog').textContent).toContain('Acme')
+
+  expect(calls.filter(([cmd]) => cmd.includes('pickers'))).toHaveLength(1)
+  expect(calls.filter(([cmd]) => cmd === 'get_customer_booking_preferences')).toHaveLength(1)
+})
+
+test('a successful booking drops the cached choices (#243)', async () => {
+  const calls = serve({ tracker: ada, lastUsed, booked: manualBooked })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('button', { name: /^Book/ })
+  expect(calls.filter(([cmd]) => cmd.includes('pickers'))).toHaveLength(2)
+  expect(calls.filter(([cmd]) => cmd === 'get_customer_booking_preferences')).toHaveLength(2)
+})
+
+test('clockodoChanged drops the cached choices (#243)', async () => {
+  const calls = serve({ tracker: ada, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('button', { name: /^Book/ })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  await emit('clockodoChanged', null)
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('button', { name: /^Book/ })
+  expect(calls.filter(([cmd]) => cmd.includes('pickers'))).toHaveLength(2)
+})
+
+test('a failed picker read keeps the dialog usable and retries on request (#243)', async () => {
+  const served: Served = {
+    tracker: ada,
+    lastUsed,
+    pickersError: { kind: 'internal', message: 'Clockodo unreachable' },
+  }
+  const calls = serve(served)
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('textbox', { name: 'Description' })
+  expect((await screen.findByRole('alert')).textContent).toContain('Clockodo unreachable')
+  // The known fields stay editable; nothing spins or empties.
+  expect(screen.getByRole('button', { name: /^Start/ })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
+
+  served.pickersError = undefined
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Acme'))
+
+  // The retried answer is cached: closing and reopening reads nothing new.
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Acme'))
+  expect(calls.filter(([cmd]) => cmd.includes('pickers'))).toHaveLength(2)
+})
+
+test('a stale mapping re-reads the lists and falls back to the Service step (#243)', async () => {
+  const served: Served = {
+    tracker: ada,
+    lastUsed,
+    bookError: { kind: 'staleMapping', message: 'Clockodo no longer offers that Service' },
+  }
+  serve(served)
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('button', { name: /^Book/ })
+  // The fresh lists no longer offer the remembered Service, nor a
+  // singleton to replace it: the stepper goes back to the Service step.
+  served.pickers = {
+    customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+    projects: [],
+    subprojects: [],
+    services: [
+      { id: 6, name: 'Development' },
+      { id: 7, name: 'Support' },
+    ],
+  }
+  await fireEvent.click(screen.getByRole('button', { name: /^Book/ }))
+
+  expect((await screen.findByRole('alert')).textContent).toContain('no longer offers')
+  expect(await screen.findByRole('textbox', { name: 'Search service' })).toBeTruthy()
+})
+
+test('the full and booking picker lists are cached separately (#243)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+  const reads = (cmd: string) => calls.filter(([each]) => each === cmd).length
+
+  // The editor reads the full list.
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await screen.findByRole('button', { name: /^Save/ })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(reads('get_clockodo_pickers')).toBe(1)
+  expect(reads('get_clockodo_booking_pickers')).toBe(0)
+
+  // A new booking reads the booking list, never reconstructing it.
+  await fireEvent.keyDown(window, { key: 'b' })
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Acme'))
+  expect(reads('get_clockodo_booking_pickers')).toBe(1)
+  expect(reads('get_clockodo_pickers')).toBe(1)
+
+  // Each kind reuses its own answer.
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await fireEvent.click(screen.getByRole('button', { name: /Acme · Website/ }))
+  await screen.findByRole('button', { name: /^Save/ })
+  expect(reads('get_clockodo_pickers')).toBe(1)
+  expect(reads('get_clockodo_booking_pickers')).toBe(1)
+})
+
+test('a late picker answer does not undo an Alt-B billable change (#243)', async () => {
+  let release!: () => void
+  const calls = serve({
+    tracker: ada,
+    lastUsed,
+    booked: manualBooked,
+    pickersGate: new Promise<void>((resolve) => (release = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('textbox', { name: 'Description' })
+  // lastUsed is billable; the user turns it off before the lists arrive.
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'b', altKey: true })
+  release()
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const args = calls.find(([cmd]) => cmd === 'book_tracking')?.[1] as {
+    booking: { choice: { billable: boolean } }
+  }
+  expect(args.booking.choice.billable).toBe(false)
+})
+
+test('a deletion drops the cached choices (#243)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups, review], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Mockups/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: /Mockups/ })).toBeNull())
+  // The editor closed with the deletion: opening another entry reads again.
+  await fireEvent.click(await screen.findByRole('button', { name: /Review/ }))
+  await screen.findByRole('button', { name: /^Save/ })
+  expect(calls.filter(([cmd]) => cmd === 'get_clockodo_pickers')).toHaveLength(2)
+})
+
+test('a picker success does not hide the Retry for a failed preference read (#243)', async () => {
+  let release!: () => void
+  serve({
+    tracker: ada,
+    lastUsed,
+    preferencesError: { kind: 'internal', message: 'preference boom' },
+    pickersGate: new Promise<void>((resolve) => (release = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect((await screen.findByRole('alert')).textContent).toContain('preference boom')
+  // The picker answers later: its success must not clear the other failure.
+  release()
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Acme'))
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+})
+
+test('a late singleton preselection does not undo an Alt-B billable change (#243)', async () => {
+  let release!: () => void
+  const calls = serve({
+    tracker: ada,
+    lastUsed: { ...lastUsed, serviceId: 99 },
+    booked: manualBooked,
+    pickersGate: new Promise<void>((resolve) => (release = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('textbox', { name: 'Description' })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'b', altKey: true })
+  release()
+  // The remembered service vanished; the one remaining service is preselected.
+  await screen.findByText('Only available service')
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const args = calls.find(([cmd]) => cmd === 'book_tracking')?.[1] as {
+    booking: { choice: { billable: boolean } }
+  }
+  expect(args.booking.choice.billable).toBe(false)
+})
+
+test('simultaneous list failures are both shown (#243)', async () => {
+  serve({
+    tracker: ada,
+    lastUsed,
+    pickersError: { kind: 'internal', message: 'pickers boom' },
+    preferencesError: { kind: 'internal', message: 'prefs boom' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await waitFor(() => {
+    const alerts = screen
+      .getAllByRole('alert')
+      .map((one) => one.textContent)
+      .join(' ')
+    expect(alerts).toContain('pickers boom')
+    expect(alerts).toContain('prefs boom')
+  })
+})
+
+test('a late Tracking suggestion keeps the stepper the user is in (#243)', async () => {
+  let release!: () => void
+  serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+    suggestionGate: new Promise<void>((resolve) => (release = resolve)),
+    suggestion: {
+      choice: lastUsed,
+      customer: 'Acme',
+      project: null,
+      subproject: null,
+      service: 'Meetings',
+      via: 'title',
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  // The singleton service collapses the last step: the stepper's confirm
+  // shows the editable time fields.
+  expect(await screen.findByRole('button', { name: /^Start/ })).toBeTruthy()
+
+  release()
+  await screen.findByText(/Mapping from same title/)
+  // The late suggestion does not switch to the one-line confirm.
+  expect(screen.getByRole('button', { name: /^Start/ })).toBeTruthy()
+})
+
+test('saved Customer defaults apply when preferences arrive after the pick (#243)', async () => {
+  let release!: () => void
+  serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+    preferencesGate: new Promise<void>((resolve) => (release = resolve)),
+    preferences: [
+      {
+        customerId: 1,
+        customer: 'Acme',
+        projectDefaultSet: true,
+        projectId: 10,
+        project: 'tca',
+        serviceId: 6,
+        service: 'Development',
+        hiddenFromPicker: false,
+      },
+    ],
+    pickers: {
+      customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+      projects: [
+        { id: 10, customerId: 1, name: 'tca', billableDefault: true, serviceAssignments: [] },
+      ],
+      subprojects: [],
+      services: [
+        { id: 5, name: 'Meetings' },
+        { id: 6, name: 'Development' },
+      ],
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  release()
+
+  expect(await screen.findByText('Development')).toBeTruthy()
+  expect(await screen.findByRole('button', { name: /^Book/ })).toBeTruthy()
+})
+
+test('a lane drop drops the cached choices (#243)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  // Warm the editor's full list, then close it.
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  await fireEvent.click(run)
+  await screen.findByRole('button', { name: /^Save/ })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(calls.filter(([cmd]) => cmd === 'get_clockodo_pickers')).toHaveLength(1)
+
+  // A drop is an edit too.
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(10)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+
+  // Reopening reads again instead of reusing the pre-drop answer.
+  const reopened = await screen.findByRole('button', { name: /Acme · Website/ })
+  await fireEvent.click(reopened)
+  await fireEvent.click(reopened)
+  await screen.findByRole('button', { name: /^Save/ })
+  expect(calls.filter(([cmd]) => cmd === 'get_clockodo_pickers')).toHaveLength(2)
 })

@@ -13,14 +13,11 @@
      service is available (#127) the service step collapses on forward
      arrival and that service is preselected, shown in the confirm. -->
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import {
     apiError,
     bookTracking,
     deleteTimeEntry,
-    getClockodoBookingPickers,
-    getClockodoPickers,
-    getCustomerBookingPreferences,
     getLastUsedChoice,
     getTrackingSuggestion,
     timeEntrySnapshot,
@@ -56,7 +53,9 @@
     singletonService,
     stepsFor,
     usableChoice,
+    type ChoiceCache,
     type PendingFailure,
+    type PickerKind,
     type RequestedEntry,
     type Step,
     type TrackTarget,
@@ -67,6 +66,7 @@
     target,
     entries,
     zone,
+    choices,
     onpending,
     onbooked,
     onedited,
@@ -82,6 +82,8 @@
     /** The lane's Time entries, for the overlap warning. */
     entries: TimeEntryView[]
     zone: string
+    /** The Week view's presentation read-cache for this login (#243). */
+    choices: ChoiceCache
     /** Projects a booking the lane draws until Clockodo answers (#221):
      * returns the operation's key, which `onbooked` settles. */
     onpending?: (entry: RequestedEntry) => number
@@ -104,22 +106,45 @@
    * entry itself, never the last-used. */
   const entryChoice = untrack(() => (entryTarget ? choiceOfEntry(entryTarget.entry) : null))
 
-  let pickers = $state<Pickers | null>(null)
-  let preferences = $state<CustomerBookingPreference[]>([])
+  /** Which cached picker list this dialog needs: an editor the full one,
+   * a new booking the one with disabled Customers already filtered out. */
+  const pickerKind: PickerKind = entryTarget?.apply === 'update' ? 'full' : 'booking'
+
+  let pickers = $state<Pickers | null>(untrack(() => choices.cachedPickers(pickerKind)))
+  let preferences = $state<CustomerBookingPreference[]>(
+    untrack(() => choices.cachedPreferences() ?? []),
+  )
   let suggestion = $state<Suggestion | null>(null)
   /** Manual booking's pre-fill: the most recent successful booking's
    * choice (#126), never a Tracking mapping. */
   let lastUsed = $state<Choice | null>(null)
   /** An entry being edited pre-fills from its own choice instead. */
-  let entrySeed = $state<Choice | null>(null)
-  let loading = $state(true)
   let changing = $state(false)
   let busy = $state(false)
   let error = $state<string | null>(null)
+  /** One message per independently failing list read: a later failure
+   * never hides an earlier one (#243). */
+  let pickerError = $state<string | null>(null)
+  let preferenceError = $state<string | null>(null)
   let hiddenRememberedCustomer = $state(false)
   let hiddenRememberedName = $state('')
   let preferenceNotices = $state<string[]>([])
   let customerPickedExplicitly = $state(false)
+  /** The remembered choice currently seeding the dialog, before the lists
+   * can validate it, and whether the user has changed the choice since:
+   * later answers never undo an explicit pick (#243). */
+  let remembered = $state<Choice | null>(entryChoice)
+  let userPicked = $state(false)
+  /** The user set Billable themselves: a late answer must not undo it. */
+  let billablePicked = $state(false)
+  /** Which list reads failed: kept apart so one success never hides the
+   * other's error and Retry (#243). */
+  let listFailures = $state({ pickers: false, preferences: false })
+  const listsFailed = $derived(listFailures.pickers || listFailures.preferences)
+  // Elements for deliberate focus moves: a late answer must not steal
+  // focus from a field the user is editing, nor drop it to the page (#243).
+  let trackElement = $state<HTMLElement>()
+  let descriptionInput = $state<HTMLInputElement>()
 
   // The choice so far; `undefined` is not chosen yet.
   let customerId = $state<number | undefined>()
@@ -316,34 +341,95 @@
     to = clamped
   }
 
-  void (async () => {
-    try {
-      const listsPromise =
-        entryTarget?.apply === 'update' ? getClockodoPickers() : getClockodoBookingPickers()
-      const preferencesPromise = getCustomerBookingPreferences().catch((err) => {
-        error = `Customer booking preferences could not be loaded: ${apiError(err).message}`
-        return []
-      })
-      const [suggested, lastChoice, lists, savedPreferences] = await Promise.all([
-        occurrence ? getTrackingSuggestion(occurrence.id) : Promise.resolve(null),
-        occurrence || entryTarget ? Promise.resolve(null) : getLastUsedChoice(),
-        listsPromise,
-        preferencesPromise,
-      ])
-      suggestion = suggested
-      lastUsed = lastChoice
-      entrySeed = entryChoice
-      pickers = lists
-      preferences = savedPreferences
-      if (suggested) seedFrom(suggested.choice)
-      else if (lastChoice) seedFrom(lastChoice)
-      else if (entryChoice) seedFrom(entryChoice)
-    } catch (err) {
-      error = apiError(err).message
-    } finally {
-      loading = false
+  /** Reads (or reuses) the picker lists and preferences; a Retry after a
+   * failure calls it again. */
+  function readLists() {
+    if (pickers) {
+      reconcile()
+    } else {
+      void choices
+        .readPickers(pickerKind)
+        .then((fresh) => {
+          if (!fresh) return
+          pickers = fresh
+          listFailures = { ...listFailures, pickers: false }
+          pickerError = null
+          reconcile()
+        })
+        .catch((err) => {
+          listFailures = { ...listFailures, pickers: true }
+          pickerError = apiError(err).message
+        })
     }
-  })()
+    if (choices.cachedPreferences() === null) {
+      void choices
+        .readPreferences()
+        .then((fresh) => {
+          if (!fresh) return
+          // Only a changed hidden flag can affect the shown seed; an
+          // unchanged answer leaves the open dialog untouched (#243).
+          const hidden = (prefs: CustomerBookingPreference[]) =>
+            remembered
+              ? prefs.find(
+                  (one) => one.customerId === remembered!.customerId && one.hiddenFromPicker,
+                )?.customer
+              : undefined
+          const before = hidden(preferences)
+          preferences = fresh
+          listFailures = { ...listFailures, preferences: false }
+          preferenceError = null
+          // A Customer picked before these arrived missed its saved
+          // defaults: replay them, never over a level already chosen.
+          replayCustomerDefaults()
+          // Without the lists, seedFrom would clear the optimistic ids;
+          // only the hidden-Customer notice can be updated yet (#243).
+          if (!remembered || userPicked) return
+          if (!pickers) showHidden(remembered)
+          else if (before !== hidden(fresh)) seedFrom(remembered)
+        })
+        .catch((err) => {
+          listFailures = { ...listFailures, preferences: true }
+          preferenceError = `Customer booking preferences could not be loaded: ${apiError(err).message}`
+        })
+    }
+  }
+
+  /** Re-asks Clockodo after a failed list read: never a loop, only on the
+   * user's explicit Retry (or the next open). */
+  function retryLists() {
+    error = null
+    pickerError = null
+    preferenceError = null
+    listFailures = { pickers: false, preferences: false }
+    readLists()
+  }
+
+  /** Starts the independent answers (#243): each settles what it can, and a
+   * slow or failed one never hides content another provides. */
+  function readChoices() {
+    if (entryChoice) offerSeed(entryChoice)
+    readLists()
+    if (occurrence) {
+      void getTrackingSuggestion(occurrence.id)
+        .then((suggested) => {
+          suggestion = suggested
+          if (suggested) offerSeed(suggested.choice)
+        })
+        .catch((err) => {
+          error = apiError(err).message
+        })
+    } else if (!entryTarget) {
+      void getLastUsedChoice()
+        .then((choice) => {
+          lastUsed = choice
+          if (choice) offerSeed(choice)
+        })
+        .catch((err) => {
+          error = apiError(err).message
+        })
+    }
+  }
+  readChoices()
 
   /** Where the stepper stands relative to what is still unchosen: the index
    * of the first step without a value, or past the last step (confirm). */
@@ -371,8 +457,121 @@
     const only = singletonService(pickers, customerId, projectId ?? null, subprojectId ?? null)
     if (only) {
       serviceId = only.id
-      billable = defaultBillable()
+      if (!billablePicked) billable = defaultBillable()
     }
+  }
+
+  /** The saved preference hiding a Customer from the booking picker. */
+  function hiddenPreferenceOf(choice: Choice) {
+    if (entryTarget?.apply === 'update') return undefined
+    return preferences.find(
+      (preference) => preference.customerId === choice.customerId && preference.hiddenFromPicker,
+    )
+  }
+
+  /** Says why a remembered Customer is not offered, when it is hidden. */
+  function showHidden(choice: Choice) {
+    const hidden = hiddenPreferenceOf(choice)
+    hiddenRememberedCustomer = !!hidden
+    hiddenRememberedName = hidden?.customer ?? ''
+  }
+
+  /** Shows a remembered choice before the lists can validate it: the ids are
+   * known, the names may still be missing (#243). */
+  function seedOptimistic(choice: Choice) {
+    showHidden(choice)
+    customerId = choice.customerId
+    projectId = choice.projectId
+    subprojectId = choice.subprojectId
+    serviceId = choice.serviceId
+    if (!billablePicked) billable = choice.billable
+    changing = false
+    stepAt = 0
+  }
+
+  /** Offers a remembered choice unless the user already changed one: the
+   * seeding order decides which answer wins, never a late one (#243). */
+  function offerSeed(choice: Choice) {
+    if (userPicked) return
+    remembered = choice
+    if (pickers) seedFrom(choice)
+    else seedOptimistic(choice)
+  }
+
+  /** Keeps what the user chose while fresh lists arrive: only the options
+   * update, and a level Clockodo no longer offers sends the stepper back to
+   * it rather than booking a vanished id (#243). */
+  function keepPicked(lists: Pickers) {
+    const seq = stepsFor(lists, projectId ?? null)
+    const fallBack = (to: Step, clear: () => void) => {
+      clear()
+      changing = true
+      stepAt = Math.max(0, seq.indexOf(to))
+    }
+    if (customerId === undefined || !lists.customers.some((one) => one.id === customerId)) {
+      fallBack('customer', () => {
+        customerId = undefined
+        projectId = subprojectId = serviceId = undefined
+      })
+      return
+    }
+    if (
+      projectId !== undefined &&
+      projectId !== null &&
+      !lists.projects.some((one) => one.id === projectId && one.customerId === customerId)
+    ) {
+      fallBack('project', () => {
+        projectId = subprojectId = serviceId = undefined
+      })
+      return
+    }
+    if (
+      subprojectId !== undefined &&
+      subprojectId !== null &&
+      !lists.subprojects.some((one) => one.id === subprojectId && one.projectId === projectId)
+    ) {
+      fallBack(seq.includes('subproject') ? 'subproject' : 'service', () => {
+        subprojectId = serviceId = undefined
+      })
+      return
+    }
+    if (
+      serviceId !== undefined &&
+      !allowedServices(lists, customerId, projectId ?? null, subprojectId ?? null).some(
+        (one) => one.id === serviceId,
+      )
+    ) {
+      fallBack('service', () => {
+        serviceId = undefined
+      })
+    }
+  }
+
+  /** A Customer picked before the preferences arrived missed its saved
+   * defaults: replay them once both answers are in, never over a level the
+   * user already chose (#243). */
+  function replayCustomerDefaults() {
+    if (!pickers || !customerPickedExplicitly || customerId === undefined) return
+    const beforeProject = projectId
+    const beforeService = serviceId
+    if (projectId === undefined) applyCustomerProjectDefault(customerId)
+    if (serviceId === undefined) applyCustomerServiceDefault()
+    if (projectId !== beforeProject || serviceId !== beforeService) advanceAfterChoice()
+  }
+
+  /** Fresh lists arrived: revalidate the remembered seed, or keep an
+   * explicit pick and only update what it can offer (#243). */
+  function reconcile() {
+    if (!pickers) return
+    if (userPicked) {
+      keepPicked(pickers)
+      replayCustomerDefaults()
+    } else if (remembered) seedFrom(remembered)
+    // A late answer may have removed the control that had focus (a time
+    // field, an option): keep focus in the dialog instead of on the page.
+    void tick().then(() => {
+      if (document.activeElement === document.body) trackElement?.focus()
+    })
   }
 
   /** Fill from a remembered choice as far as Clockodo still offers it: a
@@ -382,25 +581,18 @@
   function seedFrom(remembered: Choice) {
     customerPickedExplicitly = false
     const usable = pickers ? usableChoice(pickers, remembered) : {}
-    const hiddenPreference =
-      entryTarget?.apply === 'update'
-        ? undefined
-        : preferences.find(
-            (preference) =>
-              preference.customerId === remembered.customerId && preference.hiddenFromPicker,
-          )
-    hiddenRememberedCustomer = !!hiddenPreference
-    hiddenRememberedName = hiddenPreference ? hiddenPreference.customer : ''
+    showHidden(remembered)
     customerId = usable.customerId
     projectId = usable.projectId
     subprojectId = usable.subprojectId
     serviceId = usable.serviceId
-    billable = remembered.billable
+    if (!billablePicked) billable = remembered.billable
     const serviceBefore = serviceId
     preselectSingleton()
     // A singleton replacing a deselected remembered service keeps the
     // remembered billable; only a fresh pick re-defaults it.
-    if (serviceBefore === undefined && serviceId !== undefined) billable = remembered.billable
+    if (!billablePicked && serviceBefore === undefined && serviceId !== undefined)
+      billable = remembered.billable
     const seq = pickers ? stepsFor(pickers, projectId ?? null) : []
     const at = firstMissingStep()
     if (at >= seq.length) {
@@ -428,7 +620,9 @@
   const changed = $derived(
     !!suggestion && !!choice && JSON.stringify(choice) !== JSON.stringify({ ...suggestion.choice }),
   )
-  const confirmOnly = $derived(!!(suggestion ?? lastUsed ?? entrySeed) && !changing)
+  const confirmOnly = $derived(
+    !userPicked && !!(suggestion ?? lastUsed ?? entryChoice) && !changing,
+  )
   /** The confirm line's note under the choice: why this service, if the
    * suggestion or last-used choice named a different one. */
   const confirmNote = $derived.by(() => {
@@ -475,27 +669,37 @@
     list: { id: number; name: string }[] | undefined,
     id: number | null | undefined,
   ) => list?.find((one) => one.id === id)?.name
-  const names = $derived({
-    customer:
-      nameOf(pickers?.customers, customerId) ??
-      (suggestion && customerId === suggestion.choice.customerId ? suggestion.customer : undefined),
-    project:
-      projectId === null
-        ? null
-        : (nameOf(pickers?.projects, projectId) ??
-          (suggestion && projectId === suggestion.choice.projectId
-            ? suggestion.project
-            : undefined)),
-    subproject:
-      subprojectId == null
-        ? null
-        : (nameOf(pickers?.subprojects, subprojectId) ??
-          (suggestion && subprojectId === suggestion.choice.subprojectId
-            ? suggestion.subproject
-            : undefined)),
-    service:
-      nameOf(pickers?.services, serviceId) ??
-      (suggestion && serviceId === suggestion.choice.serviceId ? suggestion.service : undefined),
+  const names = $derived.by(() => {
+    const entry = entryTarget?.entry
+    return {
+      customer:
+        nameOf(pickers?.customers, customerId) ??
+        (suggestion && customerId === suggestion.choice.customerId
+          ? suggestion.customer
+          : undefined) ??
+        (entry && customerId === entry.customerId ? entry.customer : undefined),
+      project:
+        projectId === null
+          ? null
+          : (nameOf(pickers?.projects, projectId) ??
+            (suggestion && projectId === suggestion.choice.projectId
+              ? suggestion.project
+              : undefined) ??
+            (entry && projectId === entry.projectId ? (entry.project ?? undefined) : undefined)),
+      subproject:
+        subprojectId == null
+          ? null
+          : (nameOf(pickers?.subprojects, subprojectId) ??
+            (suggestion && subprojectId === suggestion.choice.subprojectId
+              ? suggestion.subproject
+              : undefined)),
+      service:
+        nameOf(pickers?.services, serviceId) ??
+        (suggestion && serviceId === suggestion.choice.serviceId
+          ? suggestion.service
+          : undefined) ??
+        (entry && serviceId === entry.serviceId ? entry.service : undefined),
+    }
   })
 
   /** The service step with nothing available under the winning assignment:
@@ -519,6 +723,7 @@
 
   function pick(id: number | null) {
     query = ''
+    userPicked = true
     const from = step
     if (step === 'customer') {
       customerId = id!
@@ -538,9 +743,11 @@
       serviceId = id!
       billable = defaultBillable()
       stepAt = firstMissingStep()
+      focusConfirmField()
       return
     }
     if (from !== 'service') advanceAfterChoice()
+    focusConfirmField()
   }
 
   function applyCustomerProjectDefault(id: number) {
@@ -612,11 +819,16 @@
 
   function jump(to: number) {
     query = ''
+    // Navigation is intent too: a later answer keeps this step.
+    userPicked = true
     stepAt = to
   }
 
   function change() {
+    // The stepper needs the lists; the Change button says so too.
+    if (!pickers) return
     changing = true
+    userPicked = true
     error = null
     stepAt = 0
   }
@@ -644,7 +856,8 @@
   }
 
   async function book() {
-    if (!choice || !times || !bookable) return
+    // Never book a choice the fresh lists have not validated yet (#243).
+    if (!pickers || !choice || !times || !bookable) return
     if (entryTarget?.reason && entryTarget.apply === 'update') return
     busy = true
     error = null
@@ -699,21 +912,34 @@
       // Never keep claiming a write that failed: the lane reconciles from
       // Clockodo, which may still have landed it (#221).
       onfailed?.(pendingKey === null ? null : { kind: 'booking', key: pendingKey })
-      // A mapping Clockodo no longer offers: refetch the pickers and refill
-      // from what remains (#127), opening at the first step still missing.
+      // A mapping Clockodo no longer offers: drop the cached copy, refetch
+      // the pickers and refill from what remains (#127), opening at the
+      // first step still missing.
       if (failed.kind === 'staleMapping') {
-        const remembered = choice
+        const wanted = choice
+        choices.invalidate()
         try {
-          pickers =
-            entryTarget?.apply === 'update'
-              ? await getClockodoPickers()
-              : await getClockodoBookingPickers()
-          preferences = await getCustomerBookingPreferences()
+          const fresh = await choices.readPickers(pickerKind)
+          if (fresh) {
+            pickers = fresh
+            listFailures = { ...listFailures, pickers: false }
+            pickerError = null
+          }
         } catch {
           // Keep the lists already shown; the stepper re-asks from the top.
         }
-        if (remembered && pickers) {
-          seedFrom(remembered)
+        try {
+          const saved = await choices.readPreferences()
+          if (saved) {
+            preferences = saved
+            listFailures = { ...listFailures, preferences: false }
+            preferenceError = null
+          }
+        } catch {
+          // Preferences are optional here.
+        }
+        if (wanted && pickers) {
+          seedFrom(wanted)
         } else {
           changing = true
           stepAt = 0
@@ -733,6 +959,7 @@
     if (event.altKey && event.key.toLowerCase() === 'b') {
       event.preventDefault()
       billable = !billable
+      billablePicked = true
       return
     }
     const typing = (event.target as HTMLElement).tagName === 'INPUT'
@@ -743,7 +970,7 @@
       if (event.key === 'Enter') {
         event.preventDefault()
         void book()
-      } else if (event.key === 'e' && !typing) {
+      } else if (event.key === 'e' && !typing && pickers) {
         event.preventDefault()
         change()
       }
@@ -773,6 +1000,33 @@
   const focus = (element: HTMLElement) => {
     element.focus()
   }
+  /** Focuses a field only when focus is idle or outside the dialog: a late
+   * answer must not steal it from a control the user is in (#243). */
+  const focusIfIdle = (element: HTMLElement) => {
+    const active = document.activeElement
+    if (
+      active &&
+      active !== document.body &&
+      active !== trackElement &&
+      active.isConnected &&
+      trackElement?.contains(active)
+    )
+      return
+    element.focus()
+  }
+  /** Moves focus to the confirm field after a user-driven pick reaches it. */
+  function focusConfirmField() {
+    void tick().then(() => {
+      if (confirmOnly || step === 'confirm') descriptionInput?.focus()
+    })
+  }
+  /** Focuses the dialog itself only when no field inside claimed focus:
+   * attachments run child-first, so the description or search field has
+   * already focused by the time this runs (#243). */
+  const focusIfEmpty = (element: HTMLElement) =>
+    queueMicrotask(() => {
+      if (!element.contains(document.activeElement)) element.focus()
+    })
   const clock = (instant: string) => wallAt(instant, zone).slice(11, 16)
 </script>
 
@@ -782,10 +1036,48 @@
   {/if}
 {/snippet}
 
+<!-- A failed list read is terminal until the user asks again: an explicit
+     Retry, or the next open, never a loop (#243). -->
+{#snippet retryButton()}
+  {#if listsFailed}
+    <button type="button" onclick={onclose}>Close</button>
+    <button type="button" onclick={retryLists}>Retry</button>
+  {/if}
+{/snippet}
+
 {#snippet descriptionField()}
   <label class="description">
     Description
-    <input bind:value={text} placeholder="What did you work on?" {@attach focus} />
+    <input
+      bind:this={descriptionInput}
+      bind:value={text}
+      placeholder="What did you work on?"
+      {@attach focusIfIdle}
+    />
+  </label>
+{/snippet}
+
+<!-- Everything tca already knows about the span, editable while Clockodo
+     is still answering (#243): a slow or failed read never empties the
+     dialog, only the choice-dependent action waits. -->
+{#snippet whenFields()}
+  <div class="when">
+    <input
+      type="date"
+      aria-label="Day"
+      value={day}
+      oninput={(event) => setDay(event.currentTarget.value)}
+    />
+    <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
+    {#if occurrence}
+      <input type="date" aria-label="End date" bind:value={toDay} min={day} />
+    {/if}
+    <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
+    <span class="muted length">{duration(length)}</span>
+  </div>
+  <label class="billable">
+    <input type="checkbox" bind:checked={billable} onchange={() => (billablePicked = true)} />
+    Billable <kbd>Alt B</kbd>
   </label>
 {/snippet}
 
@@ -802,7 +1094,7 @@
   {onclose}
 >
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="track" {onkeydown} tabindex="-1" {@attach focus}>
+  <div class="track" bind:this={trackElement} {onkeydown} tabindex="-1" {@attach focusIfEmpty}>
     {#if entryTarget?.reason && entryTarget.apply === 'update'}
       <p class="path">
         {entryTarget.entry.customer} › <b>{entryTarget.entry.project ?? 'No project'}</b> ›
@@ -819,24 +1111,32 @@
       <div class="actions">
         <button type="button" onclick={onclose}>Close</button>
       </div>
-    {:else if loading}
-      <p class="muted">Asking Clockodo…</p>
-    {:else if confirmOnly && (suggestion || lastUsed || entrySeed)}
-      <p class="path">
-        {names.customer} › <b>{names.project ?? 'No project'}</b>{#if names.subproject}
-          › {names.subproject}{/if} › <b>{names.service}</b>
-      </p>
-      <p class="muted">
-        {times ? `${clock(times.start)}–${clock(times.end)}` : ''} · {duration(
-          length,
-        )}{#if billable}
-          &nbsp;·&nbsp;<span role="img" aria-label="Billable">💶</span>{/if}{entryTarget?.apply ===
-        'update'
-          ? ` · ${text}`
-          : ''}
-      </p>
+    {:else if confirmOnly && (suggestion || lastUsed || entryChoice)}
+      {#if names.customer && names.service}
+        <p class="path">
+          {names.customer} › <b>{names.project ?? 'No project'}</b>{#if names.subproject}
+            › {names.subproject}{/if} › <b>{names.service}</b>
+        </p>
+        <p class="muted">
+          {times ? `${clock(times.start)}–${clock(times.end)}` : ''} · {duration(
+            length,
+          )}{#if billable}
+            &nbsp;·&nbsp;<span role="img" aria-label="Billable">
+              💶
+            </span>{/if}{entryTarget?.apply === 'update' ? ` · ${text}` : ''}
+        </p>
+        {#if !pickers || listsFailed}
+          {@render whenFields()}
+        {/if}
+      {:else}
+        {#if !listsFailed}<p class="muted" role="status">Asking Clockodo…</p>{/if}
+        {@render whenFields()}
+      {/if}
       {#if entryTarget?.apply !== 'update'}
         {@render descriptionField()}
+      {/if}
+      {#if !pickers && !listsFailed && names.customer && names.service}
+        <p class="muted" role="status">Waiting for Clockodo’s choices before booking…</p>
       {/if}
       {#if confirmNote}<p class="muted">{confirmNote}</p>{/if}
       {#if entryTarget?.reason && entryTarget.apply === 'create'}<p class="warn" role="note">
@@ -845,10 +1145,15 @@
       {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
       <div class="actions">
         {@render deleteEntryButton()}
-        <button type="button" onclick={change}>Change…<kbd>e</kbd></button>
-        <button type="button" class="book" disabled={!bookable} onclick={book}>
-          {entryTarget?.apply === 'update' ? 'Save' : 'Book'}<kbd>Enter</kbd>
-        </button>
+        {@render retryButton()}
+        {#if pickers}
+          <button type="button" onclick={change}>Change…<kbd>e</kbd></button>
+        {/if}
+        {#if pickers}
+          <button type="button" class="book" disabled={!bookable || !choice} onclick={book}>
+            {entryTarget?.apply === 'update' ? 'Save' : 'Book'}<kbd>Enter</kbd>
+          </button>
+        {/if}
       </div>
     {:else if pickers}
       <div class="chips">
@@ -874,6 +1179,9 @@
       {#each preferenceNotices as notice (notice)}
         <p class="warn" role="note">{notice}</p>
       {/each}
+      {#if listsFailed}
+        <div class="actions">{@render retryButton()}</div>
+      {/if}
       {#if step !== 'confirm'}
         <input
           bind:value={query}
@@ -901,23 +1209,7 @@
         </ul>
       {:else}
         {@render descriptionField()}
-        <div class="when">
-          <input
-            type="date"
-            aria-label="Day"
-            value={day}
-            oninput={(event) => setDay(event.currentTarget.value)}
-          />
-          <TimeField label="Start" bind:value={from} onpick={(v) => pickedTime('start', v)} />
-          {#if occurrence}
-            <input type="date" aria-label="End date" bind:value={toDay} min={day} />
-          {/if}
-          <TimeField label="End" bind:value={to} onpick={(v) => pickedTime('end', v)} />
-          <span class="muted length">{duration(length)}</span>
-        </div>
-        <label class="billable">
-          <input type="checkbox" bind:checked={billable} /> Billable <kbd>Alt B</kbd>
-        </label>
+        {@render whenFields()}
         {#if suggestion}
           <p class="muted">
             {changed
@@ -936,8 +1228,19 @@
           </button>
         </div>
       {/if}
+    {:else}
+      {@render descriptionField()}
+      {#if !listsFailed}<p class="muted" role="status">Asking Clockodo…</p>{/if}
+      {@render whenFields()}
+      {#if overlap}<p class="warn" role="note">{overlap}</p>{/if}
+      <div class="actions">
+        {@render deleteEntryButton()}
+        {@render retryButton()}
+      </div>
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if pickerError}<p class="error" role="alert">{pickerError}</p>{/if}
+    {#if preferenceError}<p class="error" role="alert">{preferenceError}</p>{/if}
   </div>
 </Popover>
 
