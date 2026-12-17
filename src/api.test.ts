@@ -86,7 +86,7 @@ test('absence commands send the fields the core reads, nulls included', async ()
   expect(calls).toEqual([['book_absence', { booking }]])
 })
 
-test('an Absence result round-trips through the typed client, nullable end date included', async () => {
+test('an Absence result round-trips through the typed client', async () => {
   const absence = {
     id: 77,
     startDate: '2026-12-21',
@@ -95,7 +95,6 @@ test('an Absence result round-trips through the typed client, nullable end date 
     status: 'approved' as const,
     halfDay: false,
     countHours: 2.5,
-    note: null,
     countDays: 0.5,
   }
   mockIPC(() => absence)

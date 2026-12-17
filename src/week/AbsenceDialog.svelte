@@ -432,19 +432,20 @@
     font-size: 0.92em;
     color: var(--muted);
   }
+  /* Plain amber text on the surface, as the booking dialog's warning:
+   * a tint behind 13px text drops below 4.5:1 in the light theme. */
   .absence .warn {
     margin: 0;
-    padding: 6px 8px;
-    border-radius: 6px;
-    background: color-mix(in srgb, #d97706 16%, transparent);
     color: var(--warn);
+    font-size: 12.5px;
   }
   .absence .warn p {
     margin: 0;
   }
   .absence .warn ul {
     margin: 6px 0 0;
-    padding: 0;
+    padding: 6px 0 0;
+    border-top: 1px solid var(--line2);
     list-style: none;
     display: flex;
     flex-direction: column;
