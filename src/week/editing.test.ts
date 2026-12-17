@@ -307,6 +307,26 @@ test('Tab selects in time order, and Alt+arrows move a one-off on each nudge', a
   expect(screen.queryByRole('article', { current: true })).toBeNull()
 })
 
+test('r does not open a selected Event, and Enter opens it with the Title selected', async () => {
+  serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+
+  const status = document.querySelector('.status')!
+  expect(status.textContent).toContain('edit')
+  expect(status.textContent).not.toContain('rename')
+
+  await fireEvent.keyDown(window, { key: 'r' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  const title = within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement
+  expect(document.activeElement).toBe(title)
+  expect([title.selectionStart, title.selectionEnd]).toEqual([0, title.value.length])
+})
+
 test('a nudge draws at once, and quick presses accumulate on the card', async () => {
   let current = standup()
   const answers: (() => void)[] = []
