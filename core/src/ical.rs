@@ -97,15 +97,22 @@ pub struct Party {
 }
 
 impl Party {
+    /// The calendar address without its `mailto:`.
+    fn address(&self) -> &str {
+        match self.address.get(..7) {
+            Some(scheme) if scheme.eq_ignore_ascii_case("mailto:") => &self.address[7..],
+            _ => &self.address,
+        }
+    }
+
+    /// The calendar address without its `mailto:`, for display.
+    pub fn email(&self) -> String {
+        self.address().to_owned()
+    }
+
     /// Whether this party is the address `me`: `mailto:` and case aside.
     pub fn is_me(&self, me: Option<&str>) -> bool {
-        me.is_some_and(|me| {
-            let address = match self.address.get(..7) {
-                Some(scheme) if scheme.eq_ignore_ascii_case("mailto:") => &self.address[7..],
-                _ => self.address.as_str(),
-            };
-            address.eq_ignore_ascii_case(me)
-        })
+        me.is_some_and(|me| self.address().eq_ignore_ascii_case(me))
     }
 }
 
@@ -2205,15 +2212,17 @@ impl EventResource {
             .map(|location| location.0.into_owned())
     }
 
-    /// Whether this is an Invitation to `me`: organized by someone else and
-    /// naming attendees. Without an address to tell the user by, any
-    /// organized Event with attendees counts as one.
+    /// Whether this is an Invitation to `me`: organized by someone else,
+    /// naming attendees, and (when `me` tells) naming the user among them.
+    /// Without an address to tell the user by, any organized Event with
+    /// attendees counts as one.
     pub fn is_invitation(&self, me: Option<&str>) -> bool {
         let people = self.people("");
-        people
-            .organizer
-            .as_ref()
-            .is_some_and(|organizer| !people.attendees.is_empty() && !organizer.is_me(me))
+        people.organizer.as_ref().is_some_and(|organizer| {
+            !people.attendees.is_empty()
+                && !organizer.is_me(me)
+                && (me.is_none() || people.attendees.iter().any(|one| one.is_me(me)))
+        })
     }
 
     /// Whether the Event is read-only for editing in v1: it has an

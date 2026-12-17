@@ -378,6 +378,11 @@ fn candidates(form: &SetupForm) -> Result<Vec<(Url, Via)>, SetupError> {
 /// Providers that can't be discovered, by host: `(host, CalDAV URL)`. Empty in v1.
 const KNOWN_PROVIDERS: &[(&str, &str)] = &[];
 
+/// The user's address from an Account login, when the login is one.
+pub(crate) fn login_address(login: &str) -> Option<String> {
+    login.contains('@').then(|| login.to_lowercase())
+}
+
 /// Parses a URL and applies the TLS rule: https, or http to this machine only.
 pub(crate) fn checked_url(text: &str) -> Result<Url, SetupError> {
     // Checked before parsing, so not even a parse error can echo a password.

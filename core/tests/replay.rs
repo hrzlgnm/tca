@@ -571,13 +571,14 @@ fn an_invitation_delete_replays_as_a_resource_delete_not_a_reply() {
 
 #[test]
 fn an_invitation_delete_conflicts_when_the_copy_is_no_longer_an_invitation() {
-    for (name, body) in [
+    for (name, served, reason) in [
         (
             "organized by me",
             INVITATION.replace(
                 "ORGANIZER:mailto:boss@example.org",
                 "ORGANIZER:mailto:me@example.com",
             ),
+            pending::READ_ONLY,
         ),
         (
             "no attendees",
@@ -585,20 +586,26 @@ fn an_invitation_delete_conflicts_when_the_copy_is_no_longer_an_invitation() {
                 "ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@example.com\r\n",
                 "",
             ),
+            pending::READ_ONLY,
+        ),
+        (
+            "unreadable",
+            "not a calendar at all".into(),
+            pending::UNREADABLE_COPY,
         ),
     ] {
-        let body: &'static str = Box::leak(body.into());
+        let served: &'static str = Box::leak(served.into());
         let (base, _requests, extra, _guard) = scripted(vec![Exchange {
             method: "GET",
             path: "/cal/a.ics",
             status: "200 OK",
-            body,
+            body: served,
             headers: vec![("ETag", "\"1\"")],
         }]);
         let (_dir, store, mut creds, cal) = fake_store(&base);
         creds.username = "me@example.com".into();
         lock(&store)
-            .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), body.as_bytes())
+            .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), INVITATION.as_bytes())
             .unwrap();
         pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"), true).unwrap();
 
@@ -606,7 +613,7 @@ fn an_invitation_delete_conflicts_when_the_copy_is_no_longer_an_invitation() {
         assert_eq!((report.pushed, report.conflicts), (0, 1), "{name}");
         let changes = lock(&store).pending_changes().unwrap();
         assert!(
-            matches!(&changes[0].state, ChangeState::Conflict(reason) if reason == pending::READ_ONLY),
+            matches!(&changes[0].state, ChangeState::Conflict(found) if found == reason),
             "{name}: {changes:?}"
         );
         assert!(
@@ -616,6 +623,26 @@ fn an_invitation_delete_conflicts_when_the_copy_is_no_longer_an_invitation() {
             "{name}: no DELETE was attempted"
         );
     }
+}
+
+#[test]
+fn delete_anyway_keeps_the_invitation_guard() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let cal = lock(&store).add_calendar(id, "/cal/", "Fake").unwrap();
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), INVITATION.as_bytes())
+        .unwrap();
+    let change = pending::queue_delete(&mut lock(&store), &target(cal, "/cal/a.ics"), true)
+        .unwrap()
+        .unwrap();
+    pending::resolve_delete_anyway(&lock(&store), change).unwrap();
+
+    let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
+    assert_eq!(intent["force"], true, "{intent}");
+    // Forcing the race never forces a delete onto an Event that stopped
+    // being an Invitation: the replay still checks it.
+    assert_eq!(intent["invitation"], true, "{intent}");
 }
 
 #[test]

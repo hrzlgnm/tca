@@ -19,6 +19,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    account::login_address,
     ical::{Changes, Edit, EditError, EventResource, Kind, Placed, When},
     pending::{self, PendingError},
     store::{
@@ -602,9 +603,7 @@ pub fn get_due_reminders(
         if let Some(me) = calendars.get(&local.calendar).cloned().flatten() {
             let people = local.event.people(recurrence_id);
             if people.attendees.iter().any(|attendee| {
-                attendee
-                    .address
-                    .eq_ignore_ascii_case(&format!("mailto:{me}"))
+                attendee.is_me(Some(&me))
                     && attendee
                         .partstat
                         .as_deref()
@@ -671,9 +670,7 @@ pub fn get_due_reminders(
             }
             let people = local.event.people(recurrence_id);
             if people.attendees.iter().any(|attendee| {
-                attendee
-                    .address
-                    .eq_ignore_ascii_case(&format!("mailto:{me}"))
+                attendee.is_me(Some(&me))
                     && attendee
                         .partstat
                         .as_deref()
@@ -970,14 +967,14 @@ pub fn get_occurrence(
             .filter(|location| !location.is_empty()),
         original_zone: one.zone.clone(),
         organizer: people.organizer.as_ref().map(|party| PersonView {
-            email: email(&party.address),
+            email: party.email(),
             name: party.name.clone(),
         }),
         attendees: people
             .attendees
             .iter()
             .map(|party| AttendeeView {
-                email: email(&party.address),
+                email: party.email(),
                 name: party.name.clone(),
                 partstat: partstat(party.partstat.as_deref()),
                 is_me: party.is_me(me),
@@ -1982,7 +1979,6 @@ fn find_placed(local: &LocalEvent, id: &OccurrenceId, display: &TimeZone) -> Opt
 }
 
 /// What a whole-Event write may change.
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Write {
     /// The Event's own fields.
     Fields,
@@ -2145,8 +2141,7 @@ impl Context {
         for calendar in store.all_calendars()? {
             let me = logins
                 .get(&calendar.account.raw())
-                .filter(|login| login.contains('@'))
-                .map(|login| login.to_lowercase());
+                .and_then(|login| login_address(login));
             context
                 .calendar_names
                 .insert(calendar.id.raw(), calendar.effective_name().to_owned());
@@ -2273,14 +2268,6 @@ fn sort_key(one: &Placed, display: &TimeZone) -> Timestamp {
         When::AllDay { start, .. } => start
             .to_zoned_datetime(display.clone())
             .map_or(Timestamp::MIN, |zoned| zoned.timestamp()),
-    }
-}
-
-/// A calendar address without its `mailto:`.
-fn email(address: &str) -> String {
-    match address.get(..7) {
-        Some(scheme) if scheme.eq_ignore_ascii_case("mailto:") => address[7..].to_owned(),
-        _ => address.to_owned(),
     }
 }
 

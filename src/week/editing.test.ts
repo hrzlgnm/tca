@@ -1288,14 +1288,16 @@ test('an Invitation in a writable Calendar offers Delete in its details, which d
   expect(sent[0]).toEqual(['delete_event', { id: invite.id, scope: 'all', displayZone: 'UTC' }])
 })
 
-test('Delete on a selected Invitation deletes the whole resource', async () => {
+test('Delete on a selected Invitation deletes the whole resource, gone at once', async () => {
+  let releaseDelete!: () => void
+  const deleteGate = new Promise<void>((resolve) => (releaseDelete = resolve))
   const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
     isInvitation: true,
     isSeries: true,
     readOnly: true,
     id: { calendarId: 1, uid: 'Board', recurrenceId: '20261216T130000Z' },
   })
-  const sent = serve([invite], { delete_event: () => result() })
+  const sent = serve([invite], { delete_event: () => deleteGate.then(() => result()) })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Board/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
@@ -1303,6 +1305,9 @@ test('Delete on a selected Invitation deletes the whole resource', async () => {
   await waitFor(() => expect(sent).toHaveLength(1))
   expect(sent[0]).toEqual(['delete_event', { id: invite.id, scope: 'all', displayZone: 'UTC' }])
   expect(screen.queryByRole('option', { name: /^This one/ })).toBeNull()
+  // Gone at once, before the core answers.
+  expect(screen.queryByRole('article', { name: /Board/ })).toBeNull()
+  releaseDelete()
 })
 
 test('an Event I organize with attendees stays read-only, with no Delete', async () => {

@@ -3023,6 +3023,7 @@
         draft={editing.draft}
         {zone}
         calendars={writableCalendars}
+        deletable={editing.occurrence ? deletable(editing.occurrence) : false}
         onsave={saveEdit}
         ondelete={() => editing?.occurrence && remove(editing.occurrence)}
         onclose={closePopover}

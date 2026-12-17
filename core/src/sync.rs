@@ -31,7 +31,7 @@ use reqwest::blocking::Client;
 use url::Url;
 
 use crate::{
-    account::checked_url,
+    account::{checked_url, login_address},
     dav::{self, DavError, Login},
     ical::{EditError, EventResource, SplitError, is_task_only},
     intent::{Intent, SplitPhase},
@@ -1730,10 +1730,7 @@ impl Sync {
             // action. An unreadable copy can't be told, so it is not
             // deleted either.
             if invitation {
-                let me = creds
-                    .username
-                    .contains('@')
-                    .then(|| creds.username.to_lowercase());
+                let me = login_address(&creds.username);
                 match EventResource::parse(&fresh.raw) {
                     Ok(event) if event.is_invitation(me.as_deref()) => {}
                     Ok(_) => return Ok(Outcome::Conflict(pending::READ_ONLY.into())),

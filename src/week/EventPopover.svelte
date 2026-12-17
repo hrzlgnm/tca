@@ -52,6 +52,7 @@
     draft,
     zone,
     calendars,
+    deletable,
     onsave,
     ondelete,
     onclose,
@@ -64,6 +65,8 @@
     draft: Draft
     zone: string
     calendars: CalendarView[]
+    /** Whether the Occurrence may be deleted: its owner knows the Calendar. */
+    deletable: boolean
     onsave: (saved: Saved) => void
     ondelete: () => void
     onclose: () => void
@@ -169,14 +172,11 @@
   const choices = $derived(
     calendars.filter((calendar) => !calendar.gone && !calendar.readOnly && !calendar.disabled),
   )
-  const canEditReminders = $derived(
+  const calendarWritable = $derived(
     !occurrence?.calendarReadOnly &&
       !occurrence?.calendarDisabled &&
       choices.some((calendar) => calendar.id === occurrence?.id.calendarId),
   )
-  // An incoming Invitation stays read-only for editing, but may be deleted
-  // whole when its Calendar is writable, enabled and present.
-  const canDelete = $derived(!!occurrence?.isInvitation && canEditReminders)
   // Moving an Event reaches only its own Account's Calendars: the move
   // is one change, created and deleted under one Account's sync.
   const accountId = $derived(
@@ -482,7 +482,7 @@
           ? 'Its Calendar is disabled.'
           : occurrence?.calendarReadOnly
             ? 'Its Calendar is read-only.'
-            : canDelete
+            : deletable
               ? 'Only a Reply can change it; Delete removes it.'
               : 'Only a Reply can change it.'}
       </p>
@@ -499,7 +499,7 @@
           </button>
         </div>
       {/if}
-      {#if canEditReminders}
+      {#if calendarWritable}
         <div class="reminders" role="group" aria-label="Reminders">
           {#each reminderChoices as minutes}
             <button
@@ -527,9 +527,9 @@
           </button>
         </div>
       {/if}
-      {#if ontrack || canDelete}
+      {#if ontrack || deletable}
         <div class="actions">
-          {#if canDelete}
+          {#if deletable}
             <button type="button" class="delete" onclick={ondelete}>Delete</button>
           {/if}
           {#if ontrack}{@render trackButton(ontrack)}{/if}

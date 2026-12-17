@@ -272,7 +272,8 @@ pub fn queue_reply(
 /// reached the server, and `None` comes back (there is no pending change
 /// left). A Create a push already tried may have landed, so it is
 /// reconciled by the normal path: the queued delete carries its
-/// queue-time baseline like any other.
+/// queue-time baseline like any other. `invitation` marks a delete of an
+/// incoming Invitation, which replay re-checks against the server copy.
 pub fn queue_delete(
     store: &mut Store,
     target: &Target,
@@ -643,31 +644,20 @@ pub fn retry_change(store: &Store, change: ChangeId) -> Result<(), PendingError>
 /// replay — and every later reader — sees the same race decided.
 pub fn resolve_delete_anyway(store: &Store, change: ChangeId) -> Result<(), PendingError> {
     let found = find_change(store, change)?;
-    if !matches!(
-        Intent::from_stored(&found.kind, &found.intent),
-        Some(Intent::Delete { .. })
-    ) {
+    let Some(mut intent) = Intent::from_stored(&found.kind, &found.intent) else {
         return Err(PendingError::WrongState(
             "only a delete can delete anyway".into(),
         ));
+    };
+    match &mut intent {
+        Intent::Delete { force, .. } => *force = true,
+        _ => {
+            return Err(PendingError::WrongState(
+                "only a delete can delete anyway".into(),
+            ));
+        }
     }
-    let (base_etag, await_create, invitation) =
-        match Intent::from_stored(&found.kind, &found.intent) {
-            Some(Intent::Delete {
-                base_etag,
-                await_create,
-                invitation,
-                ..
-            }) => (base_etag, await_create, invitation),
-            _ => (None, false, false),
-        };
-    let (_, payload) = Intent::Delete {
-        force: true,
-        base_etag,
-        await_create,
-        invitation,
-    }
-    .to_stored();
+    let (_, payload) = intent.to_stored();
     store.set_intent(change, &payload)?;
     store.mark_pending(change)?;
     Ok(())
