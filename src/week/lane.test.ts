@@ -167,6 +167,11 @@ test('an Absence takes its covered planned time out of untracked and the planned
   expect(untracked(afternoon, [], days, 'UTC', [half])).toEqual([{ day: 0, start: 12, end: 15 }])
   // A declined request is no Absence: it covers nothing.
   expect(untracked(events, [], days, 'UTC', [absence({ status: 'declined' })])).toHaveLength(3)
+  // Home office is a working day: it covers no planned time.
+  expect(untracked(events, [], days, 'UTC', [absence({ absenceType: 8 })])).toHaveLength(3)
+  expect(dayTotals(events, [], days, 'UTC', [absence({ absenceType: 8 })])[0].planned).toBe(
+    3 * 60 * 60_000,
+  )
 })
 
 test('a half day ends at wall noon, not half the elapsed day, across a DST change (#128)', () => {

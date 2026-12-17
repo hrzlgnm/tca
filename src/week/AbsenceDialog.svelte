@@ -97,7 +97,11 @@
       return []
     }
     const from = Date.parse(zonedInstant(`${startDate}T00:00`, zone))
-    const to = Date.parse(zonedInstant(`${addDays(resolvedEnd, 1)}T00:00`, zone))
+    // A half day covers only the morning: an afternoon entry doesn't clash.
+    const to =
+      halfDay && startDate === resolvedEnd
+        ? Date.parse(zonedInstant(`${startDate}T12:00`, zone))
+        : Date.parse(zonedInstant(`${addDays(resolvedEnd, 1)}T00:00`, zone))
     return entries
       .filter((entry) => Date.parse(entry.start) < to && Date.parse(entry.end) > from)
       .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))

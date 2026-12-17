@@ -6,7 +6,7 @@
 // untracked. Pure, so the view only draws.
 
 import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
-import { absenceCovers } from './absence'
+import { absenceBlocksWork, absenceCovers } from './absence'
 import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from './layout'
 
 /** The lane's share of a day that has Time entries, on its right. */
@@ -230,9 +230,14 @@ function perDay(
   return bounds(days, zone).map((dayBounds, day) => {
     const inDay = (spans: Span[]) =>
       union(spans.map((span) => clip(span, dayBounds)).filter((span): span is Span => !!span))
+    // Only a non-working Absence covers planned time: home office and
+    // work out of office are working days, so their plan still counts.
     const covering = absences.filter(
       (absence) =>
-        absenceCovers(absence) && absence.startDate <= days[day] && days[day] <= absence.endDate,
+        absenceCovers(absence) &&
+        absenceBlocksWork(absence) &&
+        absence.startDate <= days[day] &&
+        days[day] <= absence.endDate,
     )
     const cover: Span[] = covering.map((absence) =>
       // A half day ends at wall noon, as the Absence block does: half

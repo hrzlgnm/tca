@@ -705,3 +705,18 @@ test('an overtime reduction does not block work booking', async () => {
   await fireEvent.keyDown(window, { key: 'b' })
   expect(await screen.findByRole('dialog', { name: 'Book a Time entry in Clockodo' })).toBeTruthy()
 })
+
+test('a half-day Absence only clashes with the morning', async () => {
+  const afternoon = {
+    ...mockups,
+    start: '2026-12-14T14:00:00Z',
+    end: '2026-12-14T15:00:00Z',
+  }
+  serve({ tracker: ada, entries: [afternoon] })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  expect(screen.getByText(/already have tracked time/)).toBeTruthy()
+  await fireEvent.click(screen.getByLabelText(/Half day/))
+  await waitFor(() => expect(screen.queryByText(/already have tracked time/)).toBeNull())
+})
