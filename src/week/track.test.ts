@@ -6,6 +6,7 @@ import type { Choice, Pickers, TimeEntryView } from '../api'
 import {
   allowedServices,
   bookedText,
+  createChoiceCache,
   overlapText,
   singletonService,
   stepsFor,
@@ -202,5 +203,88 @@ describe('the booked toast', () => {
   it('says "Updated" after an edit or a move, never "Booked"', () => {
     const stored = entry('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z', 'tca', 'Development')
     expect(bookedText(stored, 'Updated')).toBe('Updated 1h · tca · Development · billable')
+  })
+})
+
+describe('the choice cache (#243)', () => {
+  it('shares one read per list and reuses its answer', async () => {
+    let reads = 0
+    let resolve!: (value: Pickers) => void
+    const cache = createChoiceCache({
+      pickers: () => {
+        reads++
+        return new Promise<Pickers>((done) => (resolve = done))
+      },
+      preferences: () => Promise.resolve([]),
+    })
+    const first = cache.readPickers('booking')
+    const second = cache.readPickers('booking')
+    expect(reads).toBe(1)
+    resolve(pickers)
+    await expect(first).resolves.toBe(pickers)
+    await expect(second).resolves.toBe(pickers)
+    // A warm answer reads nothing more.
+    await expect(cache.readPickers('booking')).resolves.toBe(pickers)
+    expect(reads).toBe(1)
+    // Editing and booking cache separately.
+    void cache.readPickers('full')
+    expect(reads).toBe(2)
+  })
+
+  it('re-reads after a rejection from a replaced generation', async () => {
+    const reads: { resolve: (value: Pickers) => void; reject: (err: unknown) => void }[] = []
+    const cache = createChoiceCache({
+      pickers: () => new Promise<Pickers>((resolve, reject) => reads.push({ resolve, reject })),
+      preferences: () => Promise.resolve([]),
+    })
+    const read = cache.readPickers('booking')
+    cache.invalidate()
+    reads[0].reject(new Error('old login'))
+    // The discarded failure starts a current read instead of resolving null.
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(reads).toHaveLength(2)
+    reads[1].resolve(pickers)
+    await expect(read).resolves.toBe(pickers)
+  })
+
+  it('reports the replacement read’s failure', async () => {
+    const reads: { resolve: (value: Pickers) => void; reject: (err: unknown) => void }[] = []
+    const cache = createChoiceCache({
+      pickers: () => new Promise<Pickers>((resolve, reject) => reads.push({ resolve, reject })),
+      preferences: () => Promise.resolve([]),
+    })
+    const read = cache.readPickers('booking')
+    cache.invalidate()
+    reads[0].resolve(pickers)
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(reads).toHaveLength(2)
+    reads[1].reject(new Error('current boom'))
+    await expect(read).rejects.toThrow('current boom')
+  })
+
+  it('re-reads instead of returning an answer from a replaced generation', async () => {
+    const answers: ((value: Pickers) => void)[] = []
+    const cache = createChoiceCache({
+      pickers: () => new Promise<Pickers>((resolve) => answers.push(resolve)),
+      preferences: () => Promise.resolve([]),
+    })
+    const first = cache.readPickers('booking')
+    cache.invalidate()
+    const second = cache.readPickers('booking')
+    expect(answers).toHaveLength(2)
+    answers[1](pickers)
+    await expect(second).resolves.toBe(pickers)
+    // The old answer is dropped and joins the current one, reading no more.
+    answers[0](pickers)
+    await expect(first).resolves.toBe(pickers)
+    expect(answers).toHaveLength(2)
+  })
+
+  it('still reports the current generation’s failure', async () => {
+    const cache = createChoiceCache({
+      pickers: () => Promise.reject(new Error('boom')),
+      preferences: () => Promise.resolve([]),
+    })
+    await expect(cache.readPickers('booking')).rejects.toThrow('boom')
   })
 })

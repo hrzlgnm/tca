@@ -23,7 +23,10 @@
     createEvent,
     deleteEvent,
     getOccurrence,
+    getClockodoBookingPickers,
+    getClockodoPickers,
     getClockodoStatus,
+    getCustomerBookingPreferences,
     acknowledgeSyncOutcome,
     getRange,
     getSyncActivity,
@@ -105,6 +108,7 @@
   import {
     bookedText,
     choiceOfEntry,
+    createChoiceCache,
     overlapText,
     type PendingFailure,
     type RequestedEntry,
@@ -289,6 +293,21 @@
   const projectedIds = $derived(new Set(pendingProjections.map((one) => one.id)))
   /** The Clockodo Time tracker, `null` when none is connected. */
   let tracker = $state<TimeTrackerStatus | null>(null)
+  /** The tracking dialog's choice lists for this login (#243): a
+   * presentation cache, never authoritative, dropped whenever Clockodo's
+   * data may have changed. */
+  const choiceCache = createChoiceCache({
+    pickers: (kind) => (kind === 'full' ? getClockodoPickers() : getClockodoBookingPickers()),
+    preferences: () => getCustomerBookingPreferences(),
+  })
+  // The Accounts popover can change Customer booking preferences or the
+  // login itself: coming back to the calendar drops the cached choices.
+  let wasPaused = untrack(() => paused)
+  $effect(() => {
+    const nowPaused = paused
+    if (wasPaused && !nowPaused) choiceCache.invalidate()
+    untrack(() => (wasPaused = nowPaused))
+  })
   // The week view (`w` cycles it), remembered across starts (#134):
   // Calendar, Calendar + Time entries, or Time entries alone.
   type WeekViewMode = 'calendar' | 'combined' | 'entries'
@@ -1103,6 +1122,8 @@
   function booked(result: Booked, key: number | null) {
     settle(key)
     tracking = null
+    // The lists and last-used choice may have moved with this booking.
+    choiceCache.invalidate()
     timeEntries = [...timeEntries.filter((entry) => entry.id !== result.entry.id), result.entry]
     // This answer, and only it, confirms the entry it named (#241 review).
     settledEntryIds = new Set(settledEntryIds).add(result.entry.id)
@@ -1166,6 +1187,7 @@
   /** An edit landed (#126). */
   function edited(result: Booked) {
     tracking = null
+    choiceCache.invalidate()
     say(bookedText(result.entry, 'Updated'))
     load()
   }
@@ -1182,6 +1204,7 @@
     deletingEntries = next
     timeEntries = timeEntries.filter((entry) => entry.id !== entryId)
     tracking = null
+    choiceCache.invalidate()
     say('Deleted the Time entry')
     // The reload below is newer than any pull begun before this answer.
     load()
@@ -1988,6 +2011,8 @@
       await resync()
       return
     }
+    // A drop is a booking or an edit too: the next dialog reads again.
+    choiceCache.invalidate()
     // Awaited: a queued second drop re-reads the entry as this one
     // left it, never the stale pre-move fields (#126 review).
     await load()
@@ -2563,6 +2588,9 @@
     const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, () => load())
     const stopEntries = onCoreEvent(CoreEvent.timeEntriesChanged, () => load())
     const stopTracker = onCoreEvent(CoreEvent.clockodoChanged, async () => {
+      // Another login (or none): the old account's choices never show.
+      choiceCache.invalidate()
+      tracking = null
       await readTracker()
       void load()
     })
@@ -3188,6 +3216,7 @@
         target={tracking.target}
         entries={advisoryEntries}
         {zone}
+        choices={choiceCache}
         onpending={project}
         onbooked={booked}
         onedited={edited}
