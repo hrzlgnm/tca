@@ -649,8 +649,9 @@ impl ReminderSource {
                     continue;
                 }
             }
-            if let Some(span) = reminder_span(local, recurrence_id, &display, from, to) {
-                if span.1 <= to {
+            let span = reminder_span(local, recurrence_id, &display, from, to);
+            if let Some((_, end)) = span {
+                if end <= to {
                     continue;
                 }
             } else if local
@@ -667,7 +668,6 @@ impl ReminderSource {
                 action.trigger_at,
             );
             if seen.insert(key) {
-                let span = reminder_span(local, recurrence_id, &display, from, to);
                 found.push(ReminderView {
                     calendar_id: local.calendar.raw(),
                     uid: action.uid.clone(),
