@@ -24,7 +24,8 @@ use crate::{
     pending::{self, PendingError},
     store::{
         CALENDAR_COLORS, CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError,
-        StoredCalendar, StoredTimeCustomerColor, StoredTimeEntry, Target,
+        StoredAccount, StoredCalendar, StoredReminderAction, StoredTimeCustomerColor,
+        StoredTimeEntry, Target,
     },
 };
 
@@ -559,178 +560,230 @@ pub fn get_due_reminders(
     to_instant: &str,
     zone_name: &str,
 ) -> Result<Vec<ReminderView>, ApiError> {
-    let display = display_zone(zone_name)?;
-    let from: Timestamp = from_instant
-        .parse()
-        .map_err(|err| ApiError::validation(format!("bad from instant: {err}")))?;
-    let to: Timestamp = to_instant
-        .parse()
-        .map_err(|err| ApiError::validation(format!("bad to instant: {err}")))?;
+    ReminderSource::read(store)?.due(from_instant, to_instant, zone_name)
+}
 
-    let mut addresses = HashMap::new();
-    for account in store.accounts()? {
-        addresses.insert(account.id, account_addresses(&account));
-    }
-    let mut calendars = HashMap::new();
-    for calendar in store.all_calendars()? {
-        if !calendar.gone && !calendar.disabled && !calendar.hidden {
-            calendars.insert(
-                calendar.id,
-                addresses
-                    .get(&calendar.account)
-                    .cloned()
-                    .unwrap_or_default(),
-            );
-        }
+/// What Reminder planning reads from the store, taken once: a plan over a
+/// long window (the startup catch-up spans a year) expands every Event, and
+/// must not hold the store for that whole time.
+pub struct ReminderSource {
+    accounts: Vec<StoredAccount>,
+    calendars: Vec<StoredCalendar>,
+    actions: Vec<StoredReminderAction>,
+    events: Vec<LocalEvent>,
+}
+
+impl ReminderSource {
+    pub fn read(store: &Store) -> Result<Self, ApiError> {
+        Ok(Self {
+            accounts: store.accounts()?,
+            calendars: store.all_calendars()?,
+            actions: store.reminder_actions()?,
+            events: store.local_events()?,
+        })
     }
 
-    let mut found = Vec::new();
-    let mut seen = HashSet::new();
-    let actions = store.reminder_actions()?;
-    for action in &actions {
-        if action.action != "snooze" {
-            continue;
+    /// The Reminders due in `[from_instant, to_instant)`.
+    pub fn due(
+        &self,
+        from_instant: &str,
+        to_instant: &str,
+        zone_name: &str,
+    ) -> Result<Vec<ReminderView>, ApiError> {
+        let display = display_zone(zone_name)?;
+        let from: Timestamp = from_instant
+            .parse()
+            .map_err(|err| ApiError::validation(format!("bad from instant: {err}")))?;
+        let to: Timestamp = to_instant
+            .parse()
+            .map_err(|err| ApiError::validation(format!("bad to instant: {err}")))?;
+
+        let mut addresses = HashMap::new();
+        for account in &self.accounts {
+            addresses.insert(account.id, account_addresses(account));
         }
-        let Some(until) = action.snooze_until else {
-            continue;
-        };
-        if until < from.as_second() || until >= to.as_second() {
-            continue;
-        }
-        let Some(local) = store.local_events()?.into_iter().find(|local| {
-            local.event.uid() == action.uid && calendars.contains_key(&local.calendar)
-        }) else {
-            continue;
-        };
-        let recurrence_id = action.recurrence_id.as_str();
-        if local.event.occurrence_cancelled(recurrence_id) {
-            continue;
-        }
-        if let Some(me) = calendars.get(&local.calendar) {
-            let people = local.event.people(recurrence_id);
-            if people.attendees.iter().any(|attendee| {
-                attendee.is_me(me)
-                    && attendee
-                        .partstat
-                        .as_deref()
-                        .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
-            }) {
-                continue;
+        let mut calendars = HashMap::new();
+        for calendar in &self.calendars {
+            if !calendar.gone && !calendar.disabled && !calendar.hidden {
+                calendars.insert(
+                    calendar.id,
+                    addresses
+                        .get(&calendar.account)
+                        .cloned()
+                        .unwrap_or_default(),
+                );
             }
         }
-        if let Some(span) = reminder_span(&local, recurrence_id, &display, from, to) {
-            if span.1 <= to {
+
+        let mut found = Vec::new();
+        let mut seen = HashSet::new();
+        let actions = &self.actions;
+        for action in actions {
+            if action.action != "snooze" {
                 continue;
             }
-        } else if local
-            .event
-            .times()
-            .and_then(|(_, end)| Timestamp::from_second(end).ok())
-            .is_some_and(|end| end <= to)
-        {
-            continue;
-        }
-        let key = (
-            action.uid.clone(),
-            (!action.recurrence_id.is_empty()).then(|| action.recurrence_id.clone()),
-            action.trigger_at,
-        );
-        if seen.insert(key) {
-            found.push(ReminderView {
-                calendar_id: local.calendar.raw(),
-                uid: action.uid.clone(),
-                recurrence_id: (!action.recurrence_id.is_empty())
-                    .then(|| action.recurrence_id.clone()),
-                trigger_at: Timestamp::from_second(action.trigger_at)
-                    .ok()
-                    .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
-                    .unwrap_or_default(),
-                title: local.event.summary().unwrap_or(action.uid.clone()),
-                location: local.event.location(action.recurrence_id.as_str()),
-                meeting_url: meeting_url(&local.event.to_bytes()),
-                start_at: reminder_span(&local, recurrence_id, &display, from, to).and_then(
-                    |(start, _)| {
-                        Timestamp::from_second(start.as_second())
-                            .ok()
-                            .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
-                    },
-                ),
-                end_at: reminder_span(&local, recurrence_id, &display, from, to).and_then(
-                    |(_, end)| {
-                        Timestamp::from_second(end.as_second())
-                            .ok()
-                            .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
-                    },
-                ),
-            });
-        }
-    }
-    for local in store.local_events()? {
-        let Some(me) = calendars.get(&local.calendar) else {
-            continue;
-        };
-        for reminder in local.event.reminders(from..to, &display) {
-            let recurrence_id = reminder.recurrence_id.as_deref().unwrap_or("");
+            let Some(until) = action.snooze_until else {
+                continue;
+            };
+            if until < from.as_second() || until >= to.as_second() {
+                continue;
+            }
+            let Some(local) = self.events.iter().find(|local| {
+                local.event.uid() == action.uid && calendars.contains_key(&local.calendar)
+            }) else {
+                continue;
+            };
+            let recurrence_id = action.recurrence_id.as_str();
             if local.event.occurrence_cancelled(recurrence_id) {
                 continue;
             }
-            let people = local.event.people(recurrence_id);
-            if people.attendees.iter().any(|attendee| {
-                attendee.is_me(me)
-                    && attendee
-                        .partstat
-                        .as_deref()
-                        .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
-            }) {
-                continue;
+            if let Some(me) = calendars.get(&local.calendar) {
+                let people = local.event.people(recurrence_id);
+                if people.attendees.iter().any(|attendee| {
+                    attendee.is_me(me)
+                        && attendee
+                            .partstat
+                            .as_deref()
+                            .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
+                }) {
+                    continue;
+                }
             }
-            if let Some((_, end)) = reminder_span(&local, recurrence_id, &display, from, to)
-                && end <= to
+            let span = reminder_span(local, recurrence_id, &display, from, to);
+            if let Some((_, end)) = span {
+                if end <= to {
+                    continue;
+                }
+            } else if local
+                .event
+                .times()
+                .and_then(|(_, end)| Timestamp::from_second(end).ok())
+                .is_some_and(|end| end <= to)
             {
                 continue;
             }
-            if let Some(action) = actions.iter().find(|action| {
-                action.uid == local.event.uid()
-                    && action.recurrence_id == recurrence_id
-                    && action.trigger_at == reminder.at.as_second()
-            }) {
-                match action.action.as_str() {
-                    "dismiss" | "fired" => continue,
-                    "snooze"
-                        if action
-                            .snooze_until
-                            .is_some_and(|until| until > to.as_second()) =>
-                    {
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
             let key = (
-                local.event.uid().to_owned(),
-                reminder.recurrence_id.clone(),
-                reminder.at.as_second(),
+                action.uid.clone(),
+                (!action.recurrence_id.is_empty()).then(|| action.recurrence_id.clone()),
+                action.trigger_at,
             );
-            if !seen.insert(key) {
+            if seen.insert(key) {
+                found.push(ReminderView {
+                    calendar_id: local.calendar.raw(),
+                    uid: action.uid.clone(),
+                    recurrence_id: (!action.recurrence_id.is_empty())
+                        .then(|| action.recurrence_id.clone()),
+                    trigger_at: Timestamp::from_second(action.trigger_at)
+                        .ok()
+                        .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+                        .unwrap_or_default(),
+                    title: local.event.summary().unwrap_or(action.uid.clone()),
+                    location: local.event.location(action.recurrence_id.as_str()),
+                    meeting_url: meeting_url(&local.event.to_bytes()),
+                    start_at: span
+                        .map(|(start, _)| start.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                    end_at: span.map(|(_, end)| end.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                });
+            }
+        }
+        for local in &self.events {
+            let Some(me) = calendars.get(&local.calendar) else {
+                continue;
+            };
+            let reminders = local.event.reminders(from..to, &display);
+            if reminders.is_empty() {
                 continue;
             }
-            found.push(ReminderView {
-                calendar_id: local.calendar.raw(),
-                uid: local.event.uid().to_owned(),
-                recurrence_id: reminder.recurrence_id.clone(),
-                trigger_at: reminder.at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
-                title: reminder.summary,
-                location: local.event.location(recurrence_id),
-                meeting_url: meeting_url(&local.event.to_bytes()),
-                start_at: reminder_span(&local, recurrence_id, &display, from, to)
-                    .map(|(start, _)| start.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
-                end_at: reminder_span(&local, recurrence_id, &display, from, to)
-                    .map(|(_, end)| end.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
-            });
+            // Serializing the Event costs as much as parsing it; read it
+            // once per Event, and only if a Reminder is actually shown.
+            let mut meeting: Option<Option<String>> = None;
+            for reminder in reminders {
+                let recurrence_id = reminder.recurrence_id.as_deref().unwrap_or("");
+                if local.event.occurrence_cancelled(recurrence_id) {
+                    continue;
+                }
+                let people = local.event.people(recurrence_id);
+                if people.attendees.iter().any(|attendee| {
+                    attendee.is_me(me)
+                        && attendee
+                            .partstat
+                            .as_deref()
+                            .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
+                }) {
+                    continue;
+                }
+                // A settled Reminder (shown, dismissed) needs no span: the
+                // expansion below may walk the whole Series.
+                if let Some(action) = actions.iter().find(|action| {
+                    action.uid == local.event.uid()
+                        && action.recurrence_id == recurrence_id
+                        && action.trigger_at == reminder.at.as_second()
+                }) {
+                    match action.action.as_str() {
+                        "dismiss" | "fired" => continue,
+                        "snooze"
+                            if action
+                                .snooze_until
+                                .is_some_and(|until| until > to.as_second()) =>
+                        {
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                // One expansion per Reminder: `reminder_span` may walk the
+                // whole Series, so asking it once and reusing the answer
+                // keeps a long plan from expanding the same Event five times.
+                let span = reminder_span(local, recurrence_id, &display, from, to);
+                if let Some((_, end)) = span
+                    && end <= to
+                {
+                    continue;
+                }
+                let key = (
+                    local.event.uid().to_owned(),
+                    reminder.recurrence_id.clone(),
+                    reminder.at.as_second(),
+                );
+                if !seen.insert(key) {
+                    continue;
+                }
+                found.push(ReminderView {
+                    calendar_id: local.calendar.raw(),
+                    uid: local.event.uid().to_owned(),
+                    recurrence_id: reminder.recurrence_id.clone(),
+                    trigger_at: reminder.at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                    title: reminder.summary,
+                    location: local.event.location(recurrence_id),
+                    meeting_url: meeting
+                        .get_or_insert_with(|| meeting_url(&local.event.to_bytes()))
+                        .clone(),
+                    start_at: span
+                        .map(|(start, _)| start.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                    end_at: span.map(|(_, end)| end.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                });
+            }
         }
+        found.sort_by(|a, b| a.trigger_at.cmp(&b.trigger_at).then(a.uid.cmp(&b.uid)));
+        Ok(found)
     }
-    found.sort_by(|a, b| a.trigger_at.cmp(&b.trigger_at).then(a.uid.cmp(&b.uid)));
-    Ok(found)
+
+    /// The Snooze deadline this source holds for `reminder`, when the plan
+    /// delivered a Snooze: settling it may record the Reminder as fired,
+    /// unless the user acted again meanwhile.
+    pub fn delivered_snooze(&self, reminder: &ReminderView) -> Option<i64> {
+        let trigger = reminder.trigger_at.parse::<Timestamp>().ok()?.as_second();
+        self.actions
+            .iter()
+            .find(|action| {
+                action.calendar.raw() == reminder.calendar_id
+                    && action.uid == reminder.uid
+                    && action.recurrence_id == reminder.recurrence_id.as_deref().unwrap_or("")
+                    && action.trigger_at == trigger
+                    && action.action == "snooze"
+            })?
+            .snooze_until
+    }
 }
 
 /// Snoozes one Reminder locally for five minutes or the requested deadline.
@@ -761,21 +814,41 @@ pub fn snooze_reminder(
 }
 
 /// Records that a Reminder was fired once, so later ticks do not repeat it.
+/// `delivered_snooze` is the Snooze deadline the delivering plan read from
+/// the store, if it delivered a Snooze: that Snooze is settled. A Snooze or
+/// Dismiss recorded since then is a newer decision (a notification button,
+/// while a long plan ran unlocked) and is kept.
 pub fn mark_reminder_fired(
     store: &Store,
     calendar_id: i64,
     uid: &str,
     recurrence_id: Option<&str>,
     trigger_at: &str,
+    delivered_snooze: Option<i64>,
 ) -> Result<(), ApiError> {
     let trigger: Timestamp = trigger_at
         .parse()
         .map_err(|err| ApiError::validation(format!("bad trigger instant: {err}")))?;
+    let calendar = CalendarId::from_raw(calendar_id);
+    let recurrence_id = recurrence_id.unwrap_or_default();
+    if let Some(action) =
+        store.reminder_action(calendar, uid, recurrence_id, trigger.as_second())?
+    {
+        let newer = match action.action.as_str() {
+            // A plan never delivers a Dismiss, so a recorded one is newer.
+            "dismiss" => true,
+            "snooze" => action.snooze_until != delivered_snooze,
+            _ => false,
+        };
+        if newer {
+            return Ok(());
+        }
+    }
     store
         .set_reminder_action(
-            CalendarId::from_raw(calendar_id),
+            calendar,
             uid,
-            recurrence_id.unwrap_or_default(),
+            recurrence_id,
             trigger.as_second(),
             "fired",
             None,
@@ -813,17 +886,37 @@ pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiErro
     let window = range_window(&query.from_date, &query.to_date, &query.display_zone)?;
 
     let context = Context::of(store)?;
-    let mut placed = Vec::new();
-    for local in store.local_events()? {
-        if !query.calendar_ids.contains(&local.calendar.raw()) {
-            continue;
-        }
-        let facts = context.facts(&local);
-        for one in local.event.placed(window.clone(), &display) {
-            let at = sort_key(&one, &display);
-            placed.push((at, view(&local, &one, &facts, &display)));
-        }
-    }
+    // Every Event expands independently, and each expansion can walk its
+    // whole Series: spread them over the available cores. The final sort
+    // keeps the answer in time order whatever the chunking.
+    let events: Vec<LocalEvent> = store
+        .local_events()?
+        .into_iter()
+        .filter(|local| query.calendar_ids.contains(&local.calendar.raw()))
+        .collect();
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .min(events.len());
+    let mut placed: Vec<(Timestamp, OccurrenceView)> = if workers <= 1 {
+        expand_events(&events, &context, &window, &display)
+    } else {
+        let chunk = events.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            events
+                .chunks(chunk)
+                .map(|part| {
+                    let window = window.clone();
+                    let context = &context;
+                    let display = &display;
+                    scope.spawn(move || expand_events(part, context, &window, display))
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .flat_map(|handle| handle.join().expect("Event expansion panicked"))
+                .collect()
+        })
+    };
     placed.sort_by_key(|(at, _)| *at);
     let time_entries = if query.include_time_entries {
         Some(time_entries(store, &window)?)
@@ -834,6 +927,24 @@ pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiErro
         occurrences: placed.into_iter().map(|(_, view)| view).collect(),
         time_entries,
     })
+}
+
+/// The Occurrences of `events` overlapping `window`, with the key they sort by.
+fn expand_events(
+    events: &[LocalEvent],
+    context: &Context,
+    window: &std::ops::Range<Timestamp>,
+    display: &TimeZone,
+) -> Vec<(Timestamp, OccurrenceView)> {
+    let mut placed = Vec::new();
+    for local in events {
+        let facts = context.facts(local);
+        for one in local.event.placed(window.clone(), display) {
+            let at = sort_key(&one, display);
+            placed.push((at, view(local, &one, &facts, display)));
+        }
+    }
+    placed
 }
 
 /// The cached Time entries overlapping `window`, clipped to it.

@@ -1836,6 +1836,36 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The recorded action for one Reminder identity, if any.
+    pub fn reminder_action(
+        &self,
+        calendar: CalendarId,
+        uid: &str,
+        recurrence_id: &str,
+        trigger_at: i64,
+    ) -> Result<Option<StoredReminderAction>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT calendar_id, uid, recurrence_id, trigger_at, action, snooze_until
+                 FROM reminder_actions
+                 WHERE calendar_id = ?1 AND uid = ?2 AND recurrence_id = ?3
+                   AND trigger_at = ?4",
+                params![calendar.raw(), uid, recurrence_id, trigger_at],
+                |row| {
+                    Ok(StoredReminderAction {
+                        calendar: CalendarId::from_raw(row.get(0)?),
+                        uid: row.get(1)?,
+                        recurrence_id: row.get(2)?,
+                        trigger_at: row.get(3)?,
+                        action: row.get(4)?,
+                        snooze_until: row.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     /// Where a Calendar's sync stands; empty when it never synced.
     pub fn sync_state(&self, calendar: CalendarId) -> Result<SyncState, StoreError> {
         Ok(self

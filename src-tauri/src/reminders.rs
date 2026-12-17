@@ -13,6 +13,7 @@ use jiff::Timestamp;
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_notification::{Action, ActionPerformed, ActionType, NotificationExt};
 use tca_core::contract::{self, ApiError, ErrorKind, OccurrenceId, ReminderView};
+use tca_core::store::{CalendarId, Store};
 
 use crate::accounts::{Accounts, lock};
 
@@ -132,25 +133,38 @@ fn plan(
     from: Timestamp,
     to: Timestamp,
 ) {
-    let Ok(store) = accounts.store.as_ref() else {
-        return;
-    };
-    let store = lock(store);
-    let Ok(reminders) = contract::get_due_reminders(
-        &store,
-        &format_instant(from),
-        &format_instant(to),
-        &display_zone(),
-    ) else {
-        return;
-    };
-    drop(store);
-
-    if reminders.len() > 3 {
+    // The startup catch-up spans a year, and expanding every Event over it
+    // takes seconds: take the store's data once and plan after releasing it,
+    // so the week view's reads are never stuck behind Reminder planning.
+    let source = {
         let Ok(store) = accounts.store.as_ref() else {
             return;
         };
         let store = lock(store);
+        contract::ReminderSource::read(&store)
+    };
+    let Ok(source) = source else {
+        return;
+    };
+    let Ok(reminders) = source.due(&format_instant(from), &format_instant(to), &display_zone())
+    else {
+        return;
+    };
+
+    // The Snooze this plan delivered, if any, is settled; a Snooze or
+    // Dismiss recorded since the snapshot is newer and stays.
+    let settle = |store: &Store, reminder: &ReminderView| {
+        let _ = contract::mark_reminder_fired(
+            store,
+            reminder.calendar_id,
+            &reminder.uid,
+            reminder.recurrence_id.as_deref(),
+            &reminder.trigger_at,
+            source.delivered_snooze(reminder),
+        );
+    };
+
+    if reminders.len() > 3 {
         let id = runtime.id();
         runtime.remember_summary(id);
         if app
@@ -163,35 +177,17 @@ fn plan(
             .is_ok()
         {
             for reminder in &reminders {
-                let _ = contract::mark_reminder_fired(
-                    &store,
-                    reminder.calendar_id,
-                    &reminder.uid,
-                    reminder.recurrence_id.as_deref(),
-                    &reminder.trigger_at,
-                );
+                let Ok(store) = accounts.store.as_ref() else {
+                    return;
+                };
+                let store = lock(store);
+                settle(&store, reminder);
             }
         }
         return;
     }
 
-    let Ok(store) = accounts.store.as_ref() else {
-        return;
-    };
-    let store = lock(store);
-    for reminder in reminders {
-        let id = runtime.id();
-        runtime.remember(
-            id,
-            Identity {
-                calendar_id: reminder.calendar_id,
-                uid: reminder.uid.clone(),
-                recurrence_id: reminder.recurrence_id.clone(),
-                trigger_at: reminder.trigger_at.clone(),
-                meeting_url: reminder.meeting_url.clone(),
-                start_at: reminder.start_at.clone(),
-            },
-        );
+    for reminder in &reminders {
         let mut parts = Vec::new();
         if let (Some(start), Some(end)) = (&reminder.start_at, &reminder.end_at) {
             let zone_name = display_zone();
@@ -210,11 +206,38 @@ fn plan(
             parts.push(location.clone());
         }
         let body = parts.join(" · ");
+        let Ok(store) = accounts.store.as_ref() else {
+            return;
+        };
+        // Held across the check, the dispatch and the settle: a Calendar
+        // hidden, disabled or removed meanwhile must not still surface its
+        // Event, and settling must see no newer Snooze or Dismiss.
+        let store = lock(store);
+        let eligible = store
+            .calendar(CalendarId::from_raw(reminder.calendar_id))
+            .ok()
+            .flatten()
+            .is_some_and(|calendar| !calendar.gone && !calendar.disabled && !calendar.hidden);
+        if !eligible {
+            continue;
+        }
+        let id = runtime.id();
+        runtime.remember(
+            id,
+            Identity {
+                calendar_id: reminder.calendar_id,
+                uid: reminder.uid.clone(),
+                recurrence_id: reminder.recurrence_id.clone(),
+                trigger_at: reminder.trigger_at.clone(),
+                meeting_url: reminder.meeting_url.clone(),
+                start_at: reminder.start_at.clone(),
+            },
+        );
         let mut builder = app
             .notification()
             .builder()
             .id(id)
-            .title(reminder.title)
+            .title(reminder.title.clone())
             .action_type_id(if reminder.meeting_url.is_some() {
                 "tca-reminder-meeting"
             } else {
@@ -224,13 +247,7 @@ fn plan(
             builder = builder.body(body);
         }
         if builder.show().is_ok() {
-            let _ = contract::mark_reminder_fired(
-                &store,
-                reminder.calendar_id,
-                &reminder.uid,
-                reminder.recurrence_id.as_deref(),
-                &reminder.trigger_at,
-            );
+            settle(&store, reminder);
         }
     }
 }
