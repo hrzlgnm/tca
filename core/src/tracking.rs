@@ -1066,6 +1066,7 @@ pub fn book_absence(
             note: valid.note.clone(),
             public_note: valid.public_note.clone(),
         },
+        booked_for,
     )?;
     if booked_for != Some(booked_as) {
         return Err(ApiError::new(
@@ -1111,16 +1112,24 @@ pub fn book_absence(
                 ),
             ));
         }
-        store.record_absence(&made).map_err(|_| {
-            ApiError::new(
-                ErrorKind::BookingUncertain,
-                format!(
-                    "Clockodo created Absence #{} but it could not be recorded locally; \
-                     refresh the lane instead of booking again",
-                    made.id
-                ),
-            )
-        })?;
+        // The adopted row may already be there, and newer (approved since
+        // the POST): never overwrite it with the POST's older status.
+        if store
+            .absences_overlapping(&made.since, &made.until)?
+            .iter()
+            .all(|one| one.id != made.id)
+        {
+            store.record_absence(&made).map_err(|_| {
+                ApiError::new(
+                    ErrorKind::BookingUncertain,
+                    format!(
+                        "Clockodo created Absence #{} but it could not be recorded locally; \
+                         refresh the lane instead of booking again",
+                        made.id
+                    ),
+                )
+            })?;
+        }
     }
     Ok(contract::absence_view(made))
 }

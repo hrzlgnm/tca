@@ -1196,8 +1196,16 @@ impl TimeTracker {
         let first_year: i64 = since.strftime("%Y").to_string().parse().unwrap_or(0);
         let last_year: i64 = until.strftime("%Y").to_string().parse().unwrap_or(0);
         let years: Vec<i64> = (first_year.saturating_sub(1)..=last_year).collect();
+        let mut absence_login_refused = false;
         let absences = match self.api.absences(login, tracker.user_id, &years) {
             Ok(absences) => Some(absences),
+            // The same refusal a Time-entry read gets: a warm picker cache
+            // must not hide that the key is refused.
+            Err(TrackerError::WrongLogin) => {
+                absence_login_refused =
+                    self.refused(store, &tracker, &api_key, Some(generation))?;
+                None
+            }
             Err(err) => {
                 eprintln!("tca: Clockodo Absences unavailable; keeping cache: {err}");
                 None
@@ -1218,6 +1226,11 @@ impl TimeTracker {
         }
         if let Some(absences) = absences {
             changed |= store.replace_absences(&years, &absences)?;
+        }
+        // The Absence read was refused: the good Time-entry answer above is
+        // kept, but the tracker needs login, as after a refused entry read.
+        if absence_login_refused {
+            return Ok(Refresh::LoggedOut);
         }
         Ok(if changed {
             Refresh::Changed
@@ -1604,11 +1617,22 @@ impl TimeTracker {
         &self,
         store: &Mutex<Store>,
         absence: &NewAbsence,
+        for_user: Option<i64>,
     ) -> Result<(StoredAbsence, i64), TrackerError> {
         self.with_login(store, |login, tracker| {
+            // The login the booking started under: if a reconnect replaced
+            // it before this resolution, send nothing, so Clockodo never
+            // stores the Absence under the replacement login.
+            if for_user != Some(tracker.user_id) {
+                return Err(TrackerError::Refused(
+                    "Clockodo was reconnected while booking; nothing was sent, try again".into(),
+                ));
+            }
+            // A malformed date (a direct Rust caller can send one) yields no
+            // year filter instead of a panic.
             let years: Vec<i64> = [absence.since.as_str(), absence.resolved_until()]
                 .iter()
-                .filter_map(|date| date[..4].parse().ok())
+                .filter_map(|date| date.get(..4)?.parse().ok())
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
                 .collect();
@@ -1655,9 +1679,10 @@ impl TimeTracker {
                         .find(|one| !known_ids.contains(&one.id) && absence.matches(one))
                     {
                         Some(made) => made,
-                        // Read back and absent: the POST proved not to
-                        // have landed, so booking again is safe.
-                        None => return Err(TrackerError::Unreachable(what)),
+                        // No match does not prove the POST failed (the
+                        // answer was lost, the listing may lag): never
+                        // invite a second POST.
+                        None => return Err(TrackerError::Uncertain(what)),
                     }
                 }
                 Err(err) => return Err(err),

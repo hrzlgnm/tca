@@ -1656,7 +1656,7 @@ fn a_lost_absence_answer_resyncs_instead_of_posting_twice() {
 }
 
 #[test]
-fn a_lost_absence_answer_that_never_landed_can_be_booked_again() {
+fn a_lost_absence_answer_with_no_readback_is_uncertain_not_network() {
     let f = fixture(vec![
         ("200 OK", NO_ABSENCES),
         ("DROP", ""),
@@ -1664,7 +1664,8 @@ fn a_lost_absence_answer_that_never_landed_can_be_booked_again() {
     ]);
 
     let err = tracking::book_absence(&f.tracker, &f.store, &absence_booking()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Network);
+    // An empty read-back does not prove the POST failed: never invite another.
+    assert_eq!(err.kind, ErrorKind::BookingUncertain);
     let requests = drained(&f);
     assert_eq!(
         requests.iter().filter(|r| r.starts_with("POST ")).count(),

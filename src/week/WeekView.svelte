@@ -1075,13 +1075,25 @@
     /** The login the form opened under: an answer from a superseded one
      * is not this view's to show. */
     login: string | null
+    /** The connection epoch the form opened under. */
+    epoch: number
   } | null>(null)
-  let absenceOpen = $state<{ absence: AbsenceView; anchor: Element } | null>(null)
+  /** The Absence whose details are open, by id: the refreshed row is what
+   * shows, never a captured copy. */
+  let absenceOpen = $state<{ id: number; anchor: Element } | null>(null)
+  const absenceShown = $derived.by(() => {
+    const open = absenceOpen
+    if (!open) return null
+    return absences.find((one) => one.id === open.id) ?? null
+  })
+  /** Bumped whenever the connection may have changed: an answer started
+   * under an older one is ignored. */
+  let loginEpoch = $state(0)
   const absenceBookable = $derived(!!tracker && !tracker.needsLogin && view !== 'calendar')
   function bookAbsenceFrom(day: IsoDate, anchor: Element | null) {
     if (!absenceBookable) return
     absenceOpen = null
-    bookingAbsence = { start: day, anchor, login: tracker?.email ?? null }
+    bookingAbsence = { start: day, anchor, login: tracker?.email ?? null, epoch: loginEpoch }
   }
   /** The palette/shortcut day: the selected Event's, else today's when
    * shown, else the first shown day (#128). */
@@ -1111,9 +1123,9 @@
    * answer, so its draft survives. */
   function absenceBooked(absence: AbsenceView, opening: NonNullable<typeof bookingAbsence>) {
     if (bookingAbsence === opening) bookingAbsence = null
-    // An answer from a superseded login is not this view's to show: the
-    // reload below reconciles whatever the new one holds.
-    if (opening.login === (tracker?.email ?? null)) {
+    // An answer from a superseded connection is not this view's to show:
+    // the reload below reconciles whatever the new one holds.
+    if (opening.epoch === loginEpoch && opening.login === (tracker?.email ?? null)) {
       absences = [...absences.filter((one) => one.id !== absence.id), absence]
       say(bookedAbsenceText(absence))
     }
@@ -2721,6 +2733,11 @@
     const stopTracker = onCoreEvent(CoreEvent.clockodoChanged, async () => {
       // Another login (or none): the old account's choices never show.
       choiceCache.invalidate()
+      // The rows may belong to the previous login: drop them, and ignore
+      // any answer started under it (a reconnect is not always to a new
+      // login, but the reload restores a kept cache either way).
+      loginEpoch += 1
+      absences = []
       tracking = null
       bookingAbsence = null
       absenceOpen = null
@@ -3020,7 +3037,7 @@
           class:stale={tracker?.needsLogin}
           aria-label="{absenceTypeLabel(absence.absenceType)}, {absenceStatusText(absence.status)}"
           title="{absenceTypeLabel(absence.absenceType)}: {absenceStatusText(absence.status)}"
-          onclick={(event) => (absenceOpen = { absence, anchor: event.currentTarget })}
+          onclick={(event) => (absenceOpen = { id: absence.id, anchor: event.currentTarget })}
           style="left:calc({first.left}% + 3px); width:calc({last.left +
             last.width -
             first.left}% - 6px); top:{bar.row * 24 + 4}px"
@@ -3347,8 +3364,8 @@
     </Popover>
   {/if}
 
-  {#if absenceOpen}
-    {@const absence = absenceOpen.absence}
+  {#if absenceOpen && absenceShown}
+    {@const absence = absenceShown}
     <Popover
       anchor={absenceOpen.anchor}
       label="Absence: {absenceTypeLabel(absence.absenceType)}"

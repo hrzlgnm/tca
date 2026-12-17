@@ -720,3 +720,22 @@ test('a half-day Absence only clashes with the morning', async () => {
   await fireEvent.click(screen.getByLabelText(/Half day/))
   await waitFor(() => expect(screen.queryByText(/already have tracked time/)).toBeNull())
 })
+
+test('an uncertain booking resyncs the lane and keeps its message', async () => {
+  const calls = serve({
+    tracker: ada,
+    bookError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
+
+  const cmds = calls.map(([cmd]) => cmd)
+  await waitFor(() =>
+    expect(cmds.lastIndexOf('refresh_time_entries')).toBeGreaterThan(cmds.indexOf('book_absence')),
+  )
+  expect(screen.getByRole('alert').textContent).toContain('Clockodo did not answer')
+  // Latched: the same form never posts again.
+  expect(screen.getByRole('button', { name: 'Book Absence' }).hasAttribute('disabled')).toBe(true)
+})

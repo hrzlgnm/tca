@@ -41,7 +41,8 @@
     onbooked: (absence: AbsenceView) => void
     /** A clashing Time entry was deleted from the tracker. */
     onremoved?: (entryId: number) => void
-    /** A removal failed without a usable answer: the lane must resync. */
+    /** A write failed without a usable answer (a removal or a booking):
+     * the lane must resync from Clockodo. */
     onfailed?: () => void
     onclose: () => void
   } = $props()
@@ -185,7 +186,11 @@
       onbooked(await bookAbsence(booking))
     } catch (err) {
       const failure = apiError(err)
-      if (failure.kind === 'bookingUncertain') uncertain = true
+      if (failure.kind === 'bookingUncertain') {
+        uncertain = true
+        // The POST may have landed: resync the lane instead of leaving it stale.
+        onfailed?.()
+      }
       error = failure.message
       busy = false
     }

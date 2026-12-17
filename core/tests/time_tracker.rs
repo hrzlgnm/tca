@@ -19,6 +19,15 @@ const ME: &str = r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.
 /// Answers each request in turn with `(status, body)`, handing the raw
 /// requests back.
 fn fake_clockodo(replies: Vec<(&'static str, &'static str)>) -> (Url, Receiver<String>) {
+    fake_clockodo_with_absences(replies, ("200 OK", EMPTY_ABSENCES))
+}
+
+/// As [`fake_clockodo`], with the answer Absence reads get: none, unless a
+/// test scripts a refusal.
+fn fake_clockodo_with_absences(
+    replies: Vec<(&'static str, &'static str)>,
+    absence_reply: (&'static str, &'static str),
+) -> (Url, Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
     let (sent, received) = channel();
@@ -38,7 +47,7 @@ fn fake_clockodo(replies: Vec<(&'static str, &'static str)>) -> (Url, Receiver<S
             // with no reply left ends the thread: the connection closes
             // and the test fails fast instead of hanging.
             let (status, body) = if request.contains("/v4/absences") {
-                ("200 OK", EMPTY_ABSENCES)
+                absence_reply
             } else {
                 match replies.next() {
                     Some(reply) => reply,
@@ -646,6 +655,34 @@ fn disconnecting_forgets_the_cached_time_entries() {
             .is_empty(),
         "reconnecting the same login does not restore its former override"
     );
+}
+
+#[test]
+fn a_refused_absence_read_marks_the_tracker_needing_login() {
+    let (base, requests) = fake_clockodo_with_absences(
+        vec![
+            ("200 OK", ME),
+            ("200 OK", EMPTY),
+            ("200 OK", EMPTY_CUSTOMERS),
+        ],
+        ("401 Unauthorized", "{}"),
+    );
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+    requests.recv().unwrap();
+    assert_eq!(
+        tracker
+            .refresh(
+                &store,
+                at("2026-12-14T00:00:00Z"),
+                at("2026-12-16T00:00:00Z"),
+            )
+            .unwrap(),
+        Refresh::LoggedOut
+    );
+    assert!(tracker.status(&store).unwrap().unwrap().needs_login);
 }
 
 #[test]
