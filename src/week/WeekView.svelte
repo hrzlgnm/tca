@@ -1106,14 +1106,27 @@
     load()
   }
 
+  /** Whether an Occurrence's span overlaps a non-working Absence (#128):
+   * tracking is then not offered, though an entry already booked stays
+   * reachable. */
+  const absenceBlocks = (occurrence: OccurrenceView): boolean => {
+    if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string') return false
+    return (
+      blockingAbsence(absences, occurrence.start.instantUtc, occurrence.end.instantUtc, zone) !==
+      null
+    )
+  }
   // The Calendar view has no tracking actions at all (#134): `c`, the
   // palette's and popover's tracking commands all read this one gate.
+  // A non-working Absence takes the tracking offer away (#128), but an
+  // already tracked Occurrence keeps its way to the entry.
   const trackable = (occurrence: OccurrenceView) =>
     view !== 'calendar' &&
     !!tracker &&
     !tracker.needsLogin &&
     !occurrence.allDay &&
-    !isGhost(occurrence)
+    !isGhost(occurrence) &&
+    (occurrence.trackedEntryId !== null || !absenceBlocks(occurrence))
 
   /** Opens the booking dialog, or the entry an already tracked
    * Occurrence went into instead of booking twice. `anchor` is the
@@ -1131,11 +1144,6 @@
       else say('Tracked in Clockodo')
       return
     }
-    // A new booking on a non-working Absence's day is refused, naming it
-    // (#128); opening an already tracked entry above is not.
-    const from = (occurrence.start as { instantUtc: string }).instantUtc
-    const to = (occurrence.end as { instantUtc: string }).instantUtc
-    if (blockedByAbsence(from, to)) return
     tracking = {
       target: { kind: 'event', occurrence },
       anchor: anchor ?? cardElement(occurrence),

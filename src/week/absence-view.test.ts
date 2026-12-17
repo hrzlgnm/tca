@@ -468,7 +468,7 @@ test('home office is an Absence on a working day: booking stays allowed', async 
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
-test('c on an Event during a sick day is refused instead of opening the dialog', async () => {
+test('c is not offered for an Event on a sick day, and does nothing', async () => {
   const sick: AbsenceView = {
     id: 5,
     startDate: '2026-12-16',
@@ -486,11 +486,33 @@ test('c on an Event during a sick day is refused instead of opening the dialog',
   await screen.findByRole('article', { name: /Planning/ })
 
   await fireEvent.keyDown(window, { key: 'Tab' })
+  // The status line offers no track key for it.
+  expect(screen.queryByText('track')).toBeNull()
   await fireEvent.keyDown(window, { key: 'c' })
-  expect((await screen.findByRole('alert')).textContent).toContain(
-    `Cannot book work on ${absenceDateText('2026-12-16')}: Sick day`,
-  )
   expect(screen.queryByRole('dialog', { name: /Track “Planning”/ })).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('c stays offered for an Event on a home office day', async () => {
+  const homeOffice: AbsenceView = {
+    id: 6,
+    startDate: '2026-12-16',
+    endDate: '2026-12-16',
+    absenceType: 8,
+    status: 'approved',
+    halfDay: false,
+  }
+  serve({
+    tracker: ada,
+    absences: [homeOffice],
+    occurrences: [timed('Planning', '2026-12-16T10:00:00Z', '2026-12-16T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Planning/ })
+
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(await screen.findByRole('dialog', { name: 'Track “Planning” in Clockodo' })).toBeTruthy()
 })
 
 test('offline, the last fetched Absences stay visible from the cache', async () => {
