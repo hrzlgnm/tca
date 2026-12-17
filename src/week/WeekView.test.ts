@@ -59,6 +59,7 @@ function serve(
         return { occurrences: occurrences(query) }
       }
       if (cmd === 'sync_activity' && !more[cmd]) return false
+      if (cmd === 'get_autostart' && !more[cmd]) return false
       if (cmd === 'sync_outcomes' && !more[cmd]) return []
       if (cmd === 'acknowledge_sync_outcome' && !more[cmd]) return true
       const handler = more[cmd]
@@ -319,6 +320,47 @@ test('Sync now in the palette asks the core to sync', async () => {
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   await fireEvent.click(screen.getByRole('option', { name: /Sync now/ }))
   expect(calls).toContain('sync_now')
+})
+
+test('the palette turns starting at login off, and follows the state the system kept', async () => {
+  const asked: boolean[] = []
+  serve(() => [], {
+    get_autostart: () => true,
+    // The system may keep a state other than the one asked for (another
+    // process wrote the entry): the label must follow what it kept.
+    set_autostart: (args) => {
+      asked.push((args as { enabled: boolean }).enabled)
+      return true
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  // The mount-time read said it is on, so the command offers to turn it off.
+  await fireEvent.click(await screen.findByRole('option', { name: /Don't start tca at login/ }))
+  expect(asked).toEqual([false])
+  // The answer, not the request, is announced.
+  expect(await screen.findByText('The system kept tca starting at login.')).toBeTruthy()
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(await screen.findByRole('option', { name: /Don't start tca at login/ })).toBeTruthy()
+})
+
+test('a failed login-entry read leaves the command out rather than guessing off', async () => {
+  serve(() => [], {
+    get_autostart: () => {
+      throw new Error('no entry')
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  // The failure is reported...
+  await screen.findByText(/no entry/)
+
+  // ...and the palette offers no toggle built on an assumed state.
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(screen.queryByRole('option', { name: /tca at login/ })).toBeNull()
 })
 
 test('a saved Sunday week-start asks for the Sunday-first week and titles it by its Thursday', async () => {

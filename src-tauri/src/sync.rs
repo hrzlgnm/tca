@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
+use tauri::{AppHandle, Emitter, Manager, State, async_runtime::spawn_blocking};
 use tca_core::{
     contract::{SyncOutcome, SyncStatusChanged, events},
     store::{AccountId, CalendarId, Store},
@@ -123,6 +123,9 @@ pub struct BackgroundSync {
     activity: Mutex<Activity>,
     outcomes: Mutex<PendingOutcomes>,
     last_focus: Mutex<Option<Instant>>,
+    /// Serialises tray status updates: each one re-reads the activity flag
+    /// under this lock, so a slow update can't land after a newer one.
+    tray_updates: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -211,6 +214,7 @@ impl BackgroundSync {
             activity: Mutex::new(Activity::default()),
             outcomes: Mutex::new(PendingOutcomes::default()),
             last_focus: Mutex::new(None),
+            tray_updates: Mutex::new(()),
         })
     }
 
@@ -513,15 +517,25 @@ impl BackgroundSync {
 
     /// Emits the activity flag while holding the lock, so read and emit are
     /// atomic against other workers' emits: a worker ending cannot emit
-    /// `false` after a new worker already emitted `true`.
+    /// `false` after a new worker already emitted `true`. The tray shows the
+    /// same flag, for when the window is hidden.
     fn emit_activity(&self) {
-        let activity = lock(&self.activity);
-        let _ = self.app.emit(
-            events::SYNC_STATUS_CHANGED,
-            SyncStatusChanged {
-                active: activity.active(),
-            },
-        );
+        {
+            let activity = lock(&self.activity);
+            let _ = self.app.emit(
+                events::SYNC_STATUS_CHANGED,
+                SyncStatusChanged {
+                    active: activity.active(),
+                },
+            );
+        }
+        // The tray update is outside that atomic read+emit, so serialise it
+        // and re-read the flag: whichever update runs last shows the truth,
+        // not the edge it started from.
+        let _updating = lock(&self.tray_updates);
+        if let Some(tray) = self.app.try_state::<crate::tray::TrayStatus>() {
+            tray.set_syncing(self.is_active());
+        }
     }
 
     fn is_active(&self) -> bool {

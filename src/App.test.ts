@@ -29,6 +29,8 @@ function serve(accounts: unknown[], more: Record<string, () => unknown> = {}) {
           return [{ id: 1, accountId: 1, name: 'Work', gone: false, color: '#6e56cf' }]
         case 'get_range':
           return { occurrences: [] }
+        case 'get_autostart':
+          return false
       }
       throw new Error(`unexpected command ${cmd}`)
     },

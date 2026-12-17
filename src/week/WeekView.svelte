@@ -22,6 +22,7 @@
     CoreEvent,
     createEvent,
     deleteEvent,
+    getAutostart,
     getOccurrence,
     getClockodoBookingPickers,
     getClockodoPickers,
@@ -35,6 +36,7 @@
     onCoreEvent,
     refreshTimeEntries,
     removeCalendar,
+    setAutostart,
     setCalendarHidden,
     syncNow,
     timeEntrySnapshot,
@@ -2370,6 +2372,45 @@
 
   let theme = $state(currentTheme())
   const switchTheme = () => (theme = toggleTheme())
+  // Whether tca starts at login; not known until the system answers, so the
+  // palette offers the command only then. Changed by command.
+  let autostart = $state(false)
+  let autostartLoaded = $state(false)
+  // Reads are numbered: one that lands after a newer one is stale.
+  let autostartReads = 0
+  async function readAutostart() {
+    const read = ++autostartReads
+    try {
+      const on = await getAutostart()
+      if (read !== autostartReads) return
+      autostart = on
+      autostartLoaded = true
+    } catch (err) {
+      if (read === autostartReads) fail(err)
+    }
+  }
+  async function toggleAutostart() {
+    try {
+      // Ask the system first: the command must never act on an assumed state.
+      const current = await getAutostart()
+      // This read is newer than any in flight: an older one may not
+      // overwrite it, even when the write below fails.
+      autostartReads++
+      autostart = current
+      const wanted = !current
+      const kept = await setAutostart(wanted)
+      autostart = kept
+      say(
+        kept === wanted
+          ? kept
+            ? 'tca starts at login.'
+            : "tca doesn't start at login."
+          : `The system kept tca ${kept ? 'starting' : 'not starting'} at login.`,
+      )
+    } catch (err) {
+      fail(err)
+    }
+  }
 
   /** The open palette's input, the only stop that types commands. */
   const paletteInput = () => document.querySelector<HTMLInputElement>('.palette input')
@@ -2486,6 +2527,14 @@
     // From the first run, Tab and Shift+Tab move between runs.
     ...(runs.length ? [{ label: 'Go to Time entries', run: focusRuns }] : []),
     { label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, key: 'd', run: switchTheme },
+    ...(autostartLoaded
+      ? [
+          {
+            label: autostart ? "Don't start tca at login" : 'Start tca at login',
+            run: toggleAutostart,
+          },
+        ]
+      : []),
     {
       label: 'Sync now',
       // Fire-and-forget (ADR 0007): outcomes arrive as events, and the
@@ -2691,6 +2740,8 @@
     const system = window.matchMedia?.('(prefers-color-scheme: dark)')
     const followSystem = () => (theme = currentTheme())
     system?.addEventListener?.('change', followSystem)
+    // The login entry is the system's, so read it rather than remember it.
+    void readAutostart()
     const stopOpen = onCoreEvent<OccurrenceId>(CoreEvent.openOccurrence, async (id) => {
       const mine = ++openRequests
       // Asked to open an Occurrence: go to its week, show its weekend if

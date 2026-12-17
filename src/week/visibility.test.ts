@@ -92,6 +92,8 @@ function serve(served: Served) {
         }
         case 'sync_activity':
           return false
+        case 'get_autostart':
+          return false
         case 'sync_outcomes':
           return []
         case 'acknowledge_sync_outcome':
