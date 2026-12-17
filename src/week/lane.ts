@@ -6,7 +6,7 @@
 // untracked. Pure, so the view only draws.
 
 import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
-import { absenceCovers, absenceIsHourBased } from './absence'
+import { absenceCovers } from './absence'
 import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from './layout'
 
 /** The lane's share of a day that has Time entries, on its right. */
@@ -66,28 +66,6 @@ export interface Untracked {
   day: number
   start: number
   end: number
-}
-
-/** One shown day of an Absence (#128): how much of the day it shades —
- * the whole day, its first half, or nothing (an overtime reduction's
- * hours sit at no known time of day, so only its chip is drawn). */
-export interface AbsenceSegment {
-  day: number
-  absence: AbsenceView
-  shadeHours: number | null
-}
-
-/** Each shown day an Absence touches, with its shading. */
-export function absenceSegments(absences: AbsenceView[], days: IsoDate[]): AbsenceSegment[] {
-  const segments: AbsenceSegment[] = []
-  for (const absence of absences) {
-    const shadeHours = absenceIsHourBased(absence) ? null : absence.halfDay ? 12 : 24
-    days.forEach((day, index) => {
-      if (absence.startDate <= day && day <= absence.endDate)
-        segments.push({ day: index, absence, shadeHours })
-    })
-  }
-  return segments
 }
 
 type Span = [number, number]

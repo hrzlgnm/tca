@@ -90,7 +90,6 @@
   import EventPopover, { type Draft, type Saved } from './EventPopover.svelte'
   import {
     LANE_SHARE,
-    absenceSegments,
     clearOfRuns,
     dayTotals,
     duration,
@@ -727,16 +726,10 @@
   const runs = $derived(
     tracker && view !== 'calendar' ? placeRuns(shownTimeEntries, visibleDays, zone) : [],
   )
-  /** The Absences' shown days (#128): full- and half-day shading in the
-   * lane, like the runs beside them. */
-  const absenceSegs = $derived(
-    tracker && view !== 'calendar' ? absenceSegments(absences, visibleDays) : [],
-  )
   const laneDays = $derived(
-    new Set([
-      ...(view === 'entries' ? visibleDays.map((_, day) => day) : runs.map((run) => run.day)),
-      ...absenceSegs.map((segment) => segment.day),
-    ]),
+    view === 'entries'
+      ? new Set(visibleDays.map((_, day) => day))
+      : new Set(runs.map((run) => run.day)),
   )
   const notTracked = $derived(
     view !== 'calendar'
@@ -750,7 +743,7 @@
       : [],
   )
   const totals = $derived(
-    view === 'entries' || runs.length || absenceSegs.length
+    view === 'entries' || runs.length
       ? dayTotals(shown, shownTimeEntries, visibleDays, zone, absences)
       : [],
   )
@@ -774,9 +767,20 @@
     ].sort((a, b) => a.day - b.day || a.start - b.start),
   )
   // The all-day row draws the core's Occurrences and a ghost preview alike
-  // (#241 review): a preview stands in until the core answers.
-  const bars = $derived(view === 'entries' ? [] : placeAllDay([...shown, ...ghosts], visibleDays))
-  const allDayRows = $derived(Math.max(1, ...bars.map((bar) => bar.row + 1)))
+  // (#241 review): a preview stands in until the core answers. Absences
+  // live here too (#128): they cover calendar dates, so they share the
+  // strip's rows with All-day Events rather than the timed lane. The lane
+  // is read when the tracker is: no tracker, no Absences to draw.
+  const allDayStrip = $derived(
+    placeAllDay(
+      view === 'entries' ? [] : [...shown, ...ghosts],
+      tracker ? absences : [],
+      visibleDays,
+    ),
+  )
+  const bars = $derived(allDayStrip.events)
+  const absenceBars = $derived(allDayStrip.absences)
+  const allDayRows = $derived(Math.max(1, ...[...bars, ...absenceBars].map((bar) => bar.row + 1)))
 
   /** A timed view of `start`..`end` with nothing else known. */
   function placeholder(start: WallTime, end: WallTime): OccurrenceView {
@@ -1829,8 +1833,6 @@
     // A bookable span is a button of its own: its click tracks the Event,
     // never an empty-lane booking (#134 review).
     if ((event.target as Element).closest('button.untracked:not(:disabled)')) return
-    // An Absence chip shows its details (#128): its press is its own.
-    if ((event.target as Element).closest('button.absence-chip')) return
     const card = (event.target as Element).closest<HTMLElement>('[data-key]')
     // A lane entry's press owns the gesture before the card logic below
     // dismisses data-key elements that are not Occurrences (#126).
@@ -2139,7 +2141,6 @@
   function onGridDouble(event: MouseEvent) {
     if (view === 'entries') return
     if ((event.target as Element).closest('[data-key]')) return
-    if ((event.target as Element).closest('button.absence-chip')) return
     const point = pointAt(event.clientX, event.clientY)
     if (!point) return
     const { day, minutes } = splitWall(point)
@@ -2451,7 +2452,7 @@
     // A focused run or bookable "not tracked" span keeps a button's own
     // keys; Escape leaves the lane (#134).
     const onRun = (event.target as Element | null)?.closest?.<HTMLElement>(
-      'button.run, button.untracked, button.absence-chip',
+      'button.run, button.untracked',
     )
     if (onRun && ['Enter', ' ', 'Tab'].includes(event.key)) return
     if (onRun && event.key === 'Escape') {
@@ -2919,7 +2920,36 @@
 
   <div class="allday">
     <div class="gutter"></div>
-    <div class="adrow" style="height:{view === 'entries' ? 0 : allDayRows * 24 + 8}px">
+    <div
+      class="adrow"
+      style="height:{view === 'entries' && absenceBars.length === 0 ? 0 : allDayRows * 24 + 8}px"
+    >
+      {#each absenceBars as bar (bar.absence.id + '/' + bar.first)}
+        {@const first = cols[bar.first]}
+        {@const last = cols[bar.first + bar.span - 1]}
+        {@const absence = bar.absence}
+        {@const ruledOut =
+          absence.status === 'declined' ||
+          absence.status === 'cancelled' ||
+          absence.status === 'approvalCancelled'}
+        <button
+          type="button"
+          class="ad absence"
+          class:enquired={absence.status === 'enquired'}
+          class:ruled-out={ruledOut}
+          class:stale={tracker?.needsLogin}
+          aria-label="{absenceTypeLabel(absence.absenceType)}, {absenceStatusText(absence.status)}"
+          title="{absenceTypeLabel(absence.absenceType)}: {absenceStatusText(absence.status)}"
+          onclick={(event) => (absenceOpen = { absence, anchor: event.currentTarget })}
+          style="left:calc({first.left}% + 3px); width:calc({last.left +
+            last.width -
+            first.left}% - 6px); top:{bar.row * 24 + 4}px"
+        >
+          {bar.continuesBefore ? '‹' : ''}{absenceTypeLabel(absence.absenceType)}{bar.continuesAfter
+            ? ' ›'
+            : ''}
+        </button>
+      {/each}
       {#each bars as bar (key(bar.occurrence) + '/all-day')}
         {@const first = cols[bar.first]}
         {@const last = cols[bar.first + bar.span - 1]}
@@ -3033,41 +3063,6 @@
             </div>
           {/if}
         {/key}
-        {#each absenceSegs as segment (segment.absence.id + '/' + segment.day)}
-          {@const box = laneBox(cols[segment.day], laneShare)}
-          {@const absence = segment.absence}
-          {@const ruledOut =
-            absence.status === 'declined' ||
-            absence.status === 'cancelled' ||
-            absence.status === 'approvalCancelled'}
-          {#if segment.shadeHours !== null}
-            <div
-              class="absence-shade"
-              class:enquired={absence.status === 'enquired'}
-              class:ruled-out={ruledOut}
-              style="top:0; height:{segment.shadeHours *
-                HOUR}px; left:{box.left}%; width:{box.width}%"
-            ></div>
-          {/if}
-          <button
-            type="button"
-            class="absence-chip"
-            class:stale={tracker?.needsLogin}
-            class:enquired={absence.status === 'enquired'}
-            class:ruled-out={ruledOut}
-            style="top:2px; left:calc({box.left}% + 2px); width:calc({box.width}% - 4px)"
-            aria-label="{absenceTypeLabel(absence.absenceType)}{absence.halfDay
-              ? ', half day'
-              : ''}, {absenceStatusText(absence.status)}"
-            title="{absenceTypeLabel(absence.absenceType)}: {absenceStatusText(absence.status)}"
-            onclick={(event) => (absenceOpen = { absence, anchor: event.currentTarget })}
-          >
-            {absenceTypeLabel(absence.absenceType)}{#if absence.halfDay}
-              {' · half day'}{/if}{#if absence.countHours != null}
-              {' · '}{absence.countHours}h{/if}{#if absence.status === 'enquired'}
-              {' · awaiting approval'}{/if}
-          </button>
-        {/each}
         {#each laneItems as item (item.kind === 'run' ? `run/${item.run.day}/${item.run.ids[0]}` : `span/${item.i}`)}
           {#if item.kind === 'span'}
             {@const span = item.span}
@@ -3672,6 +3667,27 @@
     color: var(--fg);
     pointer-events: none;
   }
+  /* An Absence in the strip (#128): date-based like an All-day Event but
+   * never one, so it keeps the app's accent instead of a Calendar's
+   * colour: solid once approved, dashed while still enquired, faded once
+   * ruled out, dimmed when the tracker needs login. */
+  .ad.absence {
+    text-align: left;
+    cursor: pointer;
+    background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+    color: var(--fg);
+  }
+  .ad.absence.enquired {
+    border-style: dashed;
+  }
+  .ad.absence.ruled-out {
+    opacity: 0.55;
+    text-decoration: line-through;
+  }
+  .ad.absence.stale {
+    opacity: 0.45;
+  }
 
   .scroll {
     flex: 1;
@@ -4048,51 +4064,6 @@
   }
   .book-absence:hover {
     color: var(--fg);
-  }
-  /* An Absence's shading over its day in the lane (#128): behind the
-   * runs and the hatching, never in the way of a drag. */
-  .absence-shade {
-    position: absolute;
-    z-index: 0;
-    pointer-events: none;
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-  }
-  .absence-shade.enquired {
-    background: repeating-linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--accent) 12%, transparent) 0 4px,
-      transparent 4px 8px
-    );
-  }
-  .absence-shade.ruled-out {
-    opacity: 0.4;
-  }
-  .absence-chip {
-    box-sizing: border-box;
-    position: absolute;
-    z-index: 3;
-    overflow: hidden;
-    padding: 2px 6px;
-    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-    border-radius: 4px;
-    background: color-mix(in srgb, var(--accent) 14%, var(--surface));
-    color: var(--fg);
-    font-size: 0.68em;
-    font-weight: 600;
-    text-align: left;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .absence-chip.enquired {
-    border-style: dashed;
-  }
-  .absence-chip.ruled-out {
-    opacity: 0.55;
-    text-decoration: line-through;
-  }
-  .absence-chip.stale {
-    opacity: 0.45;
   }
   .ev .check {
     margin-right: 4px;

@@ -3,16 +3,7 @@
 
 import { expect, test } from 'vitest'
 import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
-import {
-  absenceSegments,
-  clearOfRuns,
-  dayTotals,
-  duration,
-  laneBox,
-  placeRuns,
-  squeezed,
-  untracked,
-} from './lane'
+import { clearOfRuns, dayTotals, duration, laneBox, placeRuns, squeezed, untracked } from './lane'
 
 const days = [
   '2026-12-14',
@@ -176,18 +167,6 @@ test('an Absence takes its covered planned time out of untracked and the planned
   expect(untracked(afternoon, [], days, 'UTC', [half])).toEqual([{ day: 0, start: 12, end: 15 }])
   // A declined request is no Absence: it covers nothing.
   expect(untracked(events, [], days, 'UTC', [absence({ status: 'declined' })])).toHaveLength(3)
-  // Segments shade full days wholly, half days to noon, hours not at all.
-  expect(
-    absenceSegments([absence({}), half, absence({ absenceType: 3, countHours: 2 })], days).map(
-      (one) => [one.day, one.shadeHours],
-    ),
-  ).toEqual([
-    [0, 24],
-    [1, 24],
-    [0, 12],
-    [0, null],
-    [1, null],
-  ])
 })
 
 test('durations read in hours and minutes', () => {

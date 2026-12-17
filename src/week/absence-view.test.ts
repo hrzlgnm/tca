@@ -168,8 +168,8 @@ test('the palette shortcut opens the form on today, books, and offers no Undo', 
   const start = screen.getByLabelText(/Start date/)
   // Today, in the week shown, is the form's start.
   expect(start).toHaveProperty('value', '2026-12-16')
-  const type = screen.getByLabelText(/Type/)
-  expect(type).toHaveProperty('value', '1')
+  // The type dropdown is the app's own: a trigger naming the current type.
+  expect(screen.getByRole('button', { name: 'Type' }).textContent).toContain('Holiday from quota')
   await fireEvent.input(screen.getByLabelText(/End date/), { target: { value: '2026-12-18' } })
   await fireEvent.input(screen.getByLabelText(/Note/), { target: { value: 'Christmas' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
@@ -191,10 +191,11 @@ test('the palette shortcut opens the form on today, books, and offers no Undo', 
   expect(dialog).toBeTruthy()
   expect(screen.queryByRole('button', { name: /Undo|Redo/ })).toBeNull()
   expect(calls.map(([cmd]) => cmd)).not.toContain('delete_absence')
-  // The booked Absence joins the lane at once.
+  // The booked Absence joins the All-day strip at once, as one bar for its
+  // whole span.
   expect(
     await screen.findAllByRole('button', { name: /Holiday from quota, enquired/ }),
-  ).toHaveLength(3)
+  ).toHaveLength(1)
 })
 
 test('a day header opens the form on that day, and Esc books nothing', async () => {
@@ -221,12 +222,15 @@ test('half-day, hours and sick-note fields follow the chosen type and dates', as
   expect(screen.queryByLabelText(/Hours/)).toBeNull()
   expect(screen.queryByLabelText(/Sick note/)).toBeNull()
 
-  const type = screen.getByLabelText(/Type/)
-  await fireEvent.change(type, { target: { value: '3' } })
+  const pickType = async (label: string) => {
+    await fireEvent.click(screen.getByRole('button', { name: 'Type' }))
+    await fireEvent.click(await screen.findByRole('button', { name: label }))
+  }
+  await pickType('Reduction of overtime')
   expect(screen.getByLabelText(/Hours/)).toBeTruthy()
   expect(screen.queryByLabelText(/Half day/)).toBeNull()
 
-  await fireEvent.change(type, { target: { value: '4' } })
+  await pickType('Sick day')
   expect(screen.getByLabelText(/Sick note/)).toBeTruthy()
   expect(screen.queryByLabelText(/Hours/)).toBeNull()
   expect(screen.getByLabelText(/Half day/)).toBeTruthy()
@@ -266,6 +270,8 @@ test('booked Absences shade their days, suppress untracked time, and open read-o
   serve({
     tracker: ada,
     absences: [holiday, sickHalf],
+    // A Time entry gives Monday a lane to draw in.
+    entries: [mockups],
     occurrences: [
       timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
       timed('Review', '2026-12-17T14:00:00Z', '2026-12-17T15:00:00Z'),
@@ -273,15 +279,15 @@ test('booked Absences shade their days, suppress untracked time, and open read-o
   })
   render(WeekView, { zone: 'UTC' })
 
+  // One bar per Absence in the All-day strip, spanning its dates.
   const chips = await screen.findAllByRole('button', { name: /Holiday from quota, approved/ })
-  expect(chips).toHaveLength(3)
+  expect(chips).toHaveLength(1)
   const chip = chips[0]
-  const halfChip = await screen.findByRole('button', { name: /Sick day, half day/ })
+  const halfChip = await screen.findByRole('button', { name: /Sick day, enquired/ })
   expect(halfChip.className).toContain('enquired')
-  // Three full days and one half day are shaded.
-  expect(document.querySelectorAll('.absence-shade')).toHaveLength(4)
-  // Monday's planned hour is no longer untracked; Thursday afternoon's is.
-  expect(screen.queryAllByText('not tracked')).toHaveLength(1)
+  // Monday's planned hour is covered by the Absence, so it is not
+  // hatched as untracked even though the lane is drawn there.
+  expect(screen.queryAllByText('not tracked')).toHaveLength(0)
 
   await fireEvent.click(chip)
   const details = await screen.findByRole('dialog', { name: /Absence: Holiday from quota/ })

@@ -7,7 +7,7 @@
 // in the Display zone; date arithmetic runs on UTC midnights, so no
 // daylight-saving shift can move a day.
 
-import type { OccurrenceView } from '../api'
+import type { AbsenceView, OccurrenceView } from '../api'
 
 /** An ISO date, `YYYY-MM-DD`. */
 export type IsoDate = string
@@ -378,54 +378,88 @@ export function cardBox(card: TimedCard, column: Column): { left: number; width:
   return { left: column.left + shift, width: column.width - shift }
 }
 
-/** An All-day Occurrence's bar: from day `first` across `span` days, on
- * `row` of the All-day strip. */
-export interface AllDayBar {
-  occurrence: OccurrenceView
+/** A bar's place in the All-day strip before its kind is known: from day
+ * `first` across `span` days, on `row`, with what it runs past. */
+interface StripSpan {
   first: number
   span: number
   row: number
-  /** The Occurrence starts before the first drawn day it covers. */
+  /** The span starts before the first drawn day it covers. */
   continuesBefore: boolean
-  /** The Occurrence ends after the last drawn day it covers. */
+  /** The span ends after the last drawn day it covers. */
   continuesAfter: boolean
 }
 
-/** The All-day Occurrences' bars, clipped to the week, each on the first
- * row free across its days. Ends are exclusive, as the core sends them. */
-export function placeAllDay(occurrences: OccurrenceView[], days: IsoDate[]): AllDayBar[] {
+/** An All-day Occurrence's bar. */
+export interface AllDayBar extends StripSpan {
+  occurrence: OccurrenceView
+}
+
+/** An Absence's bar: an Absence covers calendar dates, so it lives in the
+ * All-day strip beside All-day Events, never in the timed lane (#128). */
+export interface AbsenceBar extends StripSpan {
+  absence: AbsenceView
+}
+
+/** Where `start..end` (end exclusive) sits in the drawn days, if at all.
+ * The drawn days need not be contiguous (a hidden weekend): the span
+ * covers those of them it touches. */
+function weekSpan(start: IsoDate, end: IsoDate, days: IsoDate[]): Omit<StripSpan, 'row'> | null {
   const weekEnd = addDays(days[days.length - 1], 1)
-  const bars: AllDayBar[] = []
+  if (end <= days[0] || start >= weekEnd) return null
+  const first = days.findIndex((day) => day >= start && day < end)
+  if (first < 0) return null
+  const after = days.findIndex((day) => day >= end)
+  const last = after < 0 ? days.length : after
+  return {
+    first,
+    span: last - first,
+    continuesBefore: start < days[first],
+    continuesAfter: end > addDays(days[last - 1], 1),
+  }
+}
+
+/** Gives each span the first row free across its days, earliest first. */
+function packRows<T extends StripSpan>(entries: T[]): void {
+  entries.sort((a, b) => a.first - b.first || b.span - a.span)
+  const rowEnds: number[] = []
+  for (const entry of entries) {
+    let row = rowEnds.findIndex((end) => end <= entry.first)
+    if (row === -1) row = rowEnds.push(0) - 1
+    rowEnds[row] = entry.first + entry.span
+    entry.row = row
+  }
+}
+
+/** The All-day strip's bars, clipped to the week, each on the first row
+ * free across its days. All-day Occurrences and Absences share the rows;
+ * Occurrence ends are exclusive, as the core sends them, while an
+ * Absence's end date is its last day, inclusive. */
+export function placeAllDay(
+  occurrences: OccurrenceView[],
+  absences: AbsenceView[],
+  days: IsoDate[],
+): { events: AllDayBar[]; absences: AbsenceBar[] } {
+  const events: AllDayBar[] = []
   for (const occurrence of occurrences) {
     const { start } = occurrence
     if (typeof start !== 'string' || typeof occurrence.end !== 'string') continue
     // A one-day Occurrence may come with its end equal to its start.
     const end = occurrence.end > start ? occurrence.end : addDays(start, 1)
-    if (end <= days[0] || start >= weekEnd) continue
-    // The drawn days need not be contiguous (a hidden weekend): the bar
-    // covers those of them the Occurrence touches.
-    const first = days.findIndex((day) => day >= start && day < end)
-    if (first < 0) continue
-    const after = days.findIndex((day) => day >= end)
-    const last = after < 0 ? days.length : after
-    bars.push({
-      occurrence,
-      first,
-      span: last - first,
-      row: 0,
-      continuesBefore: start < days[first],
-      continuesAfter: end > addDays(days[last - 1], 1),
-    })
+    const span = weekSpan(start, end, days)
+    if (span) events.push({ occurrence, row: 0, ...span })
   }
-  bars.sort((a, b) => a.first - b.first || b.span - a.span)
-  const rowEnds: number[] = []
-  for (const bar of bars) {
-    let row = rowEnds.findIndex((end) => end <= bar.first)
-    if (row === -1) row = rowEnds.push(0) - 1
-    rowEnds[row] = bar.first + bar.span
-    bar.row = row
+  const absenceBars: AbsenceBar[] = []
+  for (const absence of absences) {
+    const span = weekSpan(absence.startDate, addDays(absence.endDate, 1), days)
+    if (span) absenceBars.push({ absence, row: 0, ...span })
   }
-  return bars
+  const strip: (AllDayBar | AbsenceBar)[] = [...events, ...absenceBars]
+  packRows(strip)
+  return {
+    events: strip.filter((bar): bar is AllDayBar => 'occurrence' in bar),
+    absences: strip.filter((bar): bar is AbsenceBar => 'absence' in bar),
+  }
 }
 
 /** The given week's days an Occurrence touches, timed by wall time in
