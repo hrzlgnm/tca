@@ -24,6 +24,7 @@
     end: WallTime
     location: string
     description: string
+    categories: string[]
     reminders?: number[]
     calendarId: number
     /** How long it really lasts, in minutes: across a fall-back the
@@ -64,6 +65,8 @@
     draft,
     zone,
     calendars,
+    categorySuggestions = [],
+    categoryColors = new Map(),
     deletable,
     onsave,
     ondelete,
@@ -77,6 +80,10 @@
     draft: Draft
     zone: string
     calendars: CalendarView[]
+    /** Categories to suggest in the form: configured and in use. */
+    categorySuggestions?: string[]
+    /** Configured Category colours, keyed by lowercase name. */
+    categoryColors?: Map<string, string>
     /** Whether the Occurrence may be deleted: its owner knows the Calendar. */
     deletable: boolean
     onsave: (saved: Saved) => void
@@ -99,6 +106,8 @@
   let title = $state('')
   let location = $state('')
   let description = $state('')
+  let categories = $state<string[]>([])
+  let categoryInput = $state('')
   let day = $state('')
   let endDay = $state('')
   let toDay = $state('')
@@ -155,6 +164,9 @@
       title = keep(title, filled?.title, next.title)
       location = keep(location, filled?.location, next.location)
       description = keep(description, filled?.description, next.description)
+      if (!filled || categories.join('\u0000') === (filled.categories ?? []).join('\u0000')) {
+        categories = next.categories
+      }
       day = keep(day, filled ? splitWall(filled.start).day : undefined, splitWall(next.start).day)
       alignedDay = keep(
         alignedDay,
@@ -309,6 +321,38 @@
       : [...reminderOffsets, minutes].sort((a, b) => b - a)
   }
 
+  const categoryColor = (name: string) => categoryColors.get(name.toLowerCase())
+  /** Adds a typed Category: trimmed, empty ignored, case-insensitive
+   * duplicates collapsed to the first spelling. */
+  function addCategory(text: string) {
+    const name = text.trim()
+    if (!name) return
+    if (!categories.some((one) => one.toLowerCase() === name.toLowerCase())) {
+      categories = [...categories, name]
+    }
+    categoryInput = ''
+  }
+  const removeCategory = (name: string) => {
+    categories = categories.filter((one) => one !== name)
+  }
+  /** Enter and comma commit the typed Category; Backspace on an empty input
+   * removes the last chip. Never the form's Enter, which would save. */
+  function onCategoryKey(event: KeyboardEvent) {
+    if (event.key === 'Enter' || event.key === ',') {
+      event.preventDefault()
+      event.stopPropagation()
+      addCategory(categoryInput)
+    } else if (event.key === 'Backspace' && categoryInput === '' && categories.length) {
+      event.preventDefault()
+      categories = categories.slice(0, -1)
+    }
+  }
+  const categoryChoices = $derived(
+    categorySuggestions.filter(
+      (one) => !categories.some((mine) => mine.toLowerCase() === one.toLowerCase()),
+    ),
+  )
+
   function addCustomReminder() {
     if (customReminder === '') return
     const count = Number(customReminder)
@@ -395,6 +439,11 @@
     }
     if (isNew ? description.trim() : description.trim() !== draft.description.trim()) {
       changed.description = description.trim()
+    }
+    if (
+      isNew ? categories.length > 0 : categories.join('\u0000') !== draft.categories.join('\u0000')
+    ) {
+      changed.categories = categories
     }
     if (!allDay && (isNew || timesTouched || switchingKind)) {
       changed.start = endpoint(
@@ -535,6 +584,20 @@
         {/if}
       </p>
       {#if detail?.location}<p>{detail.location}</p>{/if}
+      {#if (detail?.occurrence.categories ?? occurrence?.categories ?? []).length}
+        <ul class="catlist" aria-label="Categories">
+          {#each detail?.occurrence.categories ?? occurrence?.categories ?? [] as category (category)}
+            <li class="chip">
+              <span
+                class="dot"
+                style="--cat:{categoryColor(category) ?? 'var(--muted)'}"
+                aria-hidden="true"
+              ></span>
+              {category}
+            </li>
+          {/each}
+        </ul>
+      {/if}
       {#if detail?.description}<p class="description">{detail.description}</p>{/if}
       <p class="muted">{calendarName}</p>
       {#if detail?.organizer}
@@ -699,6 +762,42 @@
       <input aria-label="Location" placeholder="Location" bind:value={location} />
       <textarea aria-label="Description" placeholder="Description" rows="3" bind:value={description}
       ></textarea>
+      <div class="category-field">
+        {#if categories.length}
+          <ul class="catlist" aria-label="Categories">
+            {#each categories as category (category)}
+              <li class="chip">
+                <span
+                  class="dot"
+                  style="--cat:{categoryColor(category) ?? 'var(--muted)'}"
+                  aria-hidden="true"
+                ></span>
+                {category}
+                <button
+                  type="button"
+                  class="remove"
+                  aria-label="Remove Category {category}"
+                  onclick={() => removeCategory(category)}
+                >
+                  ×
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        <input
+          aria-label="Category"
+          placeholder="Category"
+          list="category-suggestions"
+          bind:value={categoryInput}
+          onkeydown={onCategoryKey}
+        />
+        <datalist id="category-suggestions">
+          {#each categoryChoices as category (category)}
+            <option value={category}></option>
+          {/each}
+        </datalist>
+      </div>
       {#if detail?.meetingUrl}
         <div class="actions">
           <button
@@ -835,6 +934,49 @@
   .description {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  .category-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .catlist {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid var(--line2);
+    border-radius: 999px;
+    padding: 2px 7px;
+    font-size: 12px;
+  }
+  .dot {
+    flex: 0 0 7px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--cat);
+  }
+  .chip .remove {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 0 2px;
+    font: inherit;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .chip .remove:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+    border-radius: 4px;
   }
   .reminders {
     display: flex;

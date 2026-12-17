@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
 use tca_core::{
     contract::{
-        self, ApiError, CalendarChanged, CalendarView, ErrorKind, EventFields, MutationResult,
-        NewEvent, OccurrenceDetail, OccurrenceId, PendingChangeView, RangeQuery, RangeView, Scope,
-        SyncStatus, events,
+        self, ApiError, CalendarChanged, CalendarView, CategoryColorView, ErrorKind, EventFields,
+        MutationResult, NewEvent, OccurrenceDetail, OccurrenceId, PendingChangeView, RangeQuery,
+        RangeView, Scope, SyncStatus, events,
     },
     store::{CalendarId, Store},
 };
@@ -87,6 +87,38 @@ pub async fn set_calendar_color(
         announce(&app, vec![calendar_id]);
     }
     result
+}
+
+#[tauri::command]
+pub async fn get_category_colors(accounts: Shared<'_>) -> Result<Vec<CategoryColorView>, ApiError> {
+    with_store(&accounts, |store| contract::get_category_colors(store)).await
+}
+
+#[tauri::command]
+pub async fn list_known_categories(accounts: Shared<'_>) -> Result<Vec<String>, ApiError> {
+    with_store(&accounts, |store| contract::list_known_categories(store)).await
+}
+
+#[tauri::command]
+pub async fn set_category_color(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    name: String,
+    color: Option<String>,
+) -> Result<(), ApiError> {
+    with_store(&accounts, move |store| {
+        contract::set_category_color(store, &name, color)
+    })
+    .await?;
+    // A colour is a display preference: no Calendar changed, but every view
+    // showing one re-pulls (an empty list says exactly that).
+    let _ = app.emit(
+        events::CALENDAR_CHANGED,
+        CalendarChanged {
+            calendar_ids: vec![],
+        },
+    );
+    Ok(())
 }
 
 #[tauri::command]

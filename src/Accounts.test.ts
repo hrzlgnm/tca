@@ -14,7 +14,12 @@ function serve(handlers: Record<string, (args: Args) => unknown>) {
   const calls: [string, Args][] = []
   // Most tests predate the Calendar rows: default to no Calendars unless
   // a test serves its own.
-  const all: typeof handlers = { list_calendars: () => [], ...handlers }
+  const all: typeof handlers = {
+    list_calendars: () => [],
+    get_category_colors: () => [],
+    list_known_categories: () => [],
+    ...handlers,
+  }
   mockIPC(
     (cmd, args) => {
       calls.push([cmd, args as Args])
@@ -764,4 +769,69 @@ test('toggling Advanced after a server was found forgets it and the password', a
   await fireEvent.click(advancedBox())
   await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
   await vi.waitFor(() => expect(field(/app password/i).value).toBe(''))
+})
+
+test('the Categories section lists Events and configured colours once, sorted', async () => {
+  serve({
+    list_accounts: () => [oneAccount],
+    get_category_colors: () => [{ name: 'work', color: '#6e56cf' }],
+    list_known_categories: () => ['Private', 'Work'],
+  })
+  render(Accounts)
+  await screen.findByRole('group', { name: 'Colour of Private' })
+  // `Work` and `work` are one Category: one row, the first spelling kept.
+  expect(
+    screen
+      .getAllByRole('group', { name: /^Colour of / })
+      .map((group) => group.getAttribute('aria-label')),
+  ).toEqual(['Colour of Private', 'Colour of Work'])
+})
+
+test('a Category swatch saves at once, and None clears it', async () => {
+  let colors = [{ name: 'Work', color: '#6e56cf' }]
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    get_category_colors: () => colors,
+    list_known_categories: () => ['Work'],
+    set_category_color: (args) => {
+      const { name, color } = args as { name: string; color: string | null }
+      colors = color === null ? colors.filter((one) => one.name !== name) : [{ name, color }]
+      return null
+    },
+  })
+  render(Accounts)
+
+  const group = await screen.findByRole('group', { name: 'Colour of Work' })
+  expect(
+    within(group)
+      .getByRole('button', { name: 'Use colour Violet for Work' })
+      .getAttribute('aria-pressed'),
+  ).toBe('true')
+  await fireEvent.click(within(group).getByRole('button', { name: 'Use colour Pink for Work' }))
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(['set_category_color', { name: 'Work', color: '#d63f8c' }]),
+  )
+  await vi.waitFor(() =>
+    expect(
+      within(screen.getByRole('group', { name: 'Colour of Work' }))
+        .getByRole('button', { name: 'Use colour Pink for Work' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true'),
+  )
+
+  const none = () =>
+    within(screen.getByRole('group', { name: 'Colour of Work' })).getByRole('button', {
+      name: 'No colour for Work',
+    })
+  await vi.waitFor(() => expect(none().getAttribute('aria-disabled')).toBe('false'))
+  await fireEvent.click(none())
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(['set_category_color', { name: 'Work', color: null }]),
+  )
+})
+
+test('the Categories section hints when there is nothing to colour', async () => {
+  serve({ list_accounts: () => [oneAccount] })
+  render(Accounts)
+  expect(await screen.findByText(/Categories on your Events/)).toBeTruthy()
 })

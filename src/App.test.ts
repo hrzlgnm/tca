@@ -31,6 +31,10 @@ function serve(accounts: unknown[], more: Record<string, () => unknown> = {}) {
           return { occurrences: [] }
         case 'get_autostart':
           return false
+        case 'get_category_colors':
+          return []
+        case 'list_known_categories':
+          return []
       }
       throw new Error(`unexpected command ${cmd}`)
     },

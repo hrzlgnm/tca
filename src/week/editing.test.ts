@@ -8,7 +8,7 @@ import { emit } from '@tauri-apps/api/event'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { MutationResult, OccurrenceDetail, OccurrenceView } from '../api'
+import type { EventFields, MutationResult, OccurrenceDetail, OccurrenceView } from '../api'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
 
@@ -30,6 +30,7 @@ function timed(
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
     description: null,
+    categories: [],
     allDay: false,
     start: at(startUtc),
     end: at(endUtc),
@@ -81,6 +82,7 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
       // The syncing note's mount-time activity ask is not a mutation.
       if (cmd === 'sync_activity') return false
       if (cmd === 'get_autostart') return false
+      if (cmd === 'get_category_colors') return more.get_category_colors?.(args as Args) ?? []
       if (cmd === 'sync_outcomes') return more.sync_outcomes?.(args as Args) ?? []
       if (cmd === 'acknowledge_sync_outcome')
         return more.acknowledge_sync_outcome?.(args as Args) ?? true
@@ -3107,4 +3109,54 @@ test('a daily Series day-shift move selects by requested start, not the collidin
     const articles = screen.getAllByRole('article', { name: /Daily/ })
     expect(articles.indexOf(current)).toBe(1)
   })
+})
+
+test('a card shows Category dots in their colours and names them for a screen reader', async () => {
+  serve([standup({ categories: ['Work', 'Private', 'Third', 'Fourth'] })], {
+    get_category_colors: () => [{ name: 'Work', color: '#6e56cf' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  const card = await screen.findByRole('article', { name: /Standup/ })
+  expect(card.getAttribute('aria-label')).toContain('Work, Private, Third, Fourth')
+  // At most three dots, in Event order; an unconfigured one is neutral.
+  const dots = card.querySelectorAll<HTMLElement>('.catdot')
+  expect(dots).toHaveLength(3)
+  await waitFor(() => expect(dots[0].style.getPropertyValue('--cat')).toBe('#6e56cf'))
+  expect(dots[1].style.getPropertyValue('--cat')).toContain('var(--muted)')
+})
+
+test('the popover adds and removes Category chips, and Enter adds instead of saving', async () => {
+  const sent = serve([standup({ categories: ['Work'] })])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  const chips = () => within(popover).getByRole('list', { name: 'Categories' })
+  expect(within(chips()).getByText('Work')).toBeTruthy()
+
+  const input = within(popover).getByRole('combobox', { name: 'Category' })
+  await fireEvent.input(input, { target: { value: 'Private' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  // Enter committed the chip, not the whole Event.
+  expect(sent).toHaveLength(0)
+  expect(within(chips()).getByText('Private')).toBeTruthy()
+
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Remove Category Work' }))
+  await fireEvent.click(within(popover).getByRole('button', { name: /Save/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][0]).toBe('update_event')
+  expect((sent[0][1].fields as EventFields).categories).toEqual(['Private'])
+})
+
+test('a read-only Event shows its Categories but offers no Category field', async () => {
+  serve([standup({ categories: ['Work'], readOnly: true })])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Standup' })
+  const chips = within(popover).getByRole('list', { name: 'Categories' })
+  expect(within(chips).getByText('Work')).toBeTruthy()
+  expect(within(popover).queryByRole('combobox', { name: 'Category' })).toBeNull()
 })

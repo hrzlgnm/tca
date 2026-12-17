@@ -29,6 +29,7 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
     description: null,
+    categories: [],
     allDay: false,
     start: at(startUtc),
     end: at(endUtc),
@@ -90,8 +91,10 @@ function serve(served: Served) {
           return false
         case 'get_autostart':
           return false
-        case 'sync_outcomes':
+        case 'get_category_colors':
           return []
+        case 'sync_outcomes':
+        return []
         case 'acknowledge_sync_outcome':
           return true
         case 'get_clockodo_status':
@@ -533,6 +536,7 @@ test('timeEntriesChanged re-pulls the week, and clockodoChanged re-reads the tra
       if (cmd === 'get_range') return { occurrences: [], timeEntries: entries }
       if (cmd === 'sync_activity') return false
       if (cmd === 'get_autostart') return false
+      if (cmd === 'get_category_colors') return []
       if (cmd === 'sync_outcomes') return []
       if (cmd === 'acknowledge_sync_outcome') return true
       if (cmd === 'get_clockodo_status') return tracker

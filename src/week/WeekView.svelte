@@ -28,6 +28,7 @@
     getClockodoPickers,
     getClockodoStatus,
     getCustomerBookingPreferences,
+    getCategoryColors,
     acknowledgeSyncOutcome,
     getRange,
     getSyncActivity,
@@ -44,6 +45,7 @@
     updateEvent,
     type AbsenceView,
     type CalendarView,
+    type CategoryColorView,
     type EventFields,
     type MutationResult,
     type NewEvent,
@@ -351,6 +353,27 @@
 
   const colorOf = $derived(new Map(calendars.map((calendar) => [calendar.id, calendar.color])))
 
+  // Category colours are local display preferences: read with the Calendars
+  // and re-read whenever one changes (a colour edit announces calendarChanged
+  // with no Calendar id).
+  let categoryColors = $state<CategoryColorView[]>([])
+  const categoryColorOf = $derived(
+    new Map(categoryColors.map((category) => [category.name.toLowerCase(), category.color])),
+  )
+  const categoryColor = (name: string) => categoryColorOf.get(name.toLowerCase())
+  /** Suggestions for the popover's Category field: configured ones plus the
+   * distinct Categories already on the loaded Occurrences, case aside. */
+  const categorySuggestions = $derived.by(() => {
+    const names: string[] = []
+    for (const name of [
+      ...categoryColors.map((c) => c.name),
+      ...occurrences.flatMap((o) => o.categories ?? []),
+    ]) {
+      if (!names.some((seen) => seen.toLowerCase() === name.toLowerCase())) names.push(name)
+    }
+    return names.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+  })
+
   /** Calendars kept out of the grid: hidden ones (view-only: sync,
    * Reminders, search and the explicit Calendar pickers ignore hiding;
    * only implicit defaults skip them) and Disabled ones (dormant: nothing
@@ -409,6 +432,7 @@
     const epoch = loginEpoch
     const week = days
     try {
+      const colors = getCategoryColors().catch(() => [])
       const listed = await listCalendars()
       const range = await getRange({
         fromDate: week[0],
@@ -425,6 +449,8 @@
       absences = range.absences ?? []
       refreshOpen(range.occurrences)
       error = null
+      const read = await colors
+      if (current === loads && Array.isArray(read)) categoryColors = read
     } catch (err) {
       if (current === loads) error = apiError(err).message
     }
@@ -810,6 +836,7 @@
       id: GHOST,
       title: '',
       description: null,
+      categories: [],
       allDay: false,
       start: at(start),
       end: at(end),
@@ -1345,6 +1372,7 @@
       title: occurrence.title,
       location: '',
       description: occurrence.description ?? '',
+      categories: occurrence.categories,
       calendarId: occurrence.id.calendarId,
       ...times,
     }
@@ -1362,6 +1390,7 @@
           ...draft,
           location: detail.location ?? '',
           description: detail.description ?? '',
+          categories: detail.occurrence.categories,
           reminders: detail.reminders,
         },
       }
@@ -1397,6 +1426,7 @@
         title,
         location: '',
         description: '',
+        categories: [],
         start,
         end,
         calendarId: chosen ? calendarId! : defaultCalendars[0].id,
@@ -1426,7 +1456,15 @@
     closePopover()
     if (!current) return
     if (!current.occurrence) {
-      const { title = '', location, description, start = '', end = '', reminders } = saved.fields
+      const {
+        title = '',
+        location,
+        description,
+        categories,
+        start = '',
+        end = '',
+        reminders,
+      } = saved.fields
       const event = {
         calendarId: saved.calendarId,
         title,
@@ -1436,6 +1474,7 @@
         ...(saved.allDay ? { allDay: true } : {}),
         ...(location ? { location } : {}),
         ...(description ? { description } : {}),
+        ...(categories?.length ? { categories } : {}),
       }
       // The card is there the moment Create is pressed: a preview of its
       // own, held until the core answers, then the real Occurrence replaces
@@ -2920,6 +2959,16 @@
 
 <svelte:window {onkeydown} {onclick} />
 
+{#snippet categoryDots(categories: string[])}
+  {#if categories.length}
+    <span class="catdots" aria-hidden="true">
+      {#each categories.slice(0, 3) as category (category)}
+        <span class="catdot" style="--cat:{categoryColor(category) ?? 'var(--muted)'}"></span>
+      {/each}
+    </span>
+  {/if}
+{/snippet}
+
 <div class="week">
   <header>
     <button
@@ -3118,7 +3167,9 @@
           data-key={key(bar.occurrence)}
           aria-label="{bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter
             ? ' ›'
-            : ''}, all day"
+            : ''}, all day{bar.occurrence.categories.length
+            ? `, ${bar.occurrence.categories.join(', ')}`
+            : ''}"
           aria-current={key(bar.occurrence) === selectedKey || undefined}
           onclick={() => ghostBar || openPopover(bar.occurrence)}
           style="left:calc({first.left}% + 3px); width:calc({last.left +
@@ -3127,6 +3178,7 @@
             ? 'var(--accent)'
             : colorOf.get(bar.occurrence.id.calendarId)}"
         >
+          {@render categoryDots(bar.occurrence.categories)}
           {bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter ? ' ›' : ''}
         </article>
       {/each}
@@ -3190,7 +3242,9 @@
                   class:short={card.end - card.start < 0.5}
                   class:pending={card.occurrence.pending}
                   class:conflict={card.occurrence.conflict}
-                  aria-label="{card.occurrence.title}, {from}–{to}"
+                  aria-label="{card.occurrence.title}, {from}–{to}{card.occurrence.categories.length
+                    ? `, ${card.occurrence.categories.join(', ')}`
+                    : ''}"
                   title={card.occurrence.conflict
                     ? 'Not synced: a Conflict waits for you'
                     : card.occurrence.pending
@@ -3215,6 +3269,7 @@
                       }}
                 >
                   <div class="t">
+                    {@render categoryDots(card.occurrence.categories)}
                     {#if card.occurrence.trackedEntryId !== null}<span
                         class="check"
                         title="Tracked in Clockodo"
@@ -3474,6 +3529,8 @@
         draft={editing.draft}
         {zone}
         calendars={writableCalendars}
+        {categorySuggestions}
+        categoryColors={categoryColorOf}
         deletable={editing.occurrence ? deletable(editing.occurrence) : false}
         onsave={saveEdit}
         ondelete={() => editing?.occurrence && remove(editing.occurrence)}
@@ -3840,6 +3897,19 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  /* Category dots: a decoration beside the title; the aria-label names them. */
+  .catdots {
+    display: inline-flex;
+    gap: 2px;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+  .catdot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--cat);
   }
   /* A preview stands in for an Event the core is still creating (#241
    * review): drawn, never clicked. */

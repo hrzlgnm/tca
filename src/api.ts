@@ -274,6 +274,8 @@ export interface OccurrenceView {
   title: string
   /** Its description, when it has one: the week card shows it directly. */
   description: string | null
+  /** Its Categories, in written order: the week card shows them as dots. */
+  categories: string[]
   allDay: boolean
   start: Moment
   end: Moment
@@ -490,6 +492,19 @@ export const CALENDAR_COLORS = [
   { name: 'Slate', hex: '#5a7d8f' },
 ]
 
+/** A Category's local display colour, from the store (never the server). */
+export interface CategoryColorView {
+  name: string
+  color: string
+}
+
+export const getCategoryColors = () => invoke<CategoryColorView[]>('get_category_colors')
+/** Distinct Categories on stored Events, sorted case-insensitively. */
+export const listKnownCategories = () => invoke<string[]>('list_known_categories')
+/** Sets a Category's colour, or clears it with `null`. */
+export const setCategoryColor = (name: string, color: string | null) =>
+  invoke<null>('set_category_color', { name, color })
+
 export const listCalendars = () => invoke<CalendarView[]>('list_calendars')
 export const setCalendarColor = (calendarId: number, color: string) =>
   invoke<null>('set_calendar_color', { calendarId, color })
@@ -516,6 +531,8 @@ export interface EventFields {
   title?: string
   location?: string
   description?: string
+  /** The Event's Categories; an empty list removes the property. */
+  categories?: string[]
   /** A wall-clock edit, or an exact zoned endpoint for repeated-hour times. */
   start?: WallTime | ZonedTime
   end?: WallTime | ZonedTime
@@ -530,6 +547,7 @@ export interface NewEvent {
   title: string
   location?: string
   description?: string
+  categories?: string[]
   allDay?: boolean
   start: WallTime | ZonedTime
   end: WallTime | ZonedTime

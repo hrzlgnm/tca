@@ -21,6 +21,7 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId = 1):
     id: { calendarId, uid: title, recurrenceId: null },
     title,
     description: null,
+    categories: [],
     allDay: false,
     start: at(startUtc),
     end: at(endUtc),
@@ -58,6 +59,7 @@ function serve(
         queries.push(query)
         return { occurrences: occurrences(query) }
       }
+      if (cmd === 'get_category_colors') return []
       if (cmd === 'sync_activity' && !more[cmd]) return false
       if (cmd === 'get_autostart' && !more[cmd]) return false
       if (cmd === 'sync_outcomes' && !more[cmd]) return []

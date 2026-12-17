@@ -1599,6 +1599,127 @@ DTEND:20261216T110000Z\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 }
 
 #[test]
+fn categories_read_every_line_unescaped_trimmed_and_deduplicated() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:cat@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Tagged\r\n\
+CATEGORIES:Work,Private\r\n\
+CATEGORIES: work ,Smith\\, Jones; half\\nline,back\\\\slash,,\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let event = EventResource::parse(raw).unwrap();
+    assert_eq!(
+        event.categories(""),
+        vec![
+            "Work".to_owned(),
+            "Private".to_owned(),
+            "Smith, Jones; half\nline".to_owned(),
+            "back\\slash".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn an_override_without_categories_falls_back_to_the_primary() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\nRRULE:FREQ=WEEKLY;COUNT=2\r\n\
+SUMMARY:Weekly\r\nCATEGORIES:Series\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T100000Z\r\nDTEND:20261222T110000Z\r\n\
+SUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let event = EventResource::parse(raw).unwrap();
+    assert_eq!(event.categories("20261222T100000Z"), vec!["Series"]);
+    let raw = raw.replace(
+        "SUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR",
+        "SUMMARY:Weekly\r\nCATEGORIES:Own\r\nEND:VEVENT\r\nEND:VCALENDAR",
+    );
+    let event = EventResource::parse(raw).unwrap();
+    assert_eq!(event.categories("20261222T100000Z"), vec!["Own"]);
+    assert_eq!(event.categories(""), vec!["Series"]);
+}
+
+#[test]
+fn a_categories_edit_writes_one_canonical_line_and_nothing_else() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:cat@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Tagged\r\n\
+CATEGORIES:One\r\nCATEGORIES:Two\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let mut event = EventResource::parse(raw).unwrap();
+    event
+        .try_apply(&Edit::Update(Changes {
+            categories: Some(vec!["Smith, Jones".into(), "Work".into()]),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert_eq!(text.matches("CATEGORIES:").count(), 1);
+    assert!(
+        text.contains("CATEGORIES:Smith\\, Jones,Work\r\n"),
+        "{text}"
+    );
+    assert_eq!(event.categories(""), vec!["Smith, Jones", "Work"]);
+    assert_eq!(
+        text.replace(
+            "CATEGORIES:Smith\\, Jones,Work\r\n",
+            "CATEGORIES:One\r\nCATEGORIES:Two\r\n"
+        ),
+        raw
+    );
+
+    // Emptying removes every CATEGORIES line.
+    event
+        .try_apply(&Edit::Update(Changes {
+            categories: Some(vec![]),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(!text.contains("CATEGORIES:"));
+    assert_eq!(event.categories(""), Vec::<String>::new());
+}
+
+#[test]
+fn an_unrelated_edit_leaves_categories_byte_for_byte() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:cat@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:Tagged\r\n\
+CATEGORIES:Work\r\nCATEGORIES:  Private ,Other\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let mut event = EventResource::parse(raw).unwrap();
+    event
+        .try_apply(&Edit::Update(Changes {
+            summary: Some("Renamed".into()),
+            ..Changes::default()
+        }))
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    assert!(text.contains("CATEGORIES:Work\r\nCATEGORIES:  Private ,Other\r\n"));
+}
+
+#[test]
+fn an_all_edit_reaches_mirroring_overrides_and_spares_diverged_ones() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\n\
+SUMMARY:Weekly\r\nCATEGORIES:Series\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T100000Z\r\nDTEND:20261222T110000Z\r\n\
+SUMMARY:Weekly\r\nCATEGORIES:Series\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261229T100000Z\r\nDTSTART:20261229T100000Z\r\nDTEND:20261229T110000Z\r\n\
+SUMMARY:Weekly\r\nCATEGORIES:Mine\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let mut event = EventResource::parse(raw).unwrap();
+    event
+        .try_apply(&Edit::Update(Changes {
+            categories: Some(vec!["All".into()]),
+            ..Changes::default()
+        }))
+        .unwrap();
+    assert_eq!(event.categories(""), vec!["All"]);
+    assert_eq!(event.categories("20261222T100000Z"), vec!["All"]);
+    assert_eq!(event.categories("20261229T100000Z"), vec!["Mine"]);
+}
+
+#[test]
 fn a_description_edit_touches_only_its_vevent_line_and_keeps_the_alarm_text() {
     let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:alarm@tca\r\nDTSTAMP:20261201T000000Z\r\n\
