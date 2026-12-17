@@ -230,6 +230,16 @@
   )
   /** A Reply needs a scheduling server and a Calendar tca may write. */
   const replyable = $derived(!!detail?.replySupported && calendarWritable)
+  /** Why answering is disabled, when an Invitation's controls are. */
+  const replyBlocked = $derived.by(() => {
+    if (!detail || !occurrence?.isInvitation || !myAttendee || replyable) return null
+    if (!detail.replySupported) {
+      return "This server can't deliver Replies, or the Invitation asks the client to send them, so answering is disabled."
+    }
+    if (occurrence.calendarDisabled) return 'Its Calendar is disabled, so answering is disabled.'
+    if (occurrence.calendarReadOnly) return 'Its Calendar is read-only, so answering is disabled.'
+    return 'Its Calendar is gone from the server, so answering is disabled.'
+  })
   // Moving an Event reaches only its own Account's Calendars: the move
   // is one change, created and deleted under one Account's sync.
   const accountId = $derived(
@@ -701,11 +711,8 @@
           {#if detail.replyState === 'failed'}
             <button type="button" disabled={!replyable} onclick={() => onretry?.()}>Retry</button>
           {/if}
-          {#if !detail.replySupported}
-            <p class="muted">
-              This server can't deliver Replies, or the Invitation asks the client to send them, so
-              answering is disabled.
-            </p>
+          {#if replyBlocked}
+            <p class="muted">{replyBlocked}</p>
           {/if}
         </div>
       {/if}

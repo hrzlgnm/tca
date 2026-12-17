@@ -1188,7 +1188,7 @@ pub fn get_occurrence(
         .flatten();
     let reply_supported = facts.invitation
         && context.scheduling(local.calendar)
-        && !organizer_blocks_scheduling(&people)
+        && organizer_blocks_scheduling(&people).is_none()
         && people
             .me(me)
             .is_some_and(|party| !asks_client_to_schedule(party));
@@ -2100,11 +2100,8 @@ pub fn reply_event(
             "this Invitation asks the calendar client to send its Reply, which tca doesn't do",
         ));
     }
-    if organizer_blocks_scheduling(&people) {
-        return Err(ApiError::new(
-            ErrorKind::ReadOnly,
-            "this Invitation's organizer left scheduling to the client, which tca doesn't do",
-        ));
+    if let Some(reason) = organizer_blocks_scheduling(&people) {
+        return Err(ApiError::new(ErrorKind::ReadOnly, reason));
     }
     if !context.scheduling(local.calendar) {
         return Err(ApiError::new(
@@ -2187,11 +2184,8 @@ pub fn retry_reply(
                 "this Invitation asks the calendar client to send its Reply, which tca doesn't do",
             ));
         }
-        if organizer_blocks_scheduling(&people) {
-            return Err(ApiError::new(
-                ErrorKind::ReadOnly,
-                "this Invitation's organizer left scheduling to the client, which tca doesn't do",
-            ));
+        if let Some(reason) = organizer_blocks_scheduling(&people) {
+            return Err(ApiError::new(ErrorKind::ReadOnly, reason));
         }
         if !context.scheduling(local.calendar) {
             return Err(ApiError::new(
@@ -2232,11 +2226,8 @@ pub fn retry_reply(
             "this Invitation asks the calendar client to send its Reply, which tca doesn't do",
         ));
     }
-    if organizer_blocks_scheduling(&people) {
-        return Err(ApiError::new(
-            ErrorKind::ReadOnly,
-            "this Invitation's organizer left scheduling to the client, which tca doesn't do",
-        ));
+    if let Some(reason) = organizer_blocks_scheduling(&people) {
+        return Err(ApiError::new(ErrorKind::ReadOnly, reason));
     }
     if !context.scheduling(local.calendar) {
         return Err(ApiError::new(
@@ -2956,14 +2947,15 @@ fn asks_client_to_schedule(party: &crate::ical::Party) -> bool {
 /// Whether the organizer's line suppresses the server's scheduling messages
 /// (RFC 6638 §3.2.2.3): with `SCHEDULE-AGENT=NONE` or `CLIENT` an attendee PUT
 /// stores the answer but nothing is delivered.
-fn organizer_blocks_scheduling(people: &crate::ical::People) -> bool {
-    people
-        .organizer
-        .as_ref()
-        .and_then(|organizer| organizer.schedule_agent.as_deref())
-        .is_some_and(|agent| {
-            agent.eq_ignore_ascii_case("NONE") || agent.eq_ignore_ascii_case("CLIENT")
-        })
+fn organizer_blocks_scheduling(people: &crate::ical::People) -> Option<&'static str> {
+    let agent = people.organizer.as_ref()?.schedule_agent.as_deref()?;
+    if agent.eq_ignore_ascii_case("NONE") {
+        Some("this Invitation's organizer turned scheduling off, so a Reply wouldn't be delivered")
+    } else if agent.eq_ignore_ascii_case("CLIENT") {
+        Some("this Invitation's organizer left scheduling to the client, which tca doesn't do")
+    } else {
+        None
+    }
 }
 
 fn partstat(written: Option<&str>) -> Partstat {

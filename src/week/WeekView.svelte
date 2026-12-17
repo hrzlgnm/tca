@@ -1568,10 +1568,17 @@
             }
           : { ...editing, detail }
     } catch (err) {
-      // A deleted Invitation takes its Reply with it: close the popover a
-      // current read finds gone. Transient errors keep the last detail.
-      if (read === detailReads && mine === opening && apiError(err).kind === 'notFound') {
+      // Only the latest read reports: an older failure says nothing about
+      // what a newer one may still fill.
+      if (read !== detailReads || mine !== opening) return
+      // A deleted Invitation takes its Reply with it; with no detail at all
+      // the popover would be empty, so a failure there closes and reports
+      // too. A transient error keeps the detail already shown.
+      if (apiError(err).kind === 'notFound') {
         closePopover()
+      } else if (editing?.detail === null) {
+        closePopover()
+        fail(err)
       }
     }
   }
@@ -3260,7 +3267,7 @@
             ? ' ›'
             : ''}, all day{bar.occurrence.categories.length
             ? `, ${bar.occurrence.categories.join(', ')}`
-            : ''}"
+            : ''}{bar.occurrence.declined ? ', declined' : ''}"
           aria-current={key(bar.occurrence) === selectedKey || undefined}
           onclick={() => ghostBar || openPopover(bar.occurrence)}
           style="left:calc({first.left}% + 3px); width:calc({last.left +
@@ -3336,7 +3343,7 @@
                   class:conflict={card.occurrence.conflict}
                   aria-label="{card.occurrence.title}, {from}–{to}{card.occurrence.categories.length
                     ? `, ${card.occurrence.categories.join(', ')}`
-                    : ''}"
+                    : ''}{card.occurrence.declined ? ', declined' : ''}"
                   title={card.occurrence.conflict
                     ? 'Not synced: a Conflict waits for you'
                     : card.occurrence.pending
