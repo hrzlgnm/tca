@@ -1174,7 +1174,16 @@ pub fn get_occurrence(
     let people = local.event.people(&written);
     let reply_state = facts
         .invitation
-        .then(|| reply_state(store, &local, &written, &people, me))
+        .then(|| {
+            reply_state(
+                store,
+                &local,
+                &written,
+                &people,
+                me,
+                context.status_written(local.calendar),
+            )
+        })
         .transpose()?
         .flatten();
     let reply_supported = facts.invitation
@@ -2157,6 +2166,26 @@ pub fn retry_reply(
         attendee, partstat, ..
     })) = crate::intent::Intent::from_stored(&change.kind, &change.intent)
     {
+        // The waiting answer is only re-sent if it may still be delivered:
+        // the attendee is still there and asks the server to schedule.
+        let people = local.event.people(&change.target.recurrence_id);
+        let mine = people
+            .attendees
+            .iter()
+            .find(|party| party.address.eq_ignore_ascii_case(&attendee))
+            .ok_or_else(|| ApiError::validation("the attendee this Reply answers is gone"))?;
+        if asks_client_to_schedule(mine) {
+            return Err(ApiError::new(
+                ErrorKind::ReadOnly,
+                "this Invitation asks the calendar client to send its Reply, which tca doesn't do",
+            ));
+        }
+        if !context.scheduling(local.calendar) {
+            return Err(ApiError::new(
+                ErrorKind::ReadOnly,
+                "this server has no CalDAV scheduling, so a Reply couldn't reach the organizer",
+            ));
+        }
         pending::queue_reply(store, &change.target, &attendee, &partstat).map_err(pending_error)?;
         return Ok(MutationResult {
             upserted: upserted(store, &context, id, &display),
@@ -2164,7 +2193,11 @@ pub fn retry_reply(
         });
     }
     // Nothing waits: re-PUT the stored answer from the component that has it.
-    let scoped = !written.is_empty() && local.event.people(&written).me(me).is_some_and(answered);
+    // An Override must actually exist and carry the answer: `people` falls
+    // back to the Primary, whose answer is not the Override's.
+    let scoped = !written.is_empty()
+        && local.event.has_override(&written)
+        && local.event.people(&written).me(me).is_some_and(answered);
     let recurrence_id = if scoped { written } else { String::new() };
     let people = local.event.people(&recurrence_id);
     let mine = people.me(me).ok_or_else(|| {
@@ -2652,6 +2685,8 @@ struct Context {
     me_by_calendar: HashMap<i64, Vec<String>>,
     /// Accounts whose principal offers CalDAV scheduling.
     scheduling_calendars: HashSet<i64>,
+    /// Whether each Calendar's server is known to write `SCHEDULE-STATUS`.
+    status_written_by_calendar: HashMap<i64, Option<bool>>,
     /// Booked Occurrences' Time entries, per Event (Calendar and UID),
     /// then per recurrence identity (empty for a one-off).
     tracked: HashMap<(i64, String), HashMap<String, i64>>,
@@ -2693,6 +2728,7 @@ impl Context {
             disabled_calendars: HashSet::new(),
             me_by_calendar: HashMap::new(),
             scheduling_calendars: HashSet::new(),
+            status_written_by_calendar: HashMap::new(),
             tracked: HashMap::new(),
         };
         for (occurrence, entry) in store.tracked_occurrences()? {
@@ -2723,6 +2759,13 @@ impl Context {
             if scheduling.contains(&calendar.account.raw()) {
                 context.scheduling_calendars.insert(calendar.id.raw());
             }
+            context.status_written_by_calendar.insert(
+                calendar.id.raw(),
+                accounts
+                    .iter()
+                    .find(|account| account.id == calendar.account)
+                    .and_then(|account| account.schedule_status_written),
+            );
         }
         Ok(context)
     }
@@ -2737,6 +2780,15 @@ impl Context {
     /// Whether the Account behind `calendar` can deliver scheduling messages.
     fn scheduling(&self, calendar: CalendarId) -> bool {
         self.scheduling_calendars.contains(&calendar.raw())
+    }
+
+    /// Whether that server is known to write `SCHEDULE-STATUS` (`None`:
+    /// not learned yet).
+    fn status_written(&self, calendar: CalendarId) -> Option<bool> {
+        self.status_written_by_calendar
+            .get(&calendar.raw())
+            .copied()
+            .flatten()
     }
 
     /// Whether the Event is an Invitation: organized by someone else and
@@ -2893,33 +2945,41 @@ fn partstat(written: Option<&str>) -> Partstat {
     }
 }
 
-/// The Reply state (decision #22): a queued Reply is pending (a Conflict
-/// failed); otherwise a delivery failure on the organizer's line is
-/// failed, and a stored answer is sent. Nothing when the user hasn't
-/// answered, or can't be told among the attendees.
+/// The Reply state (decision #22): a queued Reply is pending unless one is a
+/// Conflict (failed, and the one that blocks the rest). Without one, a
+/// present `SCHEDULE-STATUS` decides; otherwise a stored answer reads as sent
+/// by its read-back, except on a server known to write the status, where a
+/// missing one means this Reply is not confirmed yet.
 fn reply_state(
     store: &Store,
     local: &LocalEvent,
     written: &str,
     people: &crate::ical::People,
     me: &[String],
+    status_written: Option<bool>,
 ) -> Result<Option<ReplyState>, ApiError> {
     // A Reply to the whole Event answers every Occurrence; one scoped to
-    // an Occurrence (its RECURRENCE-ID as written) answers that one. As in
-    // replay, the newest that applies wins.
-    let reply = store.pending_changes()?.into_iter().rev().find(|change| {
-        change.kind == "reply"
-            && change.target.calendar == local.calendar
-            && change.target.href == local.href
-            && (change.target.recurrence_id.is_empty()
-                || change
-                    .target
-                    .recurrence_id
-                    .trim()
-                    .eq_ignore_ascii_case(written.trim()))
-            && change.state != ChangeState::Reverted
-    });
-    if let Some(reply) = reply {
+    // an Occurrence (its RECURRENCE-ID as written) answers that one.
+    let replies: Vec<_> = store
+        .pending_changes()?
+        .into_iter()
+        .filter(|change| {
+            change.kind == "reply"
+                && change.target.calendar == local.calendar
+                && change.target.href == local.href
+                && (change.target.recurrence_id.is_empty()
+                    || change
+                        .target
+                        .recurrence_id
+                        .trim()
+                        .eq_ignore_ascii_case(written.trim()))
+                && change.state != ChangeState::Reverted
+        })
+        .collect();
+    // The newest applicable Reply wins: a later answer for this Occurrence
+    // speaks for it even while an older whole-Series one waits (the
+    // pending-change list still shows that one).
+    if let Some(reply) = replies.last() {
         return Ok(Some(match reply.state {
             ChangeState::Conflict(_) => ReplyState::Failed,
             _ => ReplyState::Pending,
@@ -2928,14 +2988,26 @@ fn reply_state(
     let Some(mine) = people.me(me) else {
         return Ok(None);
     };
-    let failed = people
+    if matches!(partstat(mine.partstat.as_deref()), Partstat::NeedsAction) {
+        return Ok(None);
+    }
+    let status = people
         .organizer
         .as_ref()
-        .and_then(|organizer| organizer.schedule_status.as_deref())
-        .is_some_and(|status| status.starts_with(['3', '5']));
-    Ok(match partstat(mine.partstat.as_deref()) {
-        Partstat::NeedsAction => None,
-        _ if failed => Some(ReplyState::Failed),
-        _ => Some(ReplyState::Sent),
-    })
+        .and_then(|organizer| organizer.schedule_status.as_deref());
+    if status_written == Some(true) {
+        // This server reports delivery: only its status is trusted.
+        return Ok(match status {
+            Some(status) if status.starts_with(['3', '5']) => Some(ReplyState::Failed),
+            Some(status) if status.starts_with('1') => Some(ReplyState::Sent),
+            _ => None,
+        });
+    }
+    Ok(
+        if status.is_some_and(|status| status.starts_with(['3', '5'])) {
+            Some(ReplyState::Failed)
+        } else {
+            Some(ReplyState::Sent)
+        },
+    )
 }

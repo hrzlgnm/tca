@@ -1359,6 +1359,9 @@
   // Each opening (and close) is a new generation: a detail request
   // answering an older one, even of the same Event, is dropped.
   let opening = 0
+  /** Bumped by every detail refresh: a slow read that a newer Reply has
+   * overtaken must not put its older answer back on screen. */
+  let detailReads = 0
   /** Bumped by every open request, so a pending lookup that a newer
    * open has overtaken stops instead of replacing it. */
   let openRequests = 0
@@ -1530,9 +1533,16 @@
     if (!current?.occurrence) return
     const mine = opening
     const wanted = key(current.occurrence)
+    const read = ++detailReads
     try {
       const detail = await getOccurrence(current.occurrence.id)
-      if (mine !== opening || !editing?.occurrence || key(editing.occurrence) !== wanted) return
+      if (
+        read !== detailReads ||
+        mine !== opening ||
+        !editing?.occurrence ||
+        key(editing.occurrence) !== wanted
+      )
+        return
       editing = { ...editing, detail }
     } catch {
       // The mutation's reload already reports failures; a stale detail is
@@ -2863,7 +2873,13 @@
     const stopCopy = onCoreEvent<string>(CoreEvent.copyMeeting, (url) => {
       void navigator.clipboard?.writeText(url)
     })
-    const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, () => load())
+    // The range reload keeps an open popover's occurrence but not its
+    // detail: a Reply settled in the background must refresh it too, or it
+    // would stay "pending" (and hide Retry) until reopened.
+    const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, async () => {
+      await load()
+      await refreshDetail()
+    })
     const stopEntries = onCoreEvent(CoreEvent.timeEntriesChanged, () => load())
     const stopTracker = onCoreEvent(CoreEvent.clockodoChanged, async () => {
       // Another login (or none): the old account's choices never show.

@@ -1352,6 +1352,40 @@ fn a_scoped_reply_makes_the_override_when_the_occurrence_has_none() {
 }
 
 #[test]
+fn a_scoped_reply_to_an_absent_attendee_creates_no_override() {
+    // The attendee isn't on the Primary, so the Override a scoped Reply would
+    // make has nothing to answer: it must not be committed before the check.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:atomic@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Atomic\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    assert_eq!(
+        series.try_apply(&Edit::SetPartstat {
+            attendee: "mailto:gone@example.com".into(),
+            partstat: "ACCEPTED".into(),
+            recurrence_id: "20270112T090000Z".into(),
+        }),
+        Err(tca_core::ical::EditError::AttendeeGone)
+    );
+    assert_eq!(series.to_bytes(), raw.as_bytes());
+    assert!(!series.has_override("20270112T090000Z"));
+}
+
+#[test]
+fn a_timed_event_without_an_end_ends_when_it_starts() {
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:open@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nSUMMARY:Open\r\nEND:VEVENT\r\n",
+    );
+    let event = EventResource::parse(&raw).unwrap();
+    let start: jiff::Timestamp = "2027-01-05T09:00:00Z".parse().unwrap();
+    assert_eq!(event.times(), Some((start.as_second(), start.as_second())));
+}
+
+#[test]
 fn schedule_agent_is_read_from_a_party_line() {
     let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
         BEGIN:VEVENT\r\nUID:agent@tca\r\nDTSTAMP:20261201T000000Z\r\n\

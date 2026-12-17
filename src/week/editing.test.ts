@@ -1753,6 +1753,9 @@ test('an Invitation that supports Replies answers from its details', async () =>
   render(WeekView, { zone: 'UTC' })
   const popover = await openInvitation('Board')
   await waitFor(() => expect(within(popover).getByRole('button', { name: /Accept/ })).toBeTruthy())
+  // A modified key is the browser's (Ctrl+A selects), never a Reply.
+  await fireEvent.keyDown(popover.querySelector('.details')!, { key: 'a', ctrlKey: true })
+  expect(sent).toEqual([])
   await fireEvent.click(within(popover).getByRole('button', { name: /Maybe/ }))
   await waitFor(() => expect(sent).toHaveLength(1))
   expect(sent[0]).toEqual([
@@ -1816,7 +1819,9 @@ test('a failed Reply offers Retry with the same answer', async () => {
   const sent = serve([invite], {
     get_occurrence: () =>
       detailOf(invite, {
-        attendees: [{ email: 'me@example.com', name: null, partstat: 'accepted', isMe: true }],
+        // The displayed line still says no answer, but the failed intent can
+        // be retried: Retry must not be gated on it.
+        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
         replySupported: true,
         replyState: 'failed',
       }),

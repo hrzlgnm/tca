@@ -993,22 +993,6 @@ impl Sync {
         wrote: &Cell<bool>,
     ) -> Result<Outcome, SyncError> {
         let url = resource_url_for(creds, calendar, &change.target.href)?;
-        // A Reply's read-back is checked against the answer itself, and
-        // teaches the Account whether its server writes SCHEDULE-STATUS
-        // (decision #22), so the user's addresses are read once up front.
-        let me = if intent.is_reply() {
-            let store = lock(store);
-            let mut addresses = store.account_user_addresses(creds.account)?;
-            if addresses.is_empty() {
-                addresses = store
-                    .account(creds.account)?
-                    .map(|account| vec![account.email_address])
-                    .unwrap_or_default();
-            }
-            addresses
-        } else {
-            Vec::new()
-        };
         for _ in 0..REPLAYS {
             let before = lock(store).server_copy(calendar.id, &change.target.href)?;
             let before_etag = before.as_ref().and_then(|row| row.etag.clone());
@@ -1133,8 +1117,7 @@ impl Sync {
                         // A 2xx alone is not enough for a Reply: the answer
                         // must show in the read-back, or it failed (Retry),
                         // never a silent "sent".
-                        if !reply_persisted(&stored.raw, intent, &change.target.recurrence_id, &me)
-                        {
+                        if !reply_persisted(&stored.raw, intent, &change.target.recurrence_id) {
                             return Ok(Outcome::Conflict(pending::REPLY_NOT_STORED.into()));
                         }
                         lock(store).remove_change_at_revision(change.id, change.revision)?;
@@ -2773,16 +2756,32 @@ fn has_schedule_status(raw: &[u8]) -> bool {
         .contains("SCHEDULE-STATUS")
 }
 
-/// Whether a Reply's answer shows on the user's line of the read-back: a 2xx
-/// PUT that did not store it is a failed Reply, not a sent one (#22 rule 3).
-fn reply_persisted(raw: &[u8], intent: &Intent, recurrence_id: &str, me: &[String]) -> bool {
-    let Intent::Edit(crate::ical::Edit::SetPartstat { partstat, .. }) = intent else {
+/// Whether a Reply's answer shows on the very attendee line the intent named
+/// of the read-back: a 2xx PUT that did not store it is a failed Reply, not a
+/// sent one (#22 rule 3). The returned resource may spell the Override's
+/// RECURRENCE-ID differently than the copy the intent was queued against, so
+/// the queued identity is resolved against it first.
+fn reply_persisted(raw: &[u8], intent: &Intent, recurrence_id: &str) -> bool {
+    let Intent::Edit(crate::ical::Edit::SetPartstat {
+        attendee, partstat, ..
+    }) = intent
+    else {
         return false;
     };
     parse_fresh(raw).is_ok_and(|event| {
+        let written = if recurrence_id.is_empty() {
+            String::new()
+        } else {
+            event
+                .recurrence_identity(recurrence_id)
+                .and_then(|identity| event.written_recurrence_id(&identity))
+                .unwrap_or_else(|| recurrence_id.to_owned())
+        };
         event
-            .people(recurrence_id)
-            .me(me)
+            .people(&written)
+            .attendees
+            .iter()
+            .find(|party| party.address.eq_ignore_ascii_case(attendee))
             .and_then(|party| party.partstat.as_deref())
             .is_some_and(|found| found.eq_ignore_ascii_case(partstat))
     })
@@ -3070,27 +3069,33 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_is_persisted_only_when_my_line_carries_the_answer() {
+    fn a_reply_is_persisted_only_when_the_intents_line_carries_the_answer() {
         let raw = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
             BEGIN:VEVENT\r\nUID:x@tca\r\nDTSTAMP:20261201T000000Z\r\n\
             DTSTART:20261214T090000Z\r\nORGANIZER:mailto:chair@example.org\r\n\
             ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-        let me = ["me@example.org".to_owned()];
-        let answer = |partstat: &str| {
+        let answer = |attendee: &str, partstat: &str| {
             Intent::Edit(crate::ical::Edit::SetPartstat {
-                attendee: "mailto:me@example.org".into(),
+                attendee: attendee.into(),
                 partstat: partstat.into(),
                 recurrence_id: String::new(),
             })
         };
-        assert!(reply_persisted(raw, &answer("ACCEPTED"), "", &me));
-        assert!(!reply_persisted(raw, &answer("DECLINED"), "", &me));
-        // Another address's answer is not the user's.
+        assert!(reply_persisted(
+            raw,
+            &answer("mailto:me@example.org", "ACCEPTED"),
+            ""
+        ));
         assert!(!reply_persisted(
             raw,
-            &answer("ACCEPTED"),
-            "",
-            &["other@example.org".to_owned()]
+            &answer("mailto:me@example.org", "DECLINED"),
+            ""
+        ));
+        // The line the intent names is the one checked, not any of the user's.
+        assert!(!reply_persisted(
+            raw,
+            &answer("mailto:other@example.org", "ACCEPTED"),
+            ""
         ));
     }
 }

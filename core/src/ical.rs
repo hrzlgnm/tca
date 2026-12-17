@@ -512,6 +512,17 @@ impl EventResource {
         Some(identity.to_owned())
     }
 
+    /// Whether an Override component names `recurrence_id` as written.
+    pub fn has_override(&self, recurrence_id: &str) -> bool {
+        self.vevents().any(|event| {
+            prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
+                line.raw_value_str()
+                    .trim()
+                    .eq_ignore_ascii_case(recurrence_id.trim())
+            })
+        })
+    }
+
     /// The identity (as [`Placed::recurrence_id`] gives it) of the
     /// Occurrence a RECURRENCE-ID value names as written: the reverse of
     /// [`EventResource::written_recurrence_id`]. A value that can't be told
@@ -815,6 +826,20 @@ impl EventResource {
                 // "This one" on an Occurrence with no Override yet: the
                 // Override is made from the Primary first (as an Occurrence
                 // edit does), then the answer lands on its attendee line.
+                // The attendee is checked before that write: a Reply that
+                // can't apply must leave the resource unchanged.
+                let Edit::SetPartstat { attendee, .. } = edit else {
+                    unreachable!()
+                };
+                let present = self.primary().is_some_and(|primary| {
+                    people_in(primary)
+                        .attendees
+                        .iter()
+                        .any(|party| party.address.eq_ignore_ascii_case(attendee))
+                });
+                if !present {
+                    return Err(EditError::AttendeeGone);
+                }
                 self.apply_override(recurrence_id, &Changes::default())?;
             }
             match self.occurrence_mut(recurrence_id) {
@@ -2257,19 +2282,22 @@ impl EventResource {
         let start = instant_of(start_line, &clock)?;
         let end = match prop_line(primary, "DTEND") {
             Some(end_line) => instant_of(end_line, &clock)?,
-            None => {
-                let Some(line) = prop_line(primary, "DURATION") else {
-                    return self.is_all_day().then_some((start, start + 86_400));
-                };
-                let duration = line.raw_value_str();
-                let span: jiff::Span = duration.trim().parse().ok()?;
-                let seconds = if self.is_all_day() {
-                    span_total_seconds(&span)
-                } else {
-                    span.total(jiff::Unit::Second).ok()? as i64
-                };
-                start.saturating_add(seconds)
-            }
+            None => match prop_line(primary, "DURATION") {
+                // RFC 5545 3.6.1: without DTEND or DURATION an All-day Event
+                // lasts one day and a timed one ends when it starts.
+                None if self.is_all_day() => start + 86_400,
+                None => start,
+                Some(line) => {
+                    let duration = line.raw_value_str();
+                    let span: jiff::Span = duration.trim().parse().ok()?;
+                    let seconds = if self.is_all_day() {
+                        span_total_seconds(&span)
+                    } else {
+                        span.total(jiff::Unit::Second).ok()? as i64
+                    };
+                    start.saturating_add(seconds)
+                }
+            },
         };
         Some((start, end))
     }

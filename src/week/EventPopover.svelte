@@ -543,7 +543,15 @@
     // In the read-only details, nothing is typed: c tracks, as in the week,
     // and a/m/x answer an Invitation.
     else if (event.key === 'c' && readOnly && ontrack) ontrack()
-    else if (readOnly && replyable && onreply && !askingReply) {
+    else if (
+      readOnly &&
+      replyable &&
+      onreply &&
+      !askingReply &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
       const answer =
         event.key === 'a'
           ? 'accepted'
@@ -684,7 +692,7 @@
                 : detail.replyState === 'sent'
                   ? 'Reply sent'
                   : 'Reply failed'}
-              {#if detail.replyState === 'failed' && myAttendee.partstat !== 'needsAction' && myAttendee.partstat !== 'unknown'}
+              {#if detail.replyState === 'failed'}
                 <button type="button" onclick={() => onretry?.()}>Retry</button>
               {/if}
             </span>

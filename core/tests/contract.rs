@@ -721,6 +721,76 @@ fn reply_event_this_one_answers_the_override_it_makes() {
 }
 
 #[test]
+fn a_server_that_writes_schedule_status_is_judged_by_it() {
+    let f = fixture();
+    let answered = INVITE.replace(
+        "ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION:",
+        "ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:",
+    );
+    let read = |store: &Store| {
+        json_of(contract::get_occurrence(store, &id(f.cal, "invite@tca", None), "UTC").unwrap())
+            ["replyState"]
+            .clone()
+    };
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), answered.as_bytes())
+        .unwrap();
+    // By the stored answer's read-back alone, it reads as sent.
+    assert_eq!(read(&f.store), "sent");
+    // Once the Account is known to write SCHEDULE-STATUS, its absence is no
+    // confirmation: the Reply is not reported as sent.
+    f.store
+        .set_account_schedule_status_written(f.account, true)
+        .unwrap();
+    assert_eq!(read(&f.store), Value::Null);
+    let with = |status: &str| {
+        answered.replace(
+            "ORGANIZER;CN=Chair:",
+            &format!("ORGANIZER;CN=Chair;SCHEDULE-STATUS={status}:"),
+        )
+    };
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"3\""), with("1.1").as_bytes())
+        .unwrap();
+    assert_eq!(read(&f.store), "sent");
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"4\""), with("5.1").as_bytes())
+        .unwrap();
+    assert_eq!(read(&f.store), "failed");
+}
+
+#[test]
+fn retrying_a_primary_answer_from_an_occurrence_stays_on_the_primary() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    // A Series Invitation whose Primary already carries the answer.
+    let source = INVITE
+        .replace(
+            "DTEND;TZID=America/New_York:20261216T100000\r\n",
+            "DTEND;TZID=America/New_York:20261216T100000\r\nRRULE:FREQ=DAILY;COUNT=3\r\n",
+        )
+        .replace(
+            "ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION:",
+            "ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:",
+        );
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), source.as_bytes())
+        .unwrap();
+    let occurrence = contract::get_range(&f.store, &week(f.cal, "America/New_York"))
+        .unwrap()
+        .occurrences
+        .into_iter()
+        .find(|one| one.id.uid == "invite@tca" && one.id.recurrence_id.is_some())
+        .expect("a Series Occurrence");
+    contract::retry_reply(&mut f.store, &occurrence.id, "UTC").unwrap();
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    // The Primary's answer is retried on the Primary, not copied onto an Override.
+    assert!(changes[0].target.recurrence_id.is_empty());
+    assert!(changes[0].intent.to_string().contains("ACCEPTED"));
+}
+
+#[test]
 fn retry_reply_resends_the_waiting_answer_and_its_scope() {
     let mut f = fixture();
     f.store.set_account_scheduling(f.account, true).unwrap();
