@@ -1407,13 +1407,21 @@ fn concurrent_picker_warmups_share_one_fetch() {
         let (calling, called) = channel();
         let dialog = scope.spawn(move || {
             calling.send(()).unwrap();
-            tracker.prefetch_pickers(store)
+            tracking::pickers(tracker, store)
         });
         called.recv().unwrap();
         f.release.take().unwrap().send(()).unwrap();
 
         warming.join().unwrap().unwrap();
-        dialog.join().unwrap().unwrap();
+        let listed = dialog.join().unwrap().unwrap();
+        assert_eq!(
+            listed
+                .customers
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Acme", "Globex"]
+        );
     });
 
     let mut requests = Vec::new();

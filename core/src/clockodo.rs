@@ -881,8 +881,7 @@ impl TimeTracker {
                 return Ok(cached);
             }
             let (generation, user_id, fetched) = self.fetch_pickers(store)?;
-            if *lock(&self.connection_generation) == generation {
-                *lock(&self.picker_cache) = Some((user_id, fetched.clone()));
+            if self.seed_picker_cache(generation, user_id, &fetched) {
                 return Ok(fetched);
             }
             // Replaced or disconnected while Clockodo answered: what was
@@ -900,10 +899,22 @@ impl TimeTracker {
     pub fn fresh_pickers(&self, store: &Mutex<Store>) -> Result<Pickers, TrackerError> {
         let _one_fetch = lock(&self.picker_fetch);
         let (generation, user_id, fetched) = self.fetch_pickers(store)?;
-        if *lock(&self.connection_generation) == generation {
-            *lock(&self.picker_cache) = Some((user_id, fetched.clone()));
-        }
+        self.seed_picker_cache(generation, user_id, &fetched);
         Ok(fetched)
+    }
+
+    /// Caches `fetched` for `user_id` unless the connection changed
+    /// since the fetch started, saying whether it cached. The
+    /// generation is held across the write, so an invalidation racing
+    /// the fetch either lands first (and this refuses) or waits and
+    /// then clears what was seeded — never the other way round.
+    fn seed_picker_cache(&self, generation: u64, user_id: i64, fetched: &Pickers) -> bool {
+        let current = lock(&self.connection_generation);
+        if *current != generation {
+            return false;
+        }
+        *lock(&self.picker_cache) = Some((user_id, fetched.clone()));
+        true
     }
 
     /// The cached picker lists, when they were fetched for the connected
@@ -938,9 +949,11 @@ impl TimeTracker {
     }
 
     /// Drops the cached picker lists and invalidates fetches in flight.
+    /// The generation moves first, so a fetch seeding concurrently
+    /// either refuses against the new generation or is cleared here.
     fn invalidate_picker_cache(&self) {
-        *lock(&self.picker_cache) = None;
         *lock(&self.connection_generation) += 1;
+        *lock(&self.picker_cache) = None;
     }
 
     /// Populates the picker cache if it is empty, so the booking dialog
