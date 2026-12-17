@@ -7,6 +7,7 @@
 
 import type {
   Choice,
+  CustomerBookingPreference,
   OccurrenceView,
   PickService,
   Pickers,
@@ -41,6 +42,87 @@ export type TrackTarget =
 import { duration } from './lane'
 
 export type Step = 'customer' | 'project' | 'subproject' | 'service'
+
+/** Which picker list a read wants: the full one an editor needs, or the one
+ * new bookings get, with disabled Customers already filtered out by the
+ * core. They are cached separately, never reconstructed from each other. */
+export type PickerKind = 'full' | 'booking'
+
+/** The tracking dialog's presentation read-cache (#243): the last
+ * successful picker and preference answers for the current Time tracker
+ * login, and the one in-flight read per list. It is never authoritative:
+ * the core still decides what may be booked, and every answer is dropped
+ * when the login, connection or Clockodo data behind it changes. */
+export interface ChoiceCache {
+  /** The cached answer, without reading; null until one succeeded. */
+  pickers(kind: PickerKind): Pickers | null
+  preferences(): CustomerBookingPreference[] | null
+  /** The cached answer or the one pending read; null once its login or
+   * connection generation was replaced, so a stale answer is never shown. */
+  readPickers(kind: PickerKind): Promise<Pickers | null>
+  readPreferences(): Promise<CustomerBookingPreference[] | null>
+  /** Drops every answer and in-flight read: their results are discarded. */
+  invalidate(): void
+}
+
+export function createChoiceCache(loaders: {
+  pickers(kind: PickerKind): Promise<Pickers>
+  preferences(): Promise<CustomerBookingPreference[]>
+}): ChoiceCache {
+  let generation = 0
+  let pickerAnswers: Partial<Record<PickerKind, Pickers>> = {}
+  let preferenceAnswer: CustomerBookingPreference[] | null = null
+  const pickerReads = new Map<PickerKind, Promise<Pickers | null>>()
+  let preferenceRead: Promise<CustomerBookingPreference[] | null> | null = null
+
+  return {
+    pickers: (kind) => pickerAnswers[kind] ?? null,
+    preferences: () => preferenceAnswer,
+    readPickers: (kind) => {
+      const answer = pickerAnswers[kind]
+      if (answer) return Promise.resolve(answer)
+      const pending = pickerReads.get(kind)
+      if (pending) return pending
+      const started = generation
+      const read = loaders
+        .pickers(kind)
+        .then((fresh) => {
+          if (started !== generation) return null
+          pickerAnswers = { ...pickerAnswers, [kind]: fresh }
+          return fresh
+        })
+        .finally(() => {
+          if (pickerReads.get(kind) === read) pickerReads.delete(kind)
+        })
+      pickerReads.set(kind, read)
+      return read
+    },
+    readPreferences: () => {
+      if (preferenceAnswer) return Promise.resolve(preferenceAnswer)
+      if (preferenceRead) return preferenceRead
+      const started = generation
+      const read = loaders
+        .preferences()
+        .then((fresh) => {
+          if (started !== generation) return null
+          preferenceAnswer = fresh
+          return fresh
+        })
+        .finally(() => {
+          if (preferenceRead === read) preferenceRead = null
+        })
+      preferenceRead = read
+      return read
+    },
+    invalidate: () => {
+      generation++
+      pickerAnswers = {}
+      preferenceAnswer = null
+      pickerReads.clear()
+      preferenceRead = null
+    },
+  }
+}
 
 /** The stepper's steps; a subproject only for a project that has some. */
 export function stepsFor(pickers: Pickers, projectId: number | null): Step[] {
