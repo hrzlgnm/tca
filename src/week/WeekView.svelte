@@ -2372,31 +2372,33 @@
 
   let theme = $state(currentTheme())
   const switchTheme = () => (theme = toggleTheme())
-  // Whether tca starts at login; read from the system, changed by command.
+  // Whether tca starts at login; not known until the system answers, so the
+  // palette offers the command only then. Changed by command.
   let autostart = $state(false)
-  // Reads are numbered: a toggle that lands while the mount-time read is in
-  // flight wins over its stale answer.
+  let autostartLoaded = $state(false)
+  // Reads are numbered: one that lands after a newer one is stale.
   let autostartReads = 0
   async function readAutostart() {
     const read = ++autostartReads
     try {
       const on = await getAutostart()
-      if (read === autostartReads) autostart = on
+      if (read !== autostartReads) return
+      autostart = on
+      autostartLoaded = true
     } catch (err) {
       if (read === autostartReads) fail(err)
     }
   }
   async function toggleAutostart() {
     try {
-      // Ask the system first: the mount-time read may have failed, and the
-      // command must never act on an assumed state.
+      // Ask the system first: the command must never act on an assumed state.
       const current = await getAutostart()
+      // This read is newer than any in flight: an older one may not
+      // overwrite it, even when the write below fails.
+      autostartReads++
       autostart = current
       const wanted = !current
       const kept = await setAutostart(wanted)
-      // A read still in flight from mount is stale now; the kept state is
-      // the truth, whether or not the system kept what was asked.
-      autostartReads++
       autostart = kept
       say(
         kept === wanted
@@ -2525,10 +2527,14 @@
     // From the first run, Tab and Shift+Tab move between runs.
     ...(runs.length ? [{ label: 'Go to Time entries', run: focusRuns }] : []),
     { label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, key: 'd', run: switchTheme },
-    {
-      label: autostart ? "Don't start tca at login" : 'Start tca at login',
-      run: toggleAutostart,
-    },
+    ...(autostartLoaded
+      ? [
+          {
+            label: autostart ? "Don't start tca at login" : 'Start tca at login',
+            run: toggleAutostart,
+          },
+        ]
+      : []),
     {
       label: 'Sync now',
       // Fire-and-forget (ADR 0007): outcomes arrive as events, and the

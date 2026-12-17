@@ -347,6 +347,22 @@ test('the palette turns starting at login off, and follows the state the system 
   expect(await screen.findByRole('option', { name: /Don't start tca at login/ })).toBeTruthy()
 })
 
+test('a failed login-entry read leaves the command out rather than guessing off', async () => {
+  serve(() => [], {
+    get_autostart: () => {
+      throw new Error('no entry')
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  // The failure is reported...
+  await screen.findByText(/no entry/)
+
+  // ...and the palette offers no toggle built on an assumed state.
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(screen.queryByRole('option', { name: /tca at login/ })).toBeNull()
+})
+
 test('a saved Sunday week-start asks for the Sunday-first week and titles it by its Thursday', async () => {
   localStorage.clear()
   localStorage.setItem('tca.weekStart', 'sunday')
