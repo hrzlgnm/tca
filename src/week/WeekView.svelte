@@ -1567,26 +1567,40 @@
               },
             }
           : { ...editing, detail }
-    } catch {
-      // The mutation's reload already reports failures; a stale detail is
-      // harmless until the popover is reopened.
+    } catch (err) {
+      // A deleted Invitation takes its Reply with it: close the popover a
+      // current read finds gone. Transient errors keep the last detail.
+      if (read === detailReads && mine === opening && apiError(err).kind === 'notFound') {
+        closePopover()
+      }
     }
+  }
+
+  /** Replies and retries go out in the order they were asked: the backend's
+   * mutex serializes acquisition, not the user's clicks. */
+  let replying: Promise<unknown> = Promise.resolve()
+  function inReplyOrder<T>(work: () => Promise<T>): Promise<T> {
+    const run = replying.then(work)
+    replying = run.catch(() => {})
+    return run
   }
 
   /** Answers an Invitation, at one Occurrence or the whole Series. */
   async function reply(occurrence: OccurrenceView, partstat: Partstat, scope: Scope) {
     const label =
       partstat === 'accepted' ? 'Accepted' : partstat === 'tentative' ? 'Maybe' : 'Declined'
-    const result = await change(`${label} “${occurrence.title}”`, () =>
-      replyEvent(occurrence.id, partstat, scope, zone),
+    const result = await inReplyOrder(() =>
+      change(`${label} “${occurrence.title}”`, () =>
+        replyEvent(occurrence.id, partstat, scope, zone),
+      ),
     )
     if (result) await refreshDetail()
   }
 
   /** Re-sends a failed Reply exactly as it was queued. */
   async function retry(occurrence: OccurrenceView) {
-    const result = await change(`Retried the Reply to “${occurrence.title}”`, () =>
-      retryReply(occurrence.id, zone),
+    const result = await inReplyOrder(() =>
+      change(`Retried the Reply to “${occurrence.title}”`, () => retryReply(occurrence.id, zone)),
     )
     if (result) await refreshDetail()
   }

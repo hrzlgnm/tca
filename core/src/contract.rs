@@ -1188,6 +1188,7 @@ pub fn get_occurrence(
         .flatten();
     let reply_supported = facts.invitation
         && context.scheduling(local.calendar)
+        && !organizer_blocks_scheduling(&people)
         && people
             .me(me)
             .is_some_and(|party| !asks_client_to_schedule(party));
@@ -2099,6 +2100,12 @@ pub fn reply_event(
             "this Invitation asks the calendar client to send its Reply, which tca doesn't do",
         ));
     }
+    if organizer_blocks_scheduling(&people) {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            "this Invitation's organizer left scheduling to the client, which tca doesn't do",
+        ));
+    }
     if !context.scheduling(local.calendar) {
         return Err(ApiError::new(
             ErrorKind::ReadOnly,
@@ -2180,6 +2187,12 @@ pub fn retry_reply(
                 "this Invitation asks the calendar client to send its Reply, which tca doesn't do",
             ));
         }
+        if organizer_blocks_scheduling(&people) {
+            return Err(ApiError::new(
+                ErrorKind::ReadOnly,
+                "this Invitation's organizer left scheduling to the client, which tca doesn't do",
+            ));
+        }
         if !context.scheduling(local.calendar) {
             return Err(ApiError::new(
                 ErrorKind::ReadOnly,
@@ -2217,6 +2230,12 @@ pub fn retry_reply(
         return Err(ApiError::new(
             ErrorKind::ReadOnly,
             "this Invitation asks the calendar client to send its Reply, which tca doesn't do",
+        ));
+    }
+    if organizer_blocks_scheduling(&people) {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            "this Invitation's organizer left scheduling to the client, which tca doesn't do",
         ));
     }
     if !context.scheduling(local.calendar) {
@@ -2934,6 +2953,19 @@ fn asks_client_to_schedule(party: &crate::ical::Party) -> bool {
         .is_some_and(|agent| agent.eq_ignore_ascii_case("CLIENT"))
 }
 
+/// Whether the organizer's line suppresses the server's scheduling messages
+/// (RFC 6638 §3.2.2.3): with `SCHEDULE-AGENT=NONE` or `CLIENT` an attendee PUT
+/// stores the answer but nothing is delivered.
+fn organizer_blocks_scheduling(people: &crate::ical::People) -> bool {
+    people
+        .organizer
+        .as_ref()
+        .and_then(|organizer| organizer.schedule_agent.as_deref())
+        .is_some_and(|agent| {
+            agent.eq_ignore_ascii_case("NONE") || agent.eq_ignore_ascii_case("CLIENT")
+        })
+}
+
 fn partstat(written: Option<&str>) -> Partstat {
     match written.map(str::to_ascii_uppercase).as_deref() {
         None | Some("NEEDS-ACTION") => Partstat::NeedsAction,
@@ -2995,6 +3027,10 @@ fn reply_state(
         .organizer
         .as_ref()
         .and_then(|organizer| organizer.schedule_status.as_deref());
+    // RFC 6638 §3.2.9: 1.0 is a delivery attempt still in progress.
+    if status.is_some_and(|status| status == "1.0") {
+        return Ok(Some(ReplyState::Pending));
+    }
     if status_written == Some(true) {
         // This server reports delivery: only its status is trusted.
         return Ok(match status {

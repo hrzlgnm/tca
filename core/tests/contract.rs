@@ -582,7 +582,7 @@ fn a_stored_partstat_reads_as_sent_and_a_delivery_failure_as_failed() {
 
 #[test]
 fn reply_supported_needs_scheduling_and_no_client_agent() {
-    let f = fixture();
+    let mut f = fixture();
     let invite = id(f.cal, "invite@tca", None);
     let read = |store: &Store| {
         json_of(contract::get_occurrence(store, &invite, "UTC").unwrap())["replySupported"].clone()
@@ -601,6 +601,31 @@ fn reply_supported_needs_scheduling_and_no_client_agent() {
         .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), client.as_bytes())
         .unwrap();
     assert_eq!(read(&f.store), false);
+
+    // An organizer who left scheduling to the client suppresses delivery too
+    // (RFC 6638 §3.2.2.3).
+    let organizer_client = INVITE.replace(
+        "ORGANIZER;CN=Chair:",
+        "ORGANIZER;CN=Chair;SCHEDULE-AGENT=NONE:",
+    );
+    f.store
+        .record_server_copy(
+            f.cal,
+            INVITE_HREF,
+            Some("\"3\""),
+            organizer_client.as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(read(&f.store), false);
+    let err = contract::reply_event(
+        &mut f.store,
+        &invite,
+        contract::Partstat::Accepted,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
 }
 
 #[test]
@@ -737,18 +762,26 @@ fn a_server_that_writes_schedule_status_is_judged_by_it() {
         .unwrap();
     // By the stored answer's read-back alone, it reads as sent.
     assert_eq!(read(&f.store), "sent");
-    // Once the Account is known to write SCHEDULE-STATUS, its absence is no
-    // confirmation: the Reply is not reported as sent.
-    f.store
-        .set_account_schedule_status_written(f.account, true)
-        .unwrap();
-    assert_eq!(read(&f.store), Value::Null);
     let with = |status: &str| {
         answered.replace(
             "ORGANIZER;CN=Chair:",
             &format!("ORGANIZER;CN=Chair;SCHEDULE-STATUS={status}:"),
         )
     };
+    // RFC 6638 §3.2.9: 1.0 is an attempt still in progress, in either branch.
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2b\""), with("1.0").as_bytes())
+        .unwrap();
+    assert_eq!(read(&f.store), "pending");
+    // Once the Account is known to write SCHEDULE-STATUS, its absence is no
+    // confirmation: the Reply is not reported as sent.
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2c\""), answered.as_bytes())
+        .unwrap();
+    f.store
+        .set_account_schedule_status_written(f.account, true)
+        .unwrap();
+    assert_eq!(read(&f.store), Value::Null);
     f.store
         .record_server_copy(f.cal, INVITE_HREF, Some("\"3\""), with("1.1").as_bytes())
         .unwrap();

@@ -1375,6 +1375,38 @@ fn a_scoped_reply_to_an_absent_attendee_creates_no_override() {
 }
 
 #[test]
+fn a_scoped_reply_resolves_an_override_the_server_respelled() {
+    // The Override is written in UTC while the identity is on Berlin time:
+    // the raw text differs, the instant does not. The Reply must edit that
+    // Override, not make a second one for the same Occurrence.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:rewrite@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART;TZID=Europe/Berlin:20270105T090000\r\n\
+         DTEND;TZID=Europe/Berlin:20270105T093000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Rewrite\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:rewrite@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         RECURRENCE-ID:20270112T080000Z\r\n\
+         DTSTART;TZID=Europe/Berlin:20270112T090000\r\n\
+         DTEND;TZID=Europe/Berlin:20270112T093000\r\n\
+         SUMMARY:Rewrite\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series
+        .try_apply(&Edit::SetPartstat {
+            attendee: "mailto:me@example.com".into(),
+            partstat: "ACCEPTED".into(),
+            recurrence_id: "20270112T090000".into(),
+        })
+        .unwrap();
+    let text = String::from_utf8(series.to_bytes()).unwrap();
+    assert_eq!(text.matches("BEGIN:VEVENT").count(), 2, "no new Override");
+    assert_eq!(text.matches("PARTSTAT=ACCEPTED").count(), 1);
+    assert_eq!(text.matches("PARTSTAT=NEEDS-ACTION").count(), 1);
+}
+
+#[test]
 fn a_timed_event_without_an_end_ends_when_it_starts() {
     let raw = calendar(
         "BEGIN:VEVENT\r\nUID:open@tca\r\nDTSTAMP:20270101T000000Z\r\n\

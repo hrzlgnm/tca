@@ -512,6 +512,19 @@ impl EventResource {
         Some(identity.to_owned())
     }
 
+    /// Whether any property line carries a `SCHEDULE-STATUS` parameter: the
+    /// server's own delivery report, never text that merely says so.
+    pub fn has_schedule_status(&self) -> bool {
+        let cal = self.cst.decode();
+        events(&cal.components).any(|event| {
+            event.props.iter().any(|prop| {
+                prop.params
+                    .iter()
+                    .any(|param| matches!(param, ical::param::IcalParam::ScheduleStatus(_)))
+            })
+        })
+    }
+
     /// Whether an Override component names `recurrence_id` as written.
     pub fn has_override(&self, recurrence_id: &str) -> bool {
         self.vevents().any(|event| {
@@ -819,18 +832,30 @@ impl EventResource {
         let scoped =
             matches!(edit, Edit::SetPartstat { recurrence_id, .. } if !recurrence_id.is_empty());
         let event = if scoped {
-            let Edit::SetPartstat { recurrence_id, .. } = edit else {
+            let Edit::SetPartstat {
+                recurrence_id,
+                attendee,
+                ..
+            } = edit
+            else {
                 unreachable!()
             };
-            if self.occurrence_mut(recurrence_id).is_none() {
+            // The Override may be spelled differently than when the Reply was
+            // queued (a server rewrite): resolve the identity first, as a
+            // placed Occurrence does, instead of matching raw text.
+            let resolve = |event: &Self| {
+                event
+                    .recurrence_identity(recurrence_id)
+                    .and_then(|identity| event.written_recurrence_id(&identity))
+                    .unwrap_or_else(|| recurrence_id.clone())
+            };
+            let mut target = resolve(self);
+            if self.occurrence_mut(&target).is_none() {
                 // "This one" on an Occurrence with no Override yet: the
                 // Override is made from the Primary first (as an Occurrence
                 // edit does), then the answer lands on its attendee line.
                 // The attendee is checked before that write: a Reply that
                 // can't apply must leave the resource unchanged.
-                let Edit::SetPartstat { attendee, .. } = edit else {
-                    unreachable!()
-                };
                 let present = self.primary().is_some_and(|primary| {
                     people_in(primary)
                         .attendees
@@ -841,8 +866,9 @@ impl EventResource {
                     return Err(EditError::AttendeeGone);
                 }
                 self.apply_override(recurrence_id, &Changes::default())?;
+                target = resolve(self);
             }
-            match self.occurrence_mut(recurrence_id) {
+            match self.occurrence_mut(&target) {
                 Some(event) => event,
                 None => return Err(EditError::AttendeeGone),
             }

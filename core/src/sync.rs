@@ -1107,17 +1107,28 @@ impl Sync {
                     // otherwise it may be the pre-write copy and the
                     // intent stays queued for a later sync.
                     if intent.is_reply() {
-                        // The learned flag (decision #22): the latest Reply
-                        // body says whether this server writes
-                        // SCHEDULE-STATUS, self-correcting either way.
-                        lock(store).set_account_schedule_status_written(
-                            creds.account,
-                            has_schedule_status(&stored.raw),
-                        )?;
+                        let persisted =
+                            reply_persisted(&stored.raw, intent, &change.target.recurrence_id);
+                        // The learned flag (decision #22) reads parsed
+                        // parameters, and only from a body that tells us
+                        // something: a verified answer, or one carrying a
+                        // status. Never from an unverified body that lacks it.
+                        let status_written =
+                            parse_fresh(&stored.raw).is_ok_and(|copy| copy.has_schedule_status());
+                        if persisted || status_written {
+                            lock(store).set_account_schedule_status_written(
+                                creds.account,
+                                status_written,
+                            )?;
+                        }
                         // A 2xx alone is not enough for a Reply: the answer
                         // must show in the read-back, or it failed (Retry),
-                        // never a silent "sent".
-                        if !reply_persisted(&stored.raw, intent, &change.target.recurrence_id) {
+                        // never a silent "sent". A receipt-chain answer may
+                        // just be the pre-write copy, so it stays queued.
+                        if !persisted {
+                            if !stored.confirmed {
+                                return Ok(Outcome::RetryLater);
+                            }
                             return Ok(Outcome::Conflict(pending::REPLY_NOT_STORED.into()));
                         }
                         lock(store).remove_change_at_revision(change.id, change.revision)?;
@@ -1141,6 +1152,12 @@ impl Sync {
                     return Ok(Outcome::Pushed);
                 }
                 Err(SyncError::PreconditionFailed) | Err(SyncError::NotFound) => continue,
+                // A resource-specific refusal of a Reply (RFC 6638 §3.2.4.4)
+                // is that Reply's failure, not the Calendar losing write
+                // access: reverting every other change there would be wrong.
+                Err(SyncError::Forbidden) if intent.is_reply() => {
+                    return Ok(Outcome::Conflict(pending::REPLY_REFUSED.into()));
+                }
                 Err(err) => return classify(err),
             }
         }
@@ -2748,14 +2765,6 @@ fn parse_fresh(raw: &[u8]) -> Result<EventResource, ()> {
     EventResource::parse(raw).map_err(|_| ())
 }
 
-/// Whether a resource body carries any `SCHEDULE-STATUS` parameter, which is
-/// what the learned per-Account flag records (decision #22).
-fn has_schedule_status(raw: &[u8]) -> bool {
-    String::from_utf8_lossy(raw)
-        .to_ascii_uppercase()
-        .contains("SCHEDULE-STATUS")
-}
-
 /// Whether a Reply's answer shows on the very attendee line the intent named
 /// of the read-back: a 2xx PUT that did not store it is a failed Reply, not a
 /// sent one (#22 rule 3). The returned resource may spell the Override's
@@ -2777,6 +2786,11 @@ fn reply_persisted(raw: &[u8], intent: &Intent, recurrence_id: &str) -> bool {
                 .and_then(|identity| event.written_recurrence_id(&identity))
                 .unwrap_or_else(|| recurrence_id.to_owned())
         };
+        // A scoped answer must be on an actual Override: `people` falls back
+        // to the Primary, whose matching answer is not the one stored.
+        if !written.is_empty() && !event.has_override(&written) {
+            return false;
+        }
         event
             .people(&written)
             .attendees
@@ -3059,13 +3073,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_schedule_status_is_seen_anywhere_in_a_body() {
-        assert!(has_schedule_status(
-            b"ORGANIZER;SCHEDULE-STATUS=1.1:mailto:chair@example.org\r\n"
-        ));
-        assert!(!has_schedule_status(
-            b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"
-        ));
+    fn a_schedule_status_is_read_from_parameters_not_text() {
+        let with = parse_fresh(
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+              BEGIN:VEVENT\r\nUID:x@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+              DTSTART:20261214T090000Z\r\n\
+              ORGANIZER;SCHEDULE-STATUS=1.1:mailto:chair@example.org\r\n\
+              END:VEVENT\r\nEND:VCALENDAR\r\n",
+        )
+        .unwrap();
+        assert!(with.has_schedule_status());
+        // Text that merely says it is not the parameter.
+        let text = parse_fresh(
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+              BEGIN:VEVENT\r\nUID:x@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+              DTSTART:20261214T090000Z\r\nSUMMARY:SCHEDULE-STATUS\r\n\
+              END:VEVENT\r\nEND:VCALENDAR\r\n",
+        )
+        .unwrap();
+        assert!(!text.has_schedule_status());
     }
 
     #[test]
@@ -3096,6 +3122,31 @@ mod tests {
             raw,
             &answer("mailto:other@example.org", "ACCEPTED"),
             ""
+        ));
+
+        // A scoped answer must be on an actual Override: the Primary's own
+        // matching answer is not read as the Occurrence's.
+        let series = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+            BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T090000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\n\
+            ORGANIZER:mailto:chair@example.org\r\n\
+            ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert!(!reply_persisted(
+            series,
+            &answer("mailto:me@example.org", "ACCEPTED"),
+            "20261215T090000Z"
+        ));
+        let with_override = String::from_utf8(series.to_vec()).unwrap().replace(
+            "END:VCALENDAR\r\n",
+            "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             RECURRENCE-ID:20261215T090000Z\r\nDTSTART:20261215T090000Z\r\n\
+             ORGANIZER:mailto:chair@example.org\r\n\
+             ATTENDEE;PARTSTAT=TENTATIVE:mailto:me@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        );
+        assert!(reply_persisted(
+            with_override.as_bytes(),
+            &answer("mailto:me@example.org", "TENTATIVE"),
+            "20261215T090000Z"
         ));
     }
 }
