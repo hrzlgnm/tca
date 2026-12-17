@@ -93,6 +93,39 @@ pub async fn get_clockodo_status(
     .await
 }
 
+/// Warms the picker cache in the background (#214): on startup for an
+/// already-connected tracker and right after a connect, so a booking
+/// dialog opened later reads the cache instead of fetching on click.
+/// Best effort and off the caller's path: a failure leaves the dialog's
+/// cold-cache fallback to fetch on open, except a refused key, which
+/// `clockodoChanged` announces like a failed refresh.
+pub(crate) fn warm_picker_cache(app: AppHandle, accounts: Arc<Accounts>) {
+    tauri::async_runtime::spawn(async move {
+        let _ = spawn_blocking(move || {
+            let Ok(store) = accounts.store() else {
+                return;
+            };
+            let connected = matches!(
+                accounts.tracker.status(store),
+                Ok(Some(tracker)) if !tracker.needs_login
+            );
+            if !connected {
+                return;
+            }
+            match accounts.tracker.prefetch_pickers(store) {
+                Ok(()) => {}
+                Err(TrackerError::NeedsLogin) => {
+                    let _ = app.emit(events::CLOCKODO_CHANGED, ());
+                }
+                Err(err) => eprintln!(
+                    "tca: Clockodo picker warm-up unavailable; dialogs will fetch on open: {err}"
+                ),
+            }
+        })
+        .await;
+    });
+}
+
 /// Connects, or logs a tracker that needs login in again.
 #[tauri::command]
 pub async fn connect_clockodo(
@@ -106,6 +139,7 @@ pub async fn connect_clockodo(
     })
     .await?;
     let _ = app.emit(events::CLOCKODO_CHANGED, ());
+    warm_picker_cache(app, Arc::clone(&accounts));
     Ok(connected.into())
 }
 

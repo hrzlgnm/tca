@@ -71,6 +71,10 @@ fn main() {
                 store,
             });
             app.manage(Arc::clone(&accounts));
+            // Booking choices for an already-connected tracker, warmed
+            // in the background so the first dialog reads the cache
+            // instead of fetching on click (#214).
+            time_tracker::warm_picker_cache(app.handle().clone(), Arc::clone(&accounts));
             reminders::start(app.handle().clone(), Arc::clone(&accounts))?;
             // Background sync (issue #104): a full reconcile on start, then
             // every five minutes; commands queue runs as changes land.
