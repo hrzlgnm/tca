@@ -393,7 +393,7 @@
     if (isNew ? location.trim() : location.trim() !== draft.location) {
       changed.location = location.trim()
     }
-    if (isNew ? description.trim() : description.trim() !== draft.description) {
+    if (isNew ? description.trim() : description.trim() !== draft.description.trim()) {
       changed.description = description.trim()
     }
     if (!allDay && (isNew || timesTouched || switchingKind)) {

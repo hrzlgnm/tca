@@ -913,6 +913,25 @@ test('editing prefills the description, and clearing it sends the removal', asyn
   )
 })
 
+test('an untrimmed description from the server does not become a phantom change', async () => {
+  const sent = serve([standup()], {
+    get_occurrence: () => detailOf(standup(), { description: ' Agenda ' }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const description = within(popover).getByRole('textbox', {
+    name: 'Description',
+  }) as HTMLTextAreaElement
+  await waitFor(() => expect(description.value).toBe(' Agenda '))
+
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), {
+    key: 'Enter',
+  })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(sent).toEqual([])
+})
+
 test('a read-only popover shows the description with its line breaks', async () => {
   const occurrence = { ...standup(), readOnly: true }
   serve([occurrence], {

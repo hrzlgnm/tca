@@ -1881,18 +1881,16 @@ impl EventResource {
             }
             None => {}
         }
-        match changes.description.as_deref() {
-            Some("") => remove_prop(component, "DESCRIPTION"),
-            Some(description) => {
-                if component.prop::<DESCRIPTION>().is_none() {
-                    component.push_line(IcalLine::text("DESCRIPTION", ""));
-                }
-                component
-                    .prop_mut::<DESCRIPTION>()
-                    .expect("a DESCRIPTION, found or just added")
-                    .set_text(description);
+        // On an Override a clear keeps an empty line: removing it would make
+        // the Occurrence fall back to the Series' description again.
+        if let Some(description) = changes.description.as_deref() {
+            if component.prop::<DESCRIPTION>().is_none() {
+                component.push_line(IcalLine::text("DESCRIPTION", ""));
             }
-            None => {}
+            component
+                .prop_mut::<DESCRIPTION>()
+                .expect("a DESCRIPTION, found or just added")
+                .set_text(description);
         }
         if let Some(reminders) = changes.reminders.as_deref() {
             set_reminders(component, reminders);
@@ -2270,11 +2268,16 @@ impl EventResource {
                 })
             })
         };
-        // The Override's own line when it has one, else the Series'.
-        component
-            .and_then(|component| component.prop::<DESCRIPTION>())
-            .or_else(|| self.edited()?.prop::<DESCRIPTION>())
-            .map(|description| description.0.into_owned())
+        // The Override's own line when it has one, else the Series'. An
+        // explicit empty line means the user cleared it: no fallback.
+        match component.and_then(|component| component.prop::<DESCRIPTION>()) {
+            Some(line) if line.0.is_empty() => None,
+            Some(line) => Some(line.0.into_owned()),
+            None => self
+                .edited()?
+                .prop::<DESCRIPTION>()
+                .map(|description| description.0.into_owned()),
+        }
     }
 
     /// Whether this is an Invitation to `me`: organized by someone else,

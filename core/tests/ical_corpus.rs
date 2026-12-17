@@ -1673,6 +1673,18 @@ SUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         Some("Just this")
     );
     assert_eq!(event.description("").as_deref(), Some("Shared"));
+    // Clearing that Occurrence must not resurrect the Series' text.
+    event
+        .try_apply(&Edit::Occurrence {
+            recurrence_id: "20261222T100000Z".into(),
+            changes: Changes {
+                description: Some(String::new()),
+                ..Changes::default()
+            },
+        })
+        .unwrap();
+    assert_eq!(event.description("20261222T100000Z"), None);
+    assert_eq!(event.description("").as_deref(), Some("Shared"));
 }
 
 #[test]

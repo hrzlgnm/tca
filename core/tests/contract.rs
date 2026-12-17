@@ -2237,6 +2237,31 @@ fn create_event_writes_a_description_and_skips_an_empty_one() {
     let id = created.upserted[0].id.clone();
     let detail = json_of(contract::get_occurrence(&f.store, &id, "UTC").unwrap());
     assert_eq!(detail["description"], Value::Null);
+
+    // The All-day branch trims exactly like the timed one.
+    let all_day = NewEvent {
+        calendar_id: f.cal.raw(),
+        title: "Trip".into(),
+        location: None,
+        description: Some("  Pack, then go  ".into()),
+        all_day: true,
+        start: "2026-12-18".into(),
+        end: "2026-12-19".into(),
+        reminders: None,
+    };
+    let created = contract::create_event(&mut f.store, &all_day, "UTC").unwrap();
+    let id = created.upserted[0].id.clone();
+    let detail = json_of(contract::get_occurrence(&f.store, &id, "UTC").unwrap());
+    assert_eq!(detail["description"], "Pack, then go");
+    let blank = NewEvent {
+        title: "Blank trip".into(),
+        description: Some("   ".into()),
+        ..all_day
+    };
+    let created = contract::create_event(&mut f.store, &blank, "UTC").unwrap();
+    let id = created.upserted[0].id.clone();
+    let detail = json_of(contract::get_occurrence(&f.store, &id, "UTC").unwrap());
+    assert_eq!(detail["description"], Value::Null);
 }
 
 #[test]

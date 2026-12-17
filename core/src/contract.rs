@@ -1286,7 +1286,10 @@ pub fn create_event(
         Changes {
             summary: Some(new.title.trim().to_owned()),
             location: new.location.clone(),
-            description: new.description.clone(),
+            description: new
+                .description
+                .as_deref()
+                .map(|description| description.trim().to_owned()),
             times: None,
             reminders: new.reminders.clone(),
             ..Changes::default()

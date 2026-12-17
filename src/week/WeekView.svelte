@@ -4052,7 +4052,6 @@
     text-overflow: ellipsis;
     font-size: 11px;
     color: var(--muted);
-    opacity: 0.85;
     margin-top: 1px;
   }
   .nowall {
