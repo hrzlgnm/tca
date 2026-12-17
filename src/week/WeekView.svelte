@@ -1551,7 +1551,20 @@
       )
         return
       detailReadApplied = read
-      editing = { ...editing, detail }
+      // A refresh can beat the initial read: fill the draft it would have
+      // seeded, but never overwrite a draft the user has worked on.
+      editing =
+        editing.detail === null
+          ? {
+              ...editing,
+              detail,
+              draft: {
+                ...editing.draft,
+                location: detail.location ?? '',
+                reminders: detail.reminders,
+              },
+            }
+          : { ...editing, detail }
     } catch {
       // The mutation's reload already reports failures; a stale detail is
       // harmless until the popover is reopened.
