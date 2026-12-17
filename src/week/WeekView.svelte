@@ -1982,6 +1982,8 @@
       await resync()
       return
     }
+    // A drop is a booking or an edit too: the next dialog reads again.
+    choiceCache.invalidate()
     // Awaited: a queued second drop re-reads the entry as this one
     // left it, never the stale pre-move fields (#126 review).
     await load()

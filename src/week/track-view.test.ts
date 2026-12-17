@@ -106,6 +106,8 @@ interface Served {
   landedOnUncertain?: TimeEntryView
   /** What `get_tracking_suggestion` answers. */
   suggestion?: unknown
+  /** Holds the suggestion answer until resolved (#243). */
+  suggestionGate?: Promise<void>
   /** What `get_last_used_choice` answers (#126). */
   lastUsed?: unknown
   /** How many initial `get_clockodo_status` reads fail (#126 review). */
@@ -171,7 +173,9 @@ function serve(served: Served) {
           }
         }
         case 'get_tracking_suggestion':
-          return served.suggestion ?? null
+          return served.suggestionGate
+            ? served.suggestionGate.then(() => served.suggestion ?? null)
+            : (served.suggestion ?? null)
         case 'get_last_used_choice':
           return served.lastUsed ?? null
         case 'update_time_entry': {
@@ -2220,6 +2224,9 @@ test('editing a Time entry shows its fields and choice before Clockodo answers (
   expect(dialog.textContent).toContain('Design')
   expect(dialog.textContent).toContain('08:00–09:00')
   expect(dialog.textContent).toContain('Mockups')
+  // The known fields stay editable while the lists are pending.
+  expect(screen.getByRole('button', { name: /^Start/ })).toBeTruthy()
+  expect(screen.getByRole('button', { name: /^End/ })).toBeTruthy()
   // The write waits for the fresh lists: a choice they have not validated
   // yet is never bookable (#243).
   expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull()
@@ -2494,4 +2501,106 @@ test('simultaneous list failures are both shown (#243)', async () => {
     expect(alerts).toContain('pickers boom')
     expect(alerts).toContain('prefs boom')
   })
+})
+
+test('a late Tracking suggestion keeps the stepper the user is in (#243)', async () => {
+  let release!: () => void
+  serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+    suggestionGate: new Promise<void>((resolve) => (release = resolve)),
+    suggestion: {
+      choice: lastUsed,
+      customer: 'Acme',
+      project: null,
+      subproject: null,
+      service: 'Meetings',
+      via: 'title',
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  // The singleton service collapses the last step: the stepper's confirm
+  // shows the editable time fields.
+  expect(await screen.findByRole('button', { name: /^Start/ })).toBeTruthy()
+
+  release()
+  await screen.findByText(/Mapping from same title/)
+  // The late suggestion does not switch to the one-line confirm.
+  expect(screen.getByRole('button', { name: /^Start/ })).toBeTruthy()
+})
+
+test('saved Customer defaults apply when preferences arrive after the pick (#243)', async () => {
+  let release!: () => void
+  serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+    preferencesGate: new Promise<void>((resolve) => (release = resolve)),
+    preferences: [
+      {
+        customerId: 1,
+        customer: 'Acme',
+        projectDefaultSet: true,
+        projectId: 10,
+        project: 'tca',
+        serviceId: 6,
+        service: 'Development',
+        hiddenFromPicker: false,
+      },
+    ],
+    pickers: {
+      customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+      projects: [
+        { id: 10, customerId: 1, name: 'tca', billableDefault: true, serviceAssignments: [] },
+      ],
+      subprojects: [],
+      services: [
+        { id: 5, name: 'Meetings' },
+        { id: 6, name: 'Development' },
+      ],
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  release()
+
+  expect(await screen.findByText('Development')).toBeTruthy()
+  expect(await screen.findByRole('button', { name: /^Book/ })).toBeTruthy()
+})
+
+test('a lane drop drops the cached choices (#243)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  // Warm the editor's full list, then close it.
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  await fireEvent.click(run)
+  await screen.findByRole('button', { name: /^Save/ })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(calls.filter(([cmd]) => cmd === 'get_clockodo_pickers')).toHaveLength(1)
+
+  // A drop is an edit too.
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(10)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+
+  // Reopening reads again instead of reusing the pre-drop answer.
+  const reopened = await screen.findByRole('button', { name: /Acme · Website/ })
+  await fireEvent.click(reopened)
+  await fireEvent.click(reopened)
+  await screen.findByRole('button', { name: /^Save/ })
+  expect(calls.filter(([cmd]) => cmd === 'get_clockodo_pickers')).toHaveLength(2)
 })

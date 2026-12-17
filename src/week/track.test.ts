@@ -243,6 +243,24 @@ describe('the choice cache (#243)', () => {
     await expect(read).resolves.toBeNull()
   })
 
+  it('re-reads instead of returning an answer from a replaced generation', async () => {
+    const answers: ((value: Pickers) => void)[] = []
+    const cache = createChoiceCache({
+      pickers: () => new Promise<Pickers>((resolve) => answers.push(resolve)),
+      preferences: () => Promise.resolve([]),
+    })
+    const first = cache.readPickers('booking')
+    cache.invalidate()
+    const second = cache.readPickers('booking')
+    expect(answers).toHaveLength(2)
+    answers[1](pickers)
+    await expect(second).resolves.toBe(pickers)
+    // The old answer is dropped and joins the current one, reading no more.
+    answers[0](pickers)
+    await expect(first).resolves.toBe(pickers)
+    expect(answers).toHaveLength(2)
+  })
+
   it('still reports the current generation’s failure', async () => {
     const cache = createChoiceCache({
       pickers: () => Promise.reject(new Error('boom')),

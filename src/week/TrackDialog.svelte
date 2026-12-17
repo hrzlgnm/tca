@@ -378,6 +378,9 @@
           preferences = fresh
           listFailures = { ...listFailures, preferences: false }
           preferenceError = null
+          // A Customer picked before these arrived missed its saved
+          // defaults: replay them, never over a level already chosen.
+          replayCustomerDefaults()
           // Without the lists, seedFrom would clear the optimistic ids;
           // only the hidden-Customer notice can be updated yet (#243).
           if (!remembered || userPicked) return
@@ -544,12 +547,26 @@
     }
   }
 
+  /** A Customer picked before the preferences arrived missed its saved
+   * defaults: replay them once both answers are in, never over a level the
+   * user already chose (#243). */
+  function replayCustomerDefaults() {
+    if (!pickers || !customerPickedExplicitly || customerId === undefined) return
+    const beforeProject = projectId
+    const beforeService = serviceId
+    if (projectId === undefined) applyCustomerProjectDefault(customerId)
+    if (serviceId === undefined) applyCustomerServiceDefault()
+    if (projectId !== beforeProject || serviceId !== beforeService) advanceAfterChoice()
+  }
+
   /** Fresh lists arrived: revalidate the remembered seed, or keep an
    * explicit pick and only update what it can offer (#243). */
   function reconcile() {
     if (!pickers) return
-    if (userPicked) keepPicked(pickers)
-    else if (remembered) seedFrom(remembered)
+    if (userPicked) {
+      keepPicked(pickers)
+      replayCustomerDefaults()
+    } else if (remembered) seedFrom(remembered)
     // A late answer may have removed the control that had focus (a time
     // field, an option): keep focus in the dialog instead of on the page.
     void tick().then(() => {
@@ -603,7 +620,9 @@
   const changed = $derived(
     !!suggestion && !!choice && JSON.stringify(choice) !== JSON.stringify({ ...suggestion.choice }),
   )
-  const confirmOnly = $derived(!!(suggestion ?? lastUsed ?? entryChoice) && !changing)
+  const confirmOnly = $derived(
+    !userPicked && !!(suggestion ?? lastUsed ?? entryChoice) && !changing,
+  )
   /** The confirm line's note under the choice: why this service, if the
    * suggestion or last-used choice named a different one. */
   const confirmNote = $derived.by(() => {
@@ -1106,6 +1125,9 @@
               💶
             </span>{/if}{entryTarget?.apply === 'update' ? ` · ${text}` : ''}
         </p>
+        {#if !pickers || listsFailed}
+          {@render whenFields()}
+        {/if}
       {:else}
         {#if !listsFailed}<p class="muted" role="status">Asking Clockodo…</p>{/if}
         {@render whenFields()}

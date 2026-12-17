@@ -75,54 +75,58 @@ export function createChoiceCache(loaders: {
   const pickerReads = new Map<PickerKind, Promise<Pickers | null>>()
   let preferenceRead: Promise<CustomerBookingPreference[] | null> | null = null
 
+  const readPickers = (kind: PickerKind): Promise<Pickers | null> => {
+    const answer = pickerAnswers[kind]
+    if (answer) return Promise.resolve(answer)
+    const pending = pickerReads.get(kind)
+    if (pending) return pending
+    const started = generation
+    const read: Promise<Pickers | null> = loaders
+      .pickers(kind)
+      .then((fresh) => {
+        // A replaced generation's answer is discarded: ask again for what
+        // the current one may show instead of leaving a dialog stuck.
+        if (started !== generation) return readPickers(kind)
+        pickerAnswers = { ...pickerAnswers, [kind]: fresh }
+        return fresh
+      })
+      .catch((err) => {
+        if (started !== generation) return null
+        throw err
+      })
+      .finally(() => {
+        if (pickerReads.get(kind) === read) pickerReads.delete(kind)
+      })
+    pickerReads.set(kind, read)
+    return read
+  }
+  const readPreferences = (): Promise<CustomerBookingPreference[] | null> => {
+    if (preferenceAnswer) return Promise.resolve(preferenceAnswer)
+    if (preferenceRead) return preferenceRead
+    const started = generation
+    const read: Promise<CustomerBookingPreference[] | null> = loaders
+      .preferences()
+      .then((fresh) => {
+        if (started !== generation) return readPreferences()
+        preferenceAnswer = fresh
+        return fresh
+      })
+      .catch((err) => {
+        if (started !== generation) return null
+        throw err
+      })
+      .finally(() => {
+        if (preferenceRead === read) preferenceRead = null
+      })
+    preferenceRead = read
+    return read
+  }
+
   return {
     cachedPickers: (kind) => pickerAnswers[kind] ?? null,
     cachedPreferences: () => preferenceAnswer,
-    readPickers: (kind) => {
-      const answer = pickerAnswers[kind]
-      if (answer) return Promise.resolve(answer)
-      const pending = pickerReads.get(kind)
-      if (pending) return pending
-      const started = generation
-      const read = loaders
-        .pickers(kind)
-        .then((fresh) => {
-          if (started !== generation) return null
-          pickerAnswers = { ...pickerAnswers, [kind]: fresh }
-          return fresh
-        })
-        .catch((err) => {
-          // A replaced generation's answer is discarded, failure too.
-          if (started !== generation) return null
-          throw err
-        })
-        .finally(() => {
-          if (pickerReads.get(kind) === read) pickerReads.delete(kind)
-        })
-      pickerReads.set(kind, read)
-      return read
-    },
-    readPreferences: () => {
-      if (preferenceAnswer) return Promise.resolve(preferenceAnswer)
-      if (preferenceRead) return preferenceRead
-      const started = generation
-      const read = loaders
-        .preferences()
-        .then((fresh) => {
-          if (started !== generation) return null
-          preferenceAnswer = fresh
-          return fresh
-        })
-        .catch((err) => {
-          if (started !== generation) return null
-          throw err
-        })
-        .finally(() => {
-          if (preferenceRead === read) preferenceRead = null
-        })
-      preferenceRead = read
-      return read
-    },
+    readPickers,
+    readPreferences,
     invalidate: () => {
       generation++
       pickerAnswers = {}
