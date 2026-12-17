@@ -1408,8 +1408,9 @@
       }
     } catch (err) {
       // An older request failing must not close a newer popover, nor one a
-      // newer read already filled.
-      if (mine !== opening || read <= detailReadApplied) return
+      // newer read already filled or is still about to: only the latest read
+      // may report its failure.
+      if (mine !== opening || read !== detailReads || read <= detailReadApplied) return
       editing = null
       fail(err)
     }
@@ -1561,6 +1562,7 @@
               draft: {
                 ...editing.draft,
                 location: detail.location ?? '',
+                description: detail.description ?? '',
                 reminders: detail.reminders,
               },
             }
