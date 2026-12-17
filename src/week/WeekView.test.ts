@@ -59,7 +59,7 @@ function serve(
         queries.push(query)
         return { occurrences: occurrences(query) }
       }
-      if (cmd === 'get_category_colors') return []
+      if (cmd === 'get_category_colors' && !more[cmd]) return []
       if (cmd === 'sync_activity' && !more[cmd]) return false
       if (cmd === 'get_autostart' && !more[cmd]) return false
       if (cmd === 'sync_outcomes' && !more[cmd]) return []

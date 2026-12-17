@@ -108,6 +108,7 @@
   let description = $state('')
   let categories = $state<string[]>([])
   let categoryInput = $state('')
+  let categoryInputElement = $state<HTMLInputElement | null>(null)
   let day = $state('')
   let endDay = $state('')
   let toDay = $state('')
@@ -334,6 +335,8 @@
   }
   const removeCategory = (name: string) => {
     categories = categories.filter((one) => one !== name)
+    // The remove button unmounts with its chip: keep focus in the field.
+    categoryInputElement?.focus()
   }
   /** Commits the typed Category, if any: leaving the field or saving must
    * not drop it. */
@@ -797,6 +800,7 @@
           placeholder="Category"
           list="category-suggestions"
           bind:value={categoryInput}
+          bind:this={categoryInputElement}
           onkeydown={onCategoryKey}
           onblur={commitCategory}
         />
@@ -976,10 +980,16 @@
     background: var(--cat);
   }
   .chip .remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
     border: 0;
+    border-radius: 999px;
     background: transparent;
     color: var(--muted);
-    padding: 0 2px;
     font: inherit;
     line-height: 1;
     cursor: pointer;
