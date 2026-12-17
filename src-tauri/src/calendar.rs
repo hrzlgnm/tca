@@ -239,6 +239,26 @@ pub async fn update_event(
 }
 
 #[tauri::command]
+pub async fn reply_event(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    background: crate::sync::SharedSync<'_>,
+    id: OccurrenceId,
+    partstat: contract::Partstat,
+    scope: Scope,
+    display_zone: String,
+) -> Result<MutationResult, ApiError> {
+    let calendar = id.calendar_id;
+    let result = with_store(&accounts, move |store| {
+        contract::reply_event(store, &id, partstat, scope, &display_zone)
+    })
+    .await?;
+    announce(&app, vec![calendar]);
+    background.queue_calendar(CalendarId::from_raw(calendar));
+    Ok(result)
+}
+
+#[tauri::command]
 pub async fn delete_event(
     app: AppHandle,
     accounts: Shared<'_>,

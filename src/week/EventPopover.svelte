@@ -12,6 +12,7 @@
     EventFields,
     OccurrenceDetail,
     OccurrenceView,
+    Partstat,
     Scope,
     ZonedTime,
   } from '../api'
@@ -72,6 +73,7 @@
     ondelete,
     onclose,
     ontrack,
+    onreply,
   }: {
     anchor: Element | null
     /** `null` for an Event not created yet. */
@@ -91,6 +93,8 @@
     onclose: () => void
     /** Books or shows its Time entry; left out when it can't be tracked. */
     ontrack?: () => void
+    /** Answers the Invitation; left out when it can't be answered. */
+    onreply?: (partstat: Partstat, scope: Scope) => void
   } = $props()
 
   const time = (wall: WallTime) => wall.slice(11, 16)
@@ -202,6 +206,20 @@
   })
   let error = $state<string | null>(null)
   let asking = $state<Saved | null>(null)
+  // A Reply waiting on its scope: a Series occurrence asks "this one" or all.
+  let askingReply = $state<Partstat | null>(null)
+  const myAttendee = $derived(detail?.attendees.find((attendee) => attendee.isMe) ?? null)
+  /** A Reply needs a scheduling server and a Calendar tca may write. */
+  const replyable = $derived(
+    !!detail?.replySupported && !occurrence?.calendarReadOnly && !occurrence?.calendarDisabled,
+  )
+  /** Replies go to the answered Occurrence when it has its own identity. */
+  const replyScope = (): Scope => (occurrence?.id.recurrenceId ? 'thisOne' : 'all')
+  function sendReply(partstat: Partstat) {
+    if (!onreply) return
+    if (occurrence?.isSeries) askingReply = partstat
+    else onreply(partstat, 'all')
+  }
 
   const isNew = $derived(occurrence === null)
   const readOnly = $derived(occurrence?.readOnly ?? false)
@@ -523,8 +541,21 @@
     // Keys typed here are the form's, never the week view's.
     event.stopPropagation()
     if (event.key === 'Escape') onclose()
-    // In the read-only details, nothing is typed: c tracks, as in the week.
+    // In the read-only details, nothing is typed: c tracks, as in the week,
+    // and a/m/x answer an Invitation.
     else if (event.key === 'c' && readOnly && ontrack) ontrack()
+    else if (readOnly && replyable && onreply && !askingReply) {
+      const answer =
+        event.key === 'a'
+          ? 'accepted'
+          : event.key === 'm'
+            ? 'tentative'
+            : event.key === 'x'
+              ? 'declined'
+              : null
+      if (!answer) return
+      sendReply(answer)
+    }
     // Enter on a button (the Calendar picker included) or a pass select
     // keeps its own meaning.
     else if (event.key === 'Enter' && !readOnly && !ownsEnter(event.target)) save()
@@ -575,7 +606,18 @@
 {/snippet}
 
 <Popover {anchor} label={isNew ? 'New Event' : (occurrence?.title ?? '')} {onclose}>
-  {#if asking}
+  {#if askingReply}
+    <ScopePrompt
+      title="Reply to"
+      available={['thisOne', 'all']}
+      onpick={(scope) => {
+        const answer = askingReply
+        askingReply = null
+        if (answer) onreply?.(answer, scope)
+      }}
+      oncancel={() => (askingReply = null)}
+    />
+  {:else if asking}
     <ScopePrompt
       title="Save changes to"
       available={occurrence?.isFirst ? ['thisOne', 'all'] : undefined}
@@ -622,6 +664,41 @@
             </li>
           {/each}
         </ul>
+      {/if}
+      {#if detail && occurrence?.isInvitation && myAttendee}
+        <div class="reply" role="group" aria-label="Reply">
+          {#each [{ partstat: 'accepted', label: 'Accept', key: 'a' }, { partstat: 'tentative', label: 'Maybe', key: 'm' }, { partstat: 'declined', label: 'Decline', key: 'x' }] as answer (answer.partstat)}
+            <button
+              type="button"
+              class:chosen={myAttendee.partstat === answer.partstat}
+              aria-pressed={myAttendee.partstat === answer.partstat}
+              disabled={!replyable}
+              onclick={() => sendReply(answer.partstat as Partstat)}
+            >
+              {answer.label}<kbd>{answer.key}</kbd>
+            </button>
+          {/each}
+          {#if detail.replyState}
+            <span class="muted reply-state" role="status">
+              {detail.replyState === 'pending'
+                ? 'Reply pending…'
+                : detail.replyState === 'sent'
+                  ? 'Reply sent'
+                  : 'Reply failed'}
+              {#if detail.replyState === 'failed' && myAttendee.partstat !== 'needsAction' && myAttendee.partstat !== 'unknown'}
+                <button type="button" onclick={() => onreply?.(myAttendee!.partstat, replyScope())}>
+                  Retry
+                </button>
+              {/if}
+            </span>
+          {/if}
+          {#if !detail.replySupported}
+            <p class="muted">
+              This server can't deliver Replies, or the Invitation asks the client to send them, so
+              answering is disabled.
+            </p>
+          {/if}
+        </div>
       {/if}
       <p class="muted">
         {occurrence?.calendarDisabled
@@ -998,6 +1075,35 @@
     outline: 2px solid var(--accent);
     outline-offset: 1px;
     border-radius: 4px;
+  }
+  .reply {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .reply button {
+    border: 1px solid var(--line2);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--fg);
+    padding: 4px 8px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .reply button:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+  .reply button.chosen {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  .reply-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
   .reminders {
     display: flex;

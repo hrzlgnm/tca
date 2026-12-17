@@ -27,8 +27,8 @@ use ical::{
         cst::{IcalCst, IcalItem},
         line::IcalLine,
         param::{
-            cn::CN, lens::IcalParamLens, partstat::PARTSTAT, schedule_status::SCHEDULE_STATUS,
-            tzid::TZID,
+            cn::CN, lens::IcalParamLens, partstat::PARTSTAT, schedule_agent::SCHEDULE_AGENT,
+            schedule_status::SCHEDULE_STATUS, tzid::TZID,
         },
     },
     tz::IcalTz,
@@ -94,6 +94,10 @@ pub struct Party {
     /// The `SCHEDULE-STATUS` parameter (RFC 6638): how the server's
     /// delivery of the last scheduling message to this party went.
     pub schedule_status: Option<String>,
+    /// The `SCHEDULE-AGENT` parameter (RFC 6638): `SERVER` (or absent) lets
+    /// the server deliver scheduling messages, `CLIENT` asks the calendar
+    /// client to send them itself, `NONE` sends none at all.
+    pub schedule_agent: Option<String>,
 }
 
 /// A calendar address without its `mailto:`.
@@ -800,6 +804,12 @@ impl EventResource {
             let Edit::SetPartstat { recurrence_id, .. } = edit else {
                 unreachable!()
             };
+            if self.occurrence_mut(recurrence_id).is_none() {
+                // "This one" on an Occurrence with no Override yet: the
+                // Override is made from the Primary first (as an Occurrence
+                // edit does), then the answer lands on its attendee line.
+                self.apply_override(recurrence_id, &Changes::default())?;
+            }
             match self.occurrence_mut(recurrence_id) {
                 Some(event) => event,
                 None => return Err(EditError::AttendeeGone),
@@ -3367,6 +3377,7 @@ fn people_in(component: &IcalCst<'_>) -> People {
         name: line.param::<CN>().map(Cow::into_owned),
         partstat: line.param::<PARTSTAT>().map(Cow::into_owned),
         schedule_status: line.param::<SCHEDULE_STATUS>().map(Cow::into_owned),
+        schedule_agent: line.param::<SCHEDULE_AGENT>().map(Cow::into_owned),
     };
     let mut people = People::default();
     for item in &component.items {

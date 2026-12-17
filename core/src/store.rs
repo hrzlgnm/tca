@@ -329,6 +329,12 @@ CREATE TABLE category_colors (
     color TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
 "#,
+    r#"
+-- Whether the Account's principal offers CalDAV scheduling (RFC 6638),
+-- probed once at setup from its schedule-inbox-URL and schedule-outbox-URL.
+-- Without it a Reply could never reach the organizer: the UI disables it.
+ALTER TABLE accounts ADD COLUMN scheduling_available INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -645,6 +651,8 @@ pub struct StoredAccount {
     /// calendar-user-address-set, as the server wrote them and in its
     /// order: the first is primary.
     pub user_addresses: Vec<String>,
+    /// The principal offers CalDAV scheduling, so a Reply can be delivered.
+    pub scheduling_available: bool,
     pub calendars: u32,
     /// The server refused the stored login; the user has to log in again.
     pub needs_login: bool,
@@ -969,7 +977,7 @@ impl Store {
                     (SELECT count(*) FROM pending_changes p
                        JOIN calendars c ON c.id = p.calendar_id
                       WHERE c.account_id = a.id AND p.state IN ('pending', 'conflict')),
-                    a.user_addresses
+                    a.user_addresses, a.scheduling_available
                FROM accounts a ORDER BY a.id",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -984,6 +992,7 @@ impl Store {
                 calendars: row.get(5)?,
                 unsynced_changes: row.get(6)?,
                 user_addresses: addresses(row.get(7)?),
+                scheduling_available: row.get(8)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -999,6 +1008,15 @@ impl Store {
         self.conn.execute(
             "UPDATE accounts SET user_addresses = ?2 WHERE id = ?1",
             params![id.0, serde_json::to_string(addresses)?],
+        )?;
+        Ok(())
+    }
+
+    /// Stores whether the principal offers CalDAV scheduling.
+    pub fn set_account_scheduling(&self, id: AccountId, available: bool) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE accounts SET scheduling_available = ?2 WHERE id = ?1",
+            params![id.0, available],
         )?;
         Ok(())
     }

@@ -125,7 +125,7 @@ const PRINCIPAL: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:current-user-principal/></d:prop></d:propfind>"#;
 
 const HOME_SET: &str = r#"<?xml version="1.0" encoding="utf-8"?>
-<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-home-set/><c:calendar-user-address-set/></d:prop></d:propfind>"#;
+<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-home-set/><c:calendar-user-address-set/><c:schedule-inbox-URL/><c:schedule-outbox-URL/></d:prop></d:propfind>"#;
 
 const CALENDARS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:resourcetype/><d:displayname/><c:supported-calendar-component-set/><d:current-user-privilege-set/></d:prop></d:propfind>"#;
@@ -264,6 +264,10 @@ pub(crate) struct Discovery {
     /// address. Servers also list URLs there (Nextcloud its base URL), which
     /// name no address the user could be an attendee by.
     pub user_addresses: Vec<String>,
+    /// Whether the principal offers CalDAV scheduling (RFC 6638): both a
+    /// `schedule-inbox-URL` and a `schedule-outbox-URL`. Without them a
+    /// Reply could never reach an organizer, so tca doesn't pretend it did.
+    pub scheduling_available: bool,
 }
 
 /// Logs in at `url` and lists the Account's Event Calendars:
@@ -290,6 +294,12 @@ pub(crate) fn calendars(
                 && href.get(7..).is_some_and(|address| !address.is_empty())
         })
         .collect();
+    // Implicit scheduling needs both ends: the inbox receives Invitations
+    // and Replies, the outbox delivers them. A server with neither (Radicale)
+    // can't carry a Reply, so the UI disables it instead of queueing a write
+    // that delivers nothing.
+    let scheduling_available = !hrefs_in(&body, CALDAV, "schedule-inbox-URL")?.is_empty()
+        && !hrefs_in(&body, CALDAV, "schedule-outbox-URL")?.is_empty();
     // RFC 4791 6.2.1: calendar-home-set holds any number of hrefs, e.g. a
     // personal and a team home; read them all, each on this server.
     let mut homes = hrefs_in(&body, CALDAV, "calendar-home-set")?
@@ -315,6 +325,7 @@ pub(crate) fn calendars(
     Ok(Discovery {
         calendars: found,
         user_addresses,
+        scheduling_available,
     })
 }
 
@@ -1809,7 +1820,10 @@ mod tests {
                               <c:calendar-user-address-set>\
                               <d:href>mailto:me@example.org</d:href>\
                               <d:href>mailto:</d:href>\
-                              <d:href>/p/</d:href></c:calendar-user-address-set></d:prop>\
+                              <d:href>/p/</d:href></c:calendar-user-address-set>\
+                              <c:schedule-inbox-URL><d:href>/p/inbox/</d:href></c:schedule-inbox-URL>\
+                              <c:schedule-outbox-URL><d:href>/p/outbox/</d:href></c:schedule-outbox-URL>\
+                              </d:prop>\
                               <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
                         .to_owned(),
                     "/me/" => calendar("/me/work/", "Work"),
@@ -1844,6 +1858,10 @@ mod tests {
             found.user_addresses,
             ["mailto:me@example.org"],
             "only the principal's non-empty mailto addresses are read"
+        );
+        assert!(
+            found.scheduling_available,
+            "a principal with an inbox and an outbox can schedule"
         );
     }
 }

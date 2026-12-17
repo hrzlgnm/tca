@@ -111,6 +111,7 @@ function serve(served: Served) {
             organizer: null,
             attendees: [],
             replyState: null,
+            replySupported: false,
           }
         }
         case 'get_customer_booking_preferences':

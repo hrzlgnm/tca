@@ -37,6 +37,7 @@
     onCoreEvent,
     refreshTimeEntries,
     removeCalendar,
+    replyEvent,
     setAutostart,
     setCalendarHidden,
     syncNow,
@@ -52,6 +53,7 @@
     type OccurrenceDetail,
     type OccurrenceId,
     type OccurrenceView,
+    type Partstat,
     type Scope,
     type SyncOutcome,
     type SyncStatusChanged,
@@ -1519,6 +1521,32 @@
         ? saved.fields.start
         : saved.fields.start?.local.slice(0, 16),
     )
+  }
+
+  /** Re-reads the open popover's detail after a Reply changed its state. */
+  async function refreshDetail() {
+    const current = editing
+    if (!current?.occurrence) return
+    const mine = opening
+    const wanted = key(current.occurrence)
+    try {
+      const detail = await getOccurrence(current.occurrence.id)
+      if (mine !== opening || !editing?.occurrence || key(editing.occurrence) !== wanted) return
+      editing = { ...editing, detail }
+    } catch {
+      // The mutation's reload already reports failures; a stale detail is
+      // harmless until the popover is reopened.
+    }
+  }
+
+  /** Answers an Invitation, at one Occurrence or the whole Series. */
+  async function reply(occurrence: OccurrenceView, partstat: Partstat, scope: Scope) {
+    const label =
+      partstat === 'accepted' ? 'Accepted' : partstat === 'tentative' ? 'Maybe' : 'Declined'
+    const result = await change(`${label} “${occurrence.title}”`, () =>
+      replyEvent(occurrence.id, partstat, scope, zone),
+    )
+    if (result) await refreshDetail()
   }
 
   // Scope asked at a card before a Series is deleted.
@@ -3163,6 +3191,7 @@
         <article
           class="ad"
           class:ghost={ghostBar}
+          class:declined={bar.occurrence.declined}
           class:selected={key(bar.occurrence) === selectedKey}
           data-key={key(bar.occurrence)}
           aria-label="{bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter
@@ -3234,6 +3263,7 @@
                 <article
                   class="ev"
                   class:ghost={ghostly}
+                  class:declined={card.occurrence.declined}
                   class:selected={key(card.occurrence) === selectedKey}
                   class:movable={movable(card.occurrence)}
                   data-key={ghostly ? 'ghost' : key(card.occurrence)}
@@ -3537,6 +3567,9 @@
         onclose={closePopover}
         ontrack={editing.occurrence && trackable(editing.occurrence)
           ? () => editing?.occurrence && track(editing.occurrence)
+          : undefined}
+        onreply={editing.occurrence?.isInvitation
+          ? (partstat, scope) => editing?.occurrence && reply(editing.occurrence, partstat, scope)
           : undefined}
       />
     {/key}
@@ -4044,6 +4077,11 @@
   .ev:hover {
     transform: translateY(-1px);
     box-shadow: 0 6px 16px rgb(0 0 0 / 0.12);
+  }
+  /* A declined Invitation stays visible, muted: still there to re-answer. */
+  .ev.declined,
+  .ad.declined {
+    opacity: 0.55;
   }
   .ev.movable {
     cursor: grab;

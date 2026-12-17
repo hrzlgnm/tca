@@ -420,7 +420,7 @@ pub struct AttendeeView {
     pub is_me: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Partstat {
     NeedsAction,
@@ -454,6 +454,9 @@ pub struct OccurrenceDetail {
     pub attendees: Vec<AttendeeView>,
     /// `null` until the user has replied.
     pub reply_state: Option<ReplyState>,
+    /// Whether a Reply can be delivered for this Invitation: the Account's
+    /// server schedules, and the user's line doesn't ask the client to send.
+    pub reply_supported: bool,
     pub reminders: Vec<i64>,
     pub meeting_url: Option<String>,
 }
@@ -1174,6 +1177,13 @@ pub fn get_occurrence(
         .then(|| reply_state(store, &local, &written, &people, me))
         .transpose()?
         .flatten();
+    let reply_supported = facts.invitation
+        && context.scheduling(local.calendar)
+        && people
+            .attendees
+            .iter()
+            .find(|party| party.is_me(me))
+            .is_some_and(|party| !asks_client_to_schedule(party));
     Ok(OccurrenceDetail {
         occurrence: view(&local, &one, &facts, &display),
         calendar_name: context
@@ -1205,6 +1215,7 @@ pub fn get_occurrence(
             })
             .collect(),
         reply_state,
+        reply_supported,
         reminders: local.event.reminder_offsets(&written),
         meeting_url: meeting_url(&local.event.to_bytes()),
     })
@@ -2023,6 +2034,94 @@ pub fn delete_event(
     })
 }
 
+/// Answers an Invitation (decision #9): queues a Reply that changes only the
+/// user's own attendee line. "This one" answers an Occurrence (its Override,
+/// made if it has none); "all" answers the Series as a whole, leaving
+/// Overrides that carry their own answer alone. The server delivers it.
+pub fn reply_event(
+    store: &mut Store,
+    id: &OccurrenceId,
+    partstat: Partstat,
+    scope: Scope,
+    display_zone: &str,
+) -> Result<MutationResult, ApiError> {
+    let display = self::display_zone(display_zone)?;
+    if scope == Scope::ThisAndFollowing {
+        return Err(ApiError::validation(
+            "a Reply is to one Occurrence or to all of them",
+        ));
+    }
+    let answer = match partstat {
+        Partstat::Accepted => "ACCEPTED",
+        Partstat::Tentative => "TENTATIVE",
+        Partstat::Declined => "DECLINED",
+        _ => {
+            return Err(ApiError::validation(
+                "a Reply is accepted, tentative or declined",
+            ));
+        }
+    };
+    let context = Context::of(store)?;
+    let local = editable(store, &context, id, scope, Write::Reply)?;
+    let me = context.me(local.calendar);
+    // The component this Occurrence's answer belongs on: its Override's lines
+    // when it has one, the Primary's otherwise, as written by the resource.
+    let written = id
+        .recurrence_id
+        .as_deref()
+        .and_then(|identity| local.event.written_recurrence_id(identity))
+        .unwrap_or_default();
+    let people = local.event.people(&written);
+    let mine = people
+        .attendees
+        .iter()
+        .find(|party| party.is_me(me))
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorKind::ReadOnly,
+                "tca can't tell which attendee you are in this Account; \
+             sync it or give it an email address",
+            )
+        })?;
+    if asks_client_to_schedule(mine) {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            "this Invitation asks the calendar client to send its Reply, which tca doesn't do",
+        ));
+    }
+    if !context.scheduling(local.calendar) {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            "this server has no CalDAV scheduling, so a Reply couldn't reach the organizer",
+        ));
+    }
+    let attendee = mine.address.clone();
+    let target = Target {
+        calendar: local.calendar,
+        href: local.href.clone(),
+        recurrence_id: match scope {
+            Scope::All => String::new(),
+            _ => written.clone(),
+        },
+    };
+    // Tried on a copy first: an answer that can't apply is refused before
+    // anything is queued.
+    local
+        .event
+        .clone()
+        .try_apply(&Edit::SetPartstat {
+            attendee: attendee.clone(),
+            partstat: answer.into(),
+            recurrence_id: target.recurrence_id.clone(),
+        })
+        .map_err(|err| ApiError::validation(err.to_string()))?;
+    pending::queue_reply(store, &target, &attendee, answer).map_err(pending_error)?;
+    Ok(MutationResult {
+        upserted: upserted(store, &context, id, &display),
+        removed: vec![],
+    })
+}
+
 /// Drops a Pending change or Conflict: the server copy stands again.
 /// Answers the Calendar whose Occurrences changed.
 pub fn discard_pending_change(store: &mut Store, change_id: i64) -> Result<i64, ApiError> {
@@ -2325,11 +2424,14 @@ fn find_placed(local: &LocalEvent, id: &OccurrenceId, display: &TimeZone) -> Opt
 }
 
 /// What a whole-Event write may change.
+#[derive(Clone, Copy)]
 enum Write {
     /// The Event's own fields.
     Fields,
     /// Only its Reminders.
     Reminders,
+    /// The user's own attendee line (a Reply).
+    Reply,
     /// Delete it.
     Delete,
 }
@@ -2363,6 +2465,8 @@ fn editable(
     if local.event.organizer_with_attendees() {
         let may_change = match write {
             Write::Reminders => true,
+            // Only an incoming Invitation is the user's to answer.
+            Write::Reply => context.is_invitation(&local),
             // An incoming Invitation is the one Event with attendees the
             // user may delete whole; one they organize stays read-only.
             Write::Delete if !context.is_invitation(&local) => false,
@@ -2381,9 +2485,18 @@ fn editable(
         if !may_change {
             return Err(ApiError::new(
                 ErrorKind::ReadOnly,
-                "an Event with attendees can't be changed in tca yet, only answered",
+                if matches!(write, Write::Reply) {
+                    "only an Invitation from someone else can be answered"
+                } else {
+                    "an Event with attendees can't be changed in tca yet, only answered"
+                },
             ));
         }
+    }
+    if matches!(write, Write::Reply) && !context.is_invitation(&local) {
+        return Err(ApiError::validation(
+            "only an Invitation from someone else can be answered",
+        ));
     }
     if scope != Scope::All && (id.recurrence_id.is_none() || !local.event.is_series()) {
         return Err(ApiError::validation(
@@ -2451,6 +2564,8 @@ struct Context {
     disabled_calendars: HashSet<i64>,
     /// The user's addresses per Calendar, from its Account.
     me_by_calendar: HashMap<i64, Vec<String>>,
+    /// Accounts whose principal offers CalDAV scheduling.
+    scheduling_accounts: HashSet<i64>,
     /// Booked Occurrences' Time entries, per Event (Calendar and UID),
     /// then per recurrence identity (empty for a one-off).
     tracked: HashMap<(i64, String), HashMap<String, i64>>,
@@ -2475,10 +2590,15 @@ struct Facts {
 
 impl Context {
     fn of(store: &Store) -> Result<Self, ApiError> {
-        let addresses: HashMap<i64, Vec<String>> = store
-            .accounts()?
-            .into_iter()
-            .map(|account| (account.id.raw(), account_addresses(&account)))
+        let accounts = store.accounts()?;
+        let addresses: HashMap<i64, Vec<String>> = accounts
+            .iter()
+            .map(|account| (account.id.raw(), account_addresses(account)))
+            .collect();
+        let scheduling: HashSet<i64> = accounts
+            .iter()
+            .filter(|account| account.scheduling_available)
+            .map(|account| account.id.raw())
             .collect();
         let mut context = Self {
             calendar_names: HashMap::new(),
@@ -2486,6 +2606,7 @@ impl Context {
             unwritable_calendars: HashSet::new(),
             disabled_calendars: HashSet::new(),
             me_by_calendar: HashMap::new(),
+            scheduling_accounts: HashSet::new(),
             tracked: HashMap::new(),
         };
         for (occurrence, entry) in store.tracked_occurrences()? {
@@ -2513,6 +2634,9 @@ impl Context {
                 context.disabled_calendars.insert(calendar.id.raw());
             }
             context.me_by_calendar.insert(calendar.id.raw(), me);
+            if scheduling.contains(&calendar.account.raw()) {
+                context.scheduling_accounts.insert(calendar.id.raw());
+            }
         }
         Ok(context)
     }
@@ -2522,6 +2646,11 @@ impl Context {
             .get(&calendar.raw())
             .map(Vec::as_slice)
             .unwrap_or_default()
+    }
+
+    /// Whether the Account behind `calendar` can deliver scheduling messages.
+    fn scheduling(&self, calendar: CalendarId) -> bool {
+        self.scheduling_accounts.contains(&calendar.raw())
     }
 
     /// Whether the Event is an Invitation: organized by someone else and
@@ -2656,6 +2785,15 @@ fn declined(local: &LocalEvent, one: &Placed, me: &[String]) -> bool {
         .any(|attendee| {
             attendee.is_me(me) && partstat(attendee.partstat.as_deref()) == Partstat::Declined
         })
+}
+
+/// Whether a party's line asks the calendar client, not the server, to send
+/// its scheduling messages (RFC 6638 `SCHEDULE-AGENT=CLIENT`).
+fn asks_client_to_schedule(party: &crate::ical::Party) -> bool {
+    party
+        .schedule_agent
+        .as_deref()
+        .is_some_and(|agent| agent.eq_ignore_ascii_case("CLIENT"))
 }
 
 fn partstat(written: Option<&str>) -> Partstat {

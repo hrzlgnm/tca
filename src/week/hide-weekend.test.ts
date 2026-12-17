@@ -217,6 +217,7 @@ test('openOccurrence reveals the weekend for that week only and opens the popove
     organizer: null,
     attendees: [],
     replyState: null,
+    replySupported: false,
   })
   serve((query) => (query.fromDate === '2026-12-14' ? [friday(), saturday()] : [friday()]), {
     get_occurrence: () => detail(saturday()),
@@ -290,6 +291,7 @@ test('two quick Alt+ArrowRights step Friday to Monday, then Tuesday', async () =
       organizer: null,
       attendees: [],
       replyState: null,
+      replySupported: false,
     }),
     update_event: (args) => {
       const { start, end } = args.fields as { start: string; end: string }
@@ -370,6 +372,7 @@ test('a superseded openOccurrence lookup does not replace a popover opened by ha
     organizer: null,
     attendees: [],
     replyState: null,
+    replySupported: false,
   })
   let resolveElsewhere: ((value: unknown) => void) | null = null
   serve(() => [friday()], {
