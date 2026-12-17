@@ -767,6 +767,23 @@ impl ReminderSource {
         found.sort_by(|a, b| a.trigger_at.cmp(&b.trigger_at).then(a.uid.cmp(&b.uid)));
         Ok(found)
     }
+
+    /// The Snooze deadline this source holds for `reminder`, when the plan
+    /// delivered a Snooze: settling it may record the Reminder as fired,
+    /// unless the user acted again meanwhile.
+    pub fn delivered_snooze(&self, reminder: &ReminderView) -> Option<i64> {
+        let trigger = reminder.trigger_at.parse::<Timestamp>().ok()?.as_second();
+        self.actions
+            .iter()
+            .find(|action| {
+                action.calendar.raw() == reminder.calendar_id
+                    && action.uid == reminder.uid
+                    && action.recurrence_id == reminder.recurrence_id.as_deref().unwrap_or("")
+                    && action.trigger_at == trigger
+                    && action.action == "snooze"
+            })?
+            .snooze_until
+    }
 }
 
 /// Snoozes one Reminder locally for five minutes or the requested deadline.
@@ -797,25 +814,35 @@ pub fn snooze_reminder(
 }
 
 /// Records that a Reminder was fired once, so later ticks do not repeat it.
-/// A Snooze or Dismiss already recorded for it is a newer decision (a
-/// notification button, while a long plan ran unlocked) and is kept.
+/// `delivered_snooze` is the Snooze deadline the delivering plan read from
+/// the store, if it delivered a Snooze: that Snooze is settled. A Snooze or
+/// Dismiss recorded since then is a newer decision (a notification button,
+/// while a long plan ran unlocked) and is kept.
 pub fn mark_reminder_fired(
     store: &Store,
     calendar_id: i64,
     uid: &str,
     recurrence_id: Option<&str>,
     trigger_at: &str,
+    delivered_snooze: Option<i64>,
 ) -> Result<(), ApiError> {
     let trigger: Timestamp = trigger_at
         .parse()
         .map_err(|err| ApiError::validation(format!("bad trigger instant: {err}")))?;
     let calendar = CalendarId::from_raw(calendar_id);
     let recurrence_id = recurrence_id.unwrap_or_default();
-    if store
-        .reminder_action(calendar, uid, recurrence_id, trigger.as_second())?
-        .is_some_and(|action| matches!(action.action.as_str(), "snooze" | "dismiss"))
+    if let Some(action) =
+        store.reminder_action(calendar, uid, recurrence_id, trigger.as_second())?
     {
-        return Ok(());
+        let newer = match action.action.as_str() {
+            // A plan never delivers a Dismiss, so a recorded one is newer.
+            "dismiss" => true,
+            "snooze" => action.snooze_until != delivered_snooze,
+            _ => false,
+        };
+        if newer {
+            return Ok(());
+        }
     }
     store
         .set_reminder_action(

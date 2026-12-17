@@ -194,8 +194,7 @@ fn due_reminders_include_pending_edits_but_skip_hidden_and_cancelled_events() {
     assert!(view.is_empty());
 }
 
-#[test]
-fn marking_a_reminder_fired_keeps_a_newer_snooze_or_dismiss() {
+fn reminder_fixture() -> Fixture {
     let f = fixture();
     let raw = "BEGIN:VCALENDAR\r\n\
     VERSION:2.0\r\n\
@@ -221,28 +220,89 @@ fn marking_a_reminder_fired_keeps_a_newer_snooze_or_dismiss() {
             raw.as_bytes(),
         )
         .unwrap();
+    f
+}
 
+fn recorded_action(
+    f: &Fixture,
+    trigger_at: jiff::Timestamp,
+) -> tca_core::store::StoredReminderAction {
+    f.store
+        .reminder_action(f.cal, "reminder@tca", "", trigger_at.as_second())
+        .unwrap()
+        .expect("an action is recorded")
+}
+
+#[test]
+fn settling_a_plan_keeps_only_decisions_newer_than_its_snapshot() {
     let trigger = "2026-12-14T09:50:00Z";
+    let until_text = "2026-12-14T09:55:00Z";
     let trigger_at: jiff::Timestamp = trigger.parse().unwrap();
-    let until: jiff::Timestamp = "2026-12-14T09:55:00Z".parse().unwrap();
+    let until: jiff::Timestamp = until_text.parse().unwrap();
+
+    // The plan delivered the stored Snooze: it is settled, so the next
+    // catch-up does not show it again.
+    let f = reminder_fixture();
     contract::snooze_reminder(
         &f.store,
         f.cal.raw(),
         "reminder@tca",
         None,
         trigger,
-        "2026-12-14T09:55:00Z",
+        until_text,
     )
     .unwrap();
-    // A plan computed before the Snooze must not overwrite it as fired.
-    contract::mark_reminder_fired(&f.store, f.cal.raw(), "reminder@tca", None, trigger).unwrap();
-    let action = f
-        .store
-        .reminder_action(f.cal, "reminder@tca", "", trigger_at.as_second())
+    let source = contract::ReminderSource::read(&f.store).unwrap();
+    let planned = source
+        .due("2026-12-14T09:54:59Z", "2026-12-14T09:55:01Z", "UTC")
+        .unwrap();
+    assert_eq!(planned.len(), 1);
+    let delivered = source.delivered_snooze(&planned[0]);
+    assert_eq!(delivered, Some(until.as_second()));
+    contract::mark_reminder_fired(
+        &f.store,
+        f.cal.raw(),
+        "reminder@tca",
+        None,
+        &planned[0].trigger_at,
+        delivered,
+    )
+    .unwrap();
+    assert_eq!(recorded_action(&f, trigger_at).action, "fired");
+    assert!(
+        contract::get_due_reminders(
+            &f.store,
+            "2026-12-14T09:54:59Z",
+            "2026-12-14T09:55:01Z",
+            "UTC",
+        )
         .unwrap()
-        .expect("the snooze is still recorded");
-    assert_eq!(action.action, "snooze");
-    assert_eq!(action.snooze_until, Some(until.as_second()));
+        .is_empty()
+    );
+
+    // A Snooze recorded after the plan read the store is newer: kept.
+    let f = reminder_fixture();
+    let _source = contract::ReminderSource::read(&f.store).unwrap();
+    contract::snooze_reminder(
+        &f.store,
+        f.cal.raw(),
+        "reminder@tca",
+        None,
+        trigger,
+        until_text,
+    )
+    .unwrap();
+    contract::mark_reminder_fired(&f.store, f.cal.raw(), "reminder@tca", None, trigger, None)
+        .unwrap();
+    assert_eq!(recorded_action(&f, trigger_at).action, "snooze");
+
+    // A Dismiss recorded after the plan read the store is newer: kept.
+    let f = reminder_fixture();
+    let _source = contract::ReminderSource::read(&f.store).unwrap();
+    contract::dismiss_reminder(&f.store, f.cal.raw(), "reminder@tca", None, trigger).unwrap();
+    contract::mark_reminder_fired(&f.store, f.cal.raw(), "reminder@tca", None, trigger, None)
+        .unwrap();
+    assert_eq!(recorded_action(&f, trigger_at).action, "dismiss");
 }
 
 #[test]
