@@ -812,6 +812,18 @@
     }
   }
 
+  /** The shown day and times of a timed Occurrence, for the live status
+   * line: a keyboard move or resize is announced as it is drawn. */
+  function whenText(occurrence: OccurrenceView): string | null {
+    const times = span(occurrence)
+    if (!times) return null
+    const day = (wall: WallTime) =>
+      date(wall.slice(0, 10), { weekday: 'short', day: 'numeric', month: 'short' })
+    const clock = (wall: WallTime) => clockText(splitWall(wall).minutes / 60)
+    const endDay = times.end.slice(0, 10) !== times.start.slice(0, 10) ? `${day(times.end)} ` : ''
+    return `${day(times.start)} ${clock(times.start)}–${endDay}${clock(times.end)}`
+  }
+
   // A Series moves with Series editing (#37), All-day Events with #38.
   const calendarGone = (occurrence: OccurrenceView) =>
     calendars.some((calendar) => calendar.id === occurrence.id.calendarId && calendar.gone)
@@ -1580,6 +1592,11 @@
     if (landsHidden(start, end, resize)) return say('Show the weekend first')
     // A fall-back resize can read its end before its start: refuse it.
     if (end <= start) return
+    // The length a following move keeps: the real drawn span, not the wall
+    // difference a spring-forward would overstate.
+    const drawnLength = resize
+      ? (span(at(occurrence, start, end))?.length ?? wallMinutes(start, end))
+      : length
     if (occurrence.isSeries) {
       if (asking) return
       // Staging a different card settles the previous card's question
@@ -1591,14 +1608,13 @@
       }
       // Staged on the card: several nudges are one change and one
       // question, asked when the nudging settles (or on Enter).
-      const stagedLength = resize ? wallMinutes(start, end) : length
-      show(occurrence, start, end, stagedLength)
-      staged = { occurrence, start, end, length: stagedLength }
+      show(occurrence, start, end, drawnLength)
+      staged = { occurrence, start, end, length: drawnLength }
       if (stagedTimer) clearTimeout(stagedTimer)
       stagedTimer = setTimeout(askStaged, 600)
       return
     }
-    void queueMove(occurrence, start, end, 'all', resize ? wallMinutes(start, end) : length)
+    void queueMove(occurrence, start, end, 'all', drawnLength)
   }
 
   // Pointer drags on the grid: create on empty space, move or resize a
@@ -2836,12 +2852,14 @@
                     1}; --c:{ghostly
                     ? 'var(--accent)'
                     : colorOf.get(card.occurrence.id.calendarId)}"
-                  in:fly={{
-                    y: 10,
-                    duration: motion(260),
-                    delay: motion(Math.min(i, 30) * 10),
-                    easing: backOut,
-                  }}
+                  in:fly={moved.has(key(card.occurrence))
+                    ? { duration: 0 }
+                    : {
+                        y: 10,
+                        duration: motion(260),
+                        delay: motion(Math.min(i, 30) * 10),
+                        easing: backOut,
+                      }}
                 >
                   <div class="t">
                     {#if card.occurrence.trackedEntryId !== null}<span
@@ -2992,8 +3010,10 @@
   </div>
 
   {#if selected}
+    {@const when = whenText(selected)}
     <p class="status" aria-live="polite">
       <b>{selected.title}</b>
+      {#if when}<span class="when">{when}</span>{/if}
       {#if selected.readOnly}
         <span>
           read-only: {lowerFirst(readOnlyReason(selected))}

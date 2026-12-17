@@ -330,12 +330,16 @@ test('a nudge draws at once, and quick presses accumulate on the card', async ()
 
   await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
   expect(label()).toBe('Standup, 09:15–09:30')
+  expect(document.querySelector('.status')?.textContent).toContain('09:15–09:30')
   await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
   // The second press reads the drawn card, not the first answer.
   expect(label()).toBe('Standup, 09:30–09:45')
+  expect(document.querySelector('.status')?.textContent).toContain('09:30–09:45')
 
   await waitFor(() => expect(answers).toHaveLength(1))
   answers[0]()
+  // The first answer must not take the second press's preview away.
+  await waitFor(() => expect(label()).toBe('Standup, 09:30–09:45'))
   await waitFor(() => expect(answers).toHaveLength(2))
   answers[1]()
   await waitFor(() => expect(label()).toBe('Standup, 09:30–09:45'))
@@ -374,6 +378,8 @@ test('Alt+Shift draws the resized end at once, and quick presses accumulate it',
 
   await waitFor(() => expect(answers).toHaveLength(1))
   answers[0]()
+  // The first answer must not take the second resize's preview away.
+  await waitFor(() => expect(label()).toBe('Standup, 09:00–09:45'))
   await waitFor(() => expect(answers).toHaveLength(2))
   answers[1]()
   expect(sent.filter(([cmd]) => cmd === 'update_event').map(([, args]) => args.fields)).toEqual([

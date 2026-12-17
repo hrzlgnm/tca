@@ -279,7 +279,7 @@ test('two quick Alt+ArrowRights step Friday to Monday, then Tuesday', async () =
   let current = friday()
   const calls = serve(() => [current], {
     get_occurrence: () => ({
-      occurrence: current,
+      occurrence: friday(),
       calendarName: 'Work',
       location: null,
       originalZone: 'UTC',
