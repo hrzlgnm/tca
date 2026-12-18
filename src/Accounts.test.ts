@@ -458,6 +458,7 @@ test('a Calendar row shows badges, the differing server name, and toggles Disabl
       hidden: true,
     }),
     calendarRow({ id: 2, name: 'Old', gone: true }),
+    calendarRow({ id: 3, name: 'Shared', readOnly: true }),
   ]
   const calls = serve({
     list_accounts: () => [oneAccount],
@@ -476,6 +477,9 @@ test('a Calendar row shows badges, the differing server name, and toggles Disabl
   expect(await screen.findByText('My Work')).toBeTruthy()
   expect(document.querySelector('.calendars')?.textContent).toContain('Server name: Work')
   expect(screen.getByText('Hidden')).toBeTruthy()
+  // A read-only Calendar keeps its words and gains the legend's eye.
+  const readOnlyBadge = screen.getByText(/Read-only/)
+  expect(readOnlyBadge.querySelector('[aria-hidden="true"]')?.textContent).toBe('👁️')
   // A gone Calendar keeps its frozen name but gets no toggle and no editor.
   expect(screen.getByText('Gone')).toBeTruthy()
   expect(screen.queryByLabelText('Enable Old')).toBeNull()

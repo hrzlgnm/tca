@@ -64,6 +64,7 @@
     type Booked,
     type Choice,
     type EntryEdit,
+    type EventClass,
   } from '../api'
   import {
     absencesInWeek,
@@ -123,8 +124,9 @@
   import Palette, { type Command } from './Palette.svelte'
   import Popover from './Popover.svelte'
   import { parseQuick } from './quick'
-  import { classMark } from './event-class'
+  import { CLASS_LABEL, CLASS_SYMBOL, classMark } from './event-class'
   import ScopePrompt from './ScopePrompt.svelte'
+  import Spinner from '../Spinner.svelte'
   import {
     bookedText,
     choiceOfEntry,
@@ -424,6 +426,9 @@
    * an older one is discarded, so it cannot restore the previous login's
    * Absences after they were dropped. */
   let loginEpoch = $state(0)
+  /** True while the newest read of the shown week is in flight: only a real
+   * read sets it, never the month preload, the tracker refresh or sync. */
+  let weekLoading = $state(false)
   // Pending until the calendarChanged listener is registered (onMount
   // resolves it once registration completes); the load effect waits on
   // this very promise — one created up front, so an effect running
@@ -531,6 +536,9 @@
     // A week the preload fully covers paints at once, with no round trip.
     const cached = preloadedMonth
     if (cached && cached.zone === zone && cached.from <= week[0] && cached.to >= week[6]) {
+      // The cached paint supersedes any read still in flight: it is newest,
+      // so the indicator goes with it and never shows for this switch.
+      weekLoading = false
       paint({
         ...cached.range,
         occurrences: withinWeek(cached.range.occurrences, week),
@@ -539,6 +547,7 @@
       })
       return
     }
+    weekLoading = true
     try {
       const listed = await listCalendars()
       const range = await getRange({
@@ -555,6 +564,11 @@
       void preloadMonth(anchor)
     } catch (err) {
       if (current === loads) error = apiError(err).message
+    } finally {
+      // Only the newest read owns the indicator: an overtaken answer must
+      // not clear it. Neither may a read discarded by a login change: the
+      // replacement read (started by that change) owns it from then on.
+      if (current === loads && epoch === loginEpoch) weekLoading = false
     }
   }
   /** An authoritative reload: drops the preload, then reads the week. */
@@ -3181,8 +3195,14 @@
 
 <svelte:window {onkeydown} {onclick} />
 
-{#snippet classLock(label: string | null)}
-  {#if label}<span class="lock" aria-hidden="true" title={label}>🔒</span>{/if}
+{#snippet classBadge(eventClass: EventClass)}
+  {#if CLASS_SYMBOL[eventClass]}<span
+      class="lock"
+      aria-hidden="true"
+      title={CLASS_LABEL[eventClass]}
+    >
+      {CLASS_SYMBOL[eventClass]}
+    </span>{/if}
 {/snippet}
 
 {#snippet categoryDots(categories: string[])}
@@ -3265,7 +3285,10 @@
               aria-pressed={!calendar.hidden}
               onclick={() => toggleHidden(calendar)}
             >
-              {calendar.readOnly ? '🔒 ' : ''}{calendar.name}
+              {#if calendar.readOnly}<span aria-hidden="true" title="Read-only Calendar">
+                  👁️
+                </span>{' '}
+                <span class="sronly">read-only </span>{/if}{calendar.name}
             </button>{/if}
         </li>
       {/each}
@@ -3348,7 +3371,7 @@
     </div>
   </div>
 
-  <div class="allday">
+  <div class="allday" aria-busy={weekLoading}>
     <div class="gutter"></div>
     <div
       class="adrow"
@@ -3407,7 +3430,7 @@
             : colorOf.get(bar.occurrence.id.calendarId)}"
         >
           {@render categoryDots(bar.occurrence.categories)}
-          {@render classLock(classOf)}{bar.continuesBefore ? '‹' : ''}{bar.occurrence
+          {@render classBadge(bar.occurrence.class)}{bar.continuesBefore ? '‹' : ''}{bar.occurrence
             .title}{bar.continuesAfter ? ' ›' : ''}
         </article>
       {/each}
@@ -3415,7 +3438,14 @@
   </div>
 
   <div class="scroll" bind:this={scroller} bind:clientHeight={viewHeight}>
-    <div class="body">
+    <!-- Kept mounted so the live region announces reliably; the chip only
+         shows while the newest read is in flight. -->
+    <div class="weekloading" role="status">
+      {#if weekLoading}
+        <span class="chip"><Spinner size="0.9rem" />Loading week…</span>
+      {/if}
+    </div>
+    <div class="body" aria-busy={weekLoading}>
       <div class="gutter hours" aria-hidden="true">
         {#each { length: 24 } as _, hour (hour)}
           <span style="top:{hour * HOUR}px">{hour ? clockText(hour) : ''}</span>
@@ -3503,7 +3533,7 @@
                 >
                   <div class="t">
                     {@render categoryDots(card.occurrence.categories)}
-                    {@render classLock(classOf)}
+                    {@render classBadge(card.occurrence.class)}
                     {#if card.occurrence.trackedEntryId !== null}<span
                         class="check"
                         title="Tracked in Clockodo"
@@ -4209,6 +4239,30 @@
   .scroll {
     flex: 1;
     overflow-y: auto;
+  }
+  .weekloading {
+    /* A zero-height overlay: it never reflows the grid and never blocks it. */
+    position: sticky;
+    top: 8px;
+    z-index: 5;
+    height: 0;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 4px 10px;
+    border: 1px solid var(--line2);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+    color: var(--fg);
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
   }
   .scroll::-webkit-scrollbar {
     width: 6px;
