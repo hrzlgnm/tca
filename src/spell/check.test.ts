@@ -92,6 +92,11 @@ test('capitalising a suggestion keeps an astral first letter whole', () => {
   expect(mergeSuggestions([], ['𐐨bc'], 'Qwertz')).toEqual(['𐐀bc'])
 })
 
+test('caseless letters do not break ALL CAPS detection', () => {
+  expect(mergeSuggestions([], ['hello'], 'HELLO世')).toEqual(['HELLO'])
+  expect(mergeSuggestions([], ['hello'], '世')).toEqual(['hello'])
+})
+
 test('punctuation around a word does not make it capitalised', () => {
   expect(mergeSuggestions([], ['receive'], "'qwertz")).toEqual(['receive'])
   expect(mergeSuggestions([], ['receive'], "'RECIEVE")).toEqual(['RECEIVE'])

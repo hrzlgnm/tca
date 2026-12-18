@@ -212,11 +212,23 @@ export function matchCase(suggestion: string, word: string): string {
   if (!suggestion) return suggestion
   const letters = [...word].filter((character) => /\p{L}/u.test(character))
   if (!letters.length) return suggestion
-  const upper = (character: string) =>
-    character === character.toLocaleUpperCase() && character !== character.toLocaleLowerCase()
-  const lower = (character: string) => character === character.toLocaleLowerCase()
-  if (letters.every(upper)) return suggestion.toLocaleUpperCase()
-  if (upper(letters[0]) && letters.slice(1).every(lower)) {
+  const kind = (character: string): 'upper' | 'lower' | 'none' => {
+    const upper = character.toLocaleUpperCase()
+    const lower = character.toLocaleLowerCase()
+    if (character === upper && character !== lower) return 'upper'
+    if (character === lower && character !== upper) return 'lower'
+    return 'none'
+  }
+  // Caseless letters (CJK, punctuation-like marks) do not vote.
+  const cased = letters.filter((character) => kind(character) !== 'none')
+  if (cased.length && cased.every((character) => kind(character) === 'upper')) {
+    return suggestion.toLocaleUpperCase()
+  }
+  if (
+    cased.length &&
+    kind(cased[0]) === 'upper' &&
+    cased.slice(1).every((character) => kind(character) === 'lower')
+  ) {
     // Code points: an astral first letter must not be split in half.
     const [first, ...rest] = [...suggestion]
     return first.toLocaleUpperCase() + rest.join('')
