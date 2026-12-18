@@ -770,10 +770,16 @@ impl ReminderSource {
         })
     }
 
-    /// The Reminders due in `[from_instant, to_instant)`.
+    /// The Reminders due in the window this source was read for.
     pub fn due(&self) -> Result<Vec<ReminderView>, ApiError> {
+        self.due_in(self.from, self.to)
+    }
+
+    /// The Reminders due in `[from, to)`, planned over the same snapshot:
+    /// the planner asks twice per tick, once for the window it delivers and
+    /// once for the look-ahead that decides when to wake next.
+    pub fn due_in(&self, from: Timestamp, to: Timestamp) -> Result<Vec<ReminderView>, ApiError> {
         let display = self.display.clone();
-        let (from, to) = (self.from, self.to);
 
         let mut addresses = HashMap::new();
         for account in &self.accounts {
@@ -870,6 +876,11 @@ impl ReminderSource {
             // resource, however many of its firings are due.
             let mut meetings: HashMap<(i64, &str), Option<String>> = HashMap::new();
             for firing in projected {
+                // The projection was queried for the source's whole window;
+                // this pass may ask for a narrower one.
+                if firing.trigger_at < from.as_second() || firing.trigger_at >= to.as_second() {
+                    continue;
+                }
                 let Some(me) = calendars.get(&firing.calendar) else {
                     continue;
                 };
@@ -1029,6 +1040,28 @@ impl ReminderSource {
         }
         found.sort_by(|a, b| a.trigger_at.cmp(&b.trigger_at).then(a.uid.cmp(&b.uid)));
         Ok(found)
+    }
+
+    /// The earliest instant in `[from, to)` at which a Reminder will be
+    /// delivered: a Snoozed one resolves to its deadline, anything else to
+    /// its trigger. `None` when nothing is due. The planner sleeps until
+    /// this, capped at its refresh interval.
+    pub fn upcoming(&self, from: Timestamp, to: Timestamp) -> Result<Option<Timestamp>, ApiError> {
+        let mut earliest: Option<Timestamp> = None;
+        for reminder in self.due_in(from, to)? {
+            let at = match self.delivered_snooze(&reminder) {
+                Some(until) => Timestamp::from_second(until).ok(),
+                None => reminder.trigger_at.parse::<Timestamp>().ok(),
+            };
+            let Some(at) = at else {
+                continue;
+            };
+            if at < from || at >= to {
+                continue;
+            }
+            earliest = Some(earliest.map_or(at, |earliest| earliest.min(at)));
+        }
+        Ok(earliest)
     }
 
     /// The Snooze deadline this source holds for `reminder`, when the plan

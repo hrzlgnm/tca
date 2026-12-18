@@ -334,6 +334,147 @@ fn settling_a_plan_keeps_only_decisions_newer_than_its_snapshot() {
 }
 
 #[test]
+fn look_ahead_reports_the_earliest_pending_reminder() {
+    let f = reminder_fixture();
+    let look_ahead = |from: &str, to: &str| {
+        let source = contract::ReminderSource::read(&f.store, from, to, "UTC").unwrap();
+        source
+            .upcoming(from.parse().unwrap(), to.parse().unwrap())
+            .unwrap()
+            .map(|at| at.to_string())
+    };
+
+    // The VALARM fires 10 minutes before the 10:00 Event: a look-ahead
+    // starting at the trigger second still finds it.
+    assert_eq!(
+        look_ahead("2026-12-14T09:49:59Z", "2026-12-14T09:50:15Z"),
+        Some("2026-12-14T09:50:00Z".into())
+    );
+
+    // A Snooze moves the upcoming instant to its deadline.
+    contract::snooze_reminder(
+        &f.store,
+        f.cal.raw(),
+        "reminder@tca",
+        None,
+        "2026-12-14T09:50:00Z",
+        "2026-12-14T09:55:00Z",
+    )
+    .unwrap();
+    assert_eq!(
+        look_ahead("2026-12-14T09:54:59Z", "2026-12-14T09:55:15Z"),
+        Some("2026-12-14T09:55:00Z".into())
+    );
+
+    // Once fired, it is no longer upcoming.
+    let until: jiff::Timestamp = "2026-12-14T09:55:00Z".parse().unwrap();
+    contract::mark_reminder_fired(
+        &f.store,
+        f.cal.raw(),
+        "reminder@tca",
+        None,
+        "2026-12-14T09:50:00Z",
+        Some(until.as_second()),
+    )
+    .unwrap();
+    assert_eq!(
+        look_ahead("2026-12-14T09:54:59Z", "2026-12-14T09:55:15Z"),
+        None
+    );
+
+    // A Dismiss skips it too.
+    let f = reminder_fixture();
+    contract::dismiss_reminder(
+        &f.store,
+        f.cal.raw(),
+        "reminder@tca",
+        None,
+        "2026-12-14T09:50:00Z",
+    )
+    .unwrap();
+    let source = contract::ReminderSource::read(
+        &f.store,
+        "2026-12-14T09:49:59Z",
+        "2026-12-14T09:50:15Z",
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(
+        source
+            .upcoming(
+                "2026-12-14T09:49:59Z".parse().unwrap(),
+                "2026-12-14T09:50:15Z".parse().unwrap()
+            )
+            .unwrap(),
+        None
+    );
+
+    // A hidden Calendar is skipped.
+    let f = reminder_fixture();
+    contract::set_calendar_hidden(&f.store, f.cal.raw(), true).unwrap();
+    let source = contract::ReminderSource::read(
+        &f.store,
+        "2026-12-14T09:49:59Z",
+        "2026-12-14T09:50:15Z",
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(
+        source
+            .upcoming(
+                "2026-12-14T09:49:59Z".parse().unwrap(),
+                "2026-12-14T09:50:15Z".parse().unwrap()
+            )
+            .unwrap(),
+        None
+    );
+
+    // A cancelled Occurrence is skipped.
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\n\
+    VERSION:2.0\r\n\
+    PRODID:-//tca//tests//EN\r\n\
+    BEGIN:VEVENT\r\n\
+    UID:cancelled@tca\r\n\
+    DTSTAMP:20261201T000000Z\r\n\
+    DTSTART:20261214T100000Z\r\n\
+    DTEND:20261214T110000Z\r\n\
+    SUMMARY:Cancelled\r\n\
+    STATUS:CANCELLED\r\n\
+    BEGIN:VALARM\r\n\
+    ACTION:DISPLAY\r\n\
+    DESCRIPTION:Reminder\r\n\
+    TRIGGER:-PT10M\r\n\
+    END:VALARM\r\n\
+    END:VEVENT\r\n\
+    END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/cancelled.ics",
+            Some("\"3\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let source = contract::ReminderSource::read(
+        &f.store,
+        "2026-12-14T09:49:59Z",
+        "2026-12-14T09:50:15Z",
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(
+        source
+            .upcoming(
+                "2026-12-14T09:49:59Z".parse().unwrap(),
+                "2026-12-14T09:50:15Z".parse().unwrap()
+            )
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
 fn reminder_only_edits_are_refused_on_a_read_only_calendar() {
     let mut f = fixture();
     f.store.set_calendar_read_only(f.cal, true).unwrap();

@@ -67,12 +67,39 @@ impl ReminderRuntime {
         lock(&self.summaries).contains(&id)
     }
 
-    fn take_previous(&self, now: Timestamp) -> Timestamp {
+    /// The window to plan next: from the end of the last plan, clamped to
+    /// `now` (a planned window can end a second ahead, for the trigger it
+    /// woke for, and the range must never invert), up to `now` or the end of
+    /// that trigger's second. Stores the window's end for the next tick.
+    fn next_window(&self, now: Timestamp, target: Option<Timestamp>) -> (Timestamp, Timestamp) {
         let mut previous = lock(&self.previous);
-        let from = *previous;
-        *previous = now;
-        from
+        let from = (*previous).min(now);
+        let to = target.map_or(now, |target| {
+            (target + jiff::SignedDuration::from_secs(1)).max(now)
+        });
+        *previous = to;
+        (from, to)
     }
+}
+
+/// The longest the planner sleeps: 15 s is the safety net that still catches
+/// syncs, clock jumps, resumes and zone changes, so no wake-up source beyond
+/// the next known trigger is needed.
+const REFRESH: Duration = Duration::from_secs(15);
+
+/// How long to sleep before the next tick: until `upcoming` when it is
+/// within `cap`, and the full `cap` otherwise. A trigger that is not after
+/// `now` (a notification that failed to show) keeps the normal retry
+/// cadence rather than spinning.
+fn sleep_for(now: Timestamp, upcoming: Option<Timestamp>, cap: Duration) -> Duration {
+    let Some(upcoming) = upcoming else {
+        return cap;
+    };
+    let wait = upcoming.as_second() - now.as_second();
+    if wait <= 0 {
+        return cap;
+    }
+    Duration::from_secs(wait as u64).min(cap)
 }
 
 fn display_zone() -> String {
@@ -132,24 +159,28 @@ fn plan(
     runtime: &ReminderRuntime,
     from: Timestamp,
     to: Timestamp,
-) {
+) -> Option<Timestamp> {
+    // The look-ahead is one refresh interval wide: enough to reach any
+    // trigger the next tick's cap could cover, and no wider, so the same
+    // snapshot serves both passes.
+    let ahead = to + jiff::SignedDuration::from_secs(REFRESH.as_secs() as i64);
     // The startup catch-up spans a year, and expanding every Event over it
     // takes seconds: take the store's data once and plan after releasing it,
     // so the week view's reads are never stuck behind Reminder planning.
     let source = {
         let Ok(store) = accounts.store.as_ref() else {
-            return;
+            return None;
         };
         let store = lock(store);
         let from = format_instant(from);
-        let to = format_instant(to);
+        let to = format_instant(ahead);
         contract::ReminderSource::read(&store, &from, &to, &display_zone())
     };
     let Ok(source) = source else {
-        return;
+        return None;
     };
-    let Ok(reminders) = source.due() else {
-        return;
+    let Ok(reminders) = source.due_in(from, to) else {
+        return None;
     };
 
     // The Snooze this plan delivered, if any, is settled; a Snooze or
@@ -179,13 +210,13 @@ fn plan(
         {
             for reminder in &reminders {
                 let Ok(store) = accounts.store.as_ref() else {
-                    return;
+                    break;
                 };
                 let store = lock(store);
                 settle(&store, reminder);
             }
         }
-        return;
+        return source.upcoming(to, ahead).ok().flatten();
     }
 
     for reminder in &reminders {
@@ -208,7 +239,7 @@ fn plan(
         }
         let body = parts.join(" · ");
         let Ok(store) = accounts.store.as_ref() else {
-            return;
+            break;
         };
         // Held across the check, the dispatch and the settle: a Calendar
         // hidden, disabled or removed meanwhile must not still surface its
@@ -251,6 +282,7 @@ fn plan(
             settle(&store, reminder);
         }
     }
+    source.upcoming(to, ahead).ok().flatten()
 }
 
 pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), String> {
@@ -365,7 +397,7 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
     let tick_runtime = Arc::clone(&runtime);
     tauri::async_runtime::spawn_blocking(move || {
         let now = Timestamp::now();
-        plan(
+        let mut target = plan(
             &tick_app,
             &tick_accounts,
             &tick_runtime,
@@ -373,10 +405,10 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
             now,
         );
         loop {
-            std::thread::sleep(Duration::from_secs(15));
-            let to = Timestamp::now();
-            let from = tick_runtime.take_previous(to);
-            plan(&tick_app, &tick_accounts, &tick_runtime, from, to);
+            std::thread::sleep(sleep_for(Timestamp::now(), target, REFRESH));
+            let now = Timestamp::now();
+            let (from, to) = tick_runtime.next_window(now, target);
+            target = plan(&tick_app, &tick_accounts, &tick_runtime, from, to);
         }
     });
     Ok(())
@@ -458,5 +490,22 @@ mod tests {
         for (now, expected) in cases {
             assert_eq!(relative_start(start, now.parse().unwrap()), expected);
         }
+    }
+
+    #[test]
+    fn sleeping_targets_the_next_trigger_within_the_cap() {
+        let now: Timestamp = "2026-12-16T18:00:00Z".parse().unwrap();
+        let cap = Duration::from_secs(15);
+        let at = |text: &str| Some(text.parse::<Timestamp>().unwrap());
+        assert_eq!(
+            sleep_for(now, at("2026-12-16T18:00:05Z"), cap),
+            Duration::from_secs(5)
+        );
+        assert_eq!(sleep_for(now, at("2026-12-16T18:00:15Z"), cap), cap);
+        assert_eq!(sleep_for(now, at("2026-12-16T18:00:20Z"), cap), cap);
+        // A trigger that is not after `now` keeps the retry cadence.
+        assert_eq!(sleep_for(now, at("2026-12-16T18:00:00Z"), cap), cap);
+        assert_eq!(sleep_for(now, at("2026-12-16T17:59:59Z"), cap), cap);
+        assert_eq!(sleep_for(now, None, cap), cap);
     }
 }
