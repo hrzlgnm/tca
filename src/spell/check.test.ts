@@ -8,6 +8,7 @@ import {
   replaceCodePoints,
   sliceCodePoints,
   spanIsSkipped,
+  suggestFor,
 } from './check'
 
 const flagged = (text: string) => checkText(text).map((misspelling) => misspelling.word)
@@ -17,10 +18,10 @@ test('a word either bundled dictionary knows is not flagged', () => {
   expect(flagged('The house is schön')).toEqual([])
 })
 
-test('a word in neither dictionary is flagged with suggestions', () => {
+test('a word in neither dictionary is flagged, and suggests only when asked', () => {
   const [first] = checkText('recieve')
   expect(first.word).toBe('recieve')
-  expect(first.suggestions.length).toBeGreaterThan(0)
+  expect(suggestFor('recieve').length).toBeGreaterThan(0)
 })
 
 test('identifiers, URLs, addresses, times, dates and numbers are left alone', () => {

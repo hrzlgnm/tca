@@ -16,6 +16,7 @@ import {
   replaceCodePoints,
   sliceCodePoints,
   spanIsSkipped,
+  suggestFor,
 } from './check'
 
 /** How long typing settles before the optional model is asked. */
@@ -26,7 +27,8 @@ interface Flag {
   start: number
   end: number
   word: string
-  suggestions: string[]
+  /** Filled lazily for dictionary flags, eagerly for model ones. */
+  suggestions?: string[]
 }
 
 let optionIds = 0
@@ -170,8 +172,9 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
       close()
       return
     }
+    const suggestions = opened.suggestions ?? []
     const options = [
-      ...opened.suggestions.map((suggestion) => ({ label: suggestion, ignore: false })),
+      ...suggestions.map((suggestion) => ({ label: suggestion, ignore: false })),
       { label: 'Ignore', ignore: true },
     ]
     menu.replaceChildren(
@@ -207,6 +210,9 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   }
 
   function open(flag: Flag): void {
+    // Dictionary suggestions are computed here, when the word is opened,
+    // never on every keystroke.
+    flag.suggestions ??= suggestFor(flag.word)
     opened = flag
     active = 0
     renderMenu()
@@ -214,11 +220,11 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
 
   function choose(index: number): void {
     if (!opened) return
-    if (index >= opened.suggestions.length) {
+    if (index >= (opened.suggestions ?? []).length) {
       dismiss(opened)
       return
     }
-    const replacement = opened.suggestions[index]
+    const replacement = (opened.suggestions ?? [])[index]
     const { start, end } = opened
     close()
     input.value = replaceCodePoints(input.value, start, end, replacement)
@@ -275,7 +281,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     if (!opened) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
-      const count = opened.suggestions.length + 1
+      const count = (opened.suggestions ?? []).length + 1
       active = (active + (event.key === 'ArrowDown' ? 1 : count - 1)) % count
       renderMenu()
     } else if (event.key === 'Enter') {

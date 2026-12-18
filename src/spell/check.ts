@@ -15,14 +15,13 @@ import enDic from './dictionaries/en_US/index.dic?raw'
 /** At most this many suggestions per flagged word. */
 const MAX_SUGGESTIONS = 6
 
-/** A flagged word: where it is in the text and what to offer instead. */
+/** A flagged word: where it is in the text. */
 export interface Misspelling {
   /** Character index of the word's first character. */
   start: number
   /** Character index just past the word's last character. */
   end: number
   word: string
-  suggestions: string[]
 }
 
 interface Dictionaries {
@@ -31,6 +30,11 @@ interface Dictionaries {
 }
 
 let dictionaries: Dictionaries | undefined
+
+/** Answers per word, so retyping, backspacing or reopening costs nothing.
+ * Hunspell suggestions in particular are far too slow to redo per keystroke. */
+const known = new Map<string, boolean>()
+const suggested = new Map<string, string[]>()
 
 /** Parses the bundled dictionaries once, on first use, not at import. */
 function bundled(): Dictionaries {
@@ -41,9 +45,14 @@ function bundled(): Dictionaries {
   return dictionaries
 }
 
+/** Parses the dictionaries ahead of the first field that needs them, so
+ * opening a dialog never pays for it. */
+export function preloadDictionaries(): void {
+  bundled()
+}
+
 /** Checks the text against both dictionaries; spans are character indices. */
 export function checkText(text: string): Misspelling[] {
-  const { de, en } = bundled()
   const found: Misspelling[] = []
   for (const chunk of chunks(text)) {
     // Identifiers, URLs, addresses, times, dates and numbers: not prose,
@@ -52,20 +61,36 @@ export function checkText(text: string): Misspelling[] {
     for (const part of hyphenParts(chunk.text)) {
       for (const token of part.text.matchAll(/[\p{L}][\p{L}\p{M}'’]*/gu)) {
         const word = token[0]
-        if (de.correct(word) || en.correct(word)) continue
+        if (isCorrect(word)) continue
         // The contract counts characters (code points), as Rust does, not
         // UTF-16 code units, so astral characters before a word don't shift it.
         const start = codePointLength(text.slice(0, chunk.start + part.start + (token.index ?? 0)))
-        found.push({
-          start,
-          end: start + codePointLength(word),
-          word,
-          suggestions: mergeSuggestions(de.suggest(word), en.suggest(word), word),
-        })
+        found.push({ start, end: start + codePointLength(word), word })
       }
     }
   }
   return found
+}
+
+/** Whether either dictionary knows the word, remembered per word. */
+function isCorrect(word: string): boolean {
+  const cached = known.get(word)
+  if (cached !== undefined) return cached
+  const { de, en } = bundled()
+  const correct = de.correct(word) || en.correct(word)
+  known.set(word, correct)
+  return correct
+}
+
+/** The suggestions for one word, computed only when asked for (opening a
+ * flagged word), never on every keystroke, and remembered per word. */
+export function suggestFor(word: string): string[] {
+  const cached = suggested.get(word)
+  if (cached) return cached
+  const { de, en } = bundled()
+  const merged = mergeSuggestions(de.suggest(word), en.suggest(word), word)
+  suggested.set(word, merged)
+  return merged
 }
 
 /** A string's length in characters (code points), not UTF-16 code units. */
