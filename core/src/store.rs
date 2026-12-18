@@ -2338,6 +2338,10 @@ impl Store {
             let tx = self.conn.unchecked_transaction()?;
             for (calendar, href) in unreadable {
                 tx.execute(
+                    "DELETE FROM reminder_firings WHERE calendar_id = ?1 AND href = ?2",
+                    params![calendar.0, href],
+                )?;
+                tx.execute(
                     "UPDATE resources
                         SET reminder_known = 1, reminder_has_alarms = 0,
                             reminder_zone = ?3, reminder_from = ?4, reminder_to = ?5
@@ -2459,15 +2463,27 @@ impl Store {
             }
             for reminder in local.event.reminders(from..to, display) {
                 let recurrence_id = reminder.recurrence_id.clone().unwrap_or_default();
-                let span = spans
-                    .get(recurrence_id.trim_end_matches('Z'))
-                    .copied()
-                    .or_else(|| {
-                        if !recurrence_id.is_empty() {
-                            return None;
-                        }
-                        local.event.times()
-                    });
+                let written = recurrence_id.trim_end_matches('Z');
+                // A midnight timed Occurrence is spelled date-only by
+                // `reminders`; Overrides are keyed by the full date-time.
+                let identity = if written.len() == 8 {
+                    spans
+                        .keys()
+                        .find(|key| {
+                            key.len() > 8
+                                && key.starts_with(written)
+                                && key.get(9..).is_some_and(|time| time.starts_with("000000"))
+                        })
+                        .map_or(written, String::as_str)
+                } else {
+                    written
+                };
+                let span = spans.get(identity).copied().or_else(|| {
+                    if !recurrence_id.is_empty() {
+                        return None;
+                    }
+                    local.event.times()
+                });
                 tx.execute(
                     "INSERT OR REPLACE INTO reminder_firings
                      (calendar_id, href, uid, recurrence_id, trigger_at,
@@ -2482,8 +2498,8 @@ impl Store {
                         span.map(|(start, _)| start),
                         span.map(|(_, end)| end),
                         reminder.summary,
-                        local.event.location(&recurrence_id),
-                        i64::from(local.event.occurrence_cancelled(&recurrence_id)),
+                        local.event.location(identity),
+                        i64::from(local.event.occurrence_cancelled(identity)),
                     ],
                 )?;
             }
