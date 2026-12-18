@@ -363,7 +363,9 @@
                   {#if calendar.gone}<span class="badge">Gone</span>{/if}
                   {#if calendar.disabled}<span class="badge">Disabled</span>{/if}
                   {#if calendar.hidden}<span class="badge">Hidden</span>{/if}
-                  {#if calendar.readOnly}<span class="badge">Read-only</span>{/if}
+                  {#if calendar.readOnly}<span class="badge">
+                      <span aria-hidden="true">👁️</span> Read-only
+                    </span>{/if}
                 </div>
                 {#if !calendar.gone}
                   <div class="row">
