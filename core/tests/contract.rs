@@ -333,6 +333,338 @@ fn settling_a_plan_keeps_only_decisions_newer_than_its_snapshot() {
     assert_eq!(recorded_action(&f, trigger_at).action, "dismiss");
 }
 
+fn upcoming(f: &Fixture, from: &str, to: &str) -> Option<String> {
+    let source = contract::ReminderSource::read(&f.store, from, to, "UTC").unwrap();
+    source
+        .upcoming(from.parse().unwrap(), to.parse().unwrap())
+        .unwrap()
+        .map(|at| at.to_string())
+}
+
+#[test]
+fn look_ahead_reports_the_next_reminder_and_skips_settled_hidden_or_cancelled_ones() {
+    let f = reminder_fixture();
+    // The VALARM fires 10 minutes before the 10:00 Event: a look-ahead
+    // window containing the trigger second finds it.
+    assert_eq!(
+        upcoming(&f, "2026-12-14T09:49:59Z", "2026-12-14T09:50:15Z"),
+        Some("2026-12-14T09:50:00Z".into())
+    );
+
+    // A Snooze moves the upcoming instant to its deadline.
+    contract::snooze_reminder(
+        &f.store,
+        f.cal.raw(),
+        "reminder@tca",
+        None,
+        "2026-12-14T09:50:00Z",
+        "2026-12-14T09:55:00Z",
+    )
+    .unwrap();
+    assert_eq!(
+        upcoming(&f, "2026-12-14T09:54:59Z", "2026-12-14T09:55:15Z"),
+        Some("2026-12-14T09:55:00Z".into())
+    );
+
+    // Once fired, it is no longer upcoming.
+    let until: jiff::Timestamp = "2026-12-14T09:55:00Z".parse().unwrap();
+    contract::mark_reminder_fired(
+        &f.store,
+        f.cal.raw(),
+        "reminder@tca",
+        None,
+        "2026-12-14T09:50:00Z",
+        Some(until.as_second()),
+    )
+    .unwrap();
+    assert_eq!(
+        upcoming(&f, "2026-12-14T09:54:59Z", "2026-12-14T09:55:15Z"),
+        None
+    );
+
+    // A Dismiss skips it too.
+    let f = reminder_fixture();
+    contract::dismiss_reminder(
+        &f.store,
+        f.cal.raw(),
+        "reminder@tca",
+        None,
+        "2026-12-14T09:50:00Z",
+    )
+    .unwrap();
+    assert_eq!(
+        upcoming(&f, "2026-12-14T09:49:59Z", "2026-12-14T09:50:15Z"),
+        None
+    );
+
+    // A hidden Calendar is skipped.
+    let f = reminder_fixture();
+    contract::set_calendar_hidden(&f.store, f.cal.raw(), true).unwrap();
+    assert_eq!(
+        upcoming(&f, "2026-12-14T09:49:59Z", "2026-12-14T09:50:15Z"),
+        None
+    );
+
+    // A cancelled Occurrence is skipped.
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\n\
+    VERSION:2.0\r\n\
+    PRODID:-//tca//tests//EN\r\n\
+    BEGIN:VEVENT\r\n\
+    UID:series@tca\r\n\
+    DTSTAMP:20261201T000000Z\r\n\
+    DTSTART:20261214T100000Z\r\n\
+    DTEND:20261214T110000Z\r\n\
+    RRULE:FREQ=WEEKLY;COUNT=2\r\n\
+    SUMMARY:Series\r\n\
+    BEGIN:VALARM\r\n\
+    ACTION:DISPLAY\r\n\
+    DESCRIPTION:Reminder\r\n\
+    TRIGGER:-PT10M\r\n\
+    END:VALARM\r\n\
+    END:VEVENT\r\n\
+    BEGIN:VEVENT\r\n\
+    UID:series@tca\r\n\
+    DTSTAMP:20261201T000000Z\r\n\
+    RECURRENCE-ID:20261221T100000Z\r\n\
+    DTSTART:20261221T100000Z\r\n\
+    DTEND:20261221T110000Z\r\n\
+    SUMMARY:Series\r\n\
+    STATUS:CANCELLED\r\n\
+    END:VEVENT\r\n\
+    END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/series.ics",
+            Some("\"3\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    // The live Occurrence still has its Reminder...
+    assert_eq!(
+        upcoming(&f, "2026-12-14T09:49:59Z", "2026-12-14T09:50:15Z"),
+        Some("2026-12-14T09:50:00Z".into())
+    );
+    // ...and the cancelled one has none.
+    assert_eq!(
+        upcoming(&f, "2026-12-21T09:49:59Z", "2026-12-21T09:50:15Z"),
+        None
+    );
+}
+
+#[test]
+fn look_ahead_reports_the_earliest_of_several_reminders() {
+    let f = fixture();
+    for (href, trigger) in [
+        ("/dav/calendars/me/work/later.ics", "-PT5M"),
+        ("/dav/calendars/me/work/sooner.ics", "-PT10M"),
+    ] {
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\n\
+            VERSION:2.0\r\n\
+            PRODID:-//tca//tests//EN\r\n\
+            BEGIN:VEVENT\r\n\
+            UID:{href}@tca\r\n\
+            DTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T100000Z\r\n\
+            DTEND:20261214T110000Z\r\n\
+            SUMMARY:Planning\r\n\
+            BEGIN:VALARM\r\n\
+            ACTION:DISPLAY\r\n\
+            DESCRIPTION:Reminder\r\n\
+            TRIGGER:{trigger}\r\n\
+            END:VALARM\r\n\
+            END:VEVENT\r\n\
+            END:VCALENDAR\r\n"
+        );
+        f.store
+            .record_server_copy(f.cal, href, Some("\"2\""), raw.as_bytes())
+            .unwrap();
+    }
+    // Both are in the window (09:50 and 09:55): the earliest wins.
+    assert_eq!(
+        upcoming(&f, "2026-12-14T09:49:59Z", "2026-12-14T09:55:15Z"),
+        Some("2026-12-14T09:50:00Z".into())
+    );
+}
+
+#[test]
+fn look_ahead_still_wakes_for_a_trigger_whose_event_ends_soon_after_it() {
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\n\
+    VERSION:2.0\r\n\
+    PRODID:-//tca//tests//EN\r\n\
+    BEGIN:VEVENT\r\n\
+    UID:short@tca\r\n\
+    DTSTAMP:20261201T000000Z\r\n\
+    DTSTART:20261214T100000Z\r\n\
+    DTEND:20261214T100005Z\r\n\
+    SUMMARY:Short\r\n\
+    BEGIN:VALARM\r\n\
+    ACTION:DISPLAY\r\n\
+    DESCRIPTION:Reminder\r\n\
+    TRIGGER:PT0S\r\n\
+    END:VALARM\r\n\
+    END:VEVENT\r\n\
+    END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/short.ics",
+            Some("\"2\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    // The Event ends 5 s after its trigger, inside the look-ahead: the
+    // trigger is still upcoming, because it would be delivered at 10:00:00.
+    assert_eq!(
+        upcoming(&f, "2026-12-14T09:59:59Z", "2026-12-14T10:00:15Z"),
+        Some("2026-12-14T10:00:00Z".into())
+    );
+}
+
+#[test]
+fn look_ahead_skips_a_trigger_after_its_event_ended() {
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\n\
+    VERSION:2.0\r\n\
+    PRODID:-//tca//tests//EN\r\n\
+    BEGIN:VEVENT\r\n\
+    UID:overrun@tca\r\n\
+    DTSTAMP:20261201T000000Z\r\n\
+    DTSTART:20261214T100000Z\r\n\
+    DTEND:20261214T100300Z\r\n\
+    SUMMARY:Short\r\n\
+    BEGIN:VALARM\r\n\
+    ACTION:DISPLAY\r\n\
+    DESCRIPTION:Reminder\r\n\
+    TRIGGER:PT5M\r\n\
+    END:VALARM\r\n\
+    END:VEVENT\r\n\
+    END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/overrun.ics",
+            Some("\"2\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    // The trigger at 10:05 is past the Event's 10:03 end: delivery would
+    // drop it, so the planner must not wake for it.
+    assert_eq!(
+        upcoming(&f, "2026-12-14T10:02:59Z", "2026-12-14T10:05:15Z"),
+        None
+    );
+}
+
+#[test]
+fn a_woken_window_still_plans_a_trigger_whose_event_ends_in_its_second() {
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\n\
+    VERSION:2.0\r\n\
+    PRODID:-//tca//tests//EN\r\n\
+    BEGIN:VEVENT\r\n\
+    UID:ending@tca\r\n\
+    DTSTAMP:20261201T000000Z\r\n\
+    DTSTART:20261214T100000Z\r\n\
+    DTEND:20261214T100001Z\r\n\
+    SUMMARY:Ending\r\n\
+    BEGIN:VALARM\r\n\
+    ACTION:DISPLAY\r\n\
+    DESCRIPTION:Reminder\r\n\
+    TRIGGER:PT0S\r\n\
+    END:VALARM\r\n\
+    END:VEVENT\r\n\
+    END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/ending.ics",
+            Some("\"2\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let from: jiff::Timestamp = "2026-12-14T09:59:59Z".parse().unwrap();
+    let to: jiff::Timestamp = "2026-12-14T10:00:01Z".parse().unwrap();
+    let source = contract::ReminderSource::read(
+        &f.store,
+        "2026-12-14T09:59:59Z",
+        "2026-12-14T10:00:01Z",
+        "UTC",
+    )
+    .unwrap();
+    // The extended delivery window alone treats the Event, ending at its
+    // end, as over...
+    assert!(source.due_in(from, to).unwrap().is_empty());
+    // ...but the instant the planner woke still keeps the trigger second.
+    let planned = source
+        .due_in_ending_by(from, to, "2026-12-14T10:00:00Z".parse().unwrap())
+        .unwrap();
+    assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0].trigger_at, "2026-12-14T10:00:00Z");
+}
+
+#[test]
+fn a_snooze_deadline_at_the_window_end_suppresses_the_original_firing() {
+    let f = reminder_fixture();
+    // Snooze the 09:50 Reminder to 09:50:01, exactly the end of the window
+    // that still contains its original trigger.
+    contract::snooze_reminder(
+        &f.store,
+        f.cal.raw(),
+        "reminder@tca",
+        None,
+        "2026-12-14T09:50:00Z",
+        "2026-12-14T09:50:01Z",
+    )
+    .unwrap();
+    let from: jiff::Timestamp = "2026-12-14T09:49:59Z".parse().unwrap();
+    let to: jiff::Timestamp = "2026-12-14T09:50:01Z".parse().unwrap();
+    let source = contract::ReminderSource::read(
+        &f.store,
+        "2026-12-14T09:49:59Z",
+        "2026-12-14T09:50:01Z",
+        "UTC",
+    )
+    .unwrap();
+    // Neither the original firing (before its Snooze deadline)...
+    assert!(source.due_in(from, to).unwrap().is_empty());
+    // ...nor lost: the Snooze is delivered once the window reaches it.
+    let from: jiff::Timestamp = "2026-12-14T09:50:01Z".parse().unwrap();
+    let to: jiff::Timestamp = "2026-12-14T09:50:02Z".parse().unwrap();
+    let source = contract::ReminderSource::read(
+        &f.store,
+        "2026-12-14T09:50:00Z",
+        "2026-12-14T09:50:02Z",
+        "UTC",
+    )
+    .unwrap();
+    let planned = source.due_in(from, to).unwrap();
+    assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0].trigger_at, "2026-12-14T09:50:00Z");
+}
+
+#[test]
+fn a_fractional_window_end_still_includes_its_second() {
+    let f = reminder_fixture();
+    // A non-trigger wake ends mid-second: the 09:50:00 trigger is before
+    // 09:50:00.5 and must be planned, not left for the next tick.
+    let from: jiff::Timestamp = "2026-12-14T09:49:59Z".parse().unwrap();
+    let to: jiff::Timestamp = "2026-12-14T09:50:00.5Z".parse().unwrap();
+    let source = contract::ReminderSource::read(
+        &f.store,
+        "2026-12-14T09:49:59Z",
+        "2026-12-14T09:50:01Z",
+        "UTC",
+    )
+    .unwrap();
+    let planned = source.due_in(from, to).unwrap();
+    assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0].trigger_at, "2026-12-14T09:50:00Z");
+}
+
 #[test]
 fn reminder_only_edits_are_refused_on_a_read_only_calendar() {
     let mut f = fixture();
