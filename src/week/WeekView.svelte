@@ -663,8 +663,9 @@
     if (next === 'entries') select(null)
     await tick()
     // A switch can unmount the focused control (an Absence bar when Calendar
-    // alone takes the lane away): keep keyboard users on one that remains.
-    if (focused && !focused.isConnected) {
+    // alone takes the lane away), or leave it in a popover playing its outro:
+    // keep keyboard users on a control that remains.
+    if (focused && (!focused.isConnected || focused.closest('.pop, [role="dialog"]'))) {
       viewSwitch?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus()
     }
   }
