@@ -29,7 +29,7 @@ A single scheduled thing as stored on the server: either one-off or a Series.
 _Avoid_: Appointment, entry, item
 
 **Event class**:
-An Event's iCalendar `CLASS`: public, private or confidential. A Private Event's card shows a lock and a Confidential one a closed lock with a key, while a Public Event carries no mark; its popover shows the same mark and names the class, and it is set there like any other field. An absent `CLASS` is public, and a value tca does not know reads as confidential. An indication only: tca never hides a private Event's title or details.
+An Event's iCalendar `CLASS`: public, private or confidential. A Private Event's card shows a lock and a Confidential one a closed lock with a key, while a Public Event carries no mark; a non-public Event's popover shows the same mark and names the class, and it is set there like any other field. An absent `CLASS` is public, and a value tca does not know reads as confidential. An indication only: tca never hides a private Event's title or details.
 _Avoid_: Visibility, privacy flag, ACL
 
 **Description**:
