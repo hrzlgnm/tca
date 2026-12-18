@@ -2824,11 +2824,23 @@ fn reply_persisted(raw: &[u8], intent: &Intent, recurrence_id: &str) -> bool {
 }
 
 /// Whether a forced resend reached a delivery attempt: the ORGANIZER's
-/// `SCHEDULE-STATUS` now reports one (RFC 6638 §3.2.9: 1.0 in progress,
-/// 1.1/1.2 sent). A failure code, 2.3 ("invalid parameter ignored", §7.2) or
-/// no status at all proves nothing was sent.
+/// `SCHEDULE-STATUS` now reports one of RFC 6638 §3.2.9's delivery codes
+/// (1.0 in progress, 1.1 sent, 1.2 delivered). A failure code, 2.3
+/// ("invalid parameter ignored", §7.2), an unknown code or no status at
+/// all proves nothing was sent. The value is a statcode or a quoted list
+/// of them (§7.3): the first one speaks for this Reply.
 fn resend_delivered(after: Option<&str>) -> bool {
-    after.is_some_and(|after| after.starts_with('1'))
+    after.is_some_and(|after| {
+        matches!(
+            after
+                .split(',')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .trim_matches('"'),
+            "1.0" | "1.1" | "1.2"
+        )
+    })
 }
 
 /// The URL of one stored resource path on this Account's server.
@@ -3122,6 +3134,18 @@ mod tests {
         )
         .unwrap();
         assert!(!text.has_schedule_status());
+    }
+
+    #[test]
+    fn a_resend_counts_only_documented_delivery_codes() {
+        for delivered in ["1.0", "1.1", "1.2", "\"1.1\"", "1.1,5.1"] {
+            assert!(resend_delivered(Some(delivered)), "{delivered}");
+        }
+        // Undefined 1.x codes, a malformed prefix match, failures: no proof.
+        for not in ["1.3", "10", "1", "2.3", "5.1", ""] {
+            assert!(!resend_delivered(Some(not)), "{not}");
+        }
+        assert!(!resend_delivered(None));
     }
 
     #[test]
