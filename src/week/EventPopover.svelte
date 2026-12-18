@@ -399,6 +399,9 @@
     // leave their default alone, but keep Enter from reaching the form's
     // save handler.
     if (event.isComposing || event.keyCode === 229) {
+      // Enter must not implicitly submit the form while a candidate is
+      // confirmed; other composing keys keep their IME default.
+      if (event.key === 'Enter') event.preventDefault()
       event.stopPropagation()
       return
     }

@@ -3441,7 +3441,7 @@ test('removing a Category chip with its button resets the suggestion highlight',
 })
 
 test('IME composition keys are left to the input method', async () => {
-  serve([standup({ categories: ['Work'] })], {
+  const sent = serve([standup()], {
     get_category_colors: () => [{ name: 'Alpha', color: '#0b8fd6' }],
   })
   render(WeekView, { zone: 'UTC' })
@@ -3449,9 +3449,14 @@ test('IME composition keys are left to the input method', async () => {
   const popover = await openFirst('Standup')
   const input = within(popover).getByRole('combobox', { name: 'Category' })
   await fireEvent.focus(input)
+  await fireEvent.input(input, { target: { value: 'Al' } })
   // A composing arrow is the IME's candidate navigation, not ours.
   await fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true })
   expect(input.getAttribute('aria-activedescendant')).toBeNull()
+  // A composing Enter confirms a candidate: it adds no chip and saves nothing.
+  await fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+  expect(within(popover).queryByRole('list', { name: 'Categories' })).toBeNull()
+  expect(sent).toEqual([])
 })
 
 test('a read-only Event shows its Categories but offers no Category field', async () => {
