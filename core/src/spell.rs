@@ -1,3 +1,12 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! The optional local-model spelling upgrade (ADR 0009): one field-agnostic
+//! check against a llama.cpp server the user hosts themselves. Dictionary
+//! checking stays in the UI; this only adds context-aware suggestions when a
+//! model answers, and every failure (unconfigured, unreachable, slow,
+//! erroring, redirecting, unparsable) is simply no answer.
+
 use std::{sync::mpsc, thread, time::Duration};
 
 use serde::Deserialize;
