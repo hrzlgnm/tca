@@ -84,33 +84,30 @@
     { value: false, label: 'Without sick note' },
     { value: true, label: 'With sick note' },
   ] as const
-  const sickNoteLabel = $derived(sickNote ? 'With sick note' : 'Without sick note')
+  const sickNoteLabel = $derived(
+    SICK_NOTE_OPTIONS.find((option) => option.value === sickNote)?.label ?? '',
+  )
 
   function pickType(type: number) {
     absenceType = type
     if (!absenceTypeInfo(type).sickNote) sickNote = false
     if (absenceTypeInfo(type).hourBased) halfDay = false
+    // The sick note menu, if open, belongs to the old type: never leave it
+    // open behind a field that may unmount.
+    sickNoteOpen = false
     typeOpen = false
     typeTrigger?.focus()
   }
-  function onTypeKey(event: KeyboardEvent) {
-    // Escape closes the type menu, not the whole form around it.
+  /** Escape closes an open menu, not the whole form around it. */
+  function onMenuKey(event: KeyboardEvent, close: () => void, trigger?: HTMLElement) {
     if (event.key !== 'Escape') return
     event.preventDefault()
     event.stopPropagation()
-    typeOpen = false
-    typeTrigger?.focus()
+    close()
+    trigger?.focus()
   }
   function pickSickNote(value: boolean) {
     sickNote = value
-    sickNoteOpen = false
-    sickNoteTrigger?.focus()
-  }
-  function onSickNoteKey(event: KeyboardEvent) {
-    // Escape closes the sick note menu, not the whole form around it.
-    if (event.key !== 'Escape') return
-    event.preventDefault()
-    event.stopPropagation()
     sickNoteOpen = false
     sickNoteTrigger?.focus()
   }
@@ -259,7 +256,7 @@
           label="Absence type"
           width={260}
           onclose={() => (typeOpen = false)}
-          onkeydown={onTypeKey}
+          onkeydown={(event) => onMenuKey(event, () => (typeOpen = false), typeTrigger)}
         >
           <div class="menu">
             {#each ABSENCE_TYPES as one (one.type)}
@@ -320,8 +317,9 @@
             anchor={sickNoteTrigger ?? null}
             label="Sick note"
             width={220}
+            initialFocus
             onclose={() => (sickNoteOpen = false)}
-            onkeydown={onSickNoteKey}
+            onkeydown={(event) => onMenuKey(event, () => (sickNoteOpen = false), sickNoteTrigger)}
           >
             <div class="menu">
               {#each SICK_NOTE_OPTIONS as option (option.label)}
