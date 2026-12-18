@@ -196,16 +196,36 @@ test.each([
   render(App)
   await screen.findByRole('button', { name: /Commands/ })
 
+  // A plain comma is no chord.
+  await fireEvent.keyDown(window, { key: ',' })
+  expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
+
   await fireEvent.keyDown(window, { key: ',', ...chord })
   const dialog = await screen.findByRole('dialog', { name: 'Accounts' })
   expect(dialog.contains(document.activeElement)).toBe(true)
+  expect(isInert(screen.getByRole('button', { name: /Commands/, hidden: true }))).toBe(true)
 
-  // Not a toggle: the chord again leaves the one dialog open.
-  await fireEvent.keyDown(window, { key: ',', ...chord })
+  // Not a toggle: the chord again, from inside the dialog, leaves it open.
+  await fireEvent.keyDown(document.activeElement as Element, { key: ',', ...chord })
   expect(screen.getAllByRole('dialog', { name: 'Accounts' })).toHaveLength(1)
 
   await fireEvent.keyDown(dialog, { key: 'Escape' })
   await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull())
+
+  // The palette's own chord still works afterwards.
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(await screen.findByRole('dialog', { name: 'Commands' })).toBeTruthy()
+})
+
+test('the settings chord does not stack Accounts on an open dialog', async () => {
+  serve([account])
+  render(App)
+  await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
+
+  await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
+  expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
 })
 
 test('the settings chord leaves first-run setup alone', async () => {
@@ -216,6 +236,7 @@ test('the settings chord leaves first-run setup alone', async () => {
   await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
   expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
   expect(screen.getByRole('heading', { name: 'Accounts' })).toBeTruthy()
+  expect(screen.getByLabelText(/Add calendar via email or server/i)).toBeTruthy()
 })
 
 test('a slow check for Accounts never leaves setup while a lookup runs', async () => {
