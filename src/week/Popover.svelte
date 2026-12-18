@@ -60,6 +60,13 @@
   })
 
   let root = $state<HTMLDivElement>()
+  /** Follows the grid's scrolls (and the window's resizes), but never the
+   * popover's own fields scrolling: a long input or list inside must not
+   * move the popover. */
+  function onscrollcapture(event: Event) {
+    if (root?.contains(event.target as Node)) return
+    follow()
+  }
   // Its content can grow after opening (details arriving): place it again.
   const watch = (element: HTMLElement) => {
     if (typeof ResizeObserver === 'undefined') return
@@ -83,7 +90,7 @@
 </script>
 
 <svelte:window {onpointerdown} onresize={follow} />
-<svelte:document onscrollcapture={follow} />
+<svelte:document {onscrollcapture} />
 
 <div
   class="pop {className}"
