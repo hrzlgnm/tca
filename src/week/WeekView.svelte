@@ -66,10 +66,12 @@
     type EntryEdit,
   } from '../api'
   import {
+    absencesInWeek,
     addDays,
     cardBox,
     clockText,
     columns,
+    entriesInWeek,
     isWeekendDay,
     localeWeekRule,
     MIN_CARD_HOURS,
@@ -525,7 +527,12 @@
     // A week the preload fully covers paints at once, with no round trip.
     const cached = preloadedMonth
     if (cached && cached.from <= week[0] && cached.to >= week[6]) {
-      paint({ ...cached.range, occurrences: withinWeek(cached.range.occurrences, week) })
+      paint({
+        ...cached.range,
+        occurrences: withinWeek(cached.range.occurrences, week),
+        timeEntries: entriesInWeek(cached.range.timeEntries ?? [], week, zone),
+        absences: absencesInWeek(cached.range.absences ?? [], week),
+      })
       return
     }
     try {
