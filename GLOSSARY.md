@@ -16,6 +16,10 @@ _Avoid_: Collection, list
 The name tca shows for a **Calendar**. Set locally per Calendar, it overrides the name the server gives it; unset, the server name shows. Purely local — never written to the server.
 _Avoid_: Custom name, alias
 
+**Default Calendar**:
+The one **Calendar** new Events start on, marked in Accounts and shared by every Account. A local preference of this installation, never written to the server. A default that is gone, disabled, read-only or hidden from the week view is not used: the first shown writable Calendar takes its place, and an explicit Calendar still wins.
+_Avoid_: Primary calendar, main calendar
+
 **Disabled Calendar**:
 A **Calendar** the user has switched off in Accounts. It stays in the store with its Events and unsynced changes held, but dormant: no sync, display, reminders, search or editing until re-enabled — stronger than merely hidden.
 _Avoid_: Offline calendar, muted calendar, excluded calendar

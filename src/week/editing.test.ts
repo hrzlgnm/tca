@@ -938,8 +938,14 @@ test('the palette preview and its created Event use the default, while #name sti
   )
 })
 
-for (const state of ['hidden', 'disabled', 'readOnly', 'gone'] as const) {
-  test(`a ${state} default Calendar falls back to the first shown writable one`, async () => {
+test.each([
+  { state: 'hidden', label: 'hidden' },
+  { state: 'disabled', label: 'disabled' },
+  { state: 'readOnly', label: 'read-only' },
+  { state: 'gone', label: 'gone' },
+] as const)(
+  'a $label default Calendar falls back to the first shown writable one',
+  async ({ state }) => {
     const extra = { [state]: true }
     serve([], {
       list_calendars: () => [{ ...calendars[0] }, { ...calendars[1], isDefault: true, ...extra }],
@@ -952,8 +958,8 @@ for (const state of ['hidden', 'disabled', 'readOnly', 'gone'] as const) {
     expect(within(popover).getByRole('combobox', { name: 'Calendar' }).textContent).toContain(
       'Work',
     )
-  })
-}
+  },
+)
 
 test('a new Event sends its description, and Enter in the textarea does not save', async () => {
   const sent = serve([])

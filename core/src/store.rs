@@ -2013,9 +2013,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override,
-                        id IN (SELECT calendar_id FROM default_calendar)
-                 FROM calendars WHERE id = ?1",
+                &format!("SELECT {CALENDAR_COLUMNS} FROM calendars WHERE id = ?1"),
                 [calendar.0],
                 calendar_from_row,
             )
@@ -2195,22 +2193,18 @@ impl Store {
 
     /// Every Calendar of one Account, oldest first.
     pub fn calendars(&self, account: AccountId) -> Result<Vec<StoredCalendar>, StoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override,
-                    id IN (SELECT calendar_id FROM default_calendar)
-             FROM calendars WHERE account_id = ?1 ORDER BY id",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {CALENDAR_COLUMNS} FROM calendars WHERE account_id = ?1 ORDER BY id"
+        ))?;
         let rows = stmt.query_map([account.0], calendar_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Every Calendar of every Account, oldest first.
     pub fn all_calendars(&self) -> Result<Vec<StoredCalendar>, StoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override,
-                    id IN (SELECT calendar_id FROM default_calendar)
-             FROM calendars ORDER BY id",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {CALENDAR_COLUMNS} FROM calendars ORDER BY id"
+        ))?;
         let rows = stmt.query_map([], calendar_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -4339,6 +4333,11 @@ fn first_unused_color(conn: &Connection) -> Result<&'static str, StoreError> {
         .copied()
         .unwrap_or(CALENDAR_COLORS[used.len() % CALENDAR_COLORS.len()]))
 }
+
+/// The Calendar columns `calendar_from_row` reads, the default flag derived
+/// from the singleton row included, so every listing answers the same.
+const CALENDAR_COLUMNS: &str = "id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override,
+     id IN (SELECT calendar_id FROM default_calendar)";
 
 fn calendar_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCalendar> {
     Ok(StoredCalendar {
