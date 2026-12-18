@@ -342,6 +342,17 @@ test('Escape closes the sick note menu, not the form', async () => {
   expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Sick note/ }))
 })
 
+test('Escape closes the type menu, not the form', async () => {
+  await openAbsenceForm()
+  await fireEvent.click(screen.getByRole('button', { name: /^Type/ }))
+  // Opening puts focus on the first option, so the menu hears the key.
+  const first = await screen.findByRole('button', { name: 'Holiday from quota' })
+  await fireEvent.keyDown(first, { key: 'Escape' })
+
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Absence type' })).toBeNull())
+  expect(screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeTruthy()
+})
+
 test('Escape still closes the form after switching away from a sick-day type', async () => {
   await openAbsenceForm()
   await pickType('Sick day')

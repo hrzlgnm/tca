@@ -255,6 +255,7 @@
           anchor={typeTrigger ?? null}
           label="Absence type"
           width={260}
+          initialFocus
           onclose={() => (typeOpen = false)}
           onkeydown={(event) => onMenuKey(event, () => (typeOpen = false), typeTrigger)}
         >
@@ -470,7 +471,10 @@
     border: 0;
     border-radius: 7px;
     background: transparent;
-    color: var(--muted);
+    /* At 12px, muted falls below 4.5:1 on the surface in the dark theme:
+       the foreground keeps the options readable, the selected tint and
+       shadow still carry the emphasis. */
+    color: var(--fg);
     font: inherit;
     font-size: 12px;
     text-align: left;
@@ -478,7 +482,6 @@
   }
   .absence .menu button:hover {
     background: var(--line);
-    color: var(--fg);
   }
   .absence .menu button.on {
     background: color-mix(in srgb, var(--accent) 18%, transparent);
