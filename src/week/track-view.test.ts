@@ -138,6 +138,8 @@ interface Served {
   updateError?: unknown
   /** Holds `update_time_entry` answers until resolved (#126 review). */
   updateGate?: Promise<unknown>
+  /** Holds `refresh_time_entries` answers until resolved. */
+  refreshGate?: Promise<void>
 }
 
 function serve(served: Served) {
@@ -173,7 +175,7 @@ function serve(served: Served) {
           }
           return served.tracker ?? null
         case 'refresh_time_entries':
-          return null
+          return served.refreshGate ? served.refreshGate.then(() => null) : null
         case 'get_occurrence': {
           const { id } = args as { id: OccurrenceView['id'] }
           const occurrence = (served.occurrences ?? []).find((one) => one.id.uid === id.uid)
@@ -1548,6 +1550,41 @@ test('a failed drop resyncs from Clockodo before reloading (#126 review)', async
     expect(refreshed).toBeGreaterThan(failed)
     expect(cmds.indexOf('get_range', refreshed + 1)).toBeGreaterThan(refreshed)
   })
+})
+
+test('a week switch while a failed drop resyncs does not paint the stale rows', async () => {
+  let releaseRefresh!: () => void
+  const refreshGate = new Promise<void>((resolve) => (releaseRefresh = resolve))
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    updateError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
+    refreshGate,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(10)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, pointerId: 1 })
+
+  // The failed drop's authoritative refresh is held; switch week meanwhile.
+  await waitFor(() => {
+    const cmds = calls.map(([cmd]) => cmd)
+    const failed = cmds.lastIndexOf('update_time_entry')
+    expect(failed).toBeGreaterThan(-1)
+    expect(cmds.indexOf('refresh_time_entries', failed + 1)).toBeGreaterThan(failed)
+  })
+  const reads = calls.filter(([cmd]) => cmd === 'get_range').length
+  await fireEvent.keyDown(window, { key: 'l' })
+  await screen.findByRole('button', { name: /W52/ })
+  // The preload was dropped before the refresh, so the switch reads again.
+  await waitFor(() =>
+    expect(calls.filter(([cmd]) => cmd === 'get_range').length).toBeGreaterThan(reads),
+  )
+  releaseRefresh()
 })
 
 test('Ctrl+dragging a lane entry copies it on drop, unlinked (#126)', async () => {

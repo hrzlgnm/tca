@@ -7,7 +7,7 @@
 // in the Display zone; date arithmetic runs on UTC midnights, so no
 // daylight-saving shift can move a day.
 
-import type { AbsenceView, OccurrenceView } from '../api'
+import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
 
 /** An ISO date, `YYYY-MM-DD`. */
 export type IsoDate = string
@@ -481,6 +481,33 @@ export function touchesDays(occurrence: OccurrenceView, days: IsoDate[], zone: s
     const dayEnd = Date.parse(zonedInstant(`${addDays(day, 1)}T00:00`, zone))
     return to > from ? from < dayEnd && to > dayStart : from >= dayStart && from < dayEnd
   })
+}
+
+/** The Time entries overlapping a week, as a week range read returns them:
+ * clipped to the week's window in the Display zone, and marked clipped when
+ * either the month read or this week cut them. */
+export function entriesInWeek(
+  entries: TimeEntryView[],
+  week: IsoDate[],
+  zone: string,
+): TimeEntryView[] {
+  const from = Date.parse(zonedInstant(`${week[0]}T00:00`, zone))
+  const to = Date.parse(zonedInstant(`${addDays(week[6], 1)}T00:00`, zone))
+  const at = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z')
+  return entries.flatMap((entry) => {
+    const start = Date.parse(entry.start)
+    const end = Date.parse(entry.end)
+    if (start >= to || end <= from) return []
+    const keptStart = Math.max(start, from)
+    const keptEnd = Math.min(end, to)
+    if (keptStart === start && keptEnd === end) return [entry]
+    return [{ ...entry, start: at(keptStart), end: at(keptEnd), clipped: true }]
+  })
+}
+
+/** The Absences overlapping a week, as a week range read returns them. */
+export function absencesInWeek(absences: AbsenceView[], week: IsoDate[]): AbsenceView[] {
+  return absences.filter((absence) => absence.startDate <= week[6] && absence.endDate >= week[0])
 }
 
 /** The mini-month's 42 days: six weeks from the rule's first day on or

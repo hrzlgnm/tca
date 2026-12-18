@@ -5,7 +5,7 @@ import { emit } from '@tauri-apps/api/event'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { OccurrenceView, RangeQuery } from '../api'
+import type { AbsenceView, OccurrenceView, RangeQuery, RangeView, TimeEntryView } from '../api'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
@@ -40,9 +40,12 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId = 1):
   }
 }
 
+/** What a range handler answers: Occurrences, a full range answer, or one still in flight. */
+type RangeAnswer = OccurrenceView[] | RangeView | Promise<RangeView>
+
 /** Serves the week view's commands; `occurrences` answers each range. */
 function serve(
-  occurrences: (query: RangeQuery) => OccurrenceView[],
+  occurrences: (query: RangeQuery) => RangeAnswer,
   more: Record<string, (args: Args) => unknown> = {},
 ) {
   const queries: RangeQuery[] = []
@@ -57,7 +60,8 @@ function serve(
       if (cmd === 'get_range') {
         const query = (args as { query: RangeQuery }).query
         queries.push(query)
-        return { occurrences: occurrences(query) }
+        const answer = occurrences(query)
+        return Array.isArray(answer) ? { occurrences: answer } : answer
       }
       if (cmd === 'get_category_colors' && !more[cmd]) return []
       if (cmd === 'sync_activity' && !more[cmd]) return false
@@ -105,6 +109,15 @@ test('the current week shows the Occurrences of every Calendar', async () => {
       displayZone: 'UTC',
       includeTimeEntries: true,
     },
+    // The month preload follows the shown week, with the same Calendars,
+    // zone and Time entries.
+    {
+      fromDate: '2026-11-30',
+      toDate: '2027-01-03',
+      calendarIds: [1, 2],
+      displayZone: 'UTC',
+      includeTimeEntries: true,
+    },
   ])
   expect(screen.getByRole('button', { name: /December.*2026.*W51/ })).toBeTruthy()
   // Today's column is marked.
@@ -133,6 +146,325 @@ test('a timed card shows its description only when it has one and is tall enough
 
 const weeksAsked = (queries: RangeQuery[]) => queries.map((query) => query.fromDate)
 
+test('the month preload starts only after the current week has settled', async () => {
+  let releaseWeek!: () => void
+  const weekGate = new Promise<void>((resolve) => (releaseWeek = resolve))
+  const { queries } = serve((query) =>
+    query.fromDate === '2026-12-14' ? weekGate.then(() => ({ occurrences: [standup()] })) : [],
+  )
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  // The week is still unanswered: nothing has been preloaded behind it.
+  await vi.waitFor(() => expect(queries.map((query) => query.fromDate)).toEqual(['2026-12-14']))
+  releaseWeek()
+  expect(await screen.findByRole('article', { name: /Standup/ })).toBeTruthy()
+  await vi.waitFor(() => expect(queries).toHaveLength(2))
+})
+
+test('a login change drops the preload before the tracker is re-read', async () => {
+  let releaseTracker!: () => void
+  const trackerGate = new Promise<void>((resolve) => (releaseTracker = resolve))
+  let trackerReads = 0
+  const { queries } = serve(() => [], {
+    get_clockodo_status: () => {
+      trackerReads++
+      // The mount read answers at once; the clockodoChanged one is held.
+      return trackerReads === 1 ? null : trackerGate.then(() => null)
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await vi.waitFor(() => expect(queries).toHaveLength(2))
+
+  // A switch while the tracker is still being re-read: the old login's
+  // preload must already be gone, so the week is read.
+  const announced = emit('clockodoChanged', null)
+  await fireEvent.keyDown(window, { key: 'l' })
+  await screen.findByRole('button', { name: /W52/ })
+  await vi.waitFor(() =>
+    expect(queries.some((query) => query.fromDate === '2026-12-21')).toBe(true),
+  )
+  releaseTracker()
+  await announced
+})
+
+test('a week switch inside the preloaded month paints from the cache without a range read', async () => {
+  const retro = timed('Retro', '2026-12-22T09:00:00Z', '2026-12-22T10:00:00Z')
+  const { queries } = serve((query) =>
+    query.fromDate === '2026-11-30'
+      ? [standup(), retro]
+      : query.fromDate === '2026-12-14'
+        ? [standup()]
+        : [],
+  )
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await vi.waitFor(() => expect(queries).toHaveLength(2))
+
+  await fireEvent.keyDown(window, { key: 'l' })
+  expect(await screen.findByRole('button', { name: /W52/ })).toBeTruthy()
+  // The preloaded month already holds the week's Occurrences.
+  expect(await screen.findByRole('article', { name: /Retro/ })).toBeTruthy()
+  expect(queries).toHaveLength(2)
+})
+
+test('the current week loads first, then its month preloads', async () => {
+  const { queries } = serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await vi.waitFor(() =>
+    expect(queries.map((query) => [query.fromDate, query.toDate])).toEqual([
+      ['2026-12-14', '2026-12-20'],
+      // December's whole displayed weeks: the week holding the 1st through
+      // the week holding the 31st.
+      ['2026-11-30', '2027-01-03'],
+    ]),
+  )
+})
+
+test('a week switch outside the preloaded month loads it, then preloads its month', async () => {
+  const { queries } = serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await vi.waitFor(() => expect(queries).toHaveLength(2))
+
+  // Two more weeks stay inside December's span; the third opens January.
+  await fireEvent.keyDown(window, { key: 'l' })
+  await screen.findByRole('button', { name: /W52/ })
+  await fireEvent.keyDown(window, { key: 'l' })
+  await screen.findByRole('button', { name: /W53/ })
+  await fireEvent.keyDown(window, { key: 'l' })
+  await screen.findByRole('button', { name: /W1\b/ })
+
+  await vi.waitFor(() =>
+    expect(queries.map((query) => [query.fromDate, query.toDate])).toEqual([
+      ['2026-12-14', '2026-12-20'],
+      ['2026-11-30', '2027-01-03'],
+      ['2027-01-04', '2027-01-10'],
+      ['2026-12-28', '2027-01-31'],
+    ]),
+  )
+})
+
+test('a failed preload stays silent and leaves the shown week intact', async () => {
+  const { queries } = serve((query) => {
+    if (query.fromDate === '2026-11-30') throw new Error('month read failed')
+    return [standup()]
+  })
+  render(WeekView, { zone: 'UTC' })
+  expect(await screen.findByRole('article', { name: /Standup/ })).toBeTruthy()
+  await vi.waitFor(() => expect(queries).toHaveLength(2))
+
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByRole('article', { name: /Standup/ })).toBeTruthy()
+})
+
+const ada = { email: 'ada@example.org', userName: 'Ada', needsLogin: false, editLock: null }
+const entry: TimeEntryView = {
+  id: 9,
+  start: '2026-12-22T08:00:00Z',
+  end: '2026-12-22T09:00:00Z',
+  customer: 'Acme',
+  project: 'Website',
+  service: 'Design',
+  text: null,
+  billable: true,
+  clipped: false,
+  customerId: 1,
+  projectId: 10,
+  subprojectId: null,
+  serviceId: 5,
+}
+const absence: AbsenceView = {
+  id: 7,
+  startDate: '2026-12-23',
+  endDate: '2026-12-23',
+  absenceType: 1,
+  status: 'approved',
+  halfDay: false,
+}
+
+test('a cached week still shows its Time entries and Absences', async () => {
+  const { queries } = serve(
+    (query) =>
+      query.fromDate === '2026-11-30'
+        ? { occurrences: [], timeEntries: [entry], absences: [absence] }
+        : [],
+    {
+      get_clockodo_status: () => ada,
+      refresh_time_entries: () => null,
+    },
+  )
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await vi.waitFor(() => expect(queries).toHaveLength(2))
+
+  await fireEvent.keyDown(window, { key: 'l' })
+  expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: 'Holiday from quota, approved' })).toBeTruthy()
+})
+
+test('a cached week still refreshes its Time entries from the Time tracker', async () => {
+  const refreshes: Args[] = []
+  serve(() => [], {
+    get_clockodo_status: () => ada,
+    refresh_time_entries: (args) => {
+      refreshes.push(args)
+      return null
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'l' })
+  await screen.findByRole('button', { name: /W52/ })
+  await vi.waitFor(() =>
+    expect(refreshes.at(-1)).toMatchObject({ fromDate: '2026-12-21', toDate: '2026-12-27' }),
+  )
+})
+
+test('an older preload answer does not replace a newer one', async () => {
+  const resolvers: ((view: RangeView) => void)[] = []
+  serve((query) => {
+    if (query.fromDate === '2026-12-14') return [standup()]
+    if (query.fromDate === '2026-12-21') return []
+    // Both December preloads share one span: hold them, in the order asked.
+    return new Promise<RangeView>((resolve) => resolvers.push(resolve))
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await vi.waitFor(() => expect(resolvers).toHaveLength(1))
+
+  // Moving while the preload is in flight reads the week, then preloads again.
+  await fireEvent.keyDown(window, { key: 'l' })
+  await screen.findByRole('button', { name: /W52/ })
+  await vi.waitFor(() => expect(resolvers).toHaveLength(2))
+
+  // The newer preload answers first; the older one arrives late and is dropped.
+  resolvers[1]({ occurrences: [timed('Newer', '2026-12-29T09:00:00Z', '2026-12-29T10:00:00Z')] })
+  await new Promise((resolve) => setTimeout(resolve))
+  resolvers[0]({ occurrences: [timed('Older', '2026-12-29T09:00:00Z', '2026-12-29T10:00:00Z')] })
+  await new Promise((resolve) => setTimeout(resolve))
+
+  await fireEvent.keyDown(window, { key: 'l' })
+  expect(await screen.findByRole('article', { name: /Newer/ })).toBeTruthy()
+  expect(screen.queryByRole('article', { name: /Older/ })).toBeNull()
+})
+
+test('a cached week narrows to that week, so an off-week Event cannot stay selected', async () => {
+  const retro = timed('Retro', '2026-12-22T09:00:00Z', '2026-12-22T10:00:00Z')
+  const { queries } = serve((query) =>
+    query.fromDate === '2026-11-30'
+      ? [standup(), retro]
+      : query.fromDate === '2026-12-14'
+        ? [standup()]
+        : [],
+  )
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await vi.waitFor(() => expect(queries).toHaveLength(2))
+
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  expect(document.querySelector('.status b')?.textContent).toBe('Standup')
+
+  // The cached month holds Retro too, but the shown week must not keep
+  // Standup selected and deletable from off screen.
+  await fireEvent.keyDown(window, { key: 'l' })
+  expect(await screen.findByRole('button', { name: /W52/ })).toBeTruthy()
+  expect(document.querySelector('.status b')).toBeNull()
+})
+
+test('a pending category-colour read still applies after a cached week switch', async () => {
+  let releaseColors!: () => void
+  const colorsGate = new Promise<void>((resolve) => (releaseColors = resolve))
+  const work = (title: string, start: string, end: string) => ({
+    ...timed(title, start, end),
+    categories: ['Work'],
+  })
+  serve(
+    (query) =>
+      query.fromDate === '2026-11-30'
+        ? [
+            work('Standup', '2026-12-14T09:00:00Z', '2026-12-14T09:15:00Z'),
+            work('Retro', '2026-12-22T09:00:00Z', '2026-12-22T10:00:00Z'),
+          ]
+        : query.fromDate === '2026-12-14'
+          ? [work('Standup', '2026-12-14T09:00:00Z', '2026-12-14T09:15:00Z')]
+          : [],
+    { get_category_colors: () => colorsGate.then(() => [{ name: 'Work', color: '#ff0000' }]) },
+  )
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await vi.waitFor(() => expect(document.querySelectorAll('.catdot')).toHaveLength(1))
+
+  // The switch is served from the cache while the colour read is in flight:
+  // it must not orphan that read.
+  await fireEvent.keyDown(window, { key: 'l' })
+  expect(await screen.findByRole('button', { name: /W52/ })).toBeTruthy()
+  releaseColors()
+  await vi.waitFor(() =>
+    expect(document.querySelector('.catdot')?.getAttribute('style')).toContain('#ff0000'),
+  )
+})
+
+test('a cached week switch re-reads the category colours', async () => {
+  let colors = [{ name: 'Work', color: '#ff0000' }]
+  serve(
+    (query) =>
+      query.fromDate === '2026-11-30'
+        ? [
+            {
+              ...timed('Retro', '2026-12-22T09:00:00Z', '2026-12-22T10:00:00Z'),
+              categories: ['Work'],
+            },
+          ]
+        : query.fromDate === '2026-12-14'
+          ? [{ ...standup(), categories: ['Work'] }]
+          : [],
+    { get_category_colors: () => colors },
+  )
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await vi.waitFor(() =>
+    expect(document.querySelector('.catdot')?.getAttribute('style')).toContain('#ff0000'),
+  )
+
+  // The colours changed since: a cached switch still reads them again.
+  colors = [{ name: 'Work', color: '#0000ff' }]
+  await fireEvent.keyDown(window, { key: 'l' })
+  expect(await screen.findByRole('button', { name: /W52/ })).toBeTruthy()
+  await vi.waitFor(() =>
+    expect(document.querySelector('.catdot')?.getAttribute('style')).toContain('#0000ff'),
+  )
+})
+
+test('calendarChanged drops the preload, so the shown week is read again', async () => {
+  const { queries } = serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await vi.waitFor(() => expect(queries).toHaveLength(2))
+
+  await emit('calendarChanged', { calendarIds: [1] })
+  // Without the drop the reload would paint from the cache and ask nothing.
+  await vi.waitFor(() =>
+    expect(queries.filter((query) => query.fromDate === '2026-12-14')).toHaveLength(2),
+  )
+})
+
+test('timeEntriesChanged drops the preload too', async () => {
+  const { queries } = serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await vi.waitFor(() => expect(queries).toHaveLength(2))
+
+  await emit('timeEntriesChanged', null)
+  await vi.waitFor(() =>
+    expect(queries.filter((query) => query.fromDate === '2026-12-14')).toHaveLength(2),
+  )
+})
+
 test('h, l and t move to the previous, next and current week', async () => {
   const { queries } = serve(() => [standup()])
   render(WeekView, { zone: 'UTC' })
@@ -145,15 +477,8 @@ test('h, l and t move to the previous, next and current week', async () => {
   expect(await screen.findByRole('button', { name: /W50/ })).toBeTruthy()
   await fireEvent.keyDown(window, { key: 't' })
   expect(await screen.findByRole('button', { name: /W51/ })).toBeTruthy()
-  await vi.waitFor(() =>
-    expect(weeksAsked(queries)).toEqual([
-      '2026-12-14',
-      '2026-12-21',
-      '2026-12-14',
-      '2026-12-07',
-      '2026-12-14',
-    ]),
-  )
+  // Every week visited is inside the preloaded month: no further range read.
+  await vi.waitFor(() => expect(weeksAsked(queries)).toEqual(['2026-12-14', '2026-11-30']))
   // With a modifier held, the keys belong to someone else.
   await fireEvent.keyDown(window, { key: 'l', ctrlKey: true })
   expect(screen.getByRole('button', { name: /W51/ })).toBeTruthy()
@@ -185,7 +510,15 @@ test('the mini-month opens from the title or m, and a day jumps to its week', as
   // than to a button that no longer exists.
   expect(document.activeElement).toBe(title)
   expect(await screen.findByRole('button', { name: /January.*2027.*W1\b/ })).toBeTruthy()
-  await vi.waitFor(() => expect(weeksAsked(queries).at(-1)).toBe('2027-01-04'))
+  await vi.waitFor(() =>
+    expect(queries).toContainEqual({
+      fromDate: '2027-01-04',
+      toDate: '2027-01-10',
+      calendarIds: [1, 2],
+      displayZone: 'UTC',
+      includeTimeEntries: true,
+    }),
+  )
 })
 
 test('the mini-month moves with arrow keys, Home and End', async () => {
@@ -401,11 +734,17 @@ test('“Week starts on…” in the palette applies a choice at once, keeping t
   ])
 
   const sunday = options.find((option) => (option.textContent ?? '').trim().endsWith('Sunday'))
+  const asked = queries.length
   await fireEvent.click(sunday!)
   expect(screen.queryByRole('dialog', { name: 'Commands' })).toBeNull()
-  // The range read runs again for the Sunday-first week holding today (Wednesday the 16th).
-  await vi.waitFor(() => expect(queries.at(-1)?.fromDate).toBe('2026-12-13'))
-  expect(queries.at(-1)?.toDate).toBe('2026-12-19')
+  // The Sunday-first week holding today (Wednesday the 16th) is inside the
+  // preloaded month, so it paints without another range read.
+  await vi.waitFor(() => {
+    const heads = screen.getAllByRole('columnheader')
+    expect(heads[0].textContent).toContain('13')
+    expect(heads[0].textContent).toContain('Sun')
+  })
+  expect(queries).toHaveLength(asked)
   expect(localStorage.getItem('tca.weekStart')).toBe('sunday')
   localStorage.removeItem('tca.weekStart')
 })
@@ -424,10 +763,13 @@ test('an injected Sunday-first locale shows Sunday first, and navigation and the
   expect(heads[6]).toContain('Sat')
 
   // Next week opens on the following Sunday; t returns to today's week.
+  // Both are inside the preloaded month, so neither asks the core again.
+  const asked = queries.length
   await fireEvent.keyDown(window, { key: 'l' })
-  await vi.waitFor(() => expect(queries.at(-1)?.fromDate).toBe('2026-12-20'))
+  expect(await screen.findByRole('button', { name: /W52/ })).toBeTruthy()
   await fireEvent.keyDown(window, { key: 't' })
-  await vi.waitFor(() => expect(queries.at(-1)?.fromDate).toBe('2026-12-13'))
+  expect(await screen.findByRole('button', { name: /W51/ })).toBeTruthy()
+  expect(queries).toHaveLength(asked)
 
   // The mini-month's initials run Sunday-first too.
   await fireEvent.keyDown(window, { key: 'm' })
@@ -436,8 +778,8 @@ test('an injected Sunday-first locale shows Sunday first, and navigation and the
 
   // Picking a day there lands on its Sunday-first week.
   await fireEvent.click(screen.getByRole('button', { name: 'Monday, 21 December 2026' }))
-  await vi.waitFor(() => expect(queries.at(-1)?.fromDate).toBe('2026-12-20'))
-  expect(queries.at(-1)?.toDate).toBe('2026-12-26')
+  expect(await screen.findByRole('button', { name: /W52/ })).toBeTruthy()
+  expect(queries).toHaveLength(asked)
 })
 
 test('under a Sunday-first locale, choosing Monday re-queries Monday-first and survives a restart', async () => {
@@ -453,17 +795,22 @@ test('under a Sunday-first locale, choosing Monday re-queries Monday-first and s
   // Automatic names the locale's own first day, Sunday here.
   expect(options[0]?.textContent?.trim()).toBe('✓ Automatic (Sunday, from your locale)')
   const monday = options.find((option) => (option.textContent ?? '').trim().endsWith('Monday'))
+  const asked = queries.length
   await fireEvent.click(monday!)
-  await vi.waitFor(() => expect(queries.at(-1)?.fromDate).toBe('2026-12-14'))
-  expect(queries.at(-1)?.toDate).toBe('2026-12-20')
+  // The Monday-first week is inside the preloaded month: no new read.
+  await vi.waitFor(() => {
+    const heads = screen.getAllByRole('columnheader')
+    expect(heads[0].textContent).toContain('14')
+    expect(heads[0].textContent).toContain('Mon')
+  })
+  expect(queries).toHaveLength(asked)
   expect(localStorage.getItem('tca.weekStart')).toBe('monday')
 
   // A fresh mount asks Monday-first again: the choice was remembered.
-  const asked = queries.length
   cleanup()
   render(WeekView, { zone: 'UTC', localeRule })
   await vi.waitFor(() => expect(queries.length).toBeGreaterThan(asked))
-  expect(queries.at(-1)?.fromDate).toBe('2026-12-14')
+  expect(queries[asked].fromDate).toBe('2026-12-14')
   localStorage.removeItem('tca.weekStart')
 })
 
@@ -789,7 +1136,8 @@ test('a calendarChanged event re-pulls the week', async () => {
   title = 'Daily'
   await emit('calendarChanged', { calendarIds: [1] })
   expect(await screen.findByRole('article', { name: /Daily/ })).toBeTruthy()
-  expect(queries).toHaveLength(2)
+  // The week is read again, and the month preload follows it.
+  await vi.waitFor(() => expect(queries).toHaveLength(4))
 })
 
 test('a rejected gone-Calendar removal shows a message', async () => {
@@ -883,6 +1231,8 @@ test('the shown week follows today into a new week, unless another week was pick
   const { queries } = serve(() => [])
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
+  // Let the week and its month settle before the clock moves.
+  await vi.waitFor(() => expect(queries).toHaveLength(2))
 
   vi.setSystemTime(new Date('2026-12-21T00:00:20Z'))
   vi.advanceTimersByTime(30_000)
@@ -891,10 +1241,15 @@ test('the shown week follows today into a new week, unless another week was pick
   // Looking at another week, a new day leaves it alone.
   await fireEvent.keyDown(window, { key: 'l' })
   await screen.findByRole('button', { name: /W53/ })
-  vi.setSystemTime(new Date('2026-12-22T00:00:20Z'))
+  vi.setSystemTime(new Date('2026-12-28T00:00:20Z'))
   vi.advanceTimersByTime(30_000)
-  await vi.waitFor(() => expect(queries.at(-1)?.fromDate).toBe('2026-12-28'))
+  // Today moved into the shown week: it is marked there, the week stays, and
+  // the preloaded month answers it without a read.
+  await vi.waitFor(() =>
+    expect(screen.getByRole('columnheader', { current: 'date' }).textContent).toMatch(/28/),
+  )
   expect(screen.getByRole('button', { name: /W53/ })).toBeTruthy()
+  expect(queries).toHaveLength(2)
 })
 
 test('Ctrl+K and Escape reach the palette even when its input lost focus', async () => {
