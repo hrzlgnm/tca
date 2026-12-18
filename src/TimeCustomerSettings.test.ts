@@ -337,6 +337,8 @@ test('saved booking preferences show before the Clockodo pickers arrive', async 
   }) as HTMLSelectElement
   expect(project.disabled).toBe(true)
   expect(screen.getByRole('option', { name: 'Saved: Website' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Clear Project default for Acme' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Clear Service default for Acme' })).toBeNull()
 
   resolvePickers({
     customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
@@ -350,6 +352,31 @@ test('saved booking preferences show before the Clockodo pickers arrive', async 
   await waitFor(() => expect(project.disabled).toBe(false))
   expect(screen.queryByText('Loading current Clockodo choices…')).toBeNull()
   expect(screen.getByRole('option', { name: 'Website' })).toBeTruthy()
+})
+
+test('the pending picker status does not stack on another loading status', async () => {
+  let resolvePreferences!: (value: unknown) => void
+  let resolvePickers!: (value: unknown) => void
+  const pendingPreferences = new Promise((resolve) => (resolvePreferences = resolve))
+  const pendingPickers = new Promise((resolve) => (resolvePickers = resolve))
+  mockIPC(
+    (cmd) => {
+      switch (cmd) {
+        case 'get_customer_booking_preferences':
+          return pendingPreferences
+        case 'get_clockodo_pickers':
+          return pendingPickers
+      }
+      throw new Error(`unexpected command ${cmd}`)
+    },
+    { shouldMockEvents: true },
+  )
+
+  render(TimeCustomerSettings, { ...colorProps, colorsLoading: true, customerColors: [] })
+  resolvePreferences([])
+  expect(await screen.findByText('Loading customer colors…')).toBeTruthy()
+  expect(screen.queryByText('Loading current Clockodo choices…')).toBeNull()
+  resolvePickers(pickersFor(1, 'Acme'))
 })
 
 test('a failed preference read does not prevent the Clockodo customer list from showing', async () => {

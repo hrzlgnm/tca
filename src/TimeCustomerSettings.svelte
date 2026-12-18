@@ -266,7 +266,7 @@
           : 'Loading customer choices…'}
     </p>
   {/if}
-  {#if pickersPending && !preferencesLoading}
+  {#if pickersPending && !preferencesLoading && !colorsLoading && !savingColor && savingCustomer === null}
     <p class="loading" role="status">
       <span class="spinner" aria-hidden="true"></span>
       Loading current Clockodo choices…
@@ -414,7 +414,7 @@
                   {/each}
                 </select>
               </label>
-              {#if preferencesLoaded && row.projectDefaultSet && (!row.available || !pickers)}
+              {#if preferencesLoaded && row.projectDefaultSet && !row.awaitingPickers && (!row.available || !pickers)}
                 <button
                   type="button"
                   class="clear"
@@ -453,7 +453,7 @@
                   {/each}
                 </select>
               </label>
-              {#if preferencesLoaded && row.serviceId !== null && (!row.available || !pickers)}
+              {#if preferencesLoaded && row.serviceId !== null && !row.awaitingPickers && (!row.available || !pickers)}
                 <button
                   type="button"
                   class="clear"
