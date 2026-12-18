@@ -243,6 +243,12 @@ pub enum Edit {
         partstat: String,
         recurrence_id: String,
         resend: bool,
+        /// The UID of the Event the user answered, as the UI knew it. The
+        /// href is a transport address a server may reuse for another
+        /// Invitation, so a replay checks the copy still carries this UID
+        /// before applying the answer. Empty on payloads queued before it
+        /// was carried: unverifiable, and replayed against the href alone.
+        uid: String,
     },
 }
 

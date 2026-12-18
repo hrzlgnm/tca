@@ -720,7 +720,14 @@ fn a_reply_pushes_its_partstat_and_a_gone_invitation_drops_it_silently() {
         INVITATION.as_bytes(),
     );
     let target = target(scratch.cal, &href);
-    pending::queue_reply(&lock(&store), &target, "mailto:me@example.com", "ACCEPTED").unwrap();
+    pending::queue_reply(
+        &lock(&store),
+        &target,
+        "invite@tca",
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
 
     let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
     assert_eq!((report.pushed, report.conflicts), (1, 0));
@@ -732,10 +739,59 @@ fn a_reply_pushes_its_partstat_and_a_gone_invitation_drops_it_silently() {
 
     // The Invitation is cancelled on the server while a newer Reply waits:
     // no answer is owed any more, so the intent drops with no Conflict.
-    pending::queue_reply(&lock(&store), &target, "mailto:me@example.com", "DECLINED").unwrap();
+    pending::queue_reply(
+        &lock(&store),
+        &target,
+        "invite@tca",
+        "mailto:me@example.com",
+        "DECLINED",
+    )
+    .unwrap();
     rig_delete(&format!("{}{href}", rig_url()));
     let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
     assert_eq!((report.pushed, report.conflicts), (1, 0));
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_reply_to_an_invitation_replaced_at_its_href_is_dropped_without_a_put() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    let scratch = scratch(&store, id, "replaced");
+    let href = seeded(
+        &store,
+        id,
+        &scratch.href,
+        "invite.ics",
+        INVITATION.as_bytes(),
+    );
+    let target = target(scratch.cal, &href);
+    pending::queue_reply(
+        &lock(&store),
+        &target,
+        "invite@tca",
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
+
+    // The server reuses the href for another Invitation naming the same
+    // attendee: a fresh ETag proves the copy is current, not that it is
+    // the Event the user answered. (Radicale refuses a UID change by PUT,
+    // so the resource is deleted and recreated.)
+    let replacement = INVITATION.replace("UID:invite@tca", "UID:other@tca");
+    let url = format!("{}{href}", rig_url());
+    rig_delete(&url);
+    rig_put(&url, replacement.as_bytes());
+
+    let report = Sync::new().push_pending(&store, &creds(id), now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let on_server = rig_get(&format!("{}{href}", rig_url())).unwrap();
+    assert!(on_server.contains("UID:other@tca"), "{on_server}");
+    assert!(
+        on_server.contains("PARTSTAT=NEEDS-ACTION"),
+        "the answer was not applied to the replacement: {on_server}"
+    );
     assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
 
@@ -786,6 +842,7 @@ fn retrying_a_stored_reply_forces_the_server_to_send_it_again() {
     pending::queue_reply_resend(
         &lock(&store),
         &target(cal, "/cal/a.ics"),
+        "invite@tca",
         "mailto:me@example.com",
         "ACCEPTED",
     )
@@ -842,6 +899,7 @@ fn a_resend_the_server_does_not_send_is_reported_failed() {
     pending::queue_reply_resend(
         &lock(&store),
         &target(cal, "/cal/a.ics"),
+        "invite@tca",
         "mailto:me@example.com",
         "ACCEPTED",
     )
@@ -2937,6 +2995,7 @@ fn an_amended_reply_is_not_charged_for_the_attempt_it_replaced() {
     pending::queue_reply(
         &lock(&store),
         &invite_target,
+        "invite@tca",
         "mailto:me@example.com",
         "ACCEPTED",
     )
@@ -2958,6 +3017,7 @@ fn an_amended_reply_is_not_charged_for_the_attempt_it_replaced() {
     let amended = pending::queue_reply(
         &lock(&store),
         &invite_target,
+        "invite@tca",
         "mailto:me@example.com",
         "TENTATIVE",
     )
@@ -3544,6 +3604,7 @@ fn an_amend_back_to_the_same_reply_is_not_settled_by_the_old_attempt() {
     pending::queue_reply(
         &lock(&store),
         &invite_target,
+        "invite@tca",
         "mailto:me@example.com",
         "ACCEPTED",
     )
@@ -3564,6 +3625,7 @@ fn an_amend_back_to_the_same_reply_is_not_settled_by_the_old_attempt() {
     pending::queue_reply(
         &lock(&store),
         &invite_target,
+        "invite@tca",
         "mailto:me@example.com",
         "TENTATIVE",
     )
@@ -3571,6 +3633,7 @@ fn an_amend_back_to_the_same_reply_is_not_settled_by_the_old_attempt() {
     let amended = pending::queue_reply(
         &lock(&store),
         &invite_target,
+        "invite@tca",
         "mailto:me@example.com",
         "ACCEPTED",
     )
@@ -4825,8 +4888,14 @@ fn an_amended_intent_backs_off_from_its_own_first_attempt() {
         .unwrap();
     let store = std::sync::Arc::new(store);
     let invite = target(cal, "/cal/a.ics");
-    let change =
-        pending::queue_reply(&lock(&store), &invite, "mailto:me@example.com", "ACCEPTED").unwrap();
+    let change = pending::queue_reply(
+        &lock(&store),
+        &invite,
+        "invite@tca",
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
     // Earlier failures: the claimed revision's count would derive a
     // minutes-long backoff, while the amended row starts over at zero.
     for _ in 0..4 {
@@ -4853,8 +4922,14 @@ fn an_amended_intent_backs_off_from_its_own_first_attempt() {
     wait(); // The fresh GET is on the wire.
     let _ = release_tx.send(());
     wait(); // The read-back GET is held, the PUT already sent.
-    let amended =
-        pending::queue_reply(&lock(&store), &invite, "mailto:me@example.com", "TENTATIVE").unwrap();
+    let amended = pending::queue_reply(
+        &lock(&store),
+        &invite,
+        "invite@tca",
+        "mailto:me@example.com",
+        "TENTATIVE",
+    )
+    .unwrap();
     let _ = release_tx.send(());
 
     let report = push.join().unwrap().unwrap();

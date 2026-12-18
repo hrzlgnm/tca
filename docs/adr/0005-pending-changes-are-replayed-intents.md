@@ -5,6 +5,7 @@ A local edit is applied to the store at once, and what is queued for the server 
 ## Consequences
 
 - A Conflict arises only when an intent no longer applies (its Occurrence or Event is gone, or the Event became read-only); when both sides changed the same field, tca's replay wins silently.
+- A Reply names the Event it answers by UID (and the Occurrence by RECURRENCE-ID), not by href: href is a transport address, and the server may reuse it for another Invitation. Replay checks the fresh copy still carries that UID before applying; a copy that is no longer the answered Event drops the Reply without a PUT, as a gone Invitation's does. Payloads queued before the UID was carried decode with an empty one, and replay against the href alone as before.
 - After every successful PUT the core GETs the resource and stores the server's bytes and ETag, because servers rewrite bodies (and Nextcloud may omit the ETag). Byte-faithfulness (ADR 0003) applies to what tca sends.
 - A Split is one Pending change with two writes: truncate first (`If-Match`), then create under a new UID and href (`If-None-Match: *`), retried until confirmed; a 412 on the truncate sends neither. This order never duplicates Occurrences.
 - Intents never expire, and edit logic is shared between the local apply and the replay, behind the iCalendar seam.

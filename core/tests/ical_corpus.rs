@@ -368,6 +368,7 @@ fn a_reply_changes_only_that_attendees_partstat() {
             partstat: "ACCEPTED".into(),
             recurrence_id: String::new(),
             resend: false,
+            uid: String::new(),
         })
         .unwrap();
     // The organizer's line and every other byte stay as the server sent them.
@@ -398,6 +399,7 @@ fn a_reply_without_a_partstat_parameter_adds_one_to_the_line() {
             partstat: "TENTATIVE".into(),
             recurrence_id: String::new(),
             resend: false,
+            uid: String::new(),
         })
         .unwrap();
     assert_eq!(
@@ -419,6 +421,7 @@ fn a_reply_to_an_attendee_who_left_the_event_cannot_apply() {
             partstat: "ACCEPTED".into(),
             recurrence_id: String::new(),
             resend: false,
+            uid: String::new(),
         }),
         Err(tca_core::ical::EditError::AttendeeGone)
     );
@@ -1351,6 +1354,7 @@ fn a_scoped_reply_edits_only_that_occurrences_override() {
             partstat: "ACCEPTED".into(),
             recurrence_id: "20270112T090000Z".into(),
             resend: false,
+            uid: String::new(),
         })
         .unwrap();
     let text = String::from_utf8(series.to_bytes()).unwrap();
@@ -1371,6 +1375,7 @@ fn a_scoped_reply_edits_only_that_occurrences_override() {
             partstat: "ACCEPTED".into(),
             recurrence_id: "20270112T090000Z".into(),
             resend: false,
+            uid: String::new(),
         }),
         Err(tca_core::ical::EditError::AttendeeGone)
     );
@@ -1392,6 +1397,7 @@ fn a_scoped_reply_makes_the_override_when_the_occurrence_has_none() {
             partstat: "DECLINED".into(),
             recurrence_id: "20270112T090000Z".into(),
             resend: false,
+            uid: String::new(),
         })
         .unwrap();
     let text = String::from_utf8(series.to_bytes()).unwrap();
@@ -1428,6 +1434,7 @@ fn a_scoped_reply_to_an_absent_attendee_creates_no_override() {
             partstat: "ACCEPTED".into(),
             recurrence_id: "20270112T090000Z".into(),
             resend: false,
+            uid: String::new(),
         }),
         Err(tca_core::ical::EditError::AttendeeGone)
     );
@@ -1460,6 +1467,7 @@ fn a_scoped_reply_resolves_an_override_the_server_respelled() {
             partstat: "ACCEPTED".into(),
             recurrence_id: "20270112T090000".into(),
             resend: false,
+            uid: String::new(),
         })
         .unwrap();
     let text = String::from_utf8(series.to_bytes()).unwrap();

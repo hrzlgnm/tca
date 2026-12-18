@@ -559,7 +559,14 @@ fn a_queued_reply_reads_as_pending_until_it_is_sent() {
         href: INVITE_HREF.into(),
         recurrence_id: String::new(),
     };
-    pending::queue_reply(&f.store, &target, "mailto:me@example.org", "ACCEPTED").unwrap();
+    pending::queue_reply(
+        &f.store,
+        &target,
+        "invite@tca",
+        "mailto:me@example.org",
+        "ACCEPTED",
+    )
+    .unwrap();
     let detail =
         json_of(contract::get_occurrence(&f.store, &id(f.cal, "invite@tca", None), "UTC").unwrap());
     assert_eq!(detail["replyState"], "pending");
@@ -1633,7 +1640,14 @@ fn a_reply_to_one_occurrence_leaves_the_others_unanswered() {
         href: SOGO_SERIES_HREF.into(),
         recurrence_id: "20261221T080000Z".into(),
     };
-    pending::queue_reply(&f.store, &target, "mailto:me@example.org", "ACCEPTED").unwrap();
+    pending::queue_reply(
+        &f.store,
+        &target,
+        "1885F7-6B1EBD00-5-27665E80",
+        "mailto:me@example.org",
+        "ACCEPTED",
+    )
+    .unwrap();
     let uid = "1885F7-6B1EBD00-5-27665E80";
     let answered = json_of(
         contract::get_occurrence(&f.store, &id(f.cal, uid, Some("20261221T090000")), "UTC")
@@ -1788,14 +1802,28 @@ fn a_newer_scoped_reply_outranks_an_older_failed_one() {
         href: SOGO_SERIES_HREF.into(),
         recurrence_id: String::new(),
     };
-    pending::queue_reply(&f.store, &whole, "mailto:me@example.org", "ACCEPTED").unwrap();
+    pending::queue_reply(
+        &f.store,
+        &whole,
+        "1885F7-6B1EBD00-5-27665E80",
+        "mailto:me@example.org",
+        "ACCEPTED",
+    )
+    .unwrap();
     let older = f.store.pending_changes().unwrap()[0].id;
     f.store.mark_conflict(older, "server-changed").unwrap();
     let scoped = Target {
         recurrence_id: "20261221T080000Z".into(),
         ..whole
     };
-    pending::queue_reply(&f.store, &scoped, "mailto:me@example.org", "DECLINED").unwrap();
+    pending::queue_reply(
+        &f.store,
+        &scoped,
+        "1885F7-6B1EBD00-5-27665E80",
+        "mailto:me@example.org",
+        "DECLINED",
+    )
+    .unwrap();
 
     let uid = "1885F7-6B1EBD00-5-27665E80";
     let state = |identity: &str| {
@@ -1830,7 +1858,14 @@ END:VCALENDAR\r\n";
         href: href.into(),
         recurrence_id: "20261217T100000Z".into(),
     };
-    pending::queue_reply(&f.store, &target, "mailto:me@example.org", "ACCEPTED").unwrap();
+    pending::queue_reply(
+        &f.store,
+        &target,
+        "two@tca",
+        "mailto:me@example.org",
+        "ACCEPTED",
+    )
+    .unwrap();
 
     let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
     let detail_of = |title: &str| {
@@ -1874,7 +1909,14 @@ END:VCALENDAR\r\n";
         href: href.into(),
         recurrence_id: "20261221T030000".into(),
     };
-    pending::queue_reply(&f.store, &target, "mailto:me@example.org", "ACCEPTED").unwrap();
+    pending::queue_reply(
+        &f.store,
+        &target,
+        "berlin@tca",
+        "mailto:me@example.org",
+        "ACCEPTED",
+    )
+    .unwrap();
     let listed = json_of(contract::list_pending_changes(&f.store).unwrap());
     assert_eq!(listed[0]["occurrenceId"]["recurrenceId"], "20261221T090000");
 }

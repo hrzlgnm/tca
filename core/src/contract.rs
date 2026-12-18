@@ -2122,6 +2122,7 @@ pub fn reply_event(
         ));
     }
     let attendee = mine.address.clone();
+    let uid = local.event.uid().to_owned();
     let target = Target {
         calendar: local.calendar,
         href: local.href.clone(),
@@ -2140,9 +2141,10 @@ pub fn reply_event(
             partstat: answer.into(),
             recurrence_id: target.recurrence_id.clone(),
             resend: false,
+            uid: uid.clone(),
         })
         .map_err(|err| ApiError::validation(err.to_string()))?;
-    pending::queue_reply(store, &target, &attendee, answer).map_err(pending_error)?;
+    pending::queue_reply(store, &target, &uid, &attendee, answer).map_err(pending_error)?;
     Ok(MutationResult {
         upserted: upserted(store, &context, id, &display),
         removed: vec![],
@@ -2271,10 +2273,11 @@ fn queue_reply_retry(
     partstat: &str,
 ) -> Result<(), ApiError> {
     let resend = answer_stored(store, local, attendee, partstat, &target.recurrence_id)?;
+    let uid = local.event.uid();
     let queued = if resend {
-        pending::queue_reply_resend(store, target, attendee, partstat)
+        pending::queue_reply_resend(store, target, uid, attendee, partstat)
     } else {
-        pending::queue_reply(store, target, attendee, partstat)
+        pending::queue_reply(store, target, uid, attendee, partstat)
     };
     queued.map_err(pending_error)?;
     Ok(())

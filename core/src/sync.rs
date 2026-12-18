@@ -1053,12 +1053,15 @@ impl Sync {
             // that copy unchanged: it is the user's Conflict to settle.
             if let Err(err) = intent.replay_over(&mut event) {
                 // A Reply whose attendee left the Invitation has nothing to
-                // answer: drop it silently, as a deleted Invitation's Reply
-                // is dropped (decision #9).
+                // answer, and one whose href now holds another Invitation
+                // (a reused resource path) must not answer a stranger:
+                // both drop silently, as a deleted Invitation's Reply is
+                // dropped (decision #9).
                 if intent.is_reply()
                     && matches!(
                         &err,
-                        crate::intent::ReplayError::Edit(EditError::AttendeeGone)
+                        crate::intent::ReplayError::Replaced
+                            | crate::intent::ReplayError::Edit(EditError::AttendeeGone)
                     )
                 {
                     lock(store).remove_change_at_revision(change.id, change.revision)?;
@@ -1066,6 +1069,7 @@ impl Sync {
                 }
                 use crate::ical::SplitError;
                 let reason: String = match &err {
+                    crate::intent::ReplayError::Replaced => pending::EVENT_GONE.into(),
                     crate::intent::ReplayError::Split(split) => match split {
                         SplitError::CutGone | SplitError::NotSeries => {
                             pending::OCCURRENCE_GONE.into()
@@ -3160,6 +3164,7 @@ mod tests {
                 partstat: partstat.into(),
                 recurrence_id: String::new(),
                 resend: false,
+                uid: "x@tca".into(),
             })
         };
         assert!(reply_persisted(

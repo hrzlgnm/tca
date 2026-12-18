@@ -187,9 +187,22 @@ fn an_offline_reply_amends_the_one_pending_intent() {
     let (_dir, store, cal) = store_with(invitation.as_bytes(), STANDUP_HREF);
     let target = target(cal, STANDUP_HREF);
 
-    let first = pending::queue_reply(&store, &target, "mailto:me@example.com", "ACCEPTED").unwrap();
-    let amended =
-        pending::queue_reply(&store, &target, "mailto:me@example.com", "TENTATIVE").unwrap();
+    let first = pending::queue_reply(
+        &store,
+        &target,
+        "invite@tca",
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
+    let amended = pending::queue_reply(
+        &store,
+        &target,
+        "invite@tca",
+        "mailto:me@example.com",
+        "TENTATIVE",
+    )
+    .unwrap();
 
     assert_eq!(
         first, amended,
@@ -200,7 +213,7 @@ fn an_offline_reply_amends_the_one_pending_intent() {
     assert_eq!(changes[0].kind, "reply");
     assert_eq!(
         changes[0].intent,
-        json!({"v": 1, "attendee": "mailto:me@example.com", "partstat": "TENTATIVE", "recurrence_id": ""})
+        json!({"v": 1, "attendee": "mailto:me@example.com", "partstat": "TENTATIVE", "recurrence_id": "", "uid": "invite@tca"})
     );
 
     // Another kind of change on the same Event queues behind, never amends.
@@ -458,13 +471,26 @@ fn a_split_cannot_be_restored_as_only_its_head() {
 fn an_amended_intent_is_not_settled_by_the_revision_that_was_sent() {
     let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
     let target = target(cal, STANDUP_HREF);
-    let change =
-        pending::queue_reply(&store, &target, "mailto:me@example.com", "ACCEPTED").unwrap();
+    let change = pending::queue_reply(
+        &store,
+        &target,
+        "standup@tca",
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
     let sent = store.pending_changes().unwrap()[0].revision;
 
     // The user amends ACCEPTED to TENTATIVE while the ACCEPTED push is in
     // flight: the landed PUT settles only the revision it sent.
-    pending::queue_reply(&store, &target, "mailto:me@example.com", "TENTATIVE").unwrap();
+    pending::queue_reply(
+        &store,
+        &target,
+        "standup@tca",
+        "mailto:me@example.com",
+        "TENTATIVE",
+    )
+    .unwrap();
     assert!(!store.remove_change_at_revision(change, sent).unwrap());
     assert_eq!(
         store.pending_changes().unwrap().len(),
@@ -1186,27 +1212,41 @@ fn a_class_is_stored_as_v5_and_read_back() {
 fn a_resend_reply_is_stored_and_read_back() {
     use tca_core::ical::Edit;
     use tca_core::intent::Intent;
-    let reply = |resend| {
+    let reply = |resend, uid: &str| {
         Intent::Edit(Edit::SetPartstat {
             attendee: "mailto:me@example.com".into(),
             partstat: "ACCEPTED".into(),
             recurrence_id: "20270112T090000Z".into(),
             resend,
+            uid: uid.into(),
         })
     };
-    let (name, payload) = reply(true).to_stored();
+    let (name, payload) = reply(true, "invite@tca").to_stored();
     assert_eq!(name, "reply");
     assert_eq!(payload["resend"], true, "{payload}");
-    assert_eq!(Intent::from_stored(name, &payload), Some(reply(true)));
+    assert_eq!(payload["uid"], "invite@tca", "{payload}");
+    assert_eq!(
+        Intent::from_stored(name, &payload),
+        Some(reply(true, "invite@tca"))
+    );
     // An ordinary answer, and a payload written before resends existed,
     // both read as a plain Reply.
-    let (_, plain) = reply(false).to_stored();
-    assert_eq!(Intent::from_stored("reply", &plain), Some(reply(false)));
+    let (_, plain) = reply(false, "invite@tca").to_stored();
+    assert_eq!(
+        Intent::from_stored("reply", &plain),
+        Some(reply(false, "invite@tca"))
+    );
+    // An unknown UID keeps the payload older readers know.
+    let (_, anonymous) = reply(false, "").to_stored();
+    assert!(anonymous.get("uid").is_none(), "{anonymous}");
     let legacy = serde_json::json!({
         "v": 1, "attendee": "mailto:me@example.com",
         "partstat": "ACCEPTED", "recurrence_id": "20270112T090000Z",
     });
-    assert_eq!(Intent::from_stored("reply", &legacy), Some(reply(false)));
+    assert_eq!(
+        Intent::from_stored("reply", &legacy),
+        Some(reply(false, ""))
+    );
 }
 
 #[test]
