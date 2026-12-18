@@ -3355,12 +3355,22 @@ test('the Category field suggests known Categories in the app listbox', async ()
   const popover = await openFirst('Standup')
   const input = within(popover).getByRole('combobox', { name: 'Category' })
   await fireEvent.focus(input)
-  const list = within(popover).getByRole('listbox', { name: 'Category suggestions' })
+  let list = within(popover).getByRole('listbox', { name: 'Category suggestions' })
   expect(
     within(list)
       .getAllByRole('option')
       .map((one) => one.textContent?.trim()),
   ).toEqual(['Errands', 'Personal'])
+  // Typing narrows the suggestions; clearing brings the rest back.
+  await fireEvent.input(input, { target: { value: 'per' } })
+  list = within(popover).getByRole('listbox', { name: 'Category suggestions' })
+  expect(
+    within(list)
+      .getAllByRole('option')
+      .map((one) => one.textContent?.trim()),
+  ).toEqual(['Personal'])
+  await fireEvent.input(input, { target: { value: '' } })
+  list = within(popover).getByRole('listbox', { name: 'Category suggestions' })
   // Hovering a row moves the highlight with it.
   const personal = within(list).getByRole('option', { name: 'Personal' })
   await fireEvent.mouseEnter(personal)

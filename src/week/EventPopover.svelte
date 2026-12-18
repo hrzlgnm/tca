@@ -435,9 +435,14 @@
     }
   }
   const categoryChoices = $derived(
-    categorySuggestions.filter(
-      (one) => !categories.some((mine) => mine.toLowerCase() === one.toLowerCase()),
-    ),
+    categorySuggestions
+      .filter((one) => !categories.some((mine) => mine.toLowerCase() === one.toLowerCase()))
+      // Typing narrows the list, as the datalist did; an empty input keeps
+      // every unchosen Category.
+      .filter((one) => {
+        const typed = categoryInput.trim().toLowerCase()
+        return !typed || one.toLowerCase().includes(typed)
+      }),
   )
   $effect(() => {
     if (categoryActive >= categoryChoices.length) {
