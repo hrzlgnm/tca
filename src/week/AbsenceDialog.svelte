@@ -14,6 +14,8 @@
     apiError,
     bookAbsence,
     deleteTimeEntry,
+    getRange,
+    refreshTimeEntries,
     type AbsenceBooking,
     type AbsenceView,
     type TimeEntryView,
@@ -106,7 +108,51 @@
 
   /** Tracked Time entries already on the span (#128, story 20), listed
    * with a Remove each: the warning informs but never blocks the booking,
-   * and removing the work is the user's own choice. */
+   * and removing the work is the user's own choice. The span's entries are
+   * read fresh for the dates actually picked (#268), not taken from the
+   * shown week: `entries` is the week's list, shown only until that read
+   * lands. */
+  let spanEntries = $state<TimeEntryView[] | null>(null)
+  let spanError = $state<string | null>(null)
+  $effect(() => {
+    const from = startDate
+    const to = resolvedEnd
+    const readZone = zone
+    const iso = /^\d{4}-\d{2}-\d{2}$/
+    if (!iso.test(from) || !iso.test(to) || to < from) {
+      spanEntries = null
+      spanError = null
+      return
+    }
+    // A new span starts from the week's list again until its own answer
+    // lands: never the previous span's entries under a new date.
+    spanEntries = null
+    spanError = null
+    let cancelled = false
+    void (async () => {
+      try {
+        // The lane's own range query over a refreshed span: Clockodo is
+        // the authority on what sits on these dates.
+        await refreshTimeEntries(from, to, readZone)
+        const range = await getRange({
+          fromDate: from,
+          toDate: to,
+          calendarIds: [],
+          displayZone: readZone,
+          includeTimeEntries: true,
+        })
+        if (cancelled) return
+        spanEntries = range.timeEntries ?? []
+      } catch (err) {
+        if (cancelled) return
+        spanError = apiError(err).message
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  })
+  const spanKnown = $derived(spanEntries ?? entries)
   const clashing = $derived.by(() => {
     const iso = /^\d{4}-\d{2}-\d{2}$/
     if (!iso.test(startDate) || !iso.test(resolvedEnd) || resolvedEnd < startDate) {
@@ -118,7 +164,7 @@
       halfDay && startDate === resolvedEnd
         ? Date.parse(zonedInstant(`${startDate}T12:00`, zone))
         : Date.parse(zonedInstant(`${addDays(resolvedEnd, 1)}T00:00`, zone))
-    return entries
+    return spanKnown
       .filter((entry) => Date.parse(entry.start) < to && Date.parse(entry.end) > from)
       .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
   })
@@ -142,6 +188,7 @@
     removalError = null
     try {
       await deleteTimeEntry(entry.id, zone)
+      spanEntries = spanEntries?.filter((one) => one.id !== entry.id) ?? null
       onremoved?.(entry.id)
     } catch (err) {
       removalError = apiError(err).message
@@ -379,6 +426,11 @@
         </ul>
         {#if removalError}<p class="error" role="alert">{removalError}</p>{/if}
       </div>
+    {/if}
+    {#if spanError}
+      <p class="error" role="alert">
+        Could not read the tracked time on these dates: {spanError}
+      </p>
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">

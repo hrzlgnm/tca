@@ -788,11 +788,59 @@ pub struct Created {
 /// #128): the overtime reduction is the one hour-based type, and a sick
 /// note may only be recorded for a sick day or a sick day of a child.
 pub const OVERTIME_REDUCTION: i64 = 3;
+/// Home office and work out of office are recorded on days the user does
+/// work: they never block a booking (#268).
+pub const HOME_OFFICE: i64 = 8;
+pub const WORK_OUT_OF_OFFICE: i64 = 9;
 /// Every type Clockodo defines: all are offered, unfiltered.
 pub const ABSENCE_TYPES: std::ops::RangeInclusive<i64> = 1..=15;
 
 pub fn is_hour_based(absence_type: i64) -> bool {
     absence_type == OVERTIME_REDUCTION
+}
+
+/// An Absence type's name, as the UI shows it (#268): one set of words
+/// for the picker, the overlay and a core refusal.
+pub fn absence_type_label(absence_type: i64) -> &'static str {
+    match absence_type {
+        1 => "Holiday from quota",
+        2 => "Special leave",
+        3 => "Reduction of overtime",
+        4 => "Sick day",
+        5 => "Sick day of a child",
+        6 => "School / further education",
+        7 => "Maternity protection",
+        8 => "Home office",
+        9 => "Work out of office",
+        10 => "Special leave (unpaid)",
+        11 => "Sick day (unpaid)",
+        12 => "Sick day of a child (unpaid)",
+        13 => "Quarantine",
+        14 => "Military / alternative service",
+        15 => "Sick day (sickness benefit)",
+        _ => "Absence",
+    }
+}
+
+/// Whether this Absence stands in the way of working (#268): enquired or
+/// approved, any type but home office and work out of office, and not the
+/// hour-based overtime reduction, whose hours cover no part of the day at
+/// a known time. One policy for the core's refusal and the UI's overlay.
+pub fn absence_blocks_work(absence: &StoredAbsence) -> bool {
+    let standing = !matches!(absence.status, 2..=4);
+    standing
+        && absence.absence_type != HOME_OFFICE
+        && absence.absence_type != WORK_OUT_OF_OFFICE
+        && !is_hour_based(absence.absence_type)
+        && absence.count_hours.is_none()
+}
+
+/// The years an Absence read for `since..until` asks for: every year the
+/// window touches and the one before, since Clockodo filters by the year an
+/// Absence starts in and one from last year can run into this one (#268).
+pub fn absence_years(since: Timestamp, until: Timestamp) -> Vec<i64> {
+    let year = |at: Timestamp| -> i64 { at.strftime("%Y").to_string().parse().unwrap_or_default() };
+    (year(since).saturating_sub(1)..=year(until)).collect()
 }
 
 pub fn allows_sick_note(absence_type: i64) -> bool {
@@ -1193,9 +1241,7 @@ impl TimeTracker {
         // by the year they start in, so ask for the widened window's
         // years and the one before: an Absence starting last year can
         // still run into this one.
-        let first_year: i64 = since.strftime("%Y").to_string().parse().unwrap_or(0);
-        let last_year: i64 = until.strftime("%Y").to_string().parse().unwrap_or(0);
-        let years: Vec<i64> = (first_year.saturating_sub(1)..=last_year).collect();
+        let years = absence_years(since, until);
         let mut absence_login_refused = false;
         let absences = match self.api.absences(login, tracker.user_id, &years) {
             Ok(absences) => Some(absences),
@@ -1697,23 +1743,33 @@ impl TimeTracker {
         })
     }
 
-    /// Re-reads the Absences starting in `years` into the cache: the
-    /// reconcile a created-but-unrecorded Absence takes instead of a
-    /// second POST.
-    pub fn adopt_absences(&self, store: &Mutex<Store>, years: &[i64]) -> Result<(), TrackerError> {
+    /// Reads the user's Absences starting in `years` fresh from Clockodo
+    /// and reseeds the cache with them (#268): the pre-booking guard never
+    /// trusts the week on screen. A login replaced while Clockodo answered
+    /// refuses instead of caching or acting on the previous one's Absences.
+    pub fn fresh_absences(
+        &self,
+        store: &Mutex<Store>,
+        years: &[i64],
+    ) -> Result<Vec<StoredAbsence>, TrackerError> {
         let generation = *lock(&self.connection_generation);
-        self.with_login(store, |login, tracker| {
-            let absences = self.api.absences(login, tracker.user_id, years)?;
-            let mut store = lock(store);
-            // Reconnected while Clockodo answered: that answer belongs to
-            // the earlier login, whose cache has since been cleared.
-            if *lock(&self.connection_generation) == generation
-                && store.time_tracker()?.map(|now| now.user_id) == Some(tracker.user_id)
-            {
-                store.replace_absences(years, &absences)?;
-            }
-            Ok(())
-        })
+        let (absences, user_id) = self.with_login(store, |login, tracker| {
+            self.api
+                .absences(login, tracker.user_id, years)
+                .map(|found| (found, tracker.user_id))
+        })?;
+        let mut store = lock(store);
+        // Reconnected or disconnected while Clockodo answered: that answer
+        // belongs to the earlier login and must not be acted on.
+        if *lock(&self.connection_generation) != generation
+            || store.time_tracker()?.map(|now| now.user_id) != Some(user_id)
+        {
+            return Err(TrackerError::Refused(
+                "Clockodo was reconnected while Absences were read; try again".into(),
+            ));
+        }
+        store.replace_absences(years, &absences)?;
+        Ok(absences)
     }
 
     /// Forgets the Time tracker and its API key. The key goes first, so a

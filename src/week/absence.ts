@@ -87,23 +87,17 @@ export const absenceCovers = (absence: AbsenceView): boolean =>
  * a Calendar Event. */
 export const absenceIsSick = (type: number): boolean => [4, 5, 11, 12, 15].includes(type)
 
-/** Types that mean the day is not worked: every Absence but home office
- * and work out of office, which are recorded on days the user does work. */
+/** Whether an Absence stands in the way of working: the one policy the
+ * core enforces before a booking too (#268) reads. An enquired or
+ * approved Absence blocks, except home office and work out of office
+ * (days the user does work) and the hour-based overtime reduction, whose
+ * hours cover no part of the day at a known time. A declined or
+ * cancelled request blocks nothing. */
 export const absenceBlocksWork = (absence: AbsenceView): boolean =>
-  absence.absenceType !== 8 && absence.absenceType !== 9
+  absenceCovers(absence) && absence.absenceType !== 8 && absence.absenceType !== 9
 
-/** The Absence statuses that still count as an Absence: a declined or
- * cancelled request is not one. */
-const standing = (absence: AbsenceView): boolean =>
-  absence.status === 'enquired' || absence.status === 'approved'
-
-/** The Absences that stand in the way of working: the non-working ones,
- * except the hour-based overtime reduction, whose hours cover no part of
- * the day at a known time. */
-const workBlocking = (absences: AbsenceView[]): AbsenceView[] =>
-  absences.filter(
-    (absence) => standing(absence) && absenceBlocksWork(absence) && !absenceIsHourBased(absence),
-  )
+/** The Absences that stand in the way of working (#268). */
+const workBlocking = (absences: AbsenceView[]): AbsenceView[] => absences.filter(absenceBlocksWork)
 
 /** The Absence blocking a work booking `start..end` (RFC 3339 instants),
  * if any: an enquired or approved non-working Absence overlapping it.

@@ -78,6 +78,9 @@ const bookedAbsence: AbsenceView = {
 interface Served {
   tracker?: TimeTrackerStatus | null
   entries?: TimeEntryView[]
+  /** Entries the selected-span read answers with, when that span leaves
+   * the shown week (#268). */
+  spanEntries?: TimeEntryView[]
   occurrences?: OccurrenceView[]
   absences?: AbsenceView[]
   bookedAbsence?: AbsenceView
@@ -102,12 +105,15 @@ function serve(served: Served) {
       switch (cmd) {
         case 'list_calendars':
           return calendars
-        case 'get_range':
+        case 'get_range': {
+          const toDate = (args as { query?: { toDate?: string } }).query?.toDate ?? ''
+          const outside = served.spanEntries && toDate >= '2026-12-21'
           return {
             occurrences: served.occurrences ?? [],
-            timeEntries: liveEntries,
+            timeEntries: outside ? served.spanEntries : liveEntries,
             absences: liveAbsences,
           }
+        }
         case 'sync_activity':
           return false
         case 'get_autostart':
@@ -247,6 +253,39 @@ test('the palette shortcut opens the form on today, books, and offers no Undo', 
   expect(
     await screen.findAllByRole('button', { name: /Holiday from quota, enquired/ }),
   ).toHaveLength(1)
+})
+
+test('the tracked-time warning follows the selected dates outside the shown week', async () => {
+  const outside: TimeEntryView = {
+    ...mockups,
+    id: 2,
+    start: '2026-12-21T09:00:00Z',
+    end: '2026-12-21T10:00:00Z',
+    text: 'Outside the week',
+  }
+  const calls = await openAbsenceForm({ tracker: ada, entries: [], spanEntries: [outside] })
+  // Nothing tracked in the shown week, where the form opens.
+  expect(screen.queryByText(/already have tracked time/)).toBeNull()
+
+  await fireEvent.input(screen.getByLabelText(/Start date/), { target: { value: '2026-12-21' } })
+  await waitFor(() =>
+    expect(
+      calls.some(([cmd, args]) => cmd === 'refresh_time_entries' && args.fromDate === '2026-12-21'),
+    ).toBe(true),
+  )
+  expect(
+    await screen.findByText((content) =>
+      content.includes(`You already have tracked time on ${absenceDateText('2026-12-21')}`),
+    ),
+  ).toBeTruthy()
+  // The span was refreshed from Clockodo before it was read.
+  const refresh = calls.filter(([cmd]) => cmd === 'refresh_time_entries').at(-1)
+  expect(refresh?.[1]).toMatchObject({ fromDate: '2026-12-21', toDate: '2026-12-21' })
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('delete_time_entry'))
+  expect(calls.find(([cmd]) => cmd === 'delete_time_entry')?.[1].entryId).toBe(2)
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull())
 })
 
 test('a day header opens the form on that day, and Esc books nothing', async () => {

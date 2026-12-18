@@ -68,24 +68,44 @@ DTSTART:20261216T080000Z\r\nDTEND:20261216T081500Z\r\n\
 SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
 /// Answers each request in turn with `(status, body)`, handing each raw
-/// request (headers and body) back.
+/// request (headers and body) back. An Absences GET is answered out of
+/// band with `auto_absences` while that is set, without consuming a
+/// scripted reply and without entering the request log: the guard reads
+/// Absences before every booking, and a test that doesn't script them
+/// shouldn't have every later reply misaligned. Tests that script Absences
+/// pass `None`.
 fn fake_clockodo_gated(
     replies: Vec<(&'static str, &'static str)>,
     pause_at: Option<usize>,
+    auto_absences: Option<&'static str>,
 ) -> (Url, Receiver<String>, Option<Sender<()>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
     let (sent, received) = channel();
     let (release, wait) = channel();
     std::thread::spawn(move || {
-        for (index, (status, body)) in replies.into_iter().enumerate() {
+        let mut replies = replies.into_iter();
+        let mut index = 0;
+        loop {
             let Ok((mut conn, _)) = listener.accept() else {
                 return;
             };
-            let _ = sent.send(read_request(&mut conn));
-            if pause_at == Some(index) {
-                let _ = wait.recv();
-            }
+            let request = read_request(&mut conn);
+            let (status, body) = if request.starts_with("GET /api/v4/absences")
+                && let Some(body) = auto_absences
+            {
+                ("200 OK", body)
+            } else {
+                let Some(next) = replies.next() else {
+                    return;
+                };
+                let _ = sent.send(request);
+                if pause_at == Some(index) {
+                    let _ = wait.recv();
+                }
+                index += 1;
+                next
+            };
             // A request that never gets an answer: the connection drops.
             if status == "DROP" {
                 continue;
@@ -172,6 +192,21 @@ fn fixture_me_gated(
     me: &'static str,
     pause_at: Option<usize>,
 ) -> Fixture {
+    fixture_with(replies, me, pause_at, Some(NO_ABSENCES))
+}
+
+/// A fixture whose Absences reads are scripted like every other request:
+/// for the tests that assert what the Absence guard fetched or cached.
+fn fixture_scripted(replies: Vec<(&'static str, &'static str)>) -> Fixture {
+    fixture_with(replies, ME, None, None)
+}
+
+fn fixture_with(
+    replies: Vec<(&'static str, &'static str)>,
+    me: &'static str,
+    pause_at: Option<usize>,
+    auto_absences: Option<&'static str>,
+) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
     let account = store
@@ -193,8 +228,11 @@ fn fixture_me_gated(
             .record_server_copy(cal, href, Some("\"1\""), raw.as_bytes())
             .unwrap();
     }
-    let (base, requests, release) =
-        fake_clockodo_gated([vec![("200 OK", me)], replies].concat(), pause_at);
+    let (base, requests, release) = fake_clockodo_gated(
+        [vec![("200 OK", me)], replies].concat(),
+        pause_at,
+        auto_absences,
+    );
     let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
     let tracker = TimeTracker::new(Some(keyring), base, APP_ID);
     let store = Mutex::new(store);
@@ -1401,7 +1439,7 @@ fn drained(f: &Fixture) -> Vec<String> {
 
 #[test]
 fn booking_an_absence_posts_once_for_the_signed_in_user_without_a_status() {
-    let f = fixture(vec![("200 OK", NO_ABSENCES), ("200 OK", CHRISTMAS_ABSENCE)]);
+    let f = fixture_scripted(vec![("200 OK", NO_ABSENCES), ("200 OK", CHRISTMAS_ABSENCE)]);
 
     let booked = tracking::book_absence(&f.tracker, &f.store, &absence_booking()).unwrap();
     assert_eq!(
@@ -1445,7 +1483,7 @@ fn booking_an_absence_posts_once_for_the_signed_in_user_without_a_status() {
 #[test]
 fn a_single_day_half_day_absence_with_a_sick_note_sends_the_start_as_end() {
     const SICK: &str = r#"{"data":{"id":78,"users_id":42,"date_since":"2026-12-21","date_until":"2026-12-21","type":4,"status":1,"is_half_day":true,"count_days":0.5,"count_hours":null,"sick_note":true,"note":null,"public_note":null}}"#;
-    let f = fixture(vec![("200 OK", NO_ABSENCES), ("200 OK", SICK)]);
+    let f = fixture_scripted(vec![("200 OK", NO_ABSENCES), ("200 OK", SICK)]);
     let mut booking = absence_booking();
     booking.absence_type = 4;
     booking.end_date = None;
@@ -1470,7 +1508,7 @@ fn a_single_day_half_day_absence_with_a_sick_note_sends_the_start_as_end() {
 #[test]
 fn overtime_reduction_carries_hours_and_no_half_day() {
     const OVERTIME: &str = r#"{"data":{"id":79,"users_id":42,"date_since":"2026-12-21","date_until":"2026-12-21","type":3,"status":1,"is_half_day":false,"count_days":0.5,"count_hours":2.5,"sick_note":null,"note":null,"public_note":null}}"#;
-    let f = fixture(vec![("200 OK", NO_ABSENCES), ("200 OK", OVERTIME)]);
+    let f = fixture_scripted(vec![("200 OK", NO_ABSENCES), ("200 OK", OVERTIME)]);
     let mut booking = absence_booking();
     booking.absence_type = 3;
     booking.end_date = None;
@@ -1604,7 +1642,7 @@ fn invalid_absences_are_refused_before_any_tracker_call() {
 fn an_absence_collision_names_the_dates_it_clashes_with() {
     const EXISTING: &str = r#"{"data":[{"id":7,"users_id":42,"date_since":"2026-12-21","date_until":"2026-12-23","type":1,"status":1,"is_half_day":false,"count_days":3,"count_hours":null,"sick_note":null,"note":null,"public_note":null}]}"#;
     const COLLISION: &str = r#"{"errors":[{"error":{"type":"AbsenceCollision","message":"collision","details":{"colliding_absences":[7]}}}]}"#;
-    let f = fixture(vec![
+    let f = fixture_scripted(vec![
         ("200 OK", EXISTING),
         ("422 Unprocessable Entity", COLLISION),
     ]);
@@ -1622,7 +1660,7 @@ fn an_absence_collision_names_the_dates_it_clashes_with() {
 #[test]
 fn an_absence_field_refusal_names_the_field_in_plain_words() {
     const FIELDS: &str = r#"{"errors":[{"error":{"type":"FieldsShouldBeEmpty","message":"bad","path":"count_hours","details":["count_hours","public_note"]}}]}"#;
-    let f = fixture(vec![
+    let f = fixture_scripted(vec![
         ("200 OK", NO_ABSENCES),
         ("422 Unprocessable Entity", FIELDS),
     ]);
@@ -1637,7 +1675,7 @@ fn an_absence_field_refusal_names_the_field_in_plain_words() {
 
 #[test]
 fn a_lost_absence_answer_resyncs_instead_of_posting_twice() {
-    let f = fixture(vec![
+    let f = fixture_scripted(vec![
         ("200 OK", NO_ABSENCES),
         ("DROP", ""),
         (
@@ -1658,7 +1696,7 @@ fn a_lost_absence_answer_resyncs_instead_of_posting_twice() {
 
 #[test]
 fn a_lost_absence_answer_with_no_readback_is_uncertain_not_network() {
-    let f = fixture(vec![
+    let f = fixture_scripted(vec![
         ("200 OK", NO_ABSENCES),
         ("DROP", ""),
         ("200 OK", NO_ABSENCES),
@@ -1683,7 +1721,7 @@ fn a_refresh_reads_the_users_own_absences_and_no_one_elses() {
     ]}"#;
     // One Absences read per asked year: the window's and the one before
     // it, since an Absence starting last year can run into this one.
-    let f = fixture(vec![
+    let f = fixture_scripted(vec![
         ("200 OK", NOTHING),
         ("200 OK", CUSTOMERS),
         ("200 OK", SERVED),
@@ -1709,6 +1747,191 @@ fn a_refresh_reads_the_users_own_absences_and_no_one_elses() {
         absences[0].status,
         tca_core::contract::AbsenceStatus::Approved
     );
+}
+
+#[test]
+fn a_booking_on_a_sick_day_outside_the_shown_week_is_refused_after_a_fresh_read() {
+    const SICK_DAY: &str = r#"{"data":[{"id":70,"users_id":42,"date_since":"2026-12-14","date_until":"2026-12-14","type":4,"status":1,"is_half_day":false,"count_days":1,"count_hours":null,"sick_note":null,"note":null,"public_note":null}]}"#;
+    // The stored week holds nothing: only the pre-booking read can know.
+    let f = fixture_scripted(
+        [
+            PICKERS[..4].to_vec(),
+            vec![("200 OK", NO_ABSENCES), ("200 OK", SICK_DAY)],
+        ]
+        .concat(),
+    );
+
+    let err = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(err.message.contains("Sick day"), "{}", err.message);
+    assert!(err.message.contains("Dec 14, 2026"), "{}", err.message);
+
+    let requests = drained(&f);
+    let read: Vec<&String> = requests
+        .iter()
+        .filter(|request| request.starts_with("GET /api/v4/absences"))
+        .collect();
+    assert_eq!(read.len(), 2, "{requests:?}");
+    assert!(read[0].contains("filter%5Byear%5D=2025"), "{}", read[0]);
+    assert!(read[1].contains("filter%5Byear%5D=2026"), "{}", read[1]);
+    assert!(
+        !requests.iter().any(|request| request.starts_with("POST ")),
+        "a blocked booking sends nothing: {requests:?}"
+    );
+
+    // The read reseeded the cache the week view draws from.
+    let range = contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap();
+    assert_eq!(range.absences.unwrap()[0].id, 70);
+}
+
+#[test]
+fn home_office_and_work_out_of_office_stay_bookable() {
+    for working_absence in [
+        r#"{"data":[{"id":71,"users_id":42,"date_since":"2026-12-14","date_until":"2026-12-14","type":8,"status":1,"is_half_day":false,"count_days":1,"count_hours":null,"sick_note":null,"note":null,"public_note":null}]}"#,
+        r#"{"data":[{"id":72,"users_id":42,"date_since":"2026-12-14","date_until":"2026-12-14","type":9,"status":1,"is_half_day":false,"count_days":1,"count_hours":null,"sick_note":null,"note":null,"public_note":null}]}"#,
+    ] {
+        let f = fixture_scripted(
+            [
+                PICKERS[..4].to_vec(),
+                vec![
+                    ("200 OK", NO_ABSENCES),
+                    ("200 OK", working_absence),
+                    ("200 OK", NOTHING),
+                    ("200 OK", CREATED),
+                ],
+            ]
+            .concat(),
+        );
+        tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    }
+}
+
+#[test]
+fn a_half_day_absence_blocks_only_its_morning() {
+    const HALF_SICK: &str = r#"{"data":[{"id":73,"users_id":42,"date_since":"2026-12-14","date_until":"2026-12-14","type":4,"status":1,"is_half_day":true,"count_days":0.5,"count_hours":null,"sick_note":null,"note":null,"public_note":null}]}"#;
+    let morning = fixture_scripted(
+        [
+            PICKERS[..4].to_vec(),
+            vec![("200 OK", NO_ABSENCES), ("200 OK", HALF_SICK)],
+        ]
+        .concat(),
+    );
+    let err = tracking::book(
+        &morning.tracker,
+        &morning.store,
+        &standup_booking(morning.cal),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(err.message.contains("Sick day"), "{}", err.message);
+
+    let afternoon = fixture_scripted(
+        [
+            PICKERS[..4].to_vec(),
+            vec![
+                ("200 OK", NO_ABSENCES),
+                ("200 OK", HALF_SICK),
+                ("200 OK", NOTHING),
+                ("200 OK", CREATED),
+            ],
+        ]
+        .concat(),
+    );
+    let mut booking = standup_booking(afternoon.cal);
+    booking.start = "2026-12-14T12:00:00Z".into();
+    booking.end = "2026-12-14T13:00:00Z".into();
+    tracking::book(&afternoon.tracker, &afternoon.store, &booking).unwrap();
+}
+
+#[test]
+fn a_declined_absence_blocks_nothing() {
+    const DECLINED_SICK: &str = r#"{"data":[{"id":74,"users_id":42,"date_since":"2026-12-14","date_until":"2026-12-14","type":4,"status":2,"is_half_day":false,"count_days":1,"count_hours":null,"sick_note":null,"note":null,"public_note":null}]}"#;
+    let f = fixture_scripted(
+        [
+            PICKERS[..4].to_vec(),
+            vec![
+                ("200 OK", NO_ABSENCES),
+                ("200 OK", DECLINED_SICK),
+                ("200 OK", NOTHING),
+                ("200 OK", CREATED),
+            ],
+        ]
+        .concat(),
+    );
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+}
+
+#[test]
+fn editing_an_entry_already_on_the_same_absence_stays_allowed() {
+    const SICK_DAY: &str = r#"{"data":[{"id":75,"users_id":42,"date_since":"2026-12-14","date_until":"2026-12-14","type":4,"status":1,"is_half_day":false,"count_days":1,"count_hours":null,"sick_note":null,"note":null,"public_note":null}]}"#;
+    let f = fixture_scripted(
+        [
+            PICKERS[..4].to_vec(),
+            vec![
+                ("200 OK", NO_ABSENCES),
+                ("200 OK", SICK_DAY),
+                ("200 OK", CURRENT_ENTRY),
+                ("200 OK", UPDATED),
+            ],
+        ]
+        .concat(),
+    );
+    let expected = seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+    let mut edit = standup_edit();
+    edit.expected = expected;
+    tracking::update_time_entry(&f.tracker, &f.store, &edit).unwrap();
+}
+
+#[test]
+fn a_copy_onto_the_same_absence_is_refused() {
+    const SICK_DAY: &str = r#"{"data":[{"id":76,"users_id":42,"date_since":"2026-12-14","date_until":"2026-12-14","type":4,"status":1,"is_half_day":false,"count_days":1,"count_hours":null,"sick_note":null,"note":null,"public_note":null}]}"#;
+    let f = fixture_scripted(
+        [
+            PICKERS[..4].to_vec(),
+            vec![("200 OK", NO_ABSENCES), ("200 OK", SICK_DAY)],
+        ]
+        .concat(),
+    );
+    // The entry already there is not the one being booked: a copy is new work.
+    seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
+    let copy = Booking {
+        occurrence_id: None,
+        choice: Choice {
+            customer_id: 1,
+            project_id: Some(10),
+            subproject_id: None,
+            service_id: 5,
+            billable: true,
+        },
+        start: "2026-12-14T08:00:00Z".into(),
+        end: "2026-12-14T08:15:00Z".into(),
+        text: "Copy".into(),
+        zone: "UTC".into(),
+    };
+    let err = tracking::book(&f.tracker, &f.store, &copy).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(err.message.contains("Sick day"), "{}", err.message);
+}
+
+#[test]
+fn a_booking_without_a_connected_tracker_needs_login() {
+    let f = fixture(vec![]);
+    f.tracker.disconnect(&f.store).unwrap();
+    let err = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NeedsLogin);
+}
+
+#[test]
+fn a_booking_with_a_refused_key_needs_login_as_before() {
+    let f = fixture_scripted(
+        [
+            PICKERS[..4].to_vec(),
+            vec![("401 Unauthorized", r#"{"error":"unauthorized"}"#)],
+        ]
+        .concat(),
+    );
+    let err = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NeedsLogin);
 }
 
 #[test]

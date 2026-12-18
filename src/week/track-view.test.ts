@@ -1177,6 +1177,28 @@ test('a failed booking stops claiming the Time entry and says why (#221)', async
   expect(screen.queryByRole('button', { name: /Acme, Meetings/ })).toBeNull()
 })
 
+test('a booking moved outside the shown week to a sick day refuses with the Absence named (#268)', async () => {
+  serve({
+    tracker: ada,
+    lastUsed,
+    bookError: {
+      kind: 'validation',
+      message: 'Cannot book work on 2026-12-21: Sick day',
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  // Another week than the one shown: the dialog's own guard cannot know
+  // its Absences, so the core's refusal is what the user sees.
+  await fireEvent.input(screen.getByLabelText('Day'), { target: { value: '2026-12-21' } })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  expect((await screen.findByRole('alert')).textContent).toContain('Sick day')
+  expect(screen.queryByRole('button', { name: /Acme, Meetings/ })).toBeNull()
+})
+
 test('an uncertain booking reconciles from Clockodo and is never retried (#221)', async () => {
   const calls = serve({
     tracker: ada,
