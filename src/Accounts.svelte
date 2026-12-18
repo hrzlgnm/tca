@@ -287,7 +287,6 @@
   const NEUTRAL_COLOR = '#808080'
   const pickCategoryColor = (category: string, color: string | null, input?: HTMLInputElement) => {
     const key = category.toLowerCase()
-    const had = categoryColorOf.has(key)
     const stored = categoryColorOf.get(key) ?? null
     // A native picker keeps the value it was given: put the stored one back.
     const reset = () => {
@@ -305,14 +304,15 @@
     // Optimistic: the pick shows at once, and a failed save puts the
     // stored colour back (the refresh below has the last word either way).
     const show = (value: string | null) => {
-      categoryColors =
-        value === null
-          ? categoryColors.filter((one) => one.name.toLowerCase() !== key)
-          : had
-            ? categoryColors.map((one) =>
-                one.name.toLowerCase() === key ? { ...one, color: value } : one,
-              )
-            : [...categoryColors, { name: category, color: value }]
+      if (value === null) {
+        categoryColors = categoryColors.filter((one) => one.name.toLowerCase() !== key)
+        return
+      }
+      categoryColors = categoryColors.some((one) => one.name.toLowerCase() === key)
+        ? categoryColors.map((one) =>
+            one.name.toLowerCase() === key ? { ...one, color: value } : one,
+          )
+        : [...categoryColors, { name: category, color: value }]
     }
     show(color)
     return run(async () => {
@@ -712,10 +712,12 @@
     border: 0;
     border-radius: 50%;
   }
-  .swatches input[type='color'].active,
+  .swatches input[type='color'].active {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
   .swatches input[type='color']:focus-visible {
     outline: 2px solid var(--accent);
-    outline-offset: 2px;
+    outline-offset: 3px;
   }
   .swatches input[type='color'][aria-disabled='true'] {
     opacity: 0.5;

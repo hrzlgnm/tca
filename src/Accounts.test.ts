@@ -997,6 +997,33 @@ test('a failed custom Category colour falls back to the stored colour', async ()
   await vi.waitFor(() => expect(custom().value).toBe('#6e56cf'))
 })
 
+test('a failed None save restores the stored colour even when the refresh fails', async () => {
+  let reads = 0
+  serve({
+    list_accounts: () => [oneAccount],
+    get_category_colors: () => {
+      reads++
+      if (reads > 1) throw new Error('colors boom')
+      return [{ name: 'Work', color: '#6e56cf' }]
+    },
+    list_known_categories: () => ['Work'],
+    set_category_color: () => {
+      throw { kind: 'internal', message: 'none boom' }
+    },
+  })
+  render(Accounts)
+
+  const none = () =>
+    within(screen.getByRole('group', { name: 'Colour of Work' })).getByRole('button', {
+      name: 'No colour for Work',
+    })
+  await screen.findByRole('group', { name: 'Colour of Work' })
+  await fireEvent.click(none())
+  expect(await screen.findByText('none boom')).toBeTruthy()
+  // The re-read failed too: the optimistic removal must still roll back.
+  await vi.waitFor(() => expect(none().getAttribute('aria-pressed')).toBe('false'))
+})
+
 test('the Categories section hints when there is nothing to colour', async () => {
   serve({ list_accounts: () => [oneAccount] })
   render(Accounts)
