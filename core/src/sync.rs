@@ -1093,13 +1093,36 @@ impl Sync {
                 return Ok(Outcome::NoValidator);
             }
             wrote.set(true);
-            match self.write_resource(creds, &url, &event.to_bytes(), fresh.etag.as_deref()) {
+            // A resend asks the server to send the REPLY again even though
+            // the answer is unchanged: the parameter rides on the wire copy
+            // only, never on the Event itself (RFC 6638 §3.2.7, §7.2).
+            let resend = intent.is_resend();
+            let body = if resend {
+                let mut wire = event.clone();
+                if !wire.force_send_reply(&change.target.recurrence_id) {
+                    return Ok(Outcome::Conflict(pending::REPLY_NOT_RESENT.into()));
+                }
+                wire.to_bytes()
+            } else {
+                event.to_bytes()
+            };
+            match self.write_resource(creds, &url, &body, fresh.etag.as_deref()) {
                 Ok(stored) => {
+                    // SCHEDULE-FORCE-SEND is a delivery instruction, never part
+                    // of the canonical copy: a server that echoes it back does
+                    // not get it stored (RFC 6638 §7.2).
+                    let mut raw = stored.raw;
+                    if resend
+                        && let Ok(mut copy) = parse_fresh(&raw)
+                        && copy.strip_schedule_force_send()
+                    {
+                        raw = copy.to_bytes();
+                    }
                     lock(store).record_server_copy_keeping_delete(
                         calendar.id,
                         &change.target.href,
                         stored.etag.as_deref(),
-                        &stored.raw,
+                        &raw,
                         None,
                     )?;
                     // An unconfirmed (receipt-chain) write settles only
@@ -1107,14 +1130,13 @@ impl Sync {
                     // otherwise it may be the pre-write copy and the
                     // intent stays queued for a later sync.
                     if intent.is_reply() {
-                        let persisted =
-                            reply_persisted(&stored.raw, intent, &change.target.recurrence_id);
+                        let persisted = reply_persisted(&raw, intent, &change.target.recurrence_id);
                         // The learned flag (decision #22) reads parsed
                         // parameters, and only from a body that tells us
                         // something: a verified answer, or one carrying a
                         // status. Never from an unverified body that lacks it.
                         let status_written =
-                            parse_fresh(&stored.raw).is_ok_and(|copy| copy.has_schedule_status());
+                            parse_fresh(&raw).is_ok_and(|copy| copy.has_schedule_status());
                         if persisted || status_written {
                             lock(store).set_account_schedule_status_written(
                                 creds.account,
@@ -1131,6 +1153,27 @@ impl Sync {
                             }
                             return Ok(Outcome::Conflict(pending::REPLY_NOT_STORED.into()));
                         }
+                        // A stored answer settles a resend only when the
+                        // server left a new delivery attempt: the same
+                        // failure back means SCHEDULE-FORCE-SEND was not
+                        // honoured, and pretending it was sent would be the
+                        // silent settle this Retry exists to avoid.
+                        if resend {
+                            let status = parse_fresh(&raw).ok().and_then(|copy| {
+                                let written = copy.written_recurrence(&change.target.recurrence_id);
+                                copy.people(&written)
+                                    .organizer
+                                    .and_then(|organizer| organizer.schedule_status)
+                            });
+                            if !resend_delivered(status.as_deref()) {
+                                // An unconfirmed write's read-back may be the
+                                // pre-write copy: no verdict yet, try later.
+                                if !stored.confirmed {
+                                    return Ok(Outcome::RetryLater);
+                                }
+                                return Ok(Outcome::Conflict(pending::REPLY_NOT_RESENT.into()));
+                            }
+                        }
                         lock(store).remove_change_at_revision(change.id, change.revision)?;
                         return Ok(Outcome::Pushed);
                     }
@@ -1141,7 +1184,7 @@ impl Sync {
                     // applied edit from a coincidentally matching
                     // Primary with stale components.
                     let settled = stored.confirmed
-                        || parse_fresh(&stored.raw).is_ok_and(|read_back| {
+                        || parse_fresh(&raw).is_ok_and(|read_back| {
                             parse_fresh(&event.to_bytes())
                                 .is_ok_and(|written| written.to_bytes() == read_back.to_bytes())
                         });
@@ -2777,27 +2820,26 @@ fn reply_persisted(raw: &[u8], intent: &Intent, recurrence_id: &str) -> bool {
     else {
         return false;
     };
-    parse_fresh(raw).is_ok_and(|event| {
-        let written = if recurrence_id.is_empty() {
-            String::new()
-        } else {
-            event
-                .recurrence_identity(recurrence_id)
-                .and_then(|identity| event.written_recurrence_id(&identity))
-                .unwrap_or_else(|| recurrence_id.to_owned())
-        };
-        // A scoped answer must be on an actual Override: `people` falls back
-        // to the Primary, whose matching answer is not the one stored.
-        if !written.is_empty() && !event.has_override(&written) {
-            return false;
-        }
-        event
-            .people(&written)
-            .attendees
-            .iter()
-            .find(|party| party.address.eq_ignore_ascii_case(attendee))
-            .and_then(|party| party.partstat.as_deref())
-            .is_some_and(|found| found.eq_ignore_ascii_case(partstat))
+    parse_fresh(raw).is_ok_and(|event| event.carries_answer(attendee, partstat, recurrence_id))
+}
+
+/// Whether a forced resend reached a delivery attempt: the ORGANIZER's
+/// `SCHEDULE-STATUS` now reports one of RFC 6638 §3.2.9's delivery codes
+/// (1.0 in progress, 1.1 sent, 1.2 delivered). A failure code, 2.3
+/// ("invalid parameter ignored", §7.2), an unknown code or no status at
+/// all proves nothing was sent. The value is a statcode or a quoted list
+/// of them (§7.3): the first one speaks for this Reply.
+fn resend_delivered(after: Option<&str>) -> bool {
+    after.is_some_and(|after| {
+        matches!(
+            after
+                .split(',')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .trim_matches('"'),
+            "1.0" | "1.1" | "1.2"
+        )
     })
 }
 
@@ -3095,6 +3137,18 @@ mod tests {
     }
 
     #[test]
+    fn a_resend_counts_only_documented_delivery_codes() {
+        for delivered in ["1.0", "1.1", "1.2", "\"1.1\"", "1.1,5.1"] {
+            assert!(resend_delivered(Some(delivered)), "{delivered}");
+        }
+        // Undefined 1.x codes, a malformed prefix match, failures: no proof.
+        for not in ["1.3", "10", "1", "2.3", "5.1", ""] {
+            assert!(!resend_delivered(Some(not)), "{not}");
+        }
+        assert!(!resend_delivered(None));
+    }
+
+    #[test]
     fn a_reply_is_persisted_only_when_the_intents_line_carries_the_answer() {
         let raw = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
             BEGIN:VEVENT\r\nUID:x@tca\r\nDTSTAMP:20261201T000000Z\r\n\
@@ -3105,6 +3159,7 @@ mod tests {
                 attendee: attendee.into(),
                 partstat: partstat.into(),
                 recurrence_id: String::new(),
+                resend: false,
             })
         };
         assert!(reply_persisted(

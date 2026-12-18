@@ -367,6 +367,7 @@ fn a_reply_changes_only_that_attendees_partstat() {
             attendee: "mailto:tca@example.com".into(),
             partstat: "ACCEPTED".into(),
             recurrence_id: String::new(),
+            resend: false,
         })
         .unwrap();
     // The organizer's line and every other byte stay as the server sent them.
@@ -396,6 +397,7 @@ fn a_reply_without_a_partstat_parameter_adds_one_to_the_line() {
             attendee: "mailto:me@example.com".into(),
             partstat: "TENTATIVE".into(),
             recurrence_id: String::new(),
+            resend: false,
         })
         .unwrap();
     assert_eq!(
@@ -416,11 +418,66 @@ fn a_reply_to_an_attendee_who_left_the_event_cannot_apply() {
             attendee: "mailto:gone@example.com".into(),
             partstat: "ACCEPTED".into(),
             recurrence_id: String::new(),
+            resend: false,
         }),
         Err(tca_core::ical::EditError::AttendeeGone)
     );
     // A change that cannot apply leaves every byte alone.
     assert_eq!(invitation.to_bytes(), raw);
+}
+
+#[test]
+fn a_resend_marks_the_organizer_line_and_never_sticks() {
+    let raw = fs::read(corpus_dirs()[1].join("invitation.ics")).unwrap();
+    let mut invitation = EventResource::parse(&raw).unwrap();
+    assert!(invitation.force_send_reply(""));
+    // The ORGANIZER line carries the request (RFC 6638 §7.2); nothing else
+    // changed.
+    let (removed, added) = changed_lines(&raw, &invitation.to_bytes());
+    let added = added.concat().replace("\r\n ", "");
+    assert_eq!(removed.len(), 1);
+    assert!(added.starts_with("ORGANIZER"), "{added:?}");
+    assert!(added.contains("SCHEDULE-FORCE-SEND=REPLY"), "{added:?}");
+    // A delivery instruction, never part of the canonical copy.
+    assert!(invitation.strip_schedule_force_send());
+    assert_eq!(invitation.to_bytes(), raw);
+    assert!(!invitation.strip_schedule_force_send());
+}
+
+#[test]
+fn a_scoped_resend_marks_only_that_occurrences_organizer() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//inline//EN\r\n\
+                BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+                DTSTART:20270105T090000Z\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\n\
+                ORGANIZER;CN=Boss:mailto:boss@example.org\r\n\
+                ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com\r\n\
+                END:VEVENT\r\n\
+                BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+                RECURRENCE-ID:20270112T090000Z\r\nDTSTART:20270112T100000Z\r\n\
+                ORGANIZER;CN=Chair:mailto:boss@example.org\r\n\
+                ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com\r\n\
+                END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let mut series = EventResource::parse(raw).unwrap();
+    assert!(series.force_send_reply("20270112T090000Z"));
+    let marked = String::from_utf8(series.to_bytes()).unwrap();
+    let unfolded = marked.replace("\r\n ", "");
+    let (removed, added) = changed_lines(raw.as_bytes(), marked.as_bytes());
+    assert_eq!(removed.len(), 1);
+    // The Override's line, told apart by its CN from the Primary's, carries
+    // the request; the Primary's stays untouched.
+    let added = added.concat().replace("\r\n ", "");
+    assert!(added.starts_with("ORGANIZER;CN=Chair"), "{added:?}");
+    assert!(added.contains("SCHEDULE-FORCE-SEND=REPLY"), "{added:?}");
+    assert!(
+        unfolded.contains("ORGANIZER;CN=Boss:mailto:boss@example.org"),
+        "{unfolded}"
+    );
+    assert_eq!(unfolded.matches("SCHEDULE-FORCE-SEND").count(), 1);
+
+    // A scoped id with no Override marks nothing: never the Primary.
+    let mut probe = EventResource::parse(raw).unwrap();
+    assert!(!probe.force_send_reply("20270119T090000Z"));
+    assert_eq!(probe.to_bytes(), raw.as_bytes());
 }
 
 #[test]
@@ -1293,6 +1350,7 @@ fn a_scoped_reply_edits_only_that_occurrences_override() {
             attendee: "mailto:guest@example.com".into(),
             partstat: "ACCEPTED".into(),
             recurrence_id: "20270112T090000Z".into(),
+            resend: false,
         })
         .unwrap();
     let text = String::from_utf8(series.to_bytes()).unwrap();
@@ -1312,6 +1370,7 @@ fn a_scoped_reply_edits_only_that_occurrences_override() {
             attendee: "mailto:me@example.com".into(),
             partstat: "ACCEPTED".into(),
             recurrence_id: "20270112T090000Z".into(),
+            resend: false,
         }),
         Err(tca_core::ical::EditError::AttendeeGone)
     );
@@ -1332,6 +1391,7 @@ fn a_scoped_reply_makes_the_override_when_the_occurrence_has_none() {
             attendee: "mailto:me@example.com".into(),
             partstat: "DECLINED".into(),
             recurrence_id: "20270112T090000Z".into(),
+            resend: false,
         })
         .unwrap();
     let text = String::from_utf8(series.to_bytes()).unwrap();
@@ -1367,6 +1427,7 @@ fn a_scoped_reply_to_an_absent_attendee_creates_no_override() {
             attendee: "mailto:gone@example.com".into(),
             partstat: "ACCEPTED".into(),
             recurrence_id: "20270112T090000Z".into(),
+            resend: false,
         }),
         Err(tca_core::ical::EditError::AttendeeGone)
     );
@@ -1398,6 +1459,7 @@ fn a_scoped_reply_resolves_an_override_the_server_respelled() {
             attendee: "mailto:me@example.com".into(),
             partstat: "ACCEPTED".into(),
             recurrence_id: "20270112T090000".into(),
+            resend: false,
         })
         .unwrap();
     let text = String::from_utf8(series.to_bytes()).unwrap();

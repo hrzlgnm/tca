@@ -37,6 +37,10 @@ pub const REPLY_NOT_STORED: &str = "reply-not-stored";
 /// The server refused this Reply (403, RFC 6638 §3.2.4.4): the Reply fails,
 /// but the Calendar's other changes are not reverted.
 pub const REPLY_REFUSED: &str = "reply-refused";
+/// A Retry of an already stored answer reached no delivery attempt: the
+/// server reported a failure, ignored `SCHEDULE-FORCE-SEND` or wrote no
+/// status, so the Reply cannot be confirmed as resent.
+pub const REPLY_NOT_RESENT: &str = "reply-not-resent";
 
 /// A `Rejected by server: ⟨status⟩` Conflict, by the status the server
 /// answered with.
@@ -260,10 +264,33 @@ pub fn queue_reply(
     attendee: &str,
     partstat: &str,
 ) -> Result<ChangeId, PendingError> {
+    queue_reply_intent(store, target, attendee, partstat, false)
+}
+
+/// Queues a Retry of an answer the server already stored: the same Reply,
+/// marked to ask the server to send the REPLY again (RFC 6638 §3.2.7),
+/// since an unchanged PARTSTAT need not produce one.
+pub fn queue_reply_resend(
+    store: &Store,
+    target: &Target,
+    attendee: &str,
+    partstat: &str,
+) -> Result<ChangeId, PendingError> {
+    queue_reply_intent(store, target, attendee, partstat, true)
+}
+
+fn queue_reply_intent(
+    store: &Store,
+    target: &Target,
+    attendee: &str,
+    partstat: &str,
+    resend: bool,
+) -> Result<ChangeId, PendingError> {
     let intent = Intent::Edit(crate::ical::Edit::SetPartstat {
         attendee: attendee.into(),
         partstat: partstat.into(),
         recurrence_id: target.recurrence_id.clone(),
+        resend,
     });
     let (kind, payload) = intent.to_stored();
     Ok(store.queue_change_amending(target, kind, &payload)?)

@@ -2139,6 +2139,7 @@ pub fn reply_event(
             attendee: attendee.clone(),
             partstat: answer.into(),
             recurrence_id: target.recurrence_id.clone(),
+            resend: false,
         })
         .map_err(|err| ApiError::validation(err.to_string()))?;
     pending::queue_reply(store, &target, &attendee, answer).map_err(pending_error)?;
@@ -2205,7 +2206,7 @@ pub fn retry_reply(
                 "this server has no CalDAV scheduling, so a Reply couldn't reach the organizer",
             ));
         }
-        pending::queue_reply(store, &change.target, &attendee, &partstat).map_err(pending_error)?;
+        queue_reply_retry(store, &local, &change.target, &attendee, &partstat)?;
         return Ok(MutationResult {
             upserted: upserted(store, &context, id, &display),
             removed: vec![],
@@ -2252,11 +2253,49 @@ pub fn retry_reply(
         href: local.href.clone(),
         recurrence_id,
     };
-    pending::queue_reply(store, &target, &mine.address, answer).map_err(pending_error)?;
+    queue_reply_retry(store, &local, &target, &mine.address, answer)?;
     Ok(MutationResult {
         upserted: upserted(store, &context, id, &display),
         removed: vec![],
     })
+}
+
+/// Queues a Retry of one Reply. An answer the server copy already carries is
+/// written unchanged by a plain PUT, which RFC 6638 need not answer with a
+/// new REPLY, so that retry asks for a resend instead.
+fn queue_reply_retry(
+    store: &Store,
+    local: &LocalEvent,
+    target: &Target,
+    attendee: &str,
+    partstat: &str,
+) -> Result<(), ApiError> {
+    let resend = answer_stored(store, local, attendee, partstat, &target.recurrence_id)?;
+    let queued = if resend {
+        pending::queue_reply_resend(store, target, attendee, partstat)
+    } else {
+        pending::queue_reply(store, target, attendee, partstat)
+    };
+    queued.map_err(pending_error)?;
+    Ok(())
+}
+
+/// Whether the server copy already carries this answer on the attendee's
+/// line, so a plain PUT would write the same PARTSTAT again.
+fn answer_stored(
+    store: &Store,
+    local: &LocalEvent,
+    attendee: &str,
+    partstat: &str,
+    recurrence_id: &str,
+) -> Result<bool, ApiError> {
+    let Some(row) = store.server_copy(local.calendar, &local.href)? else {
+        return Ok(false);
+    };
+    let Ok(event) = EventResource::parse(&row.raw) else {
+        return Ok(false);
+    };
+    Ok(event.carries_answer(attendee, partstat, recurrence_id))
 }
 
 /// Whether a party already carries one of the three answers.

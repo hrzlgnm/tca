@@ -153,6 +153,10 @@ impl Intent {
                 attendee: text("attendee")?,
                 partstat: text("partstat")?,
                 recurrence_id: text("recurrence_id").unwrap_or_default(),
+                resend: intent
+                    .get("resend")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             }),
             "delete" => Self::Delete {
                 force: intent
@@ -246,10 +250,17 @@ impl Intent {
                 attendee,
                 partstat,
                 recurrence_id,
-            }) => (
-                "reply",
-                json!({"v": 1, "attendee": attendee, "partstat": partstat, "recurrence_id": recurrence_id}),
-            ),
+                resend,
+            }) => {
+                let mut payload = json!({"v": 1, "attendee": attendee,
+                    "partstat": partstat, "recurrence_id": recurrence_id});
+                // Written only when true: an ordinary answer's payload stays
+                // what older readers know, and absence reads as no resend.
+                if *resend {
+                    payload["resend"] = json!(true);
+                }
+                ("reply", payload)
+            }
             Self::Delete {
                 force,
                 base_etag,
@@ -325,6 +336,13 @@ impl Intent {
         matches!(self, Self::Edit(Edit::SetPartstat { .. }))
     }
 
+    /// Whether this Reply asks for its REPLY to be delivered again even
+    /// though the answer is already stored (RFC 6638 §3.2.7): the one case
+    /// a read-back of the same PARTSTAT cannot settle.
+    pub fn is_resend(&self) -> bool {
+        matches!(self, Self::Edit(Edit::SetPartstat { resend: true, .. }))
+    }
+
     /// Whether `event` already carries this intent's effect: the
     /// settlement check for a PUT whose confirmation never arrived
     /// directly — the read-back either shows the edit or it does not.
@@ -377,10 +395,14 @@ impl Intent {
                     && event.excludes_occurrence(recurrence_id)
                     && probe.to_bytes() == event.to_bytes()
             }
+            // A resend asks for delivery, which a read-back cannot show:
+            // the stored answer proves nothing about it.
+            Self::Edit(Edit::SetPartstat { resend: true, .. }) => false,
             Self::Edit(Edit::SetPartstat {
                 attendee,
                 partstat,
                 recurrence_id,
+                ..
             }) => event
                 .partstat_for(attendee, recurrence_id)
                 .is_some_and(|found| &found == partstat),
