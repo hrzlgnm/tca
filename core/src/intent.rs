@@ -16,6 +16,9 @@ use crate::ical::{Changes, Edit, EditError, EventClass, EventResource, Kind, Spl
 pub enum ReplayError {
     Edit(EditError),
     Split(SplitError),
+    /// The copy is no longer the Event the intent named: its UID changed,
+    /// so the href now holds something else (a reused resource path).
+    Replaced,
 }
 
 impl std::fmt::Display for ReplayError {
@@ -23,6 +26,7 @@ impl std::fmt::Display for ReplayError {
         match self {
             Self::Edit(err) => write!(f, "{err}"),
             Self::Split(err) => write!(f, "{err}"),
+            Self::Replaced => write!(f, "the copy is no longer the Event this change named"),
         }
     }
 }
@@ -157,6 +161,8 @@ impl Intent {
                     .get("resend")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                // Absent in payloads written before the UID was carried.
+                uid: text("uid").unwrap_or_default(),
             }),
             "delete" => Self::Delete {
                 force: intent
@@ -251,9 +257,15 @@ impl Intent {
                 partstat,
                 recurrence_id,
                 resend,
+                uid,
             }) => {
                 let mut payload = json!({"v": 1, "attendee": attendee,
                     "partstat": partstat, "recurrence_id": recurrence_id});
+                // Written only when known: an empty UID reads back the same
+                // as its absence, so the legacy shape stays for legacy rows.
+                if !uid.is_empty() {
+                    payload["uid"] = json!(uid);
+                }
                 // Written only when true: an ordinary answer's payload stays
                 // what older readers know, and absence reads as no resend.
                 if *resend {
@@ -402,10 +414,14 @@ impl Intent {
                 attendee,
                 partstat,
                 recurrence_id,
+                uid,
                 ..
-            }) => event
-                .partstat_for(attendee, recurrence_id)
-                .is_some_and(|found| &found == partstat),
+            }) => {
+                (uid.is_empty() || event.uid() == uid.as_str())
+                    && event
+                        .partstat_for(attendee, recurrence_id)
+                        .is_some_and(|found| &found == partstat)
+            }
             Self::Edit(Edit::Occurrence {
                 recurrence_id,
                 changes,
@@ -427,6 +443,14 @@ impl Intent {
             // The row's own bytes are the local view of a created Event;
             // a delete is the row's tombstone. Nothing to replay.
             Self::Create { .. } | Self::Delete { .. } | Self::Move { .. } => Ok(()),
+            Self::Edit(edit @ Edit::SetPartstat { uid, .. }) => {
+                // The href may have been reused for another Invitation:
+                // answering a stranger is worse than dropping the Reply.
+                if !uid.is_empty() && event.uid() != uid.as_str() {
+                    return Err(ReplayError::Replaced);
+                }
+                event.try_apply(edit).map_err(ReplayError::Edit)
+            }
             Self::Edit(edit) => event.try_apply(edit).map_err(ReplayError::Edit),
             Self::Exclude { recurrence_id } => event
                 .exclude_occurrence(recurrence_id)

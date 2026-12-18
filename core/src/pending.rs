@@ -257,14 +257,16 @@ pub fn queue_truncate(store: &Store, target: &Target, at: &str) -> Result<Change
 
 /// Queues a Reply, amending the pending or conflicted one on the same
 /// Invitation: an offline Reply is one intent the user may keep changing
-/// until it reaches the organizer.
+/// until it reaches the organizer. `uid` is the answered Event's identity,
+/// kept so a replay never answers a different Invitation at the same href.
 pub fn queue_reply(
     store: &Store,
     target: &Target,
+    uid: &str,
     attendee: &str,
     partstat: &str,
 ) -> Result<ChangeId, PendingError> {
-    queue_reply_intent(store, target, attendee, partstat, false)
+    queue_reply_intent(store, target, uid, attendee, partstat, false)
 }
 
 /// Queues a Retry of an answer the server already stored: the same Reply,
@@ -273,15 +275,17 @@ pub fn queue_reply(
 pub fn queue_reply_resend(
     store: &Store,
     target: &Target,
+    uid: &str,
     attendee: &str,
     partstat: &str,
 ) -> Result<ChangeId, PendingError> {
-    queue_reply_intent(store, target, attendee, partstat, true)
+    queue_reply_intent(store, target, uid, attendee, partstat, true)
 }
 
 fn queue_reply_intent(
     store: &Store,
     target: &Target,
+    uid: &str,
     attendee: &str,
     partstat: &str,
     resend: bool,
@@ -291,6 +295,7 @@ fn queue_reply_intent(
         partstat: partstat.into(),
         recurrence_id: target.recurrence_id.clone(),
         resend,
+        uid: uid.into(),
     });
     let (kind, payload) = intent.to_stored();
     Ok(store.queue_change_amending(target, kind, &payload)?)
