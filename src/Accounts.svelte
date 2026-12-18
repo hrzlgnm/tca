@@ -238,13 +238,15 @@
   const makeDefault = (calendar: CalendarView) => {
     // Optimistic: the group shows the new choice at once, and a failed save
     // puts the persisted one back (the refresh below has the last word).
-    const previous = calendars
+    const previousDefaultId = calendars.find((c) => c.isDefault)?.id
     calendars = calendars.map((c) => ({ ...c, isDefault: c.id === calendar.id }))
     return run(async () => {
       try {
         await setCalendarDefault(calendar.id)
       } catch (err) {
-        calendars = previous
+        // Revert only the choice: a field another save changed meanwhile
+        // stays as it landed.
+        calendars = calendars.map((c) => ({ ...c, isDefault: c.id === previousDefaultId }))
         throw err
       } finally {
         await refresh()
@@ -664,6 +666,21 @@
     flex-wrap: wrap;
     gap: 0.5rem;
     align-items: center;
+  }
+  /* The default choice keeps its native radio semantics, dressed in the
+     app's tokens (ADR 0013): accent when checked, accent-tinted hover,
+     and a solid accent focus ring (ADR 0014). */
+  .calendar input[type='radio'] {
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .calendar input[type='radio']:hover {
+    outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
+    outline-offset: 2px;
+  }
+  .calendar input[type='radio']:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .badge {
     color: var(--accent);
