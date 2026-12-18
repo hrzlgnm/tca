@@ -89,9 +89,17 @@ impl ReminderRuntime {
     /// recorded failure is not retried again, so the window cannot grow while
     /// the notification server is down, but a later failure still gets its
     /// own retry. Records older than the next window start are dropped, and a
-    /// tick that shows everything clears the record.
-    fn retry_once(&self, unsettled: Vec<FailedReminder>) {
+    /// completed plan that shows everything clears the record. A plan that did
+    /// not run (`None`) keeps the record and plans its earliest trigger again.
+    fn retry_once(&self, unsettled: Option<Vec<FailedReminder>>) {
         let mut retried = lock(&self.retried);
+        let Some(unsettled) = unsettled else {
+            if let Some(trigger) = retried.iter().map(|failure| failure.trigger).min() {
+                let mut previous = lock(&self.previous);
+                *previous = (*previous).min(trigger);
+            }
+            return;
+        };
         if unsettled.is_empty() {
             retried.clear();
             return;
@@ -221,9 +229,11 @@ fn failed(reminder: &ReminderView) -> Option<FailedReminder> {
 
 /// What one plan leaves for the next tick: the upcoming trigger to sleep
 /// until, and the Reminders that could not be shown and are retried once.
+/// `unsettled` is `None` when the plan did not run, so an error is not
+/// mistaken for a tick that showed everything.
 struct Tick {
     next: Option<Timestamp>,
-    unsettled: Vec<FailedReminder>,
+    unsettled: Option<Vec<FailedReminder>>,
 }
 
 fn plan(
@@ -246,7 +256,7 @@ fn plan(
         let Ok(store) = accounts.store.as_ref() else {
             return Tick {
                 next: None,
-                unsettled: Vec::new(),
+                unsettled: None,
             };
         };
         let store = lock(store);
@@ -257,13 +267,13 @@ fn plan(
     let Ok(source) = source else {
         return Tick {
             next: None,
-            unsettled: Vec::new(),
+            unsettled: None,
         };
     };
     let Ok(reminders) = source.due_in(from, to) else {
         return Tick {
             next: None,
-            unsettled: Vec::new(),
+            unsettled: None,
         };
     };
 
@@ -302,11 +312,11 @@ fn plan(
         }
         return Tick {
             next: source.upcoming(to, ahead).ok().flatten(),
-            unsettled: if shown {
+            unsettled: Some(if shown {
                 Vec::new()
             } else {
                 reminders.iter().filter_map(failed).collect()
-            },
+            }),
         };
     }
 
@@ -379,7 +389,7 @@ fn plan(
     }
     Tick {
         next: source.upcoming(to, ahead).ok().flatten(),
-        unsettled,
+        unsettled: Some(unsettled),
     }
 }
 
@@ -646,18 +656,23 @@ mod tests {
         let b = failed_at("b@tca", "2026-12-16T18:00:03Z");
         // A late wake stored a next start after A...
         *lock(&runtime.previous) = at("2026-12-16T18:00:04Z");
-        runtime.retry_once(vec![a.clone()]);
+        runtime.retry_once(Some(vec![a.clone()]));
         // ...so it is pulled back to A for one retry.
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:00Z"));
+        // An error tick keeps the record and plans A again: the retry is not
+        // consumed by a plan that did not run.
+        *lock(&runtime.previous) = at("2026-12-16T18:00:14Z");
+        runtime.retry_once(None);
         assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:00Z"));
         // A fails again together with a new B: A is not retried twice, but B
         // still gets its retry.
         *lock(&runtime.previous) = at("2026-12-16T18:00:14Z");
-        runtime.retry_once(vec![a.clone(), b.clone()]);
+        runtime.retry_once(Some(vec![a.clone(), b.clone()]));
         assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:03Z"));
         // A tick that shows everything clears the record for the next failure.
-        runtime.retry_once(Vec::new());
+        runtime.retry_once(Some(Vec::new()));
         *lock(&runtime.previous) = at("2026-12-16T18:00:44Z");
-        runtime.retry_once(vec![b]);
+        runtime.retry_once(Some(vec![b]));
         assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:03Z"));
     }
 
@@ -669,12 +684,12 @@ mod tests {
         // A new Reminder with A's trigger appears in a later snapshot.
         let b = failed_at("b@tca", "2026-12-16T18:00:00Z");
         *lock(&runtime.previous) = at("2026-12-16T18:00:04Z");
-        runtime.retry_once(vec![a.clone()]);
+        runtime.retry_once(Some(vec![a.clone()]));
         assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:00Z"));
         // B fails on A's retry tick after a late wake: the trigger alone is
         // already recorded, but B has not been retried.
         *lock(&runtime.previous) = at("2026-12-16T18:00:14Z");
-        runtime.retry_once(vec![a, b]);
+        runtime.retry_once(Some(vec![a, b]));
         assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:00Z"));
     }
 
