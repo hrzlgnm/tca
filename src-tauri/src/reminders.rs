@@ -68,18 +68,37 @@ impl ReminderRuntime {
     }
 
     /// The window to plan next: from the end of the last plan, clamped to
-    /// `now` (a planned window can end a second ahead, for the trigger it
-    /// woke for, and the range must never invert), up to `now` or the end of
-    /// that trigger's second. Stores the window's end for the next tick.
-    fn next_window(&self, now: Timestamp, target: Option<Timestamp>) -> (Timestamp, Timestamp) {
+    /// `now`, up to `now` or the end of the trigger second it woke for.
+    /// Stores the window's end for the next tick.
+    fn next_window(
+        &self,
+        now: Timestamp,
+        next_trigger: Option<Timestamp>,
+    ) -> (Timestamp, Timestamp) {
         let mut previous = lock(&self.previous);
-        let from = (*previous).min(now);
-        let to = target.map_or(now, |target| {
-            (target + jiff::SignedDuration::from_secs(1)).max(now)
-        });
-        *previous = to;
-        (from, to)
+        let window = window(*previous, now, next_trigger);
+        *previous = window.1;
+        window
     }
+}
+
+/// The delivery window for a tick that woke at `now` for `next_trigger`.
+/// The start never runs past `now`, so the range never inverts (a backward
+/// clock jump leaves it empty until the clock catches up). The end reaches
+/// the whole trigger second, since a hidden half-open window ending at `T`
+/// would skip the very Reminder at `T`; a trigger ahead of `now` (a
+/// backward jump) extends nothing, so no future Reminder is delivered early.
+fn window(
+    previous: Timestamp,
+    now: Timestamp,
+    next_trigger: Option<Timestamp>,
+) -> (Timestamp, Timestamp) {
+    let from = previous.min(now);
+    let to = match next_trigger {
+        Some(trigger) if trigger <= now => (trigger + jiff::SignedDuration::from_secs(1)).max(now),
+        _ => now,
+    };
+    (from, to)
 }
 
 /// The longest the planner sleeps: 15 s is the safety net that still catches
@@ -89,8 +108,7 @@ const REFRESH: Duration = Duration::from_secs(15);
 
 /// How long to sleep before the next tick: until `upcoming` when it is
 /// within `cap`, and the full `cap` otherwise. A trigger that is not after
-/// `now` (a notification that failed to show) keeps the normal retry
-/// cadence rather than spinning.
+/// `now` is already due, so it falls back to the cap rather than spinning.
 fn sleep_for(now: Timestamp, upcoming: Option<Timestamp>, cap: Duration) -> Duration {
     let Some(upcoming) = upcoming else {
         return cap;
@@ -397,7 +415,7 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
     let tick_runtime = Arc::clone(&runtime);
     tauri::async_runtime::spawn_blocking(move || {
         let now = Timestamp::now();
-        let mut target = plan(
+        let mut next_trigger = plan(
             &tick_app,
             &tick_accounts,
             &tick_runtime,
@@ -405,10 +423,10 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
             now,
         );
         loop {
-            std::thread::sleep(sleep_for(Timestamp::now(), target, REFRESH));
+            std::thread::sleep(sleep_for(Timestamp::now(), next_trigger, REFRESH));
             let now = Timestamp::now();
-            let (from, to) = tick_runtime.next_window(now, target);
-            target = plan(&tick_app, &tick_accounts, &tick_runtime, from, to);
+            let (from, to) = tick_runtime.next_window(now, next_trigger);
+            next_trigger = plan(&tick_app, &tick_accounts, &tick_runtime, from, to);
         }
     });
     Ok(())
@@ -507,5 +525,40 @@ mod tests {
         assert_eq!(sleep_for(now, at("2026-12-16T18:00:00Z"), cap), cap);
         assert_eq!(sleep_for(now, at("2026-12-16T17:59:59Z"), cap), cap);
         assert_eq!(sleep_for(now, None, cap), cap);
+    }
+
+    #[test]
+    fn a_woken_window_covers_the_trigger_second_and_never_the_future() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        let t = at("2026-12-16T18:00:00Z");
+        // Woken for T: the window must include second T.
+        assert_eq!(
+            window(at("2026-12-16T17:59:40Z"), t, Some(t)),
+            (at("2026-12-16T17:59:40Z"), at("2026-12-16T18:00:01Z"))
+        );
+        // Woken late: nothing beyond now.
+        assert_eq!(
+            window(
+                at("2026-12-16T17:59:40Z"),
+                at("2026-12-16T18:00:05Z"),
+                Some(t)
+            ),
+            (at("2026-12-16T17:59:40Z"), at("2026-12-16T18:00:05Z"))
+        );
+        // A backward clock jump: the trigger is ahead again, so the window
+        // stays empty instead of delivering it early.
+        assert_eq!(
+            window(
+                at("2026-12-16T18:01:40Z"),
+                t,
+                Some(at("2026-12-16T18:01:40Z"))
+            ),
+            (t, t)
+        );
+        // No trigger: plan up to now.
+        assert_eq!(
+            window(at("2026-12-16T17:59:40Z"), t, None),
+            (at("2026-12-16T17:59:40Z"), t)
+        );
     }
 }

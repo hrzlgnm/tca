@@ -333,21 +333,21 @@ fn settling_a_plan_keeps_only_decisions_newer_than_its_snapshot() {
     assert_eq!(recorded_action(&f, trigger_at).action, "dismiss");
 }
 
-#[test]
-fn look_ahead_reports_the_earliest_pending_reminder() {
-    let f = reminder_fixture();
-    let look_ahead = |from: &str, to: &str| {
-        let source = contract::ReminderSource::read(&f.store, from, to, "UTC").unwrap();
-        source
-            .upcoming(from.parse().unwrap(), to.parse().unwrap())
-            .unwrap()
-            .map(|at| at.to_string())
-    };
+fn upcoming(f: &Fixture, from: &str, to: &str) -> Option<String> {
+    let source = contract::ReminderSource::read(&f.store, from, to, "UTC").unwrap();
+    source
+        .upcoming(from.parse().unwrap(), to.parse().unwrap())
+        .unwrap()
+        .map(|at| at.to_string())
+}
 
+#[test]
+fn look_ahead_reports_the_next_reminder_and_skips_settled_hidden_or_cancelled_ones() {
+    let f = reminder_fixture();
     // The VALARM fires 10 minutes before the 10:00 Event: a look-ahead
-    // starting at the trigger second still finds it.
+    // window containing the trigger second finds it.
     assert_eq!(
-        look_ahead("2026-12-14T09:49:59Z", "2026-12-14T09:50:15Z"),
+        upcoming(&f, "2026-12-14T09:49:59Z", "2026-12-14T09:50:15Z"),
         Some("2026-12-14T09:50:00Z".into())
     );
 
@@ -362,7 +362,7 @@ fn look_ahead_reports_the_earliest_pending_reminder() {
     )
     .unwrap();
     assert_eq!(
-        look_ahead("2026-12-14T09:54:59Z", "2026-12-14T09:55:15Z"),
+        upcoming(&f, "2026-12-14T09:54:59Z", "2026-12-14T09:55:15Z"),
         Some("2026-12-14T09:55:00Z".into())
     );
 
@@ -378,7 +378,7 @@ fn look_ahead_reports_the_earliest_pending_reminder() {
     )
     .unwrap();
     assert_eq!(
-        look_ahead("2026-12-14T09:54:59Z", "2026-12-14T09:55:15Z"),
+        upcoming(&f, "2026-12-14T09:54:59Z", "2026-12-14T09:55:15Z"),
         None
     );
 
@@ -392,40 +392,16 @@ fn look_ahead_reports_the_earliest_pending_reminder() {
         "2026-12-14T09:50:00Z",
     )
     .unwrap();
-    let source = contract::ReminderSource::read(
-        &f.store,
-        "2026-12-14T09:49:59Z",
-        "2026-12-14T09:50:15Z",
-        "UTC",
-    )
-    .unwrap();
     assert_eq!(
-        source
-            .upcoming(
-                "2026-12-14T09:49:59Z".parse().unwrap(),
-                "2026-12-14T09:50:15Z".parse().unwrap()
-            )
-            .unwrap(),
+        upcoming(&f, "2026-12-14T09:49:59Z", "2026-12-14T09:50:15Z"),
         None
     );
 
     // A hidden Calendar is skipped.
     let f = reminder_fixture();
     contract::set_calendar_hidden(&f.store, f.cal.raw(), true).unwrap();
-    let source = contract::ReminderSource::read(
-        &f.store,
-        "2026-12-14T09:49:59Z",
-        "2026-12-14T09:50:15Z",
-        "UTC",
-    )
-    .unwrap();
     assert_eq!(
-        source
-            .upcoming(
-                "2026-12-14T09:49:59Z".parse().unwrap(),
-                "2026-12-14T09:50:15Z".parse().unwrap()
-            )
-            .unwrap(),
+        upcoming(&f, "2026-12-14T09:49:59Z", "2026-12-14T09:50:15Z"),
         None
     );
 
@@ -435,42 +411,81 @@ fn look_ahead_reports_the_earliest_pending_reminder() {
     VERSION:2.0\r\n\
     PRODID:-//tca//tests//EN\r\n\
     BEGIN:VEVENT\r\n\
-    UID:cancelled@tca\r\n\
+    UID:series@tca\r\n\
     DTSTAMP:20261201T000000Z\r\n\
     DTSTART:20261214T100000Z\r\n\
     DTEND:20261214T110000Z\r\n\
-    SUMMARY:Cancelled\r\n\
-    STATUS:CANCELLED\r\n\
+    RRULE:FREQ=WEEKLY;COUNT=2\r\n\
+    SUMMARY:Series\r\n\
     BEGIN:VALARM\r\n\
     ACTION:DISPLAY\r\n\
     DESCRIPTION:Reminder\r\n\
     TRIGGER:-PT10M\r\n\
     END:VALARM\r\n\
     END:VEVENT\r\n\
+    BEGIN:VEVENT\r\n\
+    UID:series@tca\r\n\
+    DTSTAMP:20261201T000000Z\r\n\
+    RECURRENCE-ID:20261221T100000Z\r\n\
+    DTSTART:20261221T100000Z\r\n\
+    DTEND:20261221T110000Z\r\n\
+    SUMMARY:Series\r\n\
+    STATUS:CANCELLED\r\n\
+    END:VEVENT\r\n\
     END:VCALENDAR\r\n";
     f.store
         .record_server_copy(
             f.cal,
-            "/dav/calendars/me/work/cancelled.ics",
+            "/dav/calendars/me/work/series.ics",
             Some("\"3\""),
             raw.as_bytes(),
         )
         .unwrap();
-    let source = contract::ReminderSource::read(
-        &f.store,
-        "2026-12-14T09:49:59Z",
-        "2026-12-14T09:50:15Z",
-        "UTC",
-    )
-    .unwrap();
+    // The live Occurrence still has its Reminder...
     assert_eq!(
-        source
-            .upcoming(
-                "2026-12-14T09:49:59Z".parse().unwrap(),
-                "2026-12-14T09:50:15Z".parse().unwrap()
-            )
-            .unwrap(),
+        upcoming(&f, "2026-12-14T09:49:59Z", "2026-12-14T09:50:15Z"),
+        Some("2026-12-14T09:50:00Z".into())
+    );
+    // ...and the cancelled one has none.
+    assert_eq!(
+        upcoming(&f, "2026-12-21T09:49:59Z", "2026-12-21T09:50:15Z"),
         None
+    );
+}
+
+#[test]
+fn look_ahead_reports_the_earliest_of_several_reminders() {
+    let f = fixture();
+    for (href, trigger) in [
+        ("/dav/calendars/me/work/later.ics", "-PT5M"),
+        ("/dav/calendars/me/work/sooner.ics", "-PT10M"),
+    ] {
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\n\
+            VERSION:2.0\r\n\
+            PRODID:-//tca//tests//EN\r\n\
+            BEGIN:VEVENT\r\n\
+            UID:{href}@tca\r\n\
+            DTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T100000Z\r\n\
+            DTEND:20261214T110000Z\r\n\
+            SUMMARY:Planning\r\n\
+            BEGIN:VALARM\r\n\
+            ACTION:DISPLAY\r\n\
+            DESCRIPTION:Reminder\r\n\
+            TRIGGER:{trigger}\r\n\
+            END:VALARM\r\n\
+            END:VEVENT\r\n\
+            END:VCALENDAR\r\n"
+        );
+        f.store
+            .record_server_copy(f.cal, href, Some("\"2\""), raw.as_bytes())
+            .unwrap();
+    }
+    // Both are in the window (09:50 and 09:55): the earliest wins.
+    assert_eq!(
+        upcoming(&f, "2026-12-14T09:49:59Z", "2026-12-14T09:55:15Z"),
+        Some("2026-12-14T09:50:00Z".into())
     );
 }
 

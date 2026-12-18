@@ -777,7 +777,8 @@ impl ReminderSource {
 
     /// The Reminders due in `[from, to)`, planned over the same snapshot:
     /// the planner asks twice per tick, once for the window it delivers and
-    /// once for the look-ahead that decides when to wake next.
+    /// once for the look-ahead that decides when to wake next. The range
+    /// must lie within the one the source was read for.
     pub fn due_in(&self, from: Timestamp, to: Timestamp) -> Result<Vec<ReminderView>, ApiError> {
         let display = self.display.clone();
 
