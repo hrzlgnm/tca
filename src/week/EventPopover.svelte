@@ -378,6 +378,9 @@
   }
   const removeCategory = (name: string) => {
     categories = categories.filter((one) => one !== name)
+    // The removed Category re-enters the suggestions: an old index would
+    // now highlight a different row (as in the Backspace path).
+    categoryActive = -1
     // The remove button unmounts with its chip: keep focus in the field.
     categoryInputElement?.focus()
   }

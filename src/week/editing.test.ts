@@ -3410,6 +3410,40 @@ test('Escape with no suggestions closes the popover', async () => {
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
+test('removing a Category chip with its button resets the suggestion highlight', async () => {
+  serve([standup({ categories: ['Work'] })], {
+    get_category_colors: () => [
+      { name: 'Alpha', color: '#0b8fd6' },
+      { name: 'Zebra', color: '#12a37f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const input = within(popover).getByRole('combobox', { name: 'Category' })
+  await fireEvent.focus(input)
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  expect(input.getAttribute('aria-activedescendant')).not.toBeNull()
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Remove Category Work' }))
+  // Work re-entered the list and shifted its rows: no stale highlight.
+  expect(input.getAttribute('aria-activedescendant')).toBeNull()
+})
+
+test('IME composition keys are left to the input method', async () => {
+  serve([standup({ categories: ['Work'] })], {
+    get_category_colors: () => [{ name: 'Alpha', color: '#0b8fd6' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const input = within(popover).getByRole('combobox', { name: 'Category' })
+  await fireEvent.focus(input)
+  // A composing arrow is the IME's candidate navigation, not ours.
+  await fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true })
+  expect(input.getAttribute('aria-activedescendant')).toBeNull()
+})
+
 test('a read-only Event shows its Categories but offers no Category field', async () => {
   serve([standup({ categories: ['Work'], readOnly: true })])
   render(WeekView, { zone: 'UTC' })
