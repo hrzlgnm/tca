@@ -135,6 +135,15 @@
   let hiddenRememberedName = $state('')
   let preferenceNotices = $state<string[]>([])
   let customerPickedExplicitly = $state(false)
+  /** Whether the Customer step lists Customers hidden from the booking
+   * picker (#254): a local, never persisted escape hatch. */
+  let showHiddenCustomers = $state(false)
+  /** A reveal's list read is in flight: the checkbox waits for it. */
+  let hiddenLoading = $state(false)
+  let showHiddenError = $state<string | null>(null)
+  /** Bumped on every reveal toggle: a list read started before it answers
+   * into a state it no longer describes (#254). */
+  let revealEpoch = 0
   /** The remembered choice currently seeding the dialog, before the lists
    * can validate it, and whether the user has changed the choice since:
    * later answers never undo an explicit pick (#243). */
@@ -346,6 +355,14 @@
     to = clamped
   }
 
+  /** Accepts a fresh picker answer: the lists shown, and the read's own
+   * failure and Retry cleared (#254). */
+  function acceptPickers(fresh: Pickers) {
+    pickers = fresh
+    listFailures = { ...listFailures, pickers: false }
+    pickerError = null
+  }
+
   /** Reads (or reuses) the picker lists and preferences; a Retry after a
    * failure calls it again. */
   function readLists() {
@@ -356,9 +373,7 @@
         .readPickers(pickerKind)
         .then((fresh) => {
           if (!fresh) return
-          pickers = fresh
-          listFailures = { ...listFailures, pickers: false }
-          pickerError = null
+          acceptPickers(fresh)
           reconcile()
         })
         .catch((err) => {
@@ -610,6 +625,19 @@
 
   const steps = $derived(pickers ? stepsFor(pickers, projectId ?? null) : [])
   const step = $derived<Step | 'confirm'>(steps[stepAt] ?? 'confirm')
+  /** Customers a saved preference hides from the booking picker. */
+  const hiddenIds = $derived(
+    new Set(preferences.filter((one) => one.hiddenFromPicker).map((one) => one.customerId)),
+  )
+  /** The reveal option belongs to a new booking's Customer step, only when
+   * there is something hidden to reveal; an editor already shows its own
+   * entry's Customer (#254). */
+  const canShowHidden = $derived(
+    entryTarget?.apply !== 'update' && step === 'customer' && hiddenIds.size > 0,
+  )
+  /** Which picker list the dialog is showing: the full one while hidden
+   * Customers are revealed (#254). */
+  const listKind = $derived(showHiddenCustomers ? 'full' : pickerKind)
   const complete = $derived(customerId !== undefined && serviceId !== undefined)
   const choice = $derived<Choice | null>(
     complete
@@ -643,19 +671,22 @@
   /** The options of the current step, by name, filtered by the query. */
   const options = $derived.by(() => {
     if (!pickers) return []
-    const all: { id: number | null; name: string }[] =
+    const all: { id: number | null; name: string; hidden?: boolean }[] =
       step === 'customer'
-        ? pickers.customers.filter(
-            (customer) =>
-              !preferences.some(
-                (preference) =>
-                  preference.customerId === customer.id &&
-                  preference.hiddenFromPicker &&
-                  !(
-                    entryTarget?.apply === 'update' && entryTarget.entry.customerId === customer.id
-                  ),
-              ),
-          )
+        ? pickers.customers
+            .filter(
+              (customer) =>
+                showHiddenCustomers ||
+                !hiddenIds.has(customer.id) ||
+                (entryTarget?.apply === 'update' && entryTarget.entry.customerId === customer.id),
+            )
+            .map((customer) => ({
+              id: customer.id,
+              name: customer.name,
+              // Only a revealed Customer is marked: an editor's own entry
+              // Customer is shown because it is the entry's, not hidden (#254).
+              hidden: showHiddenCustomers && hiddenIds.has(customer.id),
+            }))
         : step === 'project'
           ? [
               ...pickers.projects.filter((one) => one.customerId === customerId),
@@ -935,19 +966,20 @@
       // first step still missing.
       if (failed.kind === 'staleMapping') {
         const wanted = choice
+        // A reveal toggle while this recovery waits makes its answer
+        // obsolete: it must not put back what the toggle just cleared (#254).
+        const epoch = revealEpoch
         choices.invalidate()
         try {
-          const fresh = await choices.readPickers(pickerKind)
-          if (fresh) {
-            pickers = fresh
-            listFailures = { ...listFailures, pickers: false }
-            pickerError = null
-          }
+          const fresh = await choices.readPickers(listKind)
+          if (epoch !== revealEpoch) return
+          if (fresh) acceptPickers(fresh)
         } catch {
           // Keep the lists already shown; the stepper re-asks from the top.
         }
         try {
           const saved = await choices.readPreferences()
+          if (epoch !== revealEpoch) return
           if (saved) {
             preferences = saved
             listFailures = { ...listFailures, preferences: false }
@@ -956,6 +988,7 @@
         } catch {
           // Preferences are optional here.
         }
+        if (epoch !== revealEpoch) return
         if (wanted && pickers) {
           seedFrom(wanted)
         } else {
@@ -965,6 +998,59 @@
       }
     } finally {
       busy = false
+    }
+  }
+
+  /** Reveals or hides the Customers a saved preference keeps out of the
+   * booking picker (#254). The list read decides: on failure the shown list
+   * and the checkbox stay as they were. */
+  async function checkShowHiddenCustomers(input: HTMLInputElement) {
+    const next = input.checked
+    if (hiddenLoading) {
+      input.checked = showHiddenCustomers
+      return
+    }
+    const previous = showHiddenCustomers
+    const hadFocus = document.activeElement === input
+    revealEpoch += 1
+    hiddenLoading = true
+    showHiddenError = null
+    // Show the user's ask at once: the box stays as they set it while the
+    // list loads, and only a failed read puts it back.
+    showHiddenCustomers = next
+    try {
+      const fresh = await choices.readPickers(next ? 'full' : pickerKind)
+      if (!fresh) {
+        showHiddenCustomers = previous
+        return
+      }
+      acceptPickers(fresh)
+      if (
+        !next &&
+        customerId !== undefined &&
+        !fresh.customers.some((one) => one.id === customerId)
+      ) {
+        // A Customer the list no longer shows is never kept: back to its
+        // step with everything below it cleared (#254).
+        customerId = projectId = subprojectId = serviceId = undefined
+        changing = true
+        stepAt = 0
+      } else if (userPicked) {
+        keepPicked(fresh)
+      }
+    } catch (err) {
+      showHiddenError = apiError(err).message
+      showHiddenCustomers = previous
+    } finally {
+      hiddenLoading = false
+      // A failed read leaves the list as it was: the box must say so too.
+      input.checked = showHiddenCustomers
+      // Disabling the focused box dropped focus to the page: give it back
+      // once the read settles, unless the user moved focus deliberately.
+      if (hadFocus)
+        void tick().then(() => {
+          if (document.activeElement === document.body) input.focus()
+        })
     }
   }
 
@@ -1188,7 +1274,7 @@
           </button>
         {/each}
       </div>
-      {#if hiddenRememberedCustomer}
+      {#if hiddenRememberedCustomer && !showHiddenCustomers}
         <p class="warn" role="note">
           The remembered Customer {hiddenRememberedName} is hidden from the booking picker. Choose another
           Customer or unhide it in Time tracker settings.
@@ -1201,6 +1287,17 @@
         <div class="actions">{@render retryButton()}</div>
       {/if}
       {#if step !== 'confirm'}
+        {#if canShowHidden}
+          <label class="show-hidden">
+            <input
+              type="checkbox"
+              checked={showHiddenCustomers}
+              disabled={hiddenLoading}
+              onchange={(event) => checkShowHiddenCustomers(event.currentTarget)}
+            />
+            Show hidden Customers
+          </label>
+        {/if}
         <input
           bind:value={query}
           placeholder="Search {step}…"
@@ -1211,7 +1308,7 @@
           {#each options as option, i (option.id ?? 'none')}
             <li>
               <button type="button" class:first={i === 0} onclick={() => pick(option.id)}>
-                {option.name}
+                {option.name}{#if option.hidden}<span> · hidden</span>{/if}
               </button>
             </li>
           {:else}
@@ -1258,6 +1355,7 @@
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     {#if pickerError}<p class="error" role="alert">{pickerError}</p>{/if}
+    {#if showHiddenError}<p class="error" role="alert">{showHiddenError}</p>{/if}
     {#if preferenceError}<p class="error" role="alert">{preferenceError}</p>{/if}
   </div>
 </Popover>
@@ -1368,7 +1466,8 @@
   .description input {
     font-size: 14px;
   }
-  .billable {
+  .billable,
+  .show-hidden {
     display: flex;
     align-items: center;
     gap: 6px;
