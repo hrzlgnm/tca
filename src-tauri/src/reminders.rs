@@ -74,6 +74,8 @@ impl ReminderRuntime {
     /// Stores the window's end for the next tick, less one second: the end
     /// second is planned again, so a Reminder whose delivery failed is
     /// retried once, while a settled one stays filtered by its stored action.
+    /// The start never moves back, so a jumped-back clock keeps planning
+    /// empty windows until it catches up.
     fn next_window(
         &self,
         now: Timestamp,
@@ -81,7 +83,7 @@ impl ReminderRuntime {
     ) -> (Timestamp, Timestamp) {
         let mut previous = lock(&self.previous);
         let window = window(*previous, now, next_trigger);
-        *previous = window.1 - jiff::SignedDuration::from_secs(1);
+        *previous = (*previous).max(window.1 - jiff::SignedDuration::from_secs(1));
         window
     }
 
@@ -695,6 +697,25 @@ mod tests {
         *lock(&runtime.previous) = at("2026-12-16T18:00:14Z");
         runtime.retry_once(Some(vec![a, b]));
         assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:00Z"));
+    }
+
+    #[test]
+    fn a_backward_clock_jump_keeps_the_window_ahead() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        let runtime = ReminderRuntime::new();
+        *lock(&runtime.previous) = at("2026-12-16T18:00:10Z");
+        // The clock jumped back: the empty window must not pull the stored
+        // start back, or the already-planned interval is planned again.
+        assert_eq!(
+            runtime.next_window(at("2026-12-16T18:00:00Z"), None),
+            (at("2026-12-16T18:00:00Z"), at("2026-12-16T18:00:00Z"))
+        );
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:10Z"));
+        // Still empty until the clock catches up.
+        assert_eq!(
+            runtime.next_window(at("2026-12-16T18:00:05Z"), None),
+            (at("2026-12-16T18:00:05Z"), at("2026-12-16T18:00:05Z"))
+        );
     }
 
     #[test]
