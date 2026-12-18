@@ -269,7 +269,7 @@ export interface ZonedTime {
 /** Timed, or a `YYYY-MM-DD` date for an All-day Event (end exclusive). */
 export type Moment = ZonedTime | string
 
-/** An Event's visibility class: `public` unless the Event says otherwise.
+/** An Event's class: `public` unless the Event says otherwise.
  * An unknown server value reads as `confidential`. */
 export type EventClass = 'public' | 'private' | 'confidential'
 

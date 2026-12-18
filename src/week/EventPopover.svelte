@@ -61,6 +61,7 @@
   import Popover from './Popover.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
   import TimeField from './TimeField.svelte'
+  import { CLASS_LABEL, EVENT_CLASSES } from './event-class'
 
   let {
     anchor,
@@ -621,11 +622,6 @@
     delegated: 'delegated',
     unknown: '',
   }
-  const CLASS_LABEL: Record<EventClass, string> = {
-    public: 'Public',
-    private: 'Private',
-    confidential: 'Confidential',
-  }
 </script>
 
 {#snippet trackButton(run: () => void)}
@@ -922,9 +918,9 @@
       <label class="class-field">
         Class
         <select aria-label="Class" bind:value={eventClass}>
-          <option value="public">Public</option>
-          <option value="private">Private</option>
-          <option value="confidential">Confidential</option>
+          {#each EVENT_CLASSES as value (value)}
+            <option {value}>{CLASS_LABEL[value]}</option>
+          {/each}
         </select>
       </label>
       {#if detail?.meetingUrl}

@@ -123,6 +123,7 @@
   import Palette, { type Command } from './Palette.svelte'
   import Popover from './Popover.svelte'
   import { parseQuick } from './quick'
+  import { classMark } from './event-class'
   import ScopePrompt from './ScopePrompt.svelte'
   import {
     bookedText,
@@ -367,9 +368,6 @@
     new Map(categoryColors.map((category) => [category.name.toLowerCase(), category.color])),
   )
   const categoryColor = (name: string) => categoryColorOf.get(name.toLowerCase())
-  /** The word a non-public Event's class shows; null for a public one. */
-  const classWord = (eventClass: OccurrenceView['class']) =>
-    eventClass === 'private' ? 'Private' : eventClass === 'confidential' ? 'Confidential' : null
   /** Suggestions for the popover's Category field: configured ones plus the
    * distinct Categories already on the loaded Occurrences, case aside. */
   const categorySuggestions = $derived.by(() => {
@@ -3182,6 +3180,10 @@
 
 <svelte:window {onkeydown} {onclick} />
 
+{#snippet classLock(label: string | null)}
+  {#if label}<span class="lock" aria-hidden="true" title={label}>🔒</span>{/if}
+{/snippet}
+
 {#snippet categoryDots(categories: string[])}
   {#if categories.length}
     <span class="catdots" aria-hidden="true">
@@ -3382,7 +3384,7 @@
         {@const first = cols[bar.first]}
         {@const last = cols[bar.first + bar.span - 1]}
         {@const ghostBar = isGhost(bar.occurrence)}
-        {@const classOf = classWord(bar.occurrence.class)}
+        {@const classOf = classMark(bar.occurrence.class)}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
         <article
           class="ad"
@@ -3404,11 +3406,8 @@
             : colorOf.get(bar.occurrence.id.calendarId)}"
         >
           {@render categoryDots(bar.occurrence.categories)}
-          {#if classOf}<span class="lock" aria-hidden="true" title={classOf}>
-              🔒
-            </span>{/if}{bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter
-            ? ' ›'
-            : ''}
+          {@render classLock(classOf)}{bar.continuesBefore ? '‹' : ''}{bar.occurrence
+            .title}{bar.continuesAfter ? ' ›' : ''}
         </article>
       {/each}
     </div>
@@ -3460,7 +3459,7 @@
                 {@const from = clockText(card.start)}
                 {@const to = clockText(card.endLabel)}
                 {@const ghostly = isGhost(card.occurrence)}
-                {@const classOf = classWord(card.occurrence.class)}
+                {@const classOf = classMark(card.occurrence.class)}
                 <article
                   class="ev"
                   class:ghost={ghostly}
@@ -3503,9 +3502,7 @@
                 >
                   <div class="t">
                     {@render categoryDots(card.occurrence.categories)}
-                    {#if classOf}<span class="lock" aria-hidden="true" title={classOf}>
-                        🔒
-                      </span>{/if}
+                    {@render classLock(classOf)}
                     {#if card.occurrence.trackedEntryId !== null}<span
                         class="check"
                         title="Tracked in Clockodo"

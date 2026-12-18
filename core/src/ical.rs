@@ -242,8 +242,8 @@ pub enum Edit {
     },
 }
 
-/// An Event's visibility class, as the iCalendar `CLASS` property states
-/// it. An absent property is `Public`; a value tca does not know is
+/// An Event's class, as the iCalendar `CLASS` property states it. An
+/// absent property is `Public`; a value tca does not know is
 /// `Confidential`, the non-public catch-all, rather than being assumed
 /// public.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,7 +316,7 @@ pub enum Kind {
 
 /// The Primary's fields before an "all" edit, so the change can reach the
 /// Overrides that still mirror them.
-struct WasFields {
+struct BeforeEdit {
     summary: Option<String>,
     location: Option<String>,
     description: Option<String>,
@@ -1508,7 +1508,7 @@ impl EventResource {
             return Err(EditError::NotTimed);
         }
         let was_series = self.is_series();
-        let was = WasFields {
+        let was = BeforeEdit {
             summary: self
                 .primary()
                 .and_then(|primary| prop_line(primary, "SUMMARY"))
@@ -1601,7 +1601,7 @@ impl EventResource {
     /// EXDATEs and RECURRENCE-IDs by the Primary's shift. An Override
     /// whose own start differs from its RECURRENCE-ID keeps its times;
     /// one that merely mirrors the Occurrence's times moves with them.
-    fn reach_overrides(&mut self, changes: &Changes, was: &WasFields) -> Result<(), EditError> {
+    fn reach_overrides(&mut self, changes: &Changes, was: &BeforeEdit) -> Result<(), EditError> {
         let shift = match (changes.times, was.times) {
             (Some((start, end)), Some((was_start, was_end))) => {
                 Some((start - was_start, end - start - (was_end - was_start)))
@@ -2386,21 +2386,25 @@ impl EventResource {
         Some((start, end))
     }
 
+    /// The Override component naming `recurrence_id`, if any: the
+    /// component whose own properties a per-Occurrence read prefers.
+    fn occurrence(&self, recurrence_id: &str) -> Option<&IcalCst<'static>> {
+        if recurrence_id.is_empty() {
+            return None;
+        }
+        self.vevents().find(|event| {
+            prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
+                line.raw_value_str()
+                    .trim()
+                    .eq_ignore_ascii_case(recurrence_id.trim())
+            })
+        })
+    }
+
     /// The LOCATION text of the Occurrence `recurrence_id` names (its
     /// Override's when it has one), or of the Primary when it is empty.
     pub fn location(&self, recurrence_id: &str) -> Option<String> {
-        let component = if recurrence_id.is_empty() {
-            None
-        } else {
-            self.vevents().find(|event| {
-                prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
-                    line.raw_value_str()
-                        .trim()
-                        .eq_ignore_ascii_case(recurrence_id.trim())
-                })
-            })
-        };
-        component
+        self.occurrence(recurrence_id)
             .or_else(|| self.edited())?
             .prop::<LOCATION>()
             .map(|location| location.0.into_owned())
@@ -2411,18 +2415,7 @@ impl EventResource {
     /// CATEGORIES line is flattened, trimmed, emptied and de-duplicated
     /// case-insensitively (the first spelling wins), in written order.
     pub fn categories(&self, recurrence_id: &str) -> Vec<String> {
-        let component = if recurrence_id.is_empty() {
-            None
-        } else {
-            self.vevents().find(|event| {
-                prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
-                    line.raw_value_str()
-                        .trim()
-                        .eq_ignore_ascii_case(recurrence_id.trim())
-                })
-            })
-        };
-        match component {
+        match self.occurrence(recurrence_id) {
             Some(component) if prop_line(component, "CATEGORIES").is_some() => {
                 categories_in(component)
             }
@@ -2435,18 +2428,7 @@ impl EventResource {
     /// Override's own CLASS when that writes one, else the Primary's, else
     /// Public. A value tca does not know reads as Confidential.
     pub fn class(&self, recurrence_id: &str) -> EventClass {
-        let component = if recurrence_id.is_empty() {
-            None
-        } else {
-            self.vevents().find(|event| {
-                prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
-                    line.raw_value_str()
-                        .trim()
-                        .eq_ignore_ascii_case(recurrence_id.trim())
-                })
-            })
-        };
-        match component {
+        match self.occurrence(recurrence_id) {
             Some(component) => class_in(component)
                 .or_else(|| self.primary().and_then(class_in))
                 .unwrap_or_default(),
@@ -2474,17 +2456,7 @@ impl EventResource {
     /// The DESCRIPTION text of the Occurrence `recurrence_id` names (its
     /// Override's when it has one), or of the Primary when it is empty.
     pub fn description(&self, recurrence_id: &str) -> Option<String> {
-        let component = if recurrence_id.is_empty() {
-            None
-        } else {
-            self.vevents().find(|event| {
-                prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
-                    line.raw_value_str()
-                        .trim()
-                        .eq_ignore_ascii_case(recurrence_id.trim())
-                })
-            })
-        };
+        let component = self.occurrence(recurrence_id);
         // The Override's own line when it has one, else the Series'. An
         // explicit blank line means the user cleared it: no fallback.
         // Whitespace-only counts as blank, on either path.

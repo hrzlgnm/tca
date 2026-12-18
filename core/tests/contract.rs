@@ -3063,6 +3063,41 @@ fn update_event_round_trips_the_class_at_every_scope() {
     assert_eq!(read(&f, weekly, overridden), json!("public"));
     assert_eq!(read(&f, weekly, Some("20261215T100000Z")), json!("private"));
 
+    // This and following: the Split tail's Primary carries the new class.
+    edit(
+        &mut f,
+        weekly,
+        Some("20261229T100000Z"),
+        Scope::ThisAndFollowing,
+        EventClass::Confidential,
+    )
+    .unwrap();
+    let range = json_of(
+        contract::get_range(
+            &f.store,
+            &RangeQuery {
+                from_date: "2026-12-14".into(),
+                to_date: "2027-01-10".into(),
+                calendar_ids: vec![f.cal.raw()],
+                display_zone: "UTC".into(),
+                include_time_entries: false,
+            },
+        )
+        .unwrap(),
+    );
+    let class_at = |instant: &str| {
+        range["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|one| one["start"]["instantUtc"] == json!(instant))
+            .unwrap_or_else(|| panic!("{instant} in {range}"))["class"]
+            .clone()
+    };
+    assert_eq!(class_at("2026-12-15T10:00:00Z"), json!("private"));
+    assert_eq!(class_at("2026-12-22T11:00:00Z"), json!("public"));
+    assert_eq!(class_at("2027-01-05T10:00:00Z"), json!("confidential"));
+
     let err = contract::update_event(
         &mut f.store,
         &id(f.cal, weekly, None),
