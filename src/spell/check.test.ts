@@ -1,0 +1,67 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+import { expect, test } from 'vitest'
+import {
+  checkText,
+  mergeSuggestions,
+  replaceCodePoints,
+  sliceCodePoints,
+  spanIsSkipped,
+} from './check'
+
+const flagged = (text: string) => checkText(text).map((misspelling) => misspelling.word)
+
+test('a word either bundled dictionary knows is not flagged', () => {
+  // English from en_US, German from de_DE: checked as one union, no guessing.
+  expect(flagged('The house is schön')).toEqual([])
+})
+
+test('a word in neither dictionary is flagged with suggestions', () => {
+  const [first] = checkText('recieve')
+  expect(first.word).toBe('recieve')
+  expect(first.suggestions.length).toBeGreaterThan(0)
+})
+
+test('identifiers, URLs, addresses, times, dates and numbers are left alone', () => {
+  expect(
+    flagged('https://example.com a@b.de 12:30 2026-12-18 127.0.0.1 foo_bar a/b 42 www.example.org'),
+  ).toEqual([])
+})
+
+test('hyphenated words are checked part by part', () => {
+  expect(flagged('well-known')).toEqual([])
+  expect(flagged('qwertzuiop-known')).toEqual(['qwertzuiop'])
+})
+
+test('a model span over an identifier is skipped like a dictionary token', () => {
+  expect(spanIsSkipped('see https://example.com now', 6, 10)).toBe(true)
+  expect(spanIsSkipped('mail a@b.de today', 5, 9)).toBe(true)
+  expect(spanIsSkipped('Das Huas', 4, 8)).toBe(false)
+})
+
+test('spans are character indices, so astral characters do not shift them', () => {
+  const [first] = checkText('😀 Qwertzuiop')
+  // The emoji is one character (two UTF-16 units) plus the space.
+  expect(first.start).toBe(2)
+  expect(sliceCodePoints('😀 Qwertzuiop', first.start, first.end)).toBe('Qwertzuiop')
+})
+
+test('replaceCodePoints edits exactly the span it was given', () => {
+  expect(replaceCodePoints('😀 Qwertzuiop!', 2, 12, 'Quartz')).toBe('😀 Quartz!')
+})
+
+test('German suggestions come first, de-duplicated case-insensitively, then English', () => {
+  expect(mergeSuggestions(['Haus', 'das'], ['house', 'Das', 'Haus'], 'Qwertz')).toEqual([
+    'Haus',
+    'Das',
+    'House',
+  ])
+})
+
+test('suggestions are capped and cased like the typed word', () => {
+  const many = ['one', 'two', 'three', 'four', 'five', 'six', 'seven']
+  expect(mergeSuggestions(many, [], 'qwertz')).toHaveLength(6)
+  expect(mergeSuggestions(['haus'], [], 'QWERTZ')).toEqual(['HAUS'])
+  expect(mergeSuggestions(['haus'], [], 'Qwertz')).toEqual(['Haus'])
+})

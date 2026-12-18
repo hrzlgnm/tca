@@ -1,0 +1,351 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+// Inline spelling suggestions for a single-line text input (ADR 0009):
+// dictionary suggestions immediately, an optional local model's when it
+// answers, painted as underlines in a mirrored-text overlay beneath the
+// (transparent-text) input. It is an attachment so callers keep their own
+// input markup, styling and bindings; accepting a suggestion only edits the
+// input's value and fires its normal input event.
+
+import type { Attachment } from 'svelte/attachments'
+import { checkSpelling, type SpellingSuggestion } from '../api'
+import {
+  checkText,
+  codePointLength,
+  replaceCodePoints,
+  sliceCodePoints,
+  spanIsSkipped,
+} from './check'
+
+/** How long typing settles before the optional model is asked. */
+const MODEL_DEBOUNCE_MS = 400
+
+interface Flag {
+  /** Character (code point) indices, like the core's. */
+  start: number
+  end: number
+  word: string
+  suggestions: string[]
+}
+
+let optionIds = 0
+
+/** Styles the overlay and menu once per document. */
+function ensureStyles(): void {
+  if (document.querySelector('style[data-spellcheck]')) return
+  const style = document.createElement('style')
+  style.dataset.spellcheck = ''
+  style.textContent = `
+.spell-field { position: relative; display: block; width: 100%; }
+.spell-field > input { position: relative; z-index: 1; }
+.spell-field > input::placeholder { color: var(--muted); opacity: 1; -webkit-text-fill-color: var(--muted); }
+.spell-mirror {
+  position: absolute; inset: 0; z-index: 0; overflow: hidden;
+  pointer-events: none; white-space: pre; color: transparent;
+}
+.spell-mirror .spell-flag { text-decoration: underline wavy var(--danger); text-underline-offset: 2px; }
+.spell-menu {
+  position: absolute; z-index: 2; margin: 4px 0 0; padding: 4px; list-style: none;
+  min-width: 120px; max-width: 280px; overflow: auto; max-height: 180px;
+  background: var(--surface); color: var(--fg);
+  border: 1px solid var(--line2); border-radius: 8px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+}
+.spell-menu [role='option'] {
+  padding: 4px 8px; border-radius: 6px; font-size: 13px; cursor: pointer;
+}
+.spell-menu [role='option'][aria-selected='true'] { background: var(--line); }
+.spell-menu .spell-ignore { color: var(--muted); }
+`
+  document.head.append(style)
+}
+
+/** The core's suggestion spans, as flags over the current text. */
+function toFlags(text: string, suggestions: SpellingSuggestion[]): Flag[] {
+  return suggestions
+    .filter((suggestion) => !spanIsSkipped(text, suggestion.start, suggestion.end))
+    .map((suggestion) => ({
+      start: suggestion.start,
+      end: suggestion.end,
+      word: sliceCodePoints(text, suggestion.start, suggestion.end),
+      suggestions: [suggestion.replacement],
+    }))
+}
+
+/** Character index -> UTF-16 index, for selection APIs. */
+function unitIndex(text: string, codePointIndex: number): number {
+  return [...text].slice(0, codePointIndex).join('').length
+}
+
+export const spellcheck: Attachment<HTMLInputElement> = (input) => {
+  ensureStyles()
+
+  const field = document.createElement('span')
+  field.className = 'spell-field'
+  const mirror = document.createElement('span')
+  mirror.className = 'spell-mirror'
+  mirror.setAttribute('aria-hidden', 'true')
+  const menu = document.createElement('ul')
+  menu.className = 'spell-menu'
+  menu.setAttribute('role', 'listbox')
+  menu.id = `spell-menu-${++optionIds}`
+  menu.hidden = true
+
+  // Re-parenting drops focus: remember it first, then restore it (and the
+  // selection) for the attachments and bindings that focused the field
+  // before this one.
+  const hadFocus = document.activeElement === input
+  const selection: [number | null, number | null] = [input.selectionStart, input.selectionEnd]
+  input.before(field)
+  field.append(mirror, input, menu)
+  if (hadFocus) {
+    input.focus()
+    if (selection[0] !== null) input.setSelectionRange(selection[0], selection[1] ?? selection[0])
+  }
+
+  // Session state: dismissals last as long as this field's attachment.
+  const dismissed = new Set<string>()
+  /** The model's flags for the current text, or null while it has none. */
+  let fromModel: Flag[] | null = null
+  let opened: Flag | null = null
+  let active = 0
+  let debounce: ReturnType<typeof setTimeout> | undefined
+  let sequence = 0
+  let inFlight = false
+  let queued = false
+
+  const originalTextFill = input.style.webkitTextFillColor
+  const originalCaret = input.style.caretColor
+  input.style.webkitTextFillColor = 'transparent'
+  input.style.caretColor = getComputedStyle(input).color
+
+  const flags = (): Flag[] => {
+    const source = fromModel ?? checkText(input.value)
+    return source.filter((flag) => !dismissed.has(flag.word.toLocaleLowerCase()))
+  }
+
+  function styleMirror(): void {
+    const style = getComputedStyle(input)
+    mirror.style.font = style.font
+    mirror.style.letterSpacing = style.letterSpacing
+    mirror.style.lineHeight = style.lineHeight
+    mirror.style.padding = style.padding
+    mirror.style.borderWidth = style.borderWidth
+    mirror.style.borderStyle = style.borderStyle
+    mirror.style.boxSizing = style.boxSizing
+    mirror.style.textAlign = style.textAlign
+    mirror.style.textIndent = style.textIndent
+    mirror.style.direction = style.direction
+  }
+
+  function render(): void {
+    const characters = [...input.value]
+    const shown = flags()
+    mirror.replaceChildren()
+    let cursor = 0
+    for (const flag of shown) {
+      if (flag.start < cursor || flag.end > characters.length) continue
+      if (flag.start > cursor) mirror.append(characters.slice(cursor, flag.start).join(''))
+      const span = document.createElement('span')
+      span.className = 'spell-flag'
+      span.dataset.start = String(flag.start)
+      span.textContent = characters.slice(flag.start, flag.end).join('')
+      mirror.append(span)
+      cursor = flag.end
+    }
+    if (cursor < characters.length) mirror.append(characters.slice(cursor).join(''))
+  }
+
+  function close(): void {
+    opened = null
+    active = 0
+    menu.hidden = true
+    menu.replaceChildren()
+    input.removeAttribute('aria-expanded')
+    input.removeAttribute('aria-activedescendant')
+    input.removeAttribute('aria-controls')
+  }
+
+  function renderMenu(): void {
+    if (!opened) {
+      close()
+      return
+    }
+    const options = [
+      ...opened.suggestions.map((suggestion) => ({ label: suggestion, ignore: false })),
+      { label: 'Ignore', ignore: true },
+    ]
+    menu.replaceChildren(
+      ...options.map((option, index) => {
+        const item = document.createElement('li')
+        item.id = `${menu.id}-${index}`
+        item.setAttribute('role', 'option')
+        item.setAttribute('aria-selected', String(index === active))
+        if (option.ignore) item.className = 'spell-ignore'
+        item.textContent = option.label
+        // Keep focus in the input while clicking the menu.
+        item.addEventListener('mousedown', (event) => event.preventDefault())
+        item.addEventListener('click', () => choose(index))
+        return item
+      }),
+    )
+    menu.hidden = false
+    input.setAttribute('aria-expanded', 'true')
+    input.setAttribute('aria-controls', menu.id)
+    input.setAttribute('aria-activedescendant', `${menu.id}-${active}`)
+
+    const span = mirror.querySelector<HTMLElement>(`[data-start="${opened.start}"]`)
+    const width = field.clientWidth
+    const left = Math.max(0, Math.min(span?.offsetLeft ?? 0, width - menu.offsetWidth))
+    menu.style.left = `${left}px`
+    menu.style.top = `${input.offsetTop + input.offsetHeight}px`
+  }
+
+  function open(flag: Flag): void {
+    opened = flag
+    active = 0
+    renderMenu()
+  }
+
+  function choose(index: number): void {
+    if (!opened) return
+    if (index >= opened.suggestions.length) {
+      dismiss(opened)
+      return
+    }
+    const replacement = opened.suggestions[index]
+    const { start, end } = opened
+    close()
+    input.value = replaceCodePoints(input.value, start, end, replacement)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    const caret = unitIndex(input.value, start + codePointLength(replacement))
+    input.setSelectionRange(caret, caret)
+    input.focus()
+  }
+
+  function dismiss(flag: Flag): void {
+    dismissed.add(flag.word.toLocaleLowerCase())
+    close()
+    render()
+  }
+
+  /** The next flagged word after the caret, wrapping around. */
+  function nextFlag(): Flag | null {
+    const shown = flags()
+    if (!shown.length) return null
+    const caret = codePointLength(input.value.slice(0, input.selectionStart ?? 0))
+    return shown.find((flag) => flag.start > caret) ?? shown[0]
+  }
+
+  function onInput(): void {
+    // The model's answer was for older text: back to the dictionary until
+    // the debounced check answers for this one.
+    fromModel = null
+    render()
+    scheduleModel()
+  }
+
+  function onScroll(): void {
+    mirror.scrollLeft = input.scrollLeft
+  }
+
+  function onClick(): void {
+    const caret = codePointLength(input.value.slice(0, input.selectionStart ?? 0))
+    const flag = flags().find((candidate) => candidate.start <= caret && caret <= candidate.end)
+    if (flag) open(flag)
+    else close()
+  }
+
+  function onKeydown(event: KeyboardEvent): void {
+    if (event.ctrlKey && event.key === '.') {
+      event.preventDefault()
+      const flag = nextFlag()
+      if (!flag) return
+      input.setSelectionRange(unitIndex(input.value, flag.start), unitIndex(input.value, flag.end))
+      open(flag)
+      return
+    }
+    if (!opened) return
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const count = opened.suggestions.length + 1
+      active = (active + (event.key === 'ArrowDown' ? 1 : count - 1)) % count
+      renderMenu()
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      event.stopPropagation()
+      choose(active)
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      dismiss(opened)
+    }
+  }
+
+  function onBlur(): void {
+    close()
+  }
+
+  function scheduleModel(): void {
+    clearTimeout(debounce)
+    debounce = setTimeout(runModel, MODEL_DEBOUNCE_MS)
+  }
+
+  async function runModel(): Promise<void> {
+    if (inFlight) {
+      queued = true
+      return
+    }
+    inFlight = true
+    const text = input.value
+    const current = ++sequence
+    let answer: SpellingSuggestion[] | null = null
+    try {
+      answer = await checkSpelling(text)
+    } catch {
+      // An unreachable core is the no-model case: the dictionary's stay.
+    }
+    inFlight = false
+    // Discard answers for text that is no longer current.
+    if (current === sequence && input.value === text) {
+      fromModel = answer === null ? null : toFlags(text, answer)
+      render()
+      const stillOpen = opened && flags().find((flag) => flag.start === opened?.start)
+      if (opened) {
+        if (stillOpen) open(stillOpen)
+        else close()
+      }
+    }
+    if (queued) {
+      queued = false
+      scheduleModel()
+    }
+  }
+
+  const onResize = () => styleMirror()
+
+  styleMirror()
+  render()
+  input.addEventListener('input', onInput)
+  input.addEventListener('scroll', onScroll)
+  input.addEventListener('click', onClick)
+  input.addEventListener('keydown', onKeydown)
+  input.addEventListener('blur', onBlur)
+  window.addEventListener('resize', onResize)
+
+  return () => {
+    clearTimeout(debounce)
+    sequence++
+    input.removeEventListener('input', onInput)
+    input.removeEventListener('scroll', onScroll)
+    input.removeEventListener('click', onClick)
+    input.removeEventListener('keydown', onKeydown)
+    input.removeEventListener('blur', onBlur)
+    window.removeEventListener('resize', onResize)
+    close()
+    input.style.webkitTextFillColor = originalTextFill
+    input.style.caretColor = originalCaret
+    field.replaceWith(input)
+  }
+}

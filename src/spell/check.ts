@@ -1,0 +1,156 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+// Dictionary-first spelling checks (ADR 0009): bundled Hunspell de_DE and
+// en_US dictionaries, checked synchronously in the UI. Never a system
+// dictionary, and never a language guess: a word is fine if either
+// dictionary knows it, and suggestions are merged de_DE first.
+
+import nspell from 'nspell'
+import deAff from './dictionaries/de_DE/index.aff?raw'
+import deDic from './dictionaries/de_DE/index.dic?raw'
+import enAff from './dictionaries/en_US/index.aff?raw'
+import enDic from './dictionaries/en_US/index.dic?raw'
+
+/** At most this many suggestions per flagged word. */
+const MAX_SUGGESTIONS = 6
+
+/** A flagged word: where it is in the text and what to offer instead. */
+export interface Misspelling {
+  /** Character index of the word's first character. */
+  start: number
+  /** Character index just past the word's last character. */
+  end: number
+  word: string
+  suggestions: string[]
+}
+
+interface Dictionaries {
+  de: nspell
+  en: nspell
+}
+
+let dictionaries: Dictionaries | undefined
+
+/** Parses the bundled dictionaries once, on first use, not at import. */
+function bundled(): Dictionaries {
+  dictionaries ??= {
+    de: nspell(deAff, deDic),
+    en: nspell(enAff, enDic),
+  }
+  return dictionaries
+}
+
+/** Checks the text against both dictionaries; spans are character indices. */
+export function checkText(text: string): Misspelling[] {
+  const { de, en } = bundled()
+  const found: Misspelling[] = []
+  for (const chunk of chunks(text)) {
+    // Identifiers, URLs, addresses, times, dates and numbers: not prose,
+    // never flagged (both paths share this skip list).
+    if (skippable(chunk.text)) continue
+    for (const part of hyphenParts(chunk.text)) {
+      for (const token of part.text.matchAll(/[\p{L}][\p{L}\p{M}'’]*/gu)) {
+        const word = token[0]
+        if (de.correct(word) || en.correct(word)) continue
+        // The contract counts characters (code points), as Rust does, not
+        // UTF-16 code units, so astral characters before a word don't shift it.
+        const start = codePointLength(text.slice(0, chunk.start + part.start + (token.index ?? 0)))
+        found.push({
+          start,
+          end: start + codePointLength(word),
+          word,
+          suggestions: mergeSuggestions(de.suggest(word), en.suggest(word), word),
+        })
+      }
+    }
+  }
+  return found
+}
+
+/** A string's length in characters (code points), not UTF-16 code units. */
+export function codePointLength(text: string): number {
+  return [...text].length
+}
+
+/** Slices by character index, matching the core's Rust char indices. */
+export function sliceCodePoints(text: string, start: number, end: number): string {
+  return [...text].slice(start, end).join('')
+}
+
+/** Replaces a character-index span, matching the core's Rust char indices. */
+export function replaceCodePoints(
+  text: string,
+  start: number,
+  end: number,
+  replacement: string,
+): string {
+  const characters = [...text]
+  return characters.slice(0, start).join('') + replacement + characters.slice(end).join('')
+}
+
+/** A chunk of non-space text, with where it starts in the whole text. */
+function* chunks(text: string): Generator<{ text: string; start: number }> {
+  for (const match of text.matchAll(/\S+/g)) {
+    yield { text: match[0], start: match.index ?? 0 }
+  }
+}
+
+/** `www.example.com` and the like are names, not words to correct. */
+function looksLikeDomain(chunk: string): boolean {
+  return /^[\p{L}\d-]+(\.[\p{L}\d-]+)+\.?$/u.test(chunk) && /\.[\p{L}]{2,}\.?$/u.test(chunk)
+}
+
+/** Whether this chunk of non-space text is prose to check at all. */
+function skippable(chunk: string): boolean {
+  return /[\d@_/]|:\/\//.test(chunk) || looksLikeDomain(chunk)
+}
+
+/** Whether the chunk containing a span is one to leave alone (model path). */
+export function spanIsSkipped(text: string, start: number, end: number): boolean {
+  const characters = [...text]
+  let from = start
+  while (from > 0 && !/\s/.test(characters[from - 1])) from--
+  let to = end
+  while (to < characters.length && !/\s/.test(characters[to])) to++
+  return skippable(characters.slice(from, to).join(''))
+}
+
+/** Splits a chunk on hyphens, keeping each part's offset in the chunk. */
+function* hyphenParts(chunk: string): Generator<{ text: string; start: number }> {
+  let start = 0
+  for (const part of chunk.split('-')) {
+    yield { text: part, start }
+    start += part.length + 1
+  }
+}
+
+/**
+ * The dictionary suggestions for a word: de_DE first, then en_US,
+ * case-insensitively de-duplicated, capped, and cased like the typed word.
+ */
+export function mergeSuggestions(german: string[], english: string[], word: string): string[] {
+  const seen = new Set<string>()
+  const merged: string[] = []
+  for (const suggestion of [...german, ...english]) {
+    const key = suggestion.toLocaleLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(matchCase(suggestion, word))
+    if (merged.length === MAX_SUGGESTIONS) break
+  }
+  return merged
+}
+
+/** A correction in the casing the user typed: ALL CAPS, Capitalised or plain. */
+function matchCase(suggestion: string, word: string): string {
+  if (!suggestion) return suggestion
+  if (word === word.toLocaleUpperCase() && word !== word.toLocaleLowerCase()) {
+    return suggestion.toLocaleUpperCase()
+  }
+  const rest = word.slice(1)
+  if (word[0] === word[0].toLocaleUpperCase() && rest === rest.toLocaleLowerCase() && rest !== '') {
+    return suggestion[0].toLocaleUpperCase() + suggestion.slice(1)
+  }
+  return suggestion
+}

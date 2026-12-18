@@ -1,0 +1,119 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
+import { afterEach, expect, test, vi } from 'vitest'
+import type { SpellingSuggestion } from '../api'
+import { spellcheck } from './spellcheck'
+
+const cleanups: (() => void)[] = []
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup()
+  document.body.innerHTML = ''
+  clearMocks()
+  vi.useRealTimers()
+})
+
+function field(value = ''): { input: HTMLInputElement; cleanup: () => void } {
+  document.body.innerHTML = '<input aria-label="Title" />'
+  const input = document.querySelector('input')!
+  input.value = value
+  const cleanup = spellcheck(input) as () => void
+  cleanups.push(cleanup)
+  input.dispatchEvent(new Event('input'))
+  return { input, cleanup }
+}
+
+const flags = (input: HTMLInputElement) =>
+  [...input.parentElement!.querySelectorAll('.spell-flag')].map((span) => span.textContent)
+
+const menu = (input: HTMLInputElement) =>
+  input.parentElement!.querySelector('.spell-menu') as HTMLElement
+
+const options = (input: HTMLInputElement) =>
+  [...menu(input).querySelectorAll('[role="option"]')].map((option) => option.textContent)
+
+function open(input: HTMLInputElement): void {
+  input.setSelectionRange(4, 4)
+  input.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+}
+
+test('misspellings are underlined while typing', () => {
+  const { input } = field('Das Haus is recieve')
+  expect(flags(input)).toEqual(['recieve'])
+})
+
+test('accepting a suggestion replaces exactly the flagged span and fires input', () => {
+  const { input } = field('Das recieve Haus')
+  open(input)
+  expect(menu(input).hidden).toBe(false)
+  const first = menu(input).querySelector('[role="option"]') as HTMLElement
+  const replacement = first.textContent
+  let seen = ''
+  input.addEventListener('input', () => (seen = input.value))
+  first.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  expect(input.value).toBe(`Das ${replacement} Haus`)
+  expect(seen).toBe(input.value)
+})
+
+test('Ctrl+. reaches the next flagged word and the keyboard accepts', () => {
+  const { input } = field('recieve helo')
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: '.', ctrlKey: true, bubbles: true }))
+  expect(menu(input).hidden).toBe(false)
+  const first = options(input)[0]
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  expect(input.value.startsWith(first!)).toBe(true)
+})
+
+test('a dismissed word stays as written for the session', () => {
+  const { input } = field('recieve')
+  open(input)
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  input.dispatchEvent(new Event('input'))
+  expect(flags(input)).toEqual([])
+})
+
+test('an answer for superseded text is discarded', async () => {
+  vi.useFakeTimers()
+  const calls: { resolve: (answer: SpellingSuggestion[] | null) => void }[] = []
+  mockIPC(
+    () =>
+      new Promise((resolve) => {
+        calls.push({ resolve: resolve as (answer: SpellingSuggestion[] | null) => void })
+      }),
+  )
+  const { input } = field('recieve')
+  await vi.advanceTimersByTimeAsync(400)
+  expect(calls).toHaveLength(1)
+
+  input.value = 'recieve x'
+  input.dispatchEvent(new Event('input'))
+  await vi.advanceTimersByTimeAsync(400)
+  // One in flight per field: the second check waits its turn.
+  expect(calls).toHaveLength(1)
+
+  calls[0].resolve([{ start: 0, end: 7, replacement: 'Old' }])
+  await vi.advanceTimersByTimeAsync(400)
+  expect(calls).toHaveLength(2)
+
+  open(input)
+  expect(options(input)).not.toContain('Old')
+})
+
+test('the dictionary stays when no model answers', async () => {
+  vi.useFakeTimers()
+  mockIPC(() => null)
+  const { input } = field('Qwertzuiop')
+  await vi.advanceTimersByTimeAsync(400)
+  expect(flags(input)).toEqual(['Qwertzuiop'])
+})
+
+test('a model answer replaces the dictionary suggestions', async () => {
+  vi.useFakeTimers()
+  mockIPC(() => [{ start: 0, end: 7, replacement: 'receive' }])
+  const { input } = field('recieve')
+  await vi.advanceTimersByTimeAsync(400)
+  open(input)
+  expect(options(input)[0]).toBe('receive')
+})

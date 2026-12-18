@@ -687,6 +687,18 @@ export const dismissReminder = (
     triggerAt,
   })
 
+/** A proposed replacement for a flagged span, as character indices. */
+export interface SpellingSuggestion {
+  start: number
+  end: number
+  replacement: string
+}
+
+/** The optional local model's suggestions for the text, or null when no
+ * model is configured or it could not answer: the dictionary's stay then. */
+export const checkSpelling = (text: string) =>
+  invoke<SpellingSuggestion[] | null>('check_spelling', { text })
+
 /** The core's events. Each says only what changed; re-pull after it. */
 export const CoreEvent = {
   calendarChanged: 'calendarChanged',
