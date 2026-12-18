@@ -14,7 +14,7 @@ The Event form's Class and Category choices made the case: a bare `<select>` loo
 ## Consequences
 
 - The look is consistent across the week view, the popover and the Accounts and Time settings; a review checks new controls against it.
-- Styling is not a substitute for accessibility: labels, focus, roles and contrast still come first.
+- Styling is not a substitute for accessibility: labels, focus, roles and contrast still come first (ADR 0014).
 - There is no screenshot or visual regression test; the check is a person looking at the control, plus the usual frontend tests for its behaviour.
 
 ## Non-goals
