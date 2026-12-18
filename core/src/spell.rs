@@ -64,6 +64,9 @@ pub fn check(config: &Config, text: &str) -> Option<Vec<SpellingSuggestion>> {
 fn ask(config: &Config, text: &str) -> Option<Vec<SpellingSuggestion>> {
     let client = reqwest::blocking::Client::builder()
         .timeout(TIMEOUT)
+        // A proxy from the environment must not carry the field's text: this
+        // client talks to the user's own server, directly.
+        .no_proxy()
         // The configured server must not forward the field's text elsewhere.
         .redirect(reqwest::redirect::Policy::none())
         .build()

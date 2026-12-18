@@ -20,3 +20,5 @@ nd = "nd"
 # dictionaries are expected to flag.
 recieve = "recieve"
 helo = "helo"
+# A German dictionary suggestion asserted in the spell-check tests.
+reviere = "reviere"

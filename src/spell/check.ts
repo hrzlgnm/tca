@@ -141,14 +141,24 @@ function* chunks(text: string): Generator<{ text: string; start: number }> {
 
 /** `www.example.com` and the like are names, not words to correct. */
 function looksLikeDomain(chunk: string): boolean {
-  return /^[\p{L}\d-]+(\.[\p{L}\d-]+)+\.?$/u.test(chunk) && /\.[\p{L}]{2,}\.?$/u.test(chunk)
+  return /^[\p{L}\p{Nd}-]+(\.[\p{L}\p{Nd}-]+)+\.?$/u.test(chunk) && /\.[\p{L}]{2,}\.?$/u.test(chunk)
 }
 
 /** Whether this chunk of non-space text is prose to check at all. */
 function skippable(chunk: string): boolean {
-  // Sentence punctuation around a domain is not part of it.
-  const bare = chunk.replace(/^[^\p{L}\d]+|[^\p{L}\d]+$/gu, '')
-  return /[\d@_/]|:\/\//.test(chunk) || looksLikeDomain(bare)
+  return /[\p{Nd}@_/]|:\/\//u.test(chunk) || looksLikeDomain(domainCandidate(chunk))
+}
+
+/** The chunk without surrounding sentence punctuation, scanned inward once
+ * (a regex would retry the punctuation run at every position). */
+function domainCandidate(chunk: string): string {
+  const characters = [...chunk]
+  const isName = (character: string) => /[\p{L}\p{Nd}]/u.test(character)
+  let from = 0
+  let to = characters.length
+  while (from < to && !isName(characters[from])) from++
+  while (to > from && !isName(characters[to - 1])) to--
+  return characters.slice(from, to).join('')
 }
 
 /** Whether the chunk containing a span is one to leave alone (model path). */
@@ -179,16 +189,21 @@ function* hyphenParts(chunk: string): Generator<{ text: string; start: number }>
  * case-insensitively de-duplicated, capped, and cased like the typed word.
  */
 export function mergeSuggestions(german: string[], english: string[], word: string): string[] {
+  return dedupeSuggestions([...german, ...english]).map((suggestion) => matchCase(suggestion, word))
+}
+
+/** Keeps the first spelling of each suggestion (case-insensitively), capped. */
+export function dedupeSuggestions(suggestions: string[]): string[] {
   const seen = new Set<string>()
-  const merged: string[] = []
-  for (const suggestion of [...german, ...english]) {
+  const kept: string[] = []
+  for (const suggestion of suggestions) {
     const key = suggestion.toLocaleLowerCase()
     if (seen.has(key)) continue
     seen.add(key)
-    merged.push(matchCase(suggestion, word))
-    if (merged.length === MAX_SUGGESTIONS) break
+    kept.push(suggestion)
+    if (kept.length === MAX_SUGGESTIONS) break
   }
-  return merged
+  return kept
 }
 
 /** A correction in the casing the user typed: ALL CAPS, Capitalised or plain. */

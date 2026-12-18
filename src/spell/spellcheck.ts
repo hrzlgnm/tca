@@ -13,6 +13,7 @@ import { checkSpelling, type SpellingSuggestion } from '../api'
 import {
   checkText,
   codePointLength,
+  dedupeSuggestions,
   replaceCodePoints,
   sliceCodePoints,
   spanIsSkipped,
@@ -122,8 +123,27 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   let destroyed = false
 
   const flags = (): Flag[] => {
-    const source = fromModel ?? checkText(input.value)
-    return source.filter((flag) => !dismissed.has(flag.word.toLocaleLowerCase()))
+    const dictionary = checkText(input.value)
+    const shown = fromModel === null ? dictionary : mergeFlags(fromModel, dictionary)
+    return shown.filter((flag) => !dismissed.has(flag.word.toLocaleLowerCase()))
+  }
+
+  /** The model's flags with the dictionary's suggestions for the words they
+   * cover (model first, then dictionary, de-duplicated and capped), plus the
+   * dictionary flags the model did not touch. */
+  function mergeFlags(model: Flag[], dictionary: Flag[]): Flag[] {
+    const covered = (flag: Flag, word: Flag) => flag.start < word.end && word.start < flag.end
+    const merged = model.map((flag) => ({
+      ...flag,
+      suggestions: dedupeSuggestions([
+        ...(flag.suggestions ?? []),
+        ...dictionary
+          .filter((word) => covered(flag, word))
+          .flatMap((word) => suggestFor(word.word)),
+      ]),
+    }))
+    const untouched = dictionary.filter((word) => !model.some((flag) => covered(flag, word)))
+    return [...merged, ...untouched].sort((a, b) => a.start - b.start)
   }
 
   function styleMirror(): void {
@@ -212,7 +232,11 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     menu.querySelectorAll<HTMLElement>('[role="option"]').forEach((item, at) => {
       item.setAttribute('aria-selected', String(at === index))
     })
-    if (opened) input.setAttribute('aria-activedescendant', `${menu.id}-${index}`)
+    if (opened) {
+      input.setAttribute('aria-activedescendant', `${menu.id}-${index}`)
+      // Focus stays in the field, so the menu must scroll itself.
+      document.getElementById(`${menu.id}-${index}`)?.scrollIntoView?.({ block: 'nearest' })
+    }
   }
 
   function renderMenu(): void {
@@ -370,6 +394,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   }
 
   function scheduleModel(): void {
+    if (destroyed) return
     clearTimeout(debounce)
     debounce = setTimeout(runModel, MODEL_DEBOUNCE_MS)
   }
@@ -392,12 +417,23 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     if (destroyed) return
     // Discard answers for text that is no longer current.
     if (current === sequence && input.value === text) {
-      fromModel = answer === null ? null : toFlags(text, answer)
+      const modelFlags = answer === null ? null : toFlags(text, answer)
+      // A non-empty answer whose spans are all skipped is no usable answer:
+      // the dictionary's stay. An explicit empty answer adds nothing.
+      const unusable = answer !== null && answer.length > 0 && modelFlags?.length === 0
+      fromModel = unusable ? null : modelFlags
       render()
       const stillOpen = opened && flags().find((flag) => flag.start === opened?.start)
       if (opened) {
-        if (stillOpen) open(stillOpen)
-        else close()
+        if (stillOpen) {
+          // The answer may change the options under the open menu, but not
+          // the row the user already picked.
+          const chosen = active
+          open(stillOpen)
+          setActive(Math.min(chosen, (stillOpen.suggestions ?? []).length))
+        } else {
+          close()
+        }
       }
     }
     if (queued) {

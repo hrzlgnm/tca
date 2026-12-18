@@ -29,6 +29,14 @@ test('a word in neither dictionary is flagged, and suggests only when asked', ()
   expect(suggestFor('recieve').length).toBeGreaterThan(0)
 })
 
+test('the corrected dictionary headwords are accepted', () => {
+  expect(flagged('Notationssystem Außenamtssprecher nonoccurrence')).toEqual([])
+})
+
+test('Unicode decimal digits mark an identifier too', () => {
+  expect(flagged('recieve٢ recieve２')).toEqual([])
+})
+
 test('identifiers, URLs, addresses, times, dates and numbers are left alone', () => {
   expect(
     flagged('https://example.com a@b.de 12:30 2026-12-18 127.0.0.1 foo_bar a/b 42 www.example.org'),

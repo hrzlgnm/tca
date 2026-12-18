@@ -225,11 +225,37 @@ test('the dictionary stays when no model answers', async () => {
   expect(flags(input)).toEqual(['Qwertzuiop'])
 })
 
-test('a model answer replaces the dictionary suggestions', async () => {
+test('a model answer merges into the dictionary suggestions', async () => {
   vi.useFakeTimers()
   mockIPC(() => [{ start: 0, end: 7, replacement: 'receive' }])
   const { input } = field('recieve')
   await vi.advanceTimersByTimeAsync(400)
   open(input)
+  // The model's first, then the dictionary's, with no case-insensitive repeats.
   expect(options(input)[0]).toBe('receive')
+  expect(options(input)).toContain('reviere')
+  expect(options(input).filter((option) => option?.toLowerCase() === 'receive')).toHaveLength(1)
+})
+
+test('a non-empty model answer that is all skipped keeps the dictionary flags', async () => {
+  vi.useFakeTimers()
+  // The span covers `12:30`, which is never checked.
+  mockIPC(() => [{ start: 8, end: 13, replacement: 'noon' }])
+  const { input } = field('recieve 12:30')
+  await vi.advanceTimersByTimeAsync(400)
+  expect(flags(input)).toEqual(['recieve'])
+})
+
+test('a model answer does not change the option already selected', async () => {
+  vi.useFakeTimers()
+  let resolveModel: ((answer: unknown) => void) | undefined
+  mockIPC(() => new Promise((resolve) => (resolveModel = resolve)))
+  const { input } = field('recieve')
+  await vi.advanceTimersByTimeAsync(400)
+  open(input)
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  const chosen = input.getAttribute('aria-activedescendant')
+  resolveModel?.([{ start: 0, end: 7, replacement: 'receive' }])
+  await vi.advanceTimersByTimeAsync(0)
+  expect(input.getAttribute('aria-activedescendant')).toBe(chosen)
 })
