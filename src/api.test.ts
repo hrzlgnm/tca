@@ -6,6 +6,7 @@ import { afterEach, expect, test } from 'vitest'
 import {
   apiError,
   bookAbsence,
+  checkSpelling,
   deleteEvent,
   getOccurrence,
   getRange,
@@ -123,4 +124,15 @@ test('a rejected mutation reads as its kind and message', async () => {
     message: 'offline',
   })
   expect(apiError(new Error('boom'))).toEqual({ kind: 'internal', message: 'Error: boom' })
+})
+
+test('the spelling check sends only the text, and takes the model answer as is', async () => {
+  const calls = record([{ start: 2, end: 5, replacement: 'Haus' }])
+  expect(await checkSpelling('Das Haus')).toEqual([{ start: 2, end: 5, replacement: 'Haus' }])
+  expect(calls).toEqual([['check_spelling', { text: 'Das Haus' }]])
+})
+
+test('no model answer reads as null', async () => {
+  record(null)
+  expect(await checkSpelling('Das Haus')).toBeNull()
 })

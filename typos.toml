@@ -8,6 +8,17 @@
 # (e.g. `docker digest to 3ba858c`), which tokenize into false positives.
 extend-ignore-re = ["\\[[0-9a-f]{7}\\]", "docker digest to [0-9a-f]+"]
 
+[files]
+# Bundled Hunspell dictionaries are word lists with their own spelling
+# (affix flags, dialect words): checking them as prose only yields noise.
+extend-exclude = ["src/spell/dictionaries/"]
+
 [default.extend-words]
 # The English ordinal suffix ("2nd"), not a typo for "and".
 nd = "nd"
+# Deliberate misspellings in the spelling tests: they are the input the
+# dictionaries are expected to flag.
+recieve = "recieve"
+helo = "helo"
+# A German dictionary suggestion asserted in the spell-check tests.
+reviere = "reviere"

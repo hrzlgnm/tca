@@ -48,6 +48,7 @@
   } from './layout'
   import Popover from './Popover.svelte'
   import TimeField from './TimeField.svelte'
+  import { spellcheck } from '../spell/spellcheck'
   import {
     allowedServices,
     choiceOfEntry,
@@ -1157,6 +1158,7 @@
       bind:value={text}
       placeholder="What did you work on?"
       {@attach focusIfIdle}
+      {@attach spellcheck}
     />
   </label>
 {/snippet}

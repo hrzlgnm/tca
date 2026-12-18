@@ -322,6 +322,17 @@ pub struct TimeEntrySnapshot {
     pub service_id: Option<i64>,
 }
 
+/// A spelling suggestion from the optional local model (ADR 0009): the
+/// span it replaces, as character indices into the submitted text, and the
+/// replacement. Structural validity is the contract; correctness is not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpellingSuggestion {
+    pub start: usize,
+    pub end: usize,
+    pub replacement: String,
+}
+
 /// An Absence's approval status in the Time tracker (#128), as the
 /// tracker assigned it: tca never sends one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

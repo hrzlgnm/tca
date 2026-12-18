@@ -10,6 +10,7 @@ mod dav;
 pub mod ical;
 pub mod intent;
 pub mod pending;
+pub mod spell;
 pub mod store;
 pub mod sync;
 pub mod tracking;
