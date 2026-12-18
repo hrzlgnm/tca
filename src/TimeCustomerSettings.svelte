@@ -27,6 +27,7 @@
 
   interface CustomerRow extends CustomerBookingPreference {
     available: boolean
+    pending: boolean
     configured: boolean
     color: TimeCustomerColorView | null
   }
@@ -49,12 +50,16 @@
 
   let preferences = $state<CustomerBookingPreference[]>([])
   let pickers = $state<Pickers | null>(null)
-  let loading = $state(true)
+  let preferencesLoading = $state(true)
+  let pickersLoading = $state(true)
   let preferencesLoaded = $state(false)
   let savingCustomer = $state<number | null>(null)
   let error = $state('')
   let pickerError = $state('')
   let reads = 0
+
+  /** Picker lists are on their way, so saved rows cannot be reconciled yet. */
+  const pickersPending = $derived(pickersLoading && !pickers)
 
   const rows = $derived.by(() => {
     const all = new Map<number, CustomerRow>()
@@ -71,16 +76,18 @@
         service: saved?.service ?? null,
         hiddenFromPicker: saved?.hiddenFromPicker ?? false,
         available: true,
+        pending: false,
         configured: !!saved,
         color: colors.get(customer.id) ?? null,
       })
     }
-    if (pickerError) {
+    if (!pickers) {
       for (const saved of preferences) {
         if (!all.has(saved.customerId)) {
           all.set(saved.customerId, {
             ...saved,
             available: false,
+            pending: pickersPending,
             configured: true,
             color: colors.get(saved.customerId) ?? null,
           })
@@ -98,6 +105,7 @@
             service: null,
             hiddenFromPicker: false,
             available: false,
+            pending: pickersPending,
             configured: false,
             color,
           })
@@ -109,35 +117,44 @@
 
   async function refresh() {
     const current = ++reads
-    loading = true
+    preferencesLoading = true
+    pickersLoading = true
     preferencesLoaded = false
-    try {
-      const saved = await getCustomerBookingPreferences()
-      if (current === reads) {
+
+    // The two reads have different sources (local store vs Clockodo-backed
+    // picker cache), so they run together and settle on their own.
+    const preferenceRead = getCustomerBookingPreferences()
+      .then((saved) => {
+        if (current !== reads) return
         preferences = saved
         preferencesLoaded = true
         error = ''
-      }
-    } catch (err) {
-      if (current === reads) {
+      })
+      .catch((err) => {
+        if (current !== reads) return
         preferencesLoaded = false
-        error = failure(err).message
-      }
-    }
-    try {
-      const currentPickers = await getClockodoPickers()
-      if (current === reads) {
+        error = `Could not load saved booking preferences: ${failure(err).message}`
+      })
+      .finally(() => {
+        if (current === reads) preferencesLoading = false
+      })
+
+    const pickerRead = getClockodoPickers()
+      .then((currentPickers) => {
+        if (current !== reads) return
         pickers = currentPickers
         pickerError = ''
-      }
-    } catch (err) {
-      if (current === reads) {
+      })
+      .catch((err) => {
+        if (current !== reads) return
         pickers = null
         pickerError = failure(err).message
-      }
-    } finally {
-      if (current === reads) loading = false
-    }
+      })
+      .finally(() => {
+        if (current === reads) pickersLoading = false
+      })
+
+    await Promise.all([preferenceRead, pickerRead])
   }
 
   onMount(() => {
@@ -231,7 +248,7 @@
     Colors and booking choices are stored on this device for this Clockodo login. Project and
     Service assignments are checked again when booking.
   </p>
-  {#if loading || colorsLoading || savingColor}
+  {#if preferencesLoading || colorsLoading || savingColor}
     <p class="loading" role="status">
       <span class="spinner" aria-hidden="true"></span>
       {savingColor
@@ -239,6 +256,12 @@
         : colorsLoading
           ? 'Loading customer colors…'
           : 'Loading customer choices…'}
+    </p>
+  {/if}
+  {#if pickersPending && !preferencesLoading}
+    <p class="loading" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      Loading current Clockodo choices…
     </p>
   {/if}
   {#if !customerColors.length && !colorsLoading && !colorStatusError}
@@ -266,7 +289,7 @@
       {#each rows as row (row.customerId)}
         <fieldset class="customer">
           <legend>{row.customer}</legend>
-          {#if !row.available}
+          {#if !row.available && !row.pending}
             <p class="hint">This Customer is no longer in Clockodo’s bookable list.</p>
           {/if}
           <label class="hidden-from-picker">
@@ -277,7 +300,7 @@
               disabled={!preferencesLoaded ||
                 (!row.available && !row.configured) ||
                 savingCustomer !== null ||
-                loading}
+                preferencesLoading}
               onchange={(event) => {
                 const checkbox = event.currentTarget
                 void save(
@@ -365,7 +388,7 @@
                     !row.available ||
                     !pickers ||
                     savingCustomer !== null ||
-                    loading}
+                    pickersLoading}
                   onchange={(event) =>
                     changeProject(row, event.currentTarget.value, event.currentTarget)}
                 >
@@ -373,7 +396,9 @@
                   <option value="no-project">No project</option>
                   {#if row.projectDefaultSet && row.projectId !== null && !hasProject(row)}
                     <option value="project:{row.projectId}">
-                      Unavailable: {row.project ?? 'saved Project'}
+                      {row.pending
+                        ? `Saved: ${row.project ?? 'Project'}`
+                        : `Unavailable: ${row.project ?? 'saved Project'}`}
                     </option>
                   {/if}
                   {#each (pickers?.projects ?? []).filter((project) => project.customerId === row.customerId) as project (project.id)}
@@ -386,7 +411,7 @@
                   type="button"
                   class="clear"
                   aria-label="Clear Project default for {row.customer}"
-                  disabled={savingCustomer !== null || loading}
+                  disabled={savingCustomer !== null || preferencesLoading || pickersLoading}
                   onclick={() =>
                     save(row.customerId, () => clearCustomerBookingProjectDefault(row.customerId))}
                 >
@@ -403,14 +428,16 @@
                     !row.available ||
                     !pickers ||
                     savingCustomer !== null ||
-                    loading}
+                    pickersLoading}
                   onchange={(event) =>
                     changeService(row, event.currentTarget.value, event.currentTarget)}
                 >
                   <option value="unset">No default</option>
                   {#if row.serviceId !== null && !hasService(row)}
                     <option value="service:{row.serviceId}">
-                      Unavailable: {row.service ?? 'saved Service'}
+                      {row.pending
+                        ? `Saved: ${row.service ?? 'Service'}`
+                        : `Unavailable: ${row.service ?? 'saved Service'}`}
                     </option>
                   {/if}
                   {#each pickers?.services ?? [] as service (service.id)}
@@ -423,7 +450,7 @@
                   type="button"
                   class="clear"
                   aria-label="Clear Service default for {row.customer}"
-                  disabled={savingCustomer !== null || loading}
+                  disabled={savingCustomer !== null || preferencesLoading || pickersLoading}
                   onclick={() =>
                     save(row.customerId, () => clearCustomerBookingServiceDefault(row.customerId))}
                 >
@@ -435,7 +462,7 @@
         </fieldset>
       {/each}
     </div>
-  {:else if !loading && !pickerError}
+  {:else if !preferencesLoading && !pickersLoading && !pickerError}
     <p class="hint">No bookable Customers are available.</p>
   {/if}
 </section>
