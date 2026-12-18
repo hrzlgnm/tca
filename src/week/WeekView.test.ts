@@ -353,6 +353,62 @@ test('an older preload answer does not replace a newer one', async () => {
   expect(screen.queryByRole('article', { name: /Older/ })).toBeNull()
 })
 
+test('a cached week narrows to that week, so an off-week Event cannot stay selected', async () => {
+  const retro = timed('Retro', '2026-12-22T09:00:00Z', '2026-12-22T10:00:00Z')
+  const { queries } = serve((query) =>
+    query.fromDate === '2026-11-30'
+      ? [standup(), retro]
+      : query.fromDate === '2026-12-14'
+        ? [standup()]
+        : [],
+  )
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await vi.waitFor(() => expect(queries).toHaveLength(2))
+
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  expect(document.querySelector('.status b')?.textContent).toBe('Standup')
+
+  // The cached month holds Retro too, but the shown week must not keep
+  // Standup selected and deletable from off screen.
+  await fireEvent.keyDown(window, { key: 'l' })
+  expect(await screen.findByRole('button', { name: /W52/ })).toBeTruthy()
+  expect(document.querySelector('.status b')).toBeNull()
+})
+
+test('a pending category-colour read still applies after a cached week switch', async () => {
+  let releaseColors!: () => void
+  const colorsGate = new Promise<void>((resolve) => (releaseColors = resolve))
+  const work = (title: string, start: string, end: string) => ({
+    ...timed(title, start, end),
+    categories: ['Work'],
+  })
+  serve(
+    (query) =>
+      query.fromDate === '2026-11-30'
+        ? [
+            work('Standup', '2026-12-14T09:00:00Z', '2026-12-14T09:15:00Z'),
+            work('Retro', '2026-12-22T09:00:00Z', '2026-12-22T10:00:00Z'),
+          ]
+        : query.fromDate === '2026-12-14'
+          ? [work('Standup', '2026-12-14T09:00:00Z', '2026-12-14T09:15:00Z')]
+          : [],
+    { get_category_colors: () => colorsGate.then(() => [{ name: 'Work', color: '#ff0000' }]) },
+  )
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await vi.waitFor(() => expect(document.querySelectorAll('.catdot')).toHaveLength(1))
+
+  // The switch is served from the cache while the colour read is in flight:
+  // it must not orphan that read.
+  await fireEvent.keyDown(window, { key: 'l' })
+  expect(await screen.findByRole('button', { name: /W52/ })).toBeTruthy()
+  releaseColors()
+  await vi.waitFor(() =>
+    expect(document.querySelector('.catdot')?.getAttribute('style')).toContain('#ff0000'),
+  )
+})
+
 test('calendarChanged drops the preload, so the shown week is read again', async () => {
   const { queries } = serve(() => [])
   render(WeekView, { zone: 'UTC' })

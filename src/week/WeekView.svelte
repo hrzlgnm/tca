@@ -487,6 +487,25 @@
     }
   }
 
+  /** The Occurrences a week read would hold: only those touching the week,
+   * so a cached month never widens what can be selected or acted on. */
+  function withinWeek(list: OccurrenceView[], week: IsoDate[]): OccurrenceView[] {
+    return list.filter((occurrence) => touchesDays(occurrence, week, zone).length > 0)
+  }
+
+  /** Bumped by every category-colour read: an older answer is dropped, but a
+   * week switch (which bumps `loads`) does not own these reads. */
+  let colorReads = 0
+  async function readCategoryColors() {
+    const read = ++colorReads
+    try {
+      const colors = await getCategoryColors()
+      if (read === colorReads && Array.isArray(colors)) categoryColors = colors
+    } catch {
+      // A failed read keeps the colours already shown.
+    }
+  }
+
   /** Paints a week's data: the core's answer, live or preloaded. */
   function paint(range: RangeView) {
     occurrences = range.occurrences
@@ -506,11 +525,11 @@
     // A week the preload fully covers paints at once, with no round trip.
     const cached = preloadedMonth
     if (cached && cached.from <= week[0] && cached.to >= week[6]) {
-      paint(cached.range)
+      paint({ ...cached.range, occurrences: withinWeek(cached.range.occurrences, week) })
       return
     }
     try {
-      const colors = getCategoryColors().catch(() => null)
+      void readCategoryColors()
       const listed = await listCalendars()
       const range = await getRange({
         fromDate: week[0],
@@ -524,8 +543,6 @@
       calendarsLoaded = true
       paint(range)
       void preloadMonth(anchor)
-      const read = await colors
-      if (current === loads && Array.isArray(read)) categoryColors = read
     } catch (err) {
       if (current === loads) error = apiError(err).message
     }
