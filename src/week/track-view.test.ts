@@ -127,6 +127,8 @@ interface Served {
   pickersError?: unknown
   /** Holds picker answers until resolved (#243). */
   pickersGate?: Promise<void>
+  /** Holds picker answers in call order, instead of `pickersGate` (#254). */
+  pickersGates?: Promise<void>[]
   preferences?: unknown[]
   preferencesError?: unknown
   /** Holds preference answers until resolved (#243). */
@@ -236,7 +238,13 @@ function serve(served: Served) {
               subprojects: [],
               services: [{ id: 5, name: 'Meetings' }],
             }
-          return served.pickersGate ? served.pickersGate.then(answer) : answer()
+          const read =
+            calls.filter(
+              ([called]) =>
+                called === 'get_clockodo_pickers' || called === 'get_clockodo_booking_pickers',
+            ).length - 1
+          const gate = served.pickersGates?.[read] ?? served.pickersGate
+          return gate ? gate.then(answer) : answer()
         }
         case 'get_customer_booking_preferences': {
           if (served.preferencesError) throw served.preferencesError
@@ -724,6 +732,61 @@ test('revealing hidden Customers suppresses the hidden remembered Customer warni
       screen.queryByText(/remembered Customer Acme is hidden from the booking picker/),
     ).toBeNull(),
   )
+})
+
+test('an older stale-mapping refresh does not restore an unchecked hidden Customer (#254)', async () => {
+  const served: Served = {
+    tracker: ada,
+    preferences: [hiddenAcme],
+    bookingPickers: bookingLists,
+    fullPickers: fullLists,
+    bookError: { kind: 'staleMapping', message: 'mapping gone' },
+  }
+  const calls = serve(served)
+  render(WeekView, { zone: 'UTC' })
+
+  const pickerReads = () =>
+    calls.filter(
+      ([cmd]) => cmd === 'get_clockodo_pickers' || cmd === 'get_clockodo_booking_pickers',
+    ).length
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('checkbox', { name: /show hidden/i }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme.*hidden/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+
+  // The failed booking's recovery reads the full lists, and a later uncheck
+  // reads the booking ones: hold both, and let the uncheck answer first.
+  let releaseRecovery!: () => void
+  let releaseUncheck!: () => void
+  served.pickersGates = [
+    Promise.resolve(),
+    Promise.resolve(),
+    new Promise<void>((resolve) => (releaseRecovery = resolve)),
+    new Promise<void>((resolve) => (releaseUncheck = resolve)),
+  ]
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+  await waitFor(() => expect(pickerReads()).toBe(3))
+
+  // Jump back to the Customer step and reveal off while recovery waits.
+  await fireEvent.click(screen.getByRole('button', { name: 'Acme' }))
+  await fireEvent.click(screen.getByRole('checkbox', { name: /show hidden/i }))
+  await waitFor(() => expect(pickerReads()).toBe(4))
+  releaseUncheck()
+  await waitFor(() =>
+    expect(
+      (screen.getByRole('checkbox', { name: /show hidden/i }) as HTMLInputElement).disabled,
+    ).toBe(false),
+  )
+
+  // The older full-list answer must not reseed the Customer just cleared.
+  releaseRecovery()
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.queryByRole('button', { name: /^Book/ })).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'Search customer' })).toBeTruthy()
+  // Nothing was quietly re-selected either: no hidden-Customer notice.
+  expect(screen.queryByText(/remembered Customer Acme is hidden/)).toBeNull()
 })
 
 test('an unavailable Service default is explained even when a singleton can be selected', async () => {

@@ -141,6 +141,9 @@
   /** A reveal's list read is in flight: the checkbox waits for it. */
   let hiddenLoading = $state(false)
   let showHiddenError = $state<string | null>(null)
+  /** Bumped on every reveal toggle: a list read started before it answers
+   * into a state it no longer describes (#254). */
+  let revealEpoch = 0
   /** The remembered choice currently seeding the dialog, before the lists
    * can validate it, and whether the user has changed the choice since:
    * later answers never undo an explicit pick (#243). */
@@ -963,15 +966,20 @@
       // first step still missing.
       if (failed.kind === 'staleMapping') {
         const wanted = choice
+        // A reveal toggle while this recovery waits makes its answer
+        // obsolete: it must not put back what the toggle just cleared (#254).
+        const epoch = revealEpoch
         choices.invalidate()
         try {
           const fresh = await choices.readPickers(listKind)
+          if (epoch !== revealEpoch) return
           if (fresh) acceptPickers(fresh)
         } catch {
           // Keep the lists already shown; the stepper re-asks from the top.
         }
         try {
           const saved = await choices.readPreferences()
+          if (epoch !== revealEpoch) return
           if (saved) {
             preferences = saved
             listFailures = { ...listFailures, preferences: false }
@@ -980,6 +988,7 @@
         } catch {
           // Preferences are optional here.
         }
+        if (epoch !== revealEpoch) return
         if (wanted && pickers) {
           seedFrom(wanted)
         } else {
@@ -1003,6 +1012,7 @@
     }
     const previous = showHiddenCustomers
     const hadFocus = document.activeElement === input
+    revealEpoch += 1
     hiddenLoading = true
     showHiddenError = null
     // Show the user's ask at once: the box stays as they set it while the
