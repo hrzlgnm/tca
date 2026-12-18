@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-// Inline spelling suggestions for a single-line text input (ADR 0009):
+// Inline spelling suggestions for a text input or textarea (ADR 0009):
 // dictionary suggestions immediately, an optional local model's when it
 // answers, painted as underlines in a mirrored-text overlay beneath the
 // (transparent-text) input. It is an attachment so callers keep their own
@@ -38,8 +38,8 @@ function ensureStyles(): void {
   style.dataset.spellcheck = ''
   style.textContent = `
 .spell-field { position: relative; display: block; width: 100%; }
-.spell-field > input { position: relative; z-index: 1; }
-.spell-field > input::placeholder { color: var(--muted); opacity: 1; -webkit-text-fill-color: var(--muted); }
+.spell-field > :is(input, textarea) { position: relative; z-index: 1; }
+.spell-field > :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; -webkit-text-fill-color: var(--muted); }
 .spell-mirror {
   position: absolute; inset: 0; z-index: 0; overflow: hidden;
   pointer-events: none; white-space: pre; color: transparent;
@@ -78,7 +78,7 @@ function unitIndex(text: string, codePointIndex: number): number {
   return [...text].slice(0, codePointIndex).join('').length
 }
 
-export const spellcheck: Attachment<HTMLInputElement> = (input) => {
+export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (input) => {
   ensureStyles()
 
   const field = document.createElement('span')
@@ -137,6 +137,10 @@ export const spellcheck: Attachment<HTMLInputElement> = (input) => {
     mirror.style.textAlign = style.textAlign
     mirror.style.textIndent = style.textIndent
     mirror.style.direction = style.direction
+    mirror.style.whiteSpace =
+      input instanceof HTMLTextAreaElement ? style.whiteSpace || 'pre-wrap' : 'pre'
+    mirror.style.overflowWrap = style.overflowWrap
+    mirror.style.wordBreak = style.wordBreak
   }
 
   function render(): void {
@@ -197,9 +201,15 @@ export const spellcheck: Attachment<HTMLInputElement> = (input) => {
 
     const span = mirror.querySelector<HTMLElement>(`[data-start="${opened.start}"]`)
     const width = field.clientWidth
-    const left = Math.max(0, Math.min(span?.offsetLeft ?? 0, width - menu.offsetWidth))
+    const left = Math.max(
+      0,
+      Math.min((span?.offsetLeft ?? 0) - input.scrollLeft, width - menu.offsetWidth),
+    )
+    // A textarea's flag sits on its own wrapped line; an input has one line.
+    const line = input instanceof HTMLTextAreaElement ? (span?.offsetHeight ?? 0) : 0
+    const top = span && line ? span.offsetTop - input.scrollTop + line : input.offsetHeight
     menu.style.left = `${left}px`
-    menu.style.top = `${input.offsetTop + input.offsetHeight}px`
+    menu.style.top = `${input.offsetTop + top}px`
   }
 
   function open(flag: Flag): void {
@@ -248,6 +258,7 @@ export const spellcheck: Attachment<HTMLInputElement> = (input) => {
 
   function onScroll(): void {
     mirror.scrollLeft = input.scrollLeft
+    mirror.scrollTop = input.scrollTop
   }
 
   function onClick(): void {
@@ -257,7 +268,8 @@ export const spellcheck: Attachment<HTMLInputElement> = (input) => {
     else close()
   }
 
-  function onKeydown(event: KeyboardEvent): void {
+  function onKeydown(event: Event): void {
+    if (!(event instanceof KeyboardEvent)) return
     if (event.ctrlKey && event.key === '.') {
       event.preventDefault()
       const flag = nextFlag()

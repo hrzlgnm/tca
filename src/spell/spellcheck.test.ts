@@ -15,26 +15,27 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function field(value = ''): { input: HTMLInputElement; cleanup: () => void } {
-  document.body.innerHTML = '<input aria-label="Title" />'
-  const input = document.querySelector('input')!
+type TextField = HTMLInputElement | HTMLTextAreaElement
+
+function field(value = '', tag: 'input' | 'textarea' = 'input'): { input: TextField } {
+  document.body.innerHTML = `<${tag} aria-label="Text"></${tag}>`
+  const input = document.querySelector(tag) as TextField
   input.value = value
   const cleanup = spellcheck(input) as () => void
   cleanups.push(cleanup)
   input.dispatchEvent(new Event('input'))
-  return { input, cleanup }
+  return { input }
 }
 
-const flags = (input: HTMLInputElement) =>
+const flags = (input: TextField) =>
   [...input.parentElement!.querySelectorAll('.spell-flag')].map((span) => span.textContent)
 
-const menu = (input: HTMLInputElement) =>
-  input.parentElement!.querySelector('.spell-menu') as HTMLElement
+const menu = (input: TextField) => input.parentElement!.querySelector('.spell-menu') as HTMLElement
 
-const options = (input: HTMLInputElement) =>
+const options = (input: TextField) =>
   [...menu(input).querySelectorAll('[role="option"]')].map((option) => option.textContent)
 
-function open(input: HTMLInputElement): void {
+function open(input: TextField): void {
   input.setSelectionRange(4, 4)
   input.dispatchEvent(new MouseEvent('click', { bubbles: true }))
 }
@@ -64,6 +65,16 @@ test('Ctrl+. reaches the next flagged word and the keyboard accepts', () => {
   const first = options(input)[0]
   input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   expect(input.value.startsWith(first!)).toBe(true)
+})
+
+test('a textarea is checked and accepts suggestions too', () => {
+  const { input } = field('Das recieve Haus', 'textarea')
+  expect(flags(input)).toEqual(['recieve'])
+  open(input)
+  const first = menu(input).querySelector('[role="option"]') as HTMLElement
+  const replacement = first.textContent
+  first.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  expect(input.value).toBe(`Das ${replacement} Haus`)
 })
 
 test('a dismissed word stays as written for the session', () => {

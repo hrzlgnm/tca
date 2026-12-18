@@ -1344,8 +1344,12 @@
         bind:value={location}
         {@attach spellcheck}
       />
-      <textarea aria-label="Description" placeholder="Description" rows="3" bind:value={description}
-      ></textarea>
+      <textarea
+        aria-label="Description"
+        placeholder="Description"
+        rows="3"
+        bind:value={description}
+        {@attach spellcheck}></textarea>
       <div class="category-field">
         {#if categories.length}
           <ul class="catlist" aria-label="Categories">
