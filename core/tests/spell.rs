@@ -252,3 +252,15 @@ fn the_deadline_covers_the_whole_answer() {
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(3));
 }
+
+#[test]
+fn an_unsupported_json_shape_is_no_answer() {
+    for content in ["null", "42", "\"hello\"", "true"] {
+        let (endpoint, _) = serve(content);
+        assert_eq!(
+            spell::check(&spell::Config::new(endpoint, "m"), "Das Haus"),
+            None,
+            "{content}"
+        );
+    }
+}

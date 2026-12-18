@@ -115,7 +115,12 @@ fn answer(content: &str, text: &str) -> Option<Vec<SpellingSuggestion>> {
         return Some(Vec::new());
     }
     if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-        return Some(validate(flatten(value), text));
+        // Only a list of claims or one claim is an answer; a bare scalar
+        // (`null`, a number, a string) is malformed, not an empty answer.
+        return match value {
+            Value::Array(_) | Value::Object(_) => Some(validate(flatten(value), text)),
+            _ => None,
+        };
     }
     let values: Vec<Value> = trimmed
         .lines()

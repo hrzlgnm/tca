@@ -155,7 +155,13 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
         return valueDescriptor.get!.call(this)
       },
       set(value: string) {
+        const previous = valueDescriptor.get!.call(this)
         valueDescriptor.set!.call(this, value)
+        if (previous === value) return
+        // A write that is not typing (a binding, a late detail): the menu
+        // and the model's answer were for the text that was there.
+        close()
+        fromModel = null
         render()
       },
     })

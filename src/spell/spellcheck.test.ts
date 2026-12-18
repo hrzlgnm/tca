@@ -90,6 +90,21 @@ test('a value written by a binding is underlined without an input event', () => 
   expect(flags(input)).toEqual(['recieve'])
 })
 
+test('a programmatic write closes the menu and drops the model answer', async () => {
+  vi.useFakeTimers()
+  mockIPC(() => [{ start: 0, end: 7, replacement: 'receive' }])
+  const { input } = field('recieve')
+  await vi.advanceTimersByTimeAsync(400)
+  open(input)
+  expect(options(input)[0]).toBe('receive')
+
+  input.value = 'recieve x'
+
+  expect(menu(input).hidden).toBe(true)
+  open(input)
+  expect(options(input)[0]).not.toBe('receive')
+})
+
 test('typing closes the menu so an old span cannot be accepted', () => {
   const { input } = field('recieve')
   open(input)
