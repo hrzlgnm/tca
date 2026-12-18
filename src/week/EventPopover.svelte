@@ -303,8 +303,9 @@
     if (repeatFreq === 'weekly') {
       text += ` on ${shownWeekdays.map(weekdayName).join(', ')}`
     }
-    if (repeatEnd === 'count') text += `, ${repeatCount} times`
-    else if (repeatEnd === 'until') {
+    if (repeatEnd === 'count') {
+      text += Number.isFinite(repeatCount) ? `, ${repeatCount} times` : ', a number of times'
+    } else if (repeatEnd === 'until') {
       text += repeatUntil ? `, until ${prettyDate(repeatUntil)}` : ', until a date'
     }
     return text
@@ -1024,7 +1025,7 @@
       {/if}
       <p class="muted">{calendarName}</p>
       {#if detail?.recurrence && detail.recurrence.summary !== 'Does not repeat'}
-        <p class="muted">Repeats: {detail.recurrence.summary}</p>
+        <p class="repeat-note">Repeats: {detail.recurrence.summary}</p>
       {/if}
       {#if detail?.organizer}
         <p class="muted">Organized by {detail.organizer.name ?? detail.organizer.email}</p>
@@ -1223,13 +1224,13 @@
         <div class="repeat-row">
           <span>Repeat</span>
           {#if repeatFreq === 'custom'}
-            <span class="muted">Custom</span>
+            <span>Custom</span>
           {:else}
             <ListPicker label="Repeat" choices={FREQ_CHOICES} bind:value={repeatFreq} />
           {/if}
         </div>
         {#if repeatFreq === 'custom'}
-          <p class="muted">{customSummary}</p>
+          <p class="repeat-note">{customSummary}</p>
           <div class="actions">
             <button type="button" onclick={replaceCustom}>Replace…</button>
             <button type="button" onclick={removeCustom}>Remove</button>
@@ -1262,7 +1263,7 @@
               {/each}
             </div>
           {:else if repeatFreq === 'monthly' && startDayOfMonth > 28}
-            <p class="muted">Months without this day are skipped.</p>
+            <p class="repeat-note">Months without this day are skipped.</p>
           {/if}
           <div class="repeat-row">
             <span>Ends</span>
@@ -1286,7 +1287,7 @@
               />
             {/if}
           </div>
-          <p class="muted" aria-live="polite">{repeatSummary()}</p>
+          <p class="repeat-note" aria-live="polite">{repeatSummary()}</p>
         {/if}
       </div>
       <input aria-label="Location" placeholder="Location" bind:value={location} />
@@ -1523,6 +1524,12 @@
   }
   .class-field :global(.picker) {
     flex: 1;
+  }
+  /* Readable text, not secondary decoration: --muted misses AA on the
+   * dark surface (ADR 0014). */
+  .repeat-note {
+    color: var(--fg);
+    font-size: 12.5px;
   }
   .repeat {
     display: flex;

@@ -4764,3 +4764,85 @@ SUMMARY:Last Friday\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     assert!(summary.contains("position -1"), "{summary}");
     assert!(summary.contains("3 times"), "{summary}");
 }
+
+#[test]
+fn a_repeat_change_at_an_extra_rdate_starts_the_tail_there() {
+    let mut f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:extra@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=4\r\nRDATE:20261216T100000Z\r\n\
+SUMMARY:Extra\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/extra.ics",
+            Some("\"1\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    // Dec 16 is an RDATE between the rule's Dec 14 and Dec 21 Occurrences.
+    let occurrence = id(f.cal, "extra@tca", Some("20261216T100000Z"));
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &repeat_fields(repeat(
+            RecurrenceFrequency::Daily,
+            1,
+            None,
+            RecurrenceEnd::Count { count: 3 },
+        )),
+        Scope::ThisAndFollowing,
+        "UTC",
+    )
+    .unwrap();
+    let tail = f
+        .store
+        .local_events()
+        .unwrap()
+        .into_iter()
+        .find(|local| {
+            local.event.uid() != "extra@tca"
+                && String::from_utf8_lossy(&local.event.to_bytes()).contains("FREQ=DAILY")
+        })
+        .expect("the tail is its own Series");
+    let tail_raw = String::from_utf8(tail.event.to_bytes()).unwrap();
+    // The new rule starts at the cut, not the next rule Occurrence.
+    assert!(
+        tail_raw.contains("DTSTART:20261216T100000Z\r\n"),
+        "{tail_raw}"
+    );
+    assert!(
+        tail_raw.contains("DTEND:20261216T110000Z\r\n"),
+        "{tail_raw}"
+    );
+    assert!(
+        tail_raw.contains("RRULE:FREQ=DAILY;COUNT=3\r\n"),
+        "{tail_raw}"
+    );
+
+    let query = RangeQuery {
+        from_date: "2026-12-14".into(),
+        to_date: "2026-12-20".into(),
+        calendar_ids: vec![f.cal.raw()],
+        display_zone: "UTC".into(),
+        include_time_entries: false,
+    };
+    let range = json_of(contract::get_range(&f.store, &query).unwrap());
+    let starts: Vec<&str> = range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|occurrence| occurrence["title"] == "Extra")
+        .map(|occurrence| occurrence["start"]["local"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            "2026-12-14T10:00:00",
+            "2026-12-16T10:00:00",
+            "2026-12-17T10:00:00",
+            "2026-12-18T10:00:00",
+        ]
+    );
+}

@@ -1631,12 +1631,55 @@ impl EventResource {
     /// RDATE between rule Occurrences, the tail's rule starts at the
     /// next rule Occurrence, and only the delta (start and duration)
     /// may move it, together with its explicit dates.
+    /// Moves the tail's own start back to the cut when the cut sits before
+    /// it, keeping the duration: used before a repeat change, whose new rule
+    /// begins at DTSTART and would otherwise drop a cut carried by an RDATE.
+    fn reanchor_tail_at_cut(&self, tail: &mut EventResource, at: &str) -> Result<(), EditError> {
+        let clock = self.clock_for(at).map_err(|_| EditError::NotTimed)?;
+        let cut = cut_identity(at, &clock).ok_or(EditError::NotTimed)?;
+        let cut_start = series_instant(cut, &clock);
+        let (tail_start, tail_end) = tail.times().ok_or(EditError::NotTimed)?;
+        if cut_start >= tail_start {
+            return Ok(());
+        }
+        let duration = tail_end - tail_start;
+        let (start, end) = {
+            let primary = tail.primary().ok_or(EditError::NotTimed)?;
+            times_text_on(&clock, primary, cut_start, cut_start + duration)?
+        };
+        let primary = tail.primary_mut();
+        set_prop(primary, "DTSTART", &start.0);
+        if start.1 {
+            drop_param(primary, "DTSTART", "TZID");
+        }
+        match end {
+            End::At(text, drop) => {
+                set_prop(primary, "DTEND", &text);
+                if drop {
+                    drop_param(primary, "DTEND", "TZID");
+                }
+            }
+            End::Lasting(text) => {
+                remove_prop(primary, "DURATION");
+                primary.push_line(IcalLine::text("DURATION", text));
+            }
+        }
+        Ok(())
+    }
+
     pub fn retime_tail(
         &self,
         tail: &mut EventResource,
         at: &str,
         changes: &Changes,
     ) -> Result<(), EditError> {
+        // A repeat replacement starts at the tail's DTSTART. When the cut is
+        // an extra RDATE before the next rule Occurrence, the tail carried it
+        // only as an RDATE, which the replacement drops: start the new Series
+        // at the cut instead.
+        if changes.recurrence.is_some() {
+            self.reanchor_tail_at_cut(tail, at)?;
+        }
         let Some((new_start, new_end)) = changes.times else {
             return tail.try_apply(&Edit::Update(changes.clone()));
         };
@@ -3561,16 +3604,7 @@ fn describe_rule(rule: &IcalRecurRule, clock: Option<&Clock>, until_utc: bool) -
             .by_day
             .iter()
             .map(|day| {
-                const NAMES: [&str; 7] = [
-                    "Monday",
-                    "Tuesday",
-                    "Wednesday",
-                    "Thursday",
-                    "Friday",
-                    "Saturday",
-                    "Sunday",
-                ];
-                let name = NAMES[usize::from(iso_of(day.weekday)).saturating_sub(1) % 7];
+                let name = weekday_name(day.weekday);
                 match day.ordinal {
                     None => name[..3].to_owned(),
                     Some(-1) => format!("the last {name}"),
@@ -3712,6 +3746,9 @@ fn describe_rule(rule: &IcalRecurRule, clock: Option<&Clock>, until_utc: bool) -
     if let Some(scale) = &rule.scale {
         text.push_str(&format!(", on the {scale} calendar"));
     }
+    if rule.week_start != IcalRecurWeekday::Monday {
+        text.push_str(&format!(", weeks start {}", weekday_name(rule.week_start)));
+    }
     if rule.skip != IcalRecurSkip::Omit {
         text.push_str(", skipping to the nearest valid date");
     }
@@ -3738,6 +3775,20 @@ fn ordinal_suffix(ordinal: i16) -> &'static str {
             _ => "th",
         },
     }
+}
+
+/// A crate weekday's full English name.
+fn weekday_name(weekday: IcalRecurWeekday) -> &'static str {
+    const NAMES: [&str; 7] = [
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+    ];
+    NAMES[usize::from(iso_of(weekday)).saturating_sub(1) % 7]
 }
 
 /// The ISO number of a crate weekday, 1 = Monday to 7 = Sunday.
