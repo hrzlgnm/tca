@@ -1761,6 +1761,17 @@ pub fn update_event(
             Write::Fields
         },
     )?;
+    // A retained Override is a card of its own in a resource that no longer
+    // repeats: editing it targets that component, never the former Primary.
+    // The UI, seeing a non-Series, sends "all".
+    let scope = if id.recurrence_id.is_some()
+        && !local.event.is_series()
+        && !context.is_invitation(&local)
+    {
+        Scope::ThisOne
+    } else {
+        scope
+    };
     let was_all_day = local.event.is_all_day();
     let all_day = fields.all_day.unwrap_or(was_all_day);
     let switching = all_day != was_all_day;
@@ -2337,6 +2348,14 @@ pub fn delete_event(
             "an Invitation is deleted whole, not by Occurrence",
         ));
     }
+    // A retained Override is a card of its own in a resource that no longer
+    // repeats: deleting it removes that component only, never the former
+    // Primary. The UI, seeing a non-Series, sends "all".
+    let scope = if !invitation && id.recurrence_id.is_some() && !local.event.is_series() {
+        Scope::ThisOne
+    } else {
+        scope
+    };
     let around = find_placed(&local, id, &display)
         .and_then(|placed| match placed.occurrence.when {
             When::Timed { start, .. } => Some(start.as_second()),
@@ -3035,7 +3054,14 @@ fn editable(
             ));
         }
     }
-    if scope != Scope::All && (id.recurrence_id.is_none() || !local.event.is_series()) {
+    if scope != Scope::All && id.recurrence_id.is_none() {
+        return Err(ApiError::validation(
+            "that scope applies to one Occurrence of a Series",
+        ));
+    }
+    // A resource that no longer repeats has no following Occurrences to
+    // split at, though a retained Override is still "this one".
+    if scope == Scope::ThisAndFollowing && !local.event.is_series() {
         return Err(ApiError::validation(
             "that scope applies to one Occurrence of a Series",
         ));
