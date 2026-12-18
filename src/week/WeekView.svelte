@@ -951,12 +951,13 @@
   // The all-day row draws the core's Occurrences and a ghost preview alike
   // (#241 review): a preview stands in until the core answers. Absences
   // live here too (#128): they cover calendar dates, so they share the
-  // strip's rows with All-day Events rather than the timed lane. The lane
-  // is read when the tracker is: no tracker, no Absences to draw.
+  // strip's rows with All-day Events rather than the timed lane. Absences
+  // are Time-tracker data, drawn only where tracking is: no tracker or
+  // Calendar alone (#134), no Absences to draw.
   const allDayStrip = $derived(
     placeAllDay(
       view === 'entries' ? [] : [...shown, ...ghosts],
-      tracker ? absences : [],
+      tracker && view !== 'calendar' ? absences : [],
       visibleDays,
     ),
   )
