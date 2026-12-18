@@ -641,6 +641,42 @@ test('a refused default change reports an error and keeps the persisted radio', 
   )
 })
 
+test('the default radio stays focusable while busy and ignores activation', async () => {
+  let releaseSave!: () => void
+  const saveGate = new Promise<void>((resolve) => (releaseSave = resolve))
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [
+      calendarRow({ id: 1, name: 'Work', isDefault: true }),
+      calendarRow({ id: 2, name: 'Home' }),
+    ],
+    set_calendar_display_name: async () => {
+      await saveGate
+      return null
+    },
+  })
+  render(Accounts)
+
+  const name = await screen.findByLabelText('Display name for Work')
+  await fireEvent.input(name, { target: { value: 'Mine' } })
+  await fireEvent.click(within(name.closest('form')!).getByRole('button', { name: 'Save' }))
+
+  const home = (await screen.findByLabelText('Default for new Events: Home')) as HTMLInputElement
+  await vi.waitFor(() => expect(home.getAttribute('aria-disabled')).toBe('true'))
+  expect(home.disabled).toBe(false)
+  await fireEvent.click(home)
+  // The activation was cancelled: the group still shows the persisted choice.
+  expect(home.checked).toBe(false)
+  expect(calls.some(([cmd]) => cmd === 'set_calendar_default')).toBe(false)
+
+  releaseSave()
+  await vi.waitFor(() =>
+    expect(
+      (screen.getByLabelText('Default for new Events: Home') as HTMLInputElement).checked,
+    ).toBe(false),
+  )
+})
+
 test('picking a Calendar colour saves it at once and leaves other Calendars alone', async () => {
   let calendars = [
     calendarRow({ id: 1, name: 'Work', color: '#6e56cf' }),

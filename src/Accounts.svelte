@@ -405,9 +405,14 @@
                         type="radio"
                         name="default-calendar"
                         checked={calendar.isDefault}
-                        disabled={busy}
+                        aria-disabled={busy}
                         aria-label={`Default for new Events: ${calendar.name}`}
-                        onchange={() => makeDefault(calendar)}
+                        onclick={(event) => {
+                          // Stay focusable and keep arrow-key movement alive:
+                          // cancel the activation instead of disabling it.
+                          if (busy) event.preventDefault()
+                          else makeDefault(calendar)
+                        }}
                       />
                       Default for new Events
                     </label>
