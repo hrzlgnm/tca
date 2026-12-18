@@ -2318,12 +2318,17 @@ impl Store {
         // next tick continues from the rows stamped here.
         const BUILD_BUDGET: usize = 32;
         let mut locals = Vec::new();
+        let mut unreadable = Vec::new();
         for (calendar, href) in needs.into_iter().take(BUILD_BUDGET) {
-            if let Some(local) = self.local_event_at(calendar, &href)? {
-                locals.push(local);
+            match self.local_event_at(calendar, &href)? {
+                Some(local) => locals.push(local),
+                // The expansion path skips bytes the parser rejects, so this
+                // resource can produce nothing either: stamp it that way
+                // rather than letting it disable the projection forever.
+                None => unreadable.push((calendar, href)),
             }
         }
-        if !locals.is_empty() {
+        if !locals.is_empty() || !unreadable.is_empty() {
             // Stamp the whole horizon, not just this query: the next tick's
             // window is a little later and must not rebuild everything.
             let window_from = Timestamp::from_second(now.saturating_sub(REMINDER_RETENTION))
@@ -2331,6 +2336,21 @@ impl Store {
             let window_to = Timestamp::from_second(now.saturating_add(REMINDER_HORIZON))
                 .unwrap_or(Timestamp::MAX);
             let tx = self.conn.unchecked_transaction()?;
+            for (calendar, href) in unreadable {
+                tx.execute(
+                    "UPDATE resources
+                        SET reminder_known = 1, reminder_has_alarms = 0,
+                            reminder_zone = ?3, reminder_from = ?4, reminder_to = ?5
+                      WHERE calendar_id = ?1 AND href = ?2 AND deleted_at IS NULL",
+                    params![
+                        calendar.0,
+                        href,
+                        zone_name,
+                        window_from.as_second(),
+                        window_to.as_second()
+                    ],
+                )?;
+            }
             for local in &locals {
                 self.build_reminder_rows(&tx, local, window_from, window_to, zone_name, display)?;
             }
@@ -4715,6 +4735,43 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             .reminder_projection(from, to, "UTC", &zone)
             .unwrap()
             .expect("the projection answers");
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_resource_does_not_disable_the_projection() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_with(&dir.path().join("tca.db"), MIGRATIONS).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        store
+            .conn
+            .execute(
+                "INSERT INTO calendars (account_id, href, display_name)
+                 VALUES (?1, '/cal/', 'Work')",
+                params![account.0],
+            )
+            .unwrap();
+        let cal = CalendarId(store.conn.last_insert_rowid());
+        store
+            .conn
+            .execute(
+                "INSERT INTO resources (calendar_id, href, uid, raw)
+                 VALUES (?1, '/cal/broken.ics', 'broken', X'00')",
+                params![cal.0],
+            )
+            .unwrap();
+        let now = Timestamp::now();
+        let rows = store
+            .reminder_projection(
+                now.saturating_sub(jiff::SignedDuration::from_secs(60))
+                    .unwrap(),
+                now.saturating_add(jiff::SignedDuration::from_secs(60))
+                    .unwrap(),
+                "UTC",
+                &TimeZone::UTC,
+            )
+            .unwrap()
+            .expect("the unreadable resource is stamped, not retried forever");
         assert!(rows.is_empty());
     }
 

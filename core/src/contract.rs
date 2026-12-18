@@ -719,6 +719,13 @@ impl ReminderSource {
                         events.push(local);
                     }
                 }
+                // The firings' Events already stand for these identities:
+                // a Snooze for one of them is not a second copy to load.
+                seen_uids.extend(
+                    events
+                        .iter()
+                        .map(|local| (local.calendar, local.event.uid().to_owned())),
+                );
                 // A Snooze is resolved by identity even when its Occurrence
                 // is outside the window.
                 for action in &actions {
