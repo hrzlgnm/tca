@@ -61,7 +61,7 @@
   import Popover from './Popover.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
   import TimeField from './TimeField.svelte'
-  import { CLASS_LABEL, EVENT_CLASSES } from './event-class'
+  import { CLASS_LABEL, CLASS_SYMBOL, EVENT_CLASSES } from './event-class'
 
   let {
     anchor,
@@ -745,7 +745,10 @@
       {/if}
       {#if detail?.description}<p class="description">{detail.description}</p>{/if}
       {#if shownClass !== 'public'}
-        <p class="muted"><span aria-hidden="true">🔒</span> {CLASS_LABEL[shownClass]}</p>
+        <p class="muted">
+          <span aria-hidden="true">{CLASS_SYMBOL[shownClass]}</span>
+          {CLASS_LABEL[shownClass]}
+        </p>
       {/if}
       <p class="muted">{calendarName}</p>
       {#if detail?.organizer}

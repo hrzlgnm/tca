@@ -846,7 +846,7 @@ test('gone Calendars are excluded from quick-create defaults', async () => {
   expect(calls).not.toContain('create_event')
 })
 
-test('read-only Calendars are locked in the legend and never a quick-create default', async () => {
+test('read-only Calendars show an eye in the legend and never a quick-create default', async () => {
   const { calls } = serve(() => [], {
     list_calendars: () => [
       { id: 1, accountId: 1, name: 'Shared', gone: false, readOnly: true, color: '#12a37f' },
@@ -854,8 +854,8 @@ test('read-only Calendars are locked in the legend and never a quick-create defa
   })
   render(WeekView, { zone: 'UTC' })
 
-  const locked = await screen.findByText(/🔒 Shared/)
-  expect(locked.closest('li')?.getAttribute('title')).toBe('Read-only Calendar')
+  const viewOnly = await screen.findByText(/👁️ Shared/)
+  expect(viewOnly.closest('li')?.getAttribute('title')).toBe('Read-only Calendar')
   await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
   await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {
     target: { value: 'Standup today at 9' },
