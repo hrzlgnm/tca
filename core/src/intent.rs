@@ -350,6 +350,9 @@ impl Intent {
                         .as_ref()
                         .is_none_or(|categories| event.categories("") == *categories)
                     && changes
+                        .class
+                        .is_none_or(|class| event.class("") == class)
+                    && changes
                         .times
                         .is_none_or(|times| {
                             event.is_all_day() == changes.all_day && event.times() == Some(times)

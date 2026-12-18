@@ -2357,6 +2357,12 @@ fn pending_date_and_timed_edits_do_not_apply_to_a_changed_event_type() {
     with_reminder.replay_over(&mut all_day).unwrap();
     assert!(with_reminder.holds_in(&all_day));
 
+    let class_edit = Intent::from_stored("edit", &json!({"v": 5, "class": "private"})).unwrap();
+    let mut standup = EventResource::parse(STANDUP).unwrap();
+    assert!(!class_edit.holds_in(&standup));
+    class_edit.replay_over(&mut standup).unwrap();
+    assert!(class_edit.holds_in(&standup));
+
     let split = Intent::from_stored(
         "split",
         &json!({
@@ -2997,6 +3003,57 @@ fn an_occurrence_inherits_the_series_class_unless_its_override_writes_one() {
     // The Override writes PUBLIC, so it is public; its sibling inherits.
     assert_eq!(class_of(Some("20261222T100000Z")), json!("public"));
     assert_eq!(class_of(Some("20261215T100000Z")), json!("confidential"));
+}
+
+#[test]
+fn an_all_class_edit_compares_written_override_values() {
+    let mut f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+               BEGIN:VEVENT\r\nUID:team@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+               DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+               RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Team\r\nCLASS:X-TEAM\r\n\
+               END:VEVENT\r\n\
+               BEGIN:VEVENT\r\nUID:team@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+               RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T100000Z\r\n\
+               DTEND:20261222T110000Z\r\nSUMMARY:Team\r\nCLASS:CONFIDENTIAL\r\n\
+               END:VEVENT\r\n\
+               BEGIN:VEVENT\r\nUID:team@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+               RECURRENCE-ID:20261229T100000Z\r\nDTSTART:20261229T100000Z\r\n\
+               DTEND:20261229T110000Z\r\nSUMMARY:Team\r\nclass:x-team\r\n\
+               END:VEVENT\r\n\
+               END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/team.ics",
+            None,
+            raw.as_bytes(),
+        )
+        .unwrap();
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "team@tca", None),
+        &EventFields {
+            class: Some(EventClass::Public),
+            ..EventFields::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let class_of = |recurrence_id: Option<&str>| {
+        json_of(
+            contract::get_occurrence(&f.store, &id(f.cal, "team@tca", recurrence_id), "UTC")
+                .unwrap(),
+        )["occurrence"]["class"]
+            .clone()
+    };
+    // The Override written with the Primary's old value (case aside) follows.
+    assert_eq!(class_of(Some("20261229T100000Z")), json!("public"));
+    // One with a different written value keeps it, even though both parse to
+    // the same display fallback.
+    assert_eq!(class_of(Some("20261222T100000Z")), json!("confidential"));
+    assert_eq!(class_of(Some("20261215T100000Z")), json!("public"));
 }
 
 #[test]

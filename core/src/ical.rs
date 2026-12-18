@@ -321,7 +321,9 @@ struct BeforeEdit {
     location: Option<String>,
     description: Option<String>,
     categories: Vec<String>,
-    class: Option<EventClass>,
+    /// The Primary's CLASS exactly as written, case and all: propagation
+    /// compares written values, not the parsed display fallback.
+    class: Option<String>,
     times: Option<(i64, i64)>,
 }
 
@@ -1522,7 +1524,10 @@ impl EventResource {
                 .and_then(|primary| primary.prop::<DESCRIPTION>())
                 .map(|description| description.0.into_owned()),
             categories: self.primary().map(categories_in).unwrap_or_default(),
-            class: self.primary().and_then(class_in),
+            class: self
+                .primary()
+                .and_then(|primary| prop_line(primary, "CLASS"))
+                .map(|line| line.raw_value_str().into_owned()),
             times: if was_series { self.times() } else { None },
         };
         let times = match changes.times {
@@ -1689,9 +1694,12 @@ impl EventResource {
             // old value follows the change, and one with another value
             // keeps its own choice.
             if let Some(class) = changes.class
-                && let Some(old_class) = was.class
-                && prop_line(component, "CLASS")
-                    .is_some_and(|line| EventClass::parse(&line.raw_value_str()) == old_class)
+                && let Some(old_class) = &was.class
+                && prop_line(component, "CLASS").is_some_and(|line| {
+                    line.raw_value_str()
+                        .trim()
+                        .eq_ignore_ascii_case(old_class.trim())
+                })
             {
                 set_class(component, class);
             }

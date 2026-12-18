@@ -1684,6 +1684,7 @@
                 ...editing.draft,
                 location: detail.location ?? '',
                 description: detail.description ?? '',
+                class: detail.occurrence.class,
                 reminders: detail.reminders,
               },
             }
