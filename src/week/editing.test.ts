@@ -3270,15 +3270,23 @@ test('each class has its own mark on the card, and Public has none', async () =>
     standup({ class: 'private' }),
     timed('Lunch', '2026-12-16T12:00:00Z', '2026-12-16T13:00:00Z', { class: 'confidential' }),
     timed('Coffee', '2026-12-16T15:00:00Z', '2026-12-16T16:00:00Z'),
+    timed('Offsite', '2026-12-17T00:00:00Z', '2026-12-18T00:00:00Z', {
+      allDay: true,
+      start: '2026-12-17',
+      end: '2026-12-18',
+      class: 'confidential',
+    }),
   ])
   render(WeekView, { zone: 'UTC' })
   const secret = await screen.findByRole('article', { name: /Standup/ })
   const confidential = screen.getByRole('article', { name: /Lunch/ })
   const plain = screen.getByRole('article', { name: /Coffee/ })
+  const allDay = screen.getByRole('article', { name: /Offsite/ })
 
   // The mark is decorative; the accessible name says the class in words.
   expect(secret.getAttribute('aria-label')).toContain('Private')
   expect(confidential.getAttribute('aria-label')).toContain('Confidential')
+  expect(plain.getAttribute('aria-label')).not.toContain('Public')
   const lock = secret.querySelector('.lock')
   const closedLock = confidential.querySelector('.lock')
   expect(lock?.getAttribute('title')).toBe('Private')
@@ -3288,6 +3296,8 @@ test('each class has its own mark on the card, and Public has none', async () =>
   expect(lock?.textContent).not.toBe(closedLock?.textContent)
   expect(lock?.getAttribute('aria-hidden')).toBe('true')
   expect(closedLock?.getAttribute('aria-hidden')).toBe('true')
+  // The all-day bar carries the same mark as a timed card.
+  expect(allDay.querySelector('.lock')?.textContent).toBe('🔐')
   expect(plain.querySelector('.lock')).toBeNull()
 })
 

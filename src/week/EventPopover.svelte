@@ -744,7 +744,7 @@
         </ul>
       {/if}
       {#if detail?.description}<p class="description">{detail.description}</p>{/if}
-      {#if shownClass !== 'public'}
+      {#if CLASS_SYMBOL[shownClass]}
         <p class="muted">
           <span aria-hidden="true">{CLASS_SYMBOL[shownClass]}</span>
           {CLASS_LABEL[shownClass]}
