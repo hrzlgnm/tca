@@ -3324,7 +3324,9 @@ fn rrule_until(rule: &str) -> Result<Option<Timestamp>, ()> {
         let Some(stamp) = value.strip_suffix(['Z', 'z']) else {
             return Err(());
         };
-        if stamp.len() != 15 || stamp.as_bytes().get(8) != Some(&b'T') {
+        // ASCII first: the slices below are byte offsets, and a multi-byte
+        // character straddling one would panic instead of widening the span.
+        if !stamp.is_ascii() || stamp.len() != 15 || stamp.as_bytes().get(8) != Some(&b'T') {
             return Err(());
         }
         let read = format!(
@@ -4105,6 +4107,21 @@ DTSTART:{start}\r\nDTEND:{end}\r\nEND:VEVENT\r\n"
                 .search_span()
                 .overlaps(&week())
         );
+    }
+
+    #[test]
+    fn a_malformed_until_widens_the_span_instead_of_panicking() {
+        let malformed = event(
+            "BEGIN:VEVENT\r\n\
+UID:malformed@tca\r\n\
+DTSTAMP:20260101T000000Z\r\n\
+DTSTART:20260101T100000Z\r\n\
+DTEND:20260101T110000Z\r\n\
+RRULE:FREQ=WEEKLY;UNTIL=123é456T123456Z\r\n\
+END:VEVENT\r\n",
+        );
+        assert_eq!(malformed.search_span().last, None);
+        let _ = malformed.placed(week(), &jiff::tz::TimeZone::UTC);
     }
 
     #[test]
