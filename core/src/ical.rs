@@ -1410,10 +1410,12 @@ impl EventResource {
     /// ORGANIZER line was there to carry the parameter.
     pub fn force_send_reply(&mut self, recurrence_id: &str) -> bool {
         let written = self.written_recurrence(recurrence_id);
-        let component = if !written.is_empty() && self.has_override(&written) {
+        let component = if written.is_empty() {
+            Some(self.primary_mut())
+        } else if self.has_override(&written) {
             self.occurrence_mut(&written)
         } else {
-            Some(self.primary_mut())
+            None
         };
         let Some(component) = component else {
             return false;

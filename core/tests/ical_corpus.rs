@@ -449,12 +449,12 @@ fn a_scoped_resend_marks_only_that_occurrences_organizer() {
     let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//inline//EN\r\n\
                 BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20270101T000000Z\r\n\
                 DTSTART:20270105T090000Z\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\n\
-                ORGANIZER:mailto:boss@example.org\r\n\
+                ORGANIZER;CN=Boss:mailto:boss@example.org\r\n\
                 ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com\r\n\
                 END:VEVENT\r\n\
                 BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20270101T000000Z\r\n\
                 RECURRENCE-ID:20270112T090000Z\r\nDTSTART:20270112T100000Z\r\n\
-                ORGANIZER:mailto:boss@example.org\r\n\
+                ORGANIZER;CN=Chair:mailto:boss@example.org\r\n\
                 ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com\r\n\
                 END:VEVENT\r\nEND:VCALENDAR\r\n";
     let mut series = EventResource::parse(raw).unwrap();
@@ -463,14 +463,21 @@ fn a_scoped_resend_marks_only_that_occurrences_organizer() {
     let unfolded = marked.replace("\r\n ", "");
     let (removed, added) = changed_lines(raw.as_bytes(), marked.as_bytes());
     assert_eq!(removed.len(), 1);
+    // The Override's line, told apart by its CN from the Primary's, carries
+    // the request; the Primary's stays untouched.
+    let added = added.concat().replace("\r\n ", "");
+    assert!(added.starts_with("ORGANIZER;CN=Chair"), "{added:?}");
+    assert!(added.contains("SCHEDULE-FORCE-SEND=REPLY"), "{added:?}");
     assert!(
-        added
-            .concat()
-            .replace("\r\n ", "")
-            .contains("SCHEDULE-FORCE-SEND=REPLY")
+        unfolded.contains("ORGANIZER;CN=Boss:mailto:boss@example.org"),
+        "{unfolded}"
     );
-    // The Primary's ORGANIZER is untouched: only the answered Override's.
     assert_eq!(unfolded.matches("SCHEDULE-FORCE-SEND").count(), 1);
+
+    // A scoped id with no Override marks nothing: never the Primary.
+    let mut probe = EventResource::parse(raw).unwrap();
+    assert!(!probe.force_send_reply("20270119T090000Z"));
+    assert_eq!(probe.to_bytes(), raw.as_bytes());
 }
 
 #[test]
