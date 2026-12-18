@@ -20,7 +20,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     account::account_addresses,
-    ical::{Changes, Edit, EditError, EventClass, EventResource, Kind, Placed, When},
+    ical::{
+        Changes, Edit, EditError, EventClass, EventResource, Kind, Placed, Recurrence,
+        RecurrenceChange, RecurrenceEnd, RecurrenceView, When,
+    },
     pending::{self, PendingError},
     store::{
         CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError, StoredAbsence,
@@ -460,6 +463,9 @@ pub struct OccurrenceDetail {
     /// server schedules, and the user's line doesn't ask the client to send.
     pub reply_supported: bool,
     pub reminders: Vec<i64>,
+    /// How the Event repeats: a summary always, and the structured rule
+    /// when the editor can represent it.
+    pub recurrence: RecurrenceView,
     pub meeting_url: Option<String>,
 }
 
@@ -1390,6 +1396,7 @@ pub fn get_occurrence(
         reply_state,
         reply_supported,
         reminders: local.event.reminder_offsets(&written),
+        recurrence: local.event.recurrence_view(),
         meeting_url: meeting_url(&local.event.to_bytes()),
     })
 }
@@ -1421,6 +1428,9 @@ pub struct EventFields {
     /// zone, as a new one does.
     #[serde(default)]
     pub all_day: Option<bool>,
+    /// Sets or removes the repeat rule; absent leaves it as it is.
+    #[serde(default)]
+    pub recurrence: Option<RecurrenceChange>,
 }
 
 /// [`create_event`]'s question: a timed Event in one Calendar.
@@ -1445,6 +1455,9 @@ pub struct NewEvent {
     pub end: TimeEdit,
     #[serde(default)]
     pub reminders: Option<Vec<i64>>,
+    /// Makes the new Event repeat; absent creates a one-off.
+    #[serde(default)]
+    pub recurrence: Option<Recurrence>,
 }
 
 /// Creates a timed Event, written in UTC, and queues its push.
@@ -1456,6 +1469,9 @@ pub fn create_event(
     let display = self::display_zone(display_zone)?;
     if new.title.trim().is_empty() {
         return Err(ApiError::validation("a title can't be empty"));
+    }
+    if let Some(problem) = new.recurrence.as_ref().and_then(Recurrence::problem) {
+        return Err(ApiError::validation(problem));
     }
     let changes = if new.all_day {
         let start_text = match &new.start {
@@ -1498,6 +1514,10 @@ pub fn create_event(
             class: new.class,
             times: None,
             reminders: new.reminders.clone(),
+            recurrence: new
+                .recurrence
+                .clone()
+                .map(|rule| RecurrenceChange::Set { rule }),
             ..Changes::default()
         }
     } else {
@@ -1513,11 +1533,37 @@ pub fn create_event(
                 end: Some(new.end.clone()),
                 reminders: new.reminders.clone(),
                 all_day: None,
+                recurrence: new
+                    .recurrence
+                    .clone()
+                    .map(|rule| RecurrenceChange::Set { rule }),
             },
             &display,
             false,
         )?
     };
+    // The repeat's end is a date on the Event's own clock: refused here,
+    // as validation, before composing (the seam refuses it too, but that
+    // error would read as internal).
+    if let Some(RecurrenceEnd::Until { date }) = new.recurrence.as_ref().map(|rule| &rule.end) {
+        let start_day = if new.all_day {
+            match &new.start {
+                TimeEdit::Wall(text) => text.clone(),
+                TimeEdit::Zoned(_) => String::new(),
+            }
+        } else {
+            changes
+                .times
+                .and_then(|(start, _)| Timestamp::from_second(start).ok())
+                .map(|at| at.to_zoned_datetime(display.clone()).date().to_string())
+                .unwrap_or_default()
+        };
+        if !start_day.is_empty() && *date < start_day {
+            return Err(ApiError::validation(
+                "the repeat can't end before it starts",
+            ));
+        }
+    }
     let calendar = store
         .all_calendars()?
         .into_iter()
@@ -1548,8 +1594,20 @@ pub fn create_event(
         uid,
         recurrence_id: None,
     };
+    // A repeating Event's Occurrences are addressed by identity, which the
+    // single-Occurrence lookup does not know: return the window instead.
+    let upserted = if changes.recurrence.is_some() {
+        find_event(store, &id)
+            .map(|local| {
+                let around = local.event.times().map(|(start, _)| start).unwrap_or(0);
+                upserted_window(&context, &local, &display, around)
+            })
+            .unwrap_or_default()
+    } else {
+        upserted(store, &context, &id, &display)
+    };
     Ok(MutationResult {
-        upserted: upserted(store, &context, &id, &display),
+        upserted,
         removed: vec![],
     })
 }
@@ -1584,9 +1642,24 @@ pub fn update_event(
         && fields.end.is_none()
         && fields.reminders.is_none()
         && fields.all_day.is_none()
+        && fields.recurrence.is_none()
         && moving_to.is_none()
     {
         return Err(ApiError::validation("the edit changes nothing"));
+    }
+    if let Some(change) = &fields.recurrence {
+        // A rule belongs to the Series, never to one Occurrence: there is
+        // no "this one" to write it on.
+        if scope == Scope::ThisOne {
+            return Err(ApiError::validation(
+                EditError::RecurrenceOnOccurrence.to_string(),
+            ));
+        }
+        if let RecurrenceChange::Set { rule } = change
+            && let Some(problem) = rule.problem()
+        {
+            return Err(ApiError::validation(problem));
+        }
     }
     let reminder_only = fields.title.is_none()
         && fields.location.is_none()
@@ -1597,6 +1670,7 @@ pub fn update_event(
         && fields.end.is_none()
         && fields.calendar_id.is_none()
         && fields.all_day.is_none()
+        && fields.recurrence.is_none()
         && fields.reminders.is_some();
     let context = Context::of(store)?;
     let local = editable(
@@ -1811,6 +1885,14 @@ pub fn update_event(
             }
             (vec![whole_id], views)
         }
+        // A repeat change moves the Series' identities (or makes one): the
+        // whole old Series leaves and the new window comes back, as a shift.
+        Scope::All if fields.recurrence.is_some() => (
+            vec![whole_id],
+            find_event(store, id)
+                .map(|fresh| upserted_window(&context, &fresh, &display, around))
+                .unwrap_or_default(),
+        ),
         Scope::All if local.event.is_series() && id.recurrence_id.is_some() => (
             vec![whole_id],
             find_event(store, id)
@@ -2136,6 +2218,7 @@ fn changes_of(fields: &EventFields, clock: &TimeZone, all_day: bool) -> Result<C
         reminders: fields.reminders.clone(),
         all_day: all_day && times.is_some(),
         kind: None,
+        recurrence: fields.recurrence.clone(),
     })
 }
 

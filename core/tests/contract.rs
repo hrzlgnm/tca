@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 use tca_core::{
     contract::{self, ErrorKind, EventFields, NewEvent, OccurrenceId, RangeQuery, Scope},
-    ical::EventClass,
+    ical::{EventClass, Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceFrequency},
     pending,
     store::{CalendarId, NewAccount, Store, Target},
 };
@@ -1436,6 +1436,7 @@ fn create_event_refuses_a_gone_calendar() {
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             reminders: None,
+            recurrence: None,
         },
         "Europe/Berlin",
     )
@@ -1586,6 +1587,7 @@ fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             reminders: None,
+            recurrence: None,
         },
         "Europe/Berlin",
     )
@@ -1618,6 +1620,7 @@ fn held_changes_on_a_disabled_calendar_leave_status_but_not_the_removal_count() 
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             reminders: None,
+            recurrence: None,
         },
         "Europe/Berlin",
     )
@@ -2030,6 +2033,7 @@ fn fields(title: Option<&str>, location: Option<&str>, times: Option<(&str, &str
         start: times.map(|(start, _)| start.into()),
         end: times.map(|(_, end)| end.into()),
         reminders: None,
+        recurrence: None,
         all_day: None,
     }
 }
@@ -2535,6 +2539,7 @@ fn create_event_queues_a_new_event_that_shows_at_once() {
         start: "2026-12-18T13:00".into(),
         end: "2026-12-18T14:00".into(),
         reminders: None,
+        recurrence: None,
     };
     let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
     assert!(result.get("changeId").is_none());
@@ -2565,6 +2570,7 @@ fn create_event_validates_before_queueing_anything() {
         start: start.into(),
         end: end.into(),
         reminders: None,
+        recurrence: None,
     };
     let cal = f.cal.raw();
     for (bad, kind) in [
@@ -2675,6 +2681,7 @@ fn create_event_writes_a_description_and_skips_an_empty_one() {
         start: "2026-12-18T13:00".into(),
         end: "2026-12-18T14:00".into(),
         reminders: None,
+        recurrence: None,
     };
     let created = contract::create_event(&mut f.store, &new, "UTC").unwrap();
     let id = created.upserted[0].id.clone();
@@ -2705,6 +2712,7 @@ fn create_event_writes_a_description_and_skips_an_empty_one() {
         start: "2026-12-18".into(),
         end: "2026-12-19".into(),
         reminders: None,
+        recurrence: None,
     };
     let created = contract::create_event(&mut f.store, &all_day, "UTC").unwrap();
     let id = created.upserted[0].id.clone();
@@ -3305,6 +3313,7 @@ fn create_event_writes_a_given_class_and_none_by_default() {
         start: "2026-12-18T13:00".into(),
         end: "2026-12-18T14:00".into(),
         reminders: None,
+        recurrence: None,
     };
     fn class_of(f: &Fixture, id: &OccurrenceId) -> Value {
         json_of(contract::get_occurrence(&f.store, id, "UTC").unwrap())["occurrence"]["class"]
@@ -3649,6 +3658,7 @@ fn writes_to_a_read_only_calendar_are_refused_and_queue_nothing() {
             start: "2026-12-14T09:00".into(),
             end: "2026-12-14T10:00".into(),
             reminders: None,
+            recurrence: None,
         },
         "UTC",
     );
@@ -3982,6 +3992,7 @@ fn moving_a_not_yet_synced_event_can_be_discarded() {
             start: "2026-12-17T13:00".into(),
             end: "2026-12-17T14:00".into(),
             reminders: None,
+            recurrence: None,
         },
         "UTC",
     )
@@ -4278,4 +4289,438 @@ fn a_switch_of_kind_needs_both_endpoints_and_a_single_event() {
         "UTC",
     )
     .unwrap();
+}
+
+// ── Repeat rules (#288) ──────────────────────────────────────────────────
+
+fn repeat(
+    freq: RecurrenceFrequency,
+    interval: u32,
+    weekdays: Option<Vec<u8>>,
+    end: RecurrenceEnd,
+) -> Recurrence {
+    Recurrence {
+        freq,
+        interval,
+        weekdays,
+        end,
+    }
+}
+
+fn repeat_fields(rule: Recurrence) -> EventFields {
+    EventFields {
+        recurrence: Some(RecurrenceChange::Set { rule }),
+        ..fields(None, None, None)
+    }
+}
+
+fn raw_of(f: &Fixture, uid: &str) -> String {
+    String::from_utf8(
+        f.store
+            .local_event(f.cal, uid)
+            .unwrap()
+            .unwrap()
+            .event
+            .to_bytes(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn create_event_writes_the_simple_rule_and_its_occurrences_follow() {
+    let mut f = fixture();
+    let new: NewEvent = serde_json::from_value(json!({
+        "calendarId": f.cal.raw(),
+        "title": "Biweekly",
+        "start": "2026-12-14T09:00",
+        "end": "2026-12-14T10:00",
+        "recurrence": {
+            "freq": "weekly",
+            "interval": 2,
+            "weekdays": [1, 3],
+            "end": { "kind": "count", "count": 5 }
+        }
+    }))
+    .unwrap();
+    let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
+    let uid = result["upserted"][0]["id"]["uid"].as_str().unwrap();
+    let raw = raw_of(&f, uid);
+    assert!(
+        raw.contains("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=5\r\n"),
+        "{raw}"
+    );
+    let query = RangeQuery {
+        from_date: "2026-12-14".into(),
+        to_date: "2027-01-31".into(),
+        calendar_ids: vec![f.cal.raw()],
+        display_zone: "Europe/Berlin".into(),
+        include_time_entries: false,
+    };
+    let range = json_of(contract::get_range(&f.store, &query).unwrap());
+    let starts: Vec<&str> = range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|occurrence| occurrence["title"] == "Biweekly")
+        .map(|occurrence| occurrence["start"]["local"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            "2026-12-14T09:00:00",
+            "2026-12-16T09:00:00",
+            "2026-12-28T09:00:00",
+            "2026-12-30T09:00:00",
+            "2027-01-11T09:00:00",
+        ]
+    );
+}
+
+#[test]
+fn an_until_date_includes_that_days_occurrence_across_a_dst_change() {
+    let mut f = fixture();
+    let new: NewEvent = serde_json::from_value(json!({
+        "calendarId": f.cal.raw(),
+        "title": "Spring",
+        "start": "2026-03-22T09:00",
+        "end": "2026-03-22T10:00",
+        "recurrence": {
+            "freq": "weekly",
+            "end": { "kind": "until", "date": "2026-03-29" }
+        }
+    }))
+    .unwrap();
+    let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
+    let uid = result["upserted"][0]["id"]["uid"].as_str().unwrap();
+    // 09:00 on Mar 29 is CEST already: the bound is written in UTC.
+    let raw = raw_of(&f, uid);
+    assert!(raw.contains("UNTIL=20260329T070000Z\r\n"), "{raw}");
+    let query = RangeQuery {
+        from_date: "2026-03-20".into(),
+        to_date: "2026-04-05".into(),
+        calendar_ids: vec![f.cal.raw()],
+        display_zone: "Europe/Berlin".into(),
+        include_time_entries: false,
+    };
+    let range = json_of(contract::get_range(&f.store, &query).unwrap());
+    let shown: Vec<(&str, &str)> = range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|occurrence| occurrence["title"] == "Spring")
+        .map(|occurrence| {
+            (
+                occurrence["start"]["local"].as_str().unwrap(),
+                occurrence["start"]["instantUtc"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            // The wall clock stays 09:00; the instant moves with the clock change.
+            ("2026-03-22T09:00:00", "2026-03-22T08:00:00Z"),
+            ("2026-03-29T09:00:00", "2026-03-29T07:00:00Z"),
+        ]
+    );
+}
+
+#[test]
+fn an_until_is_written_in_each_events_own_clock() {
+    let mut f = fixture();
+    // All-day: a plain DATE.
+    let new: NewEvent = serde_json::from_value(json!({
+        "calendarId": f.cal.raw(),
+        "title": "Reports",
+        "allDay": true,
+        "start": "2026-12-18",
+        "end": "2026-12-19",
+        "recurrence": {
+            "freq": "monthly",
+            "end": { "kind": "until", "date": "2027-02-20" }
+        }
+    }))
+    .unwrap();
+    let result = json_of(contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap());
+    let uid = result["upserted"][0]["id"]["uid"].as_str().unwrap();
+    let raw = raw_of(&f, uid);
+    assert!(raw.contains("UNTIL=20270220\r\n"), "{raw}");
+
+    // Floating: the wall clock itself, with no Z.
+    let href = "/dav/calendars/me/work/floating.ics";
+    f.store
+        .record_server_copy(f.cal, href, Some("\"1\""), FLOATING.as_bytes())
+        .unwrap();
+    let gym = id(f.cal, "floating@tca", None);
+    contract::update_event(
+        &mut f.store,
+        &gym,
+        &repeat_fields(repeat(
+            RecurrenceFrequency::Weekly,
+            1,
+            None,
+            RecurrenceEnd::Until {
+                date: "2026-12-20".into(),
+            },
+        )),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let raw = raw_of(&f, "floating@tca");
+    assert!(raw.contains("UNTIL=20261220T090000\r\n"), "{raw}");
+}
+
+#[test]
+fn occurrence_detail_reads_the_rule_back_as_editable_or_as_a_summary() {
+    let f = fixture();
+    let detail = json_of(
+        contract::get_occurrence(
+            &f.store,
+            &id(f.cal, "weekly@tca", Some("20261215T100000Z")),
+            "UTC",
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        detail["recurrence"]["editable"],
+        json!({"freq": "weekly", "interval": 1, "end": {"kind": "count", "count": 4}})
+    );
+    assert_eq!(detail["recurrence"]["summary"], "Weekly, 4 times");
+
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:custom@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+RRULE:FREQ=MONTHLY;BYDAY=2MO;COUNT=3\r\n\
+RDATE:20261220T100000Z,20261227T100000Z\r\nEXDATE:20270105T100000Z\r\n\
+SUMMARY:Custom\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/custom.ics",
+            Some("\"1\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let detail = json_of(
+        contract::get_occurrence(
+            &f.store,
+            &id(f.cal, "custom@tca", Some("20261215T100000Z")),
+            "UTC",
+        )
+        .unwrap(),
+    );
+    assert_eq!(detail["recurrence"]["editable"], Value::Null);
+    assert_eq!(
+        detail["recurrence"]["summary"],
+        "Monthly on the 2nd Monday, 3 times, plus 2 extra dates, 1 excluded"
+    );
+}
+
+#[test]
+fn an_all_rule_edit_replaces_rule_dates_and_exclusions_but_keeps_overrides() {
+    let mut f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:mixed@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=6\r\nRDATE:20261220T100000Z\r\nEXDATE:20261229T100000Z\r\n\
+SUMMARY:Mixed\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:mixed@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T110000Z\r\n\
+DTEND:20261222T120000Z\r\nSUMMARY:Mixed (moved)\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/mixed.ics",
+            Some("\"1\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let occurrence = id(f.cal, "mixed@tca", Some("20261215T100000Z"));
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &repeat_fields(repeat(
+            RecurrenceFrequency::Daily,
+            1,
+            None,
+            RecurrenceEnd::Count { count: 3 },
+        )),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let raw = raw_of(&f, "mixed@tca");
+    assert!(raw.contains("RRULE:FREQ=DAILY;COUNT=3\r\n"), "{raw}");
+    assert!(!raw.contains("RDATE"), "{raw}");
+    assert!(!raw.contains("EXDATE"), "{raw}");
+    // The Override stays in the resource, though the new rule no longer
+    // generates its identity.
+    assert!(raw.contains("RECURRENCE-ID:20261222T100000Z"), "{raw}");
+    let query = RangeQuery {
+        from_date: "2026-12-14".into(),
+        to_date: "2026-12-20".into(),
+        calendar_ids: vec![f.cal.raw()],
+        display_zone: "UTC".into(),
+        include_time_entries: false,
+    };
+    let range = json_of(contract::get_range(&f.store, &query).unwrap());
+    let titles: Vec<&str> = range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|occurrence| occurrence["title"].as_str().unwrap())
+        .filter(|title| title.starts_with("Mixed"))
+        .collect();
+    assert_eq!(titles, ["Mixed", "Mixed", "Mixed"]);
+}
+
+#[test]
+fn this_and_following_rule_edit_bounds_the_head_and_repeats_the_tail_anew() {
+    let mut f = fixture();
+    let occurrence = id(f.cal, "weekly@tca", Some("20261222T100000Z"));
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &repeat_fields(repeat(
+            RecurrenceFrequency::Daily,
+            1,
+            None,
+            RecurrenceEnd::Count { count: 3 },
+        )),
+        Scope::ThisAndFollowing,
+        "UTC",
+    )
+    .unwrap();
+    let head = raw_of(&f, "weekly@tca");
+    assert!(head.contains("FREQ=WEEKLY"), "{head}");
+    assert!(head.contains("UNTIL="), "{head}");
+    let tail = f
+        .store
+        .local_events()
+        .unwrap()
+        .into_iter()
+        .find(|local| {
+            local.event.uid() != "weekly@tca"
+                && String::from_utf8_lossy(&local.event.to_bytes()).contains("FREQ=DAILY")
+        })
+        .expect("the tail is its own Series");
+    let tail_raw = String::from_utf8(tail.event.to_bytes()).unwrap();
+    assert!(
+        tail_raw.contains("DTSTART:20261222T100000Z\r\n"),
+        "{tail_raw}"
+    );
+    assert!(
+        tail_raw.contains("RRULE:FREQ=DAILY;COUNT=3\r\n"),
+        "{tail_raw}"
+    );
+    let titles = weekly_titles(&f, f.cal);
+    assert_eq!(titles.len(), 4, "{titles:?}");
+}
+
+#[test]
+fn removing_the_rule_keeps_overrides_in_the_resource() {
+    let mut f = fixture();
+    let occurrence = id(f.cal, "weekly@tca", Some("20261215T100000Z"));
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &EventFields {
+            recurrence: Some(RecurrenceChange::Remove),
+            ..fields(None, None, None)
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let raw = raw_of(&f, "weekly@tca");
+    assert!(!raw.contains("RRULE"), "{raw}");
+    assert!(raw.contains("RECURRENCE-ID:20261222T100000Z"), "{raw}");
+    // The dangling Override no longer shows: only DTSTART remains.
+    assert_eq!(weekly_titles(&f, f.cal).len(), 1);
+}
+
+#[test]
+fn a_rule_edit_is_never_scoped_to_one_occurrence() {
+    let mut f = fixture();
+    let occurrence = id(f.cal, "weekly@tca", Some("20261222T100000Z"));
+    let err = contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &repeat_fields(repeat(
+            RecurrenceFrequency::Daily,
+            1,
+            None,
+            RecurrenceEnd::Never,
+        )),
+        Scope::ThisOne,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(err.message.contains("whole Series"), "{err:?}");
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
+
+#[test]
+fn a_rule_is_validated_before_anything_is_queued() {
+    let mut f = fixture();
+    let occurrence = id(f.cal, "standup@tca", None);
+    let daily =
+        |interval, weekdays, end| repeat(RecurrenceFrequency::Daily, interval, weekdays, end);
+    let rules = [
+        daily(0, None, RecurrenceEnd::Never),
+        daily(100, None, RecurrenceEnd::Never),
+        daily(1, None, RecurrenceEnd::Count { count: 0 }),
+        daily(1, None, RecurrenceEnd::Count { count: 1000 }),
+        daily(1, Some(vec![0]), RecurrenceEnd::Never),
+        daily(1, Some(vec![8]), RecurrenceEnd::Never),
+        daily(1, Some(vec![1]), RecurrenceEnd::Never),
+        daily(
+            1,
+            None,
+            RecurrenceEnd::Until {
+                date: "not-a-date".into(),
+            },
+        ),
+        daily(
+            1,
+            None,
+            RecurrenceEnd::Until {
+                date: "2026-12-13".into(),
+            },
+        ),
+    ];
+    for rule in rules {
+        let err = contract::update_event(
+            &mut f.store,
+            &occurrence,
+            &repeat_fields(rule),
+            Scope::All,
+            "UTC",
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation, "{err:?}");
+    }
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
+
+#[test]
+fn a_new_events_rule_end_is_refused_before_composing() {
+    let mut f = fixture();
+    let new: NewEvent = serde_json::from_value(json!({
+        "calendarId": f.cal.raw(),
+        "title": "Too early",
+        "start": "2026-12-18T13:00",
+        "end": "2026-12-18T14:00",
+        "recurrence": {
+            "freq": "daily",
+            "end": { "kind": "until", "date": "2026-12-17" }
+        }
+    }))
+    .unwrap();
+    let err = contract::create_event(&mut f.store, &new, "Europe/Berlin").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(err.message.contains("before it starts"), "{err:?}");
+    assert_eq!(f.store.pending_changes().unwrap(), vec![]);
 }

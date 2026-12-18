@@ -1085,6 +1085,9 @@ impl Sync {
                         | EditError::NotSeries
                         | EditError::UnrepresentableSeriesStart
                         | EditError::SeriesKindChange
+                        | EditError::BadRecurrence
+                        | EditError::RecurrenceBeforeStart
+                        | EditError::RecurrenceOnOccurrence
                         | EditError::UnsupportedRuleShift => pending::EDIT_NO_LONGER_APPLIES.into(),
                     },
                 };

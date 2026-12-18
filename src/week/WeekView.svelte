@@ -1612,6 +1612,7 @@
         start = '',
         end = '',
         reminders,
+        recurrence,
       } = saved.fields
       const event = {
         calendarId: saved.calendarId,
@@ -1619,6 +1620,7 @@
         start,
         end,
         ...(reminders ? { reminders } : {}),
+        ...(recurrence?.action === 'set' ? { recurrence: recurrence.rule } : {}),
         ...(saved.allDay ? { allDay: true } : {}),
         ...(location ? { location } : {}),
         ...(description ? { description } : {}),

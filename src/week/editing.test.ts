@@ -65,6 +65,7 @@ function detailOf(occurrence: OccurrenceView, more: Partial<OccurrenceDetail> = 
     attendees: [],
     replyState: null,
     replySupported: false,
+    recurrence: { editable: null, summary: 'Does not repeat' },
     ...more,
   }
 }
@@ -3536,4 +3537,171 @@ test('a failed Category colour read keeps the colours already shown', async () =
   await emit('calendarChanged', { calendarIds: [] })
   await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2))
   expect(dot().style.getPropertyValue('--cat')).toBe('#6e56cf')
+})
+
+// ── Repeat rules (#288) ──────────────────────────────────────────────────
+
+/** Opens a new Event's popover on the grid by dragging an hour. */
+async function openNewEvent() {
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  return screen.findByRole('dialog', { name: 'New Event' })
+}
+
+async function choose(popover: HTMLElement, label: string, option: string) {
+  await fireEvent.click(within(popover).getByRole('combobox', { name: label }))
+  await fireEvent.click(within(popover).getByRole('option', { name: option }))
+}
+
+test('a new Event can repeat weekly, and the rule goes into the create call', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openNewEvent()
+  const repeat = within(popover).getByRole('combobox', { name: 'Repeat' })
+  expect(repeat.textContent).toContain('Does not repeat')
+  await choose(popover, 'Repeat', 'Weekly')
+  // The start's weekday is preselected; Friday is added.
+  expect(within(popover).getByRole('button', { name: 'Thu' }).getAttribute('aria-pressed')).toBe(
+    'true',
+  )
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Fri' }))
+  await choose(popover, 'Ends', 'After a number of times')
+  await fireEvent.input(within(popover).getByLabelText('Repeat times'), {
+    target: { value: '4' },
+  })
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Standup' },
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Create/ }))
+  await waitFor(() =>
+    expect(sent[0][1].event).toMatchObject({
+      recurrence: {
+        freq: 'weekly',
+        interval: 1,
+        weekdays: [4, 5],
+        end: { kind: 'count', count: 4 },
+      },
+    }),
+  )
+})
+
+test('a Series repeat change asks only this-and-following or all, and sends the scope', async () => {
+  const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  const sent = serve([weekly], {
+    get_occurrence: () =>
+      detailOf(weekly, {
+        recurrence: {
+          editable: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
+          summary: 'Weekly',
+        },
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly/ })
+  const popover = await openFirst('Weekly')
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  // Wait for the detail, which seeds the repeat.
+  await waitFor(() =>
+    expect(within(popover).getByRole('combobox', { name: 'Repeat' }).textContent).toContain(
+      'Weekly',
+    ),
+  )
+  await choose(popover, 'Repeat', 'Daily')
+  await fireEvent.input(title, { target: { value: 'Daily sync' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  const scope = await screen.findByRole('listbox', { name: /Save changes/ })
+  expect(within(scope).queryByRole('option', { name: /This one/ })).toBeNull()
+  expect(within(scope).getByRole('option', { selected: true }).textContent).toContain(
+    'This and following',
+  )
+  await fireEvent.keyDown(scope, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'update_event',
+        {
+          id: weekly.id,
+          fields: {
+            title: 'Daily sync',
+            recurrence: {
+              action: 'set',
+              rule: { freq: 'daily', interval: 1, end: { kind: 'never' } },
+            },
+          },
+          scope: 'thisAndFollowing',
+          displayZone: 'UTC',
+        },
+      ],
+    ]),
+  )
+})
+
+test('a custom rule shows its summary and can be replaced or removed', async () => {
+  const occurrence = standup()
+  const sent = serve([occurrence], {
+    get_occurrence: () =>
+      detailOf(occurrence, {
+        recurrence: {
+          editable: null,
+          summary: 'Monthly on the 2nd Monday, 3 times, plus 2 extra dates, 1 excluded',
+        },
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  expect(await within(popover).findByText(/Monthly on the 2nd Monday/)).toBeTruthy()
+  expect(within(popover).getByRole('button', { name: 'Remove' })).toBeTruthy()
+  // Replace opens the simple editor on a weekly baseline.
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Replace…' }))
+  expect(within(popover).getByRole('combobox', { name: 'Repeat' }).textContent).toContain('Weekly')
+  // Back to no repeat, which removes the rule.
+  await choose(popover, 'Repeat', 'Does not repeat')
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), {
+    key: 'Enter',
+  })
+  await waitFor(() => expect(sent[0][1].fields).toEqual({ recurrence: { action: 'remove' } }))
+})
+
+test('an Invitation shows its repeat as details, with no Repeat controls', async () => {
+  const invite = standup({ isInvitation: true, readOnly: true })
+  serve([invite], {
+    get_occurrence: () =>
+      detailOf(invite, {
+        recurrence: { editable: null, summary: 'Weekly, 6 times' },
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  expect(await within(popover).findByText(/Repeats: Weekly, 6 times/)).toBeTruthy()
+  expect(within(popover).queryByRole('combobox', { name: 'Repeat' })).toBeNull()
+})
+
+test('an end date before the start keeps the popover open and says so', async () => {
+  const sent = serve([])
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openNewEvent()
+  await choose(popover, 'Repeat', 'Weekly')
+  await choose(popover, 'Ends', 'On a date')
+  await fireEvent.input(within(popover).getByLabelText('Repeat until'), {
+    target: { value: '2026-12-15' },
+  })
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Standup' },
+  })
+  // Enter saves without the form's native validation, which the date
+  // input's min would stop first.
+  await fireEvent.keyDown(within(popover).getByRole('textbox', { name: 'Title' }), {
+    key: 'Enter',
+  })
+  expect((await within(popover).findByRole('alert')).textContent).toContain(
+    "The repeat can't end before it starts",
+  )
+  expect(screen.getByRole('dialog', { name: 'New Event' })).toBeTruthy()
+  expect(sent).toEqual([])
 })
