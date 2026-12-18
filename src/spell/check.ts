@@ -206,15 +206,32 @@ export function dedupeSuggestions(suggestions: string[]): string[] {
   return kept
 }
 
-/** A correction in the casing the user typed: ALL CAPS, Capitalised or plain. */
-function matchCase(suggestion: string, word: string): string {
+/** A correction in the casing the user typed: ALL CAPS, Capitalised or plain.
+ * Only letters count: punctuation around a word is not a capital. */
+export function matchCase(suggestion: string, word: string): string {
   if (!suggestion) return suggestion
-  if (word === word.toLocaleUpperCase() && word !== word.toLocaleLowerCase()) {
+  const letters = [...word].filter((character) => /\p{L}/u.test(character))
+  if (!letters.length) return suggestion
+  const kind = (character: string): 'upper' | 'lower' | 'none' => {
+    const upper = character.toLocaleUpperCase()
+    const lower = character.toLocaleLowerCase()
+    if (character === upper && character !== lower) return 'upper'
+    if (character === lower && character !== upper) return 'lower'
+    return 'none'
+  }
+  // Caseless letters (CJK, punctuation-like marks) do not vote.
+  const cased = letters.filter((character) => kind(character) !== 'none')
+  if (cased.length && cased.every((character) => kind(character) === 'upper')) {
     return suggestion.toLocaleUpperCase()
   }
-  const rest = word.slice(1)
-  if (word[0] === word[0].toLocaleUpperCase() && rest === rest.toLocaleLowerCase() && rest !== '') {
-    return suggestion[0].toLocaleUpperCase() + suggestion.slice(1)
+  if (
+    cased.length &&
+    kind(cased[0]) === 'upper' &&
+    cased.slice(1).every((character) => kind(character) === 'lower')
+  ) {
+    // Code points: an astral first letter must not be split in half.
+    const [first, ...rest] = [...suggestion]
+    return first.toLocaleUpperCase() + rest.join('')
   }
   return suggestion
 }

@@ -14,6 +14,7 @@ import {
   checkText,
   codePointLength,
   dedupeSuggestions,
+  matchCase,
   replaceCodePoints,
   sliceCodePoints,
   spanIsSkipped,
@@ -67,12 +68,15 @@ function ensureStyles(): void {
 function toFlags(text: string, suggestions: SpellingSuggestion[]): Flag[] {
   return suggestions
     .filter((suggestion) => !spanIsSkipped(text, suggestion.start, suggestion.end))
-    .map((suggestion) => ({
-      start: suggestion.start,
-      end: suggestion.end,
-      word: sliceCodePoints(text, suggestion.start, suggestion.end),
-      suggestions: [suggestion.replacement],
-    }))
+    .map((suggestion) => {
+      const word = sliceCodePoints(text, suggestion.start, suggestion.end)
+      return {
+        start: suggestion.start,
+        end: suggestion.end,
+        word,
+        suggestions: [matchCase(suggestion.replacement, word)],
+      }
+    })
 }
 
 /** Character index -> UTF-16 index, for selection APIs. */
@@ -256,6 +260,8 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
         item.setAttribute('role', 'option')
         item.setAttribute('aria-selected', String(index === active))
         if (option.ignore) item.className = 'spell-ignore'
+        // A stable identity: a suggestion may literally read "Ignore".
+        item.dataset.choice = option.ignore ? '\u0000ignore' : option.label.toLocaleLowerCase()
         item.textContent = option.label
         // Keep focus in the input while clicking the menu.
         item.addEventListener('mousedown', (event) => event.preventDefault())
@@ -427,10 +433,14 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
       if (opened) {
         if (stillOpen) {
           // The answer may change the options under the open menu, but not
-          // the row the user already picked.
-          const chosen = active
+          // the suggestion the user already picked: keep it by its identity,
+          // or its old index clamped when it is gone.
+          const chosen = menu.querySelector<HTMLElement>('[aria-selected="true"]')?.dataset.choice
+          const chosenIndex = active
           open(stillOpen)
-          setActive(Math.min(chosen, (stillOpen.suggestions ?? []).length))
+          const rows = [...menu.querySelectorAll<HTMLElement>('[role="option"]')]
+          const kept = rows.findIndex((row) => row.dataset.choice === chosen)
+          setActive(kept >= 0 ? kept : Math.min(chosenIndex, rows.length - 1))
         } else {
           close()
         }
