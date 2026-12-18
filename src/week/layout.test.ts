@@ -547,19 +547,33 @@ test('a week keeps only the Time entries and Absences that overlap it', () => {
     halfDay: false,
   })
 
+  const kept = entriesInWeek(
+    [
+      entry(1, '2026-12-13T23:00:00Z', '2026-12-14T01:00:00Z'),
+      entry(2, '2026-12-20T23:00:00Z', '2026-12-20T23:30:00Z'),
+      entry(3, '2026-12-21T00:00:00Z', '2026-12-21T01:00:00Z'),
+      // Ends exactly at the week's first midnight: no overlap.
+      entry(5, '2026-12-13T23:00:00Z', '2026-12-14T00:00:00Z'),
+    ],
+    week,
+    'UTC',
+  )
+  expect(kept.map((one) => one.id)).toEqual([1, 2])
+  // The entry crossing the week's start is clipped to it and marked.
+  expect(kept[0]).toMatchObject({
+    start: '2026-12-14T00:00:00Z',
+    end: '2026-12-14T01:00:00Z',
+    clipped: true,
+  })
+  // An entry inside keeps its own span and its month-read flag.
+  expect(kept[1]).toMatchObject({ start: '2026-12-20T23:00:00Z', clipped: false })
   expect(
     entriesInWeek(
-      [
-        entry(1, '2026-12-13T23:00:00Z', '2026-12-14T01:00:00Z'),
-        entry(2, '2026-12-20T23:00:00Z', '2026-12-20T23:30:00Z'),
-        entry(3, '2026-12-21T00:00:00Z', '2026-12-21T01:00:00Z'),
-        // Ends exactly at the week's first midnight: no overlap.
-        entry(5, '2026-12-13T23:00:00Z', '2026-12-14T00:00:00Z'),
-      ],
+      [{ ...entry(6, '2026-12-15T08:00:00Z', '2026-12-15T09:00:00Z'), clipped: true }],
       week,
       'UTC',
-    ).map((one) => one.id),
-  ).toEqual([1, 2])
+    )[0].clipped,
+  ).toBe(true)
   // Sunday 23:30 UTC is already Monday in Berlin: that entry is next week's.
   expect(
     entriesInWeek(

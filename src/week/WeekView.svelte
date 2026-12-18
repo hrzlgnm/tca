@@ -597,6 +597,9 @@
    * failed without a usable answer may still have landed elsewhere, and
    * `load()` alone would reread the stale cache and show it again. */
   async function resync() {
+    // At once: a week switch while Clockodo is re-read must not paint the
+    // pre-write rows from the cache.
+    invalidatePreload()
     void readTracker()
     await refreshTimeEntries(visibleDays[0], visibleDays.at(-1)!, zone).catch(() => {})
     await reload()
