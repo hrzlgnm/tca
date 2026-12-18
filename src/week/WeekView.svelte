@@ -640,7 +640,8 @@
     document.querySelector<HTMLElement>('button.run')?.focus()
   }
 
-  function setView(next: WeekViewMode) {
+  async function setView(next: WeekViewMode) {
+    const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null
     storedView = next
     try {
       localStorage.setItem(VIEW_KEY, next)
@@ -660,6 +661,12 @@
     }
     // No Event is drawn in the Time entries view, so none stays selected.
     if (next === 'entries') select(null)
+    await tick()
+    // A switch can unmount the focused control (an Absence bar when Calendar
+    // alone takes the lane away): keep keyboard users on one that remains.
+    if (focused && !focused.isConnected) {
+      viewSwitch?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus()
+    }
   }
   const cycleView = () =>
     setView(view === 'calendar' ? 'combined' : view === 'combined' ? 'entries' : 'calendar')
@@ -800,6 +807,8 @@
 
   let palette = $state(false)
   let commandsButton = $state<HTMLButtonElement>()
+  /** The Calendar / Calendar + Time entries / Time entries switch. */
+  let viewSwitch = $state<HTMLElement>()
 
   // ---- Editing (decision #12) ----
 
@@ -3328,7 +3337,7 @@
          header so a sync never shifts the grid. -->
     <span class="syncing" role="status">{syncing ? 'Syncing…' : ''}</span>
     {#if tracker}
-      <span class="viewswitch" role="group" aria-label="Week view">
+      <span class="viewswitch" role="group" aria-label="Week view" bind:this={viewSwitch}>
         <button aria-pressed={view === 'calendar'} onclick={() => setView('calendar')}>
           Calendar
         </button>
