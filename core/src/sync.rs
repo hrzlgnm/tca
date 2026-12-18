@@ -1097,11 +1097,6 @@ impl Sync {
             // the answer is unchanged: the parameter rides on the wire copy
             // only, never on the Event itself (RFC 6638 §3.2.7, §7.2).
             let resend = intent.is_resend();
-            let before_status = if resend {
-                event.organizer_schedule_status(&change.target.recurrence_id)
-            } else {
-                None
-            };
             let body = if resend {
                 let mut wire = event.clone();
                 if !wire.force_send_reply(&change.target.recurrence_id) {
@@ -1164,11 +1159,13 @@ impl Sync {
                         // honoured, and pretending it was sent would be the
                         // silent settle this Retry exists to avoid.
                         if resend {
-                            let after_status = parse_fresh(&raw).ok().and_then(|copy| {
-                                copy.organizer_schedule_status(&change.target.recurrence_id)
+                            let status = parse_fresh(&raw).ok().and_then(|copy| {
+                                let written = copy.written_recurrence(&change.target.recurrence_id);
+                                copy.people(&written)
+                                    .organizer
+                                    .and_then(|organizer| organizer.schedule_status)
                             });
-                            if !resend_delivered(before_status.as_deref(), after_status.as_deref())
-                            {
+                            if !resend_delivered(status.as_deref()) {
                                 // An unconfirmed write's read-back may be the
                                 // pre-write copy: no verdict yet, try later.
                                 if !stored.confirmed {
@@ -2823,39 +2820,15 @@ fn reply_persisted(raw: &[u8], intent: &Intent, recurrence_id: &str) -> bool {
     else {
         return false;
     };
-    parse_fresh(raw).is_ok_and(|event| {
-        let written = if recurrence_id.is_empty() {
-            String::new()
-        } else {
-            event
-                .recurrence_identity(recurrence_id)
-                .and_then(|identity| event.written_recurrence_id(&identity))
-                .unwrap_or_else(|| recurrence_id.to_owned())
-        };
-        // A scoped answer must be on an actual Override: `people` falls back
-        // to the Primary, whose matching answer is not the one stored.
-        if !written.is_empty() && !event.has_override(&written) {
-            return false;
-        }
-        event
-            .people(&written)
-            .attendees
-            .iter()
-            .find(|party| party.address.eq_ignore_ascii_case(attendee))
-            .and_then(|party| party.partstat.as_deref())
-            .is_some_and(|found| found.eq_ignore_ascii_case(partstat))
-    })
+    parse_fresh(raw).is_ok_and(|event| event.carries_answer(attendee, partstat, recurrence_id))
 }
 
-/// Whether a forced resend left a new delivery attempt on the ORGANIZER's
-/// `SCHEDULE-STATUS`: a status that changed from the one before the PUT, or
-/// a fresh 1.x attempt. An unchanged failure means the server did not
-/// resend, and 2.3 is RFC 6638 §7.2's "invalid parameter ignored".
-fn resend_delivered(before: Option<&str>, after: Option<&str>) -> bool {
-    match after {
-        None | Some("2.3") => false,
-        Some(after) => Some(after) != before || after.starts_with('1'),
-    }
+/// Whether a forced resend reached a delivery attempt: the ORGANIZER's
+/// `SCHEDULE-STATUS` now reports one (RFC 6638 §3.2.9: 1.0 in progress,
+/// 1.1/1.2 sent). A failure code, 2.3 ("invalid parameter ignored", §7.2) or
+/// no status at all proves nothing was sent.
+fn resend_delivered(after: Option<&str>) -> bool {
+    after.is_some_and(|after| after.starts_with('1'))
 }
 
 /// The URL of one stored resource path on this Account's server.

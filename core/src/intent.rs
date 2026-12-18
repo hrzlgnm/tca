@@ -395,6 +395,9 @@ impl Intent {
                     && event.excludes_occurrence(recurrence_id)
                     && probe.to_bytes() == event.to_bytes()
             }
+            // A resend asks for delivery, which a read-back cannot show:
+            // the stored answer proves nothing about it.
+            Self::Edit(Edit::SetPartstat { resend: true, .. }) => false,
             Self::Edit(Edit::SetPartstat {
                 attendee,
                 partstat,

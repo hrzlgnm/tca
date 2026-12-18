@@ -37,8 +37,9 @@ pub const REPLY_NOT_STORED: &str = "reply-not-stored";
 /// The server refused this Reply (403, RFC 6638 §3.2.4.4): the Reply fails,
 /// but the Calendar's other changes are not reverted.
 pub const REPLY_REFUSED: &str = "reply-refused";
-/// A Retry of an already stored answer left no new delivery attempt: the
-/// server ignored `SCHEDULE-FORCE-SEND`, so the Reply cannot be resent.
+/// A Retry of an already stored answer reached no delivery attempt: the
+/// server reported a failure, ignored `SCHEDULE-FORCE-SEND` or wrote no
+/// status, so the Reply cannot be confirmed as resent.
 pub const REPLY_NOT_RESENT: &str = "reply-not-resent";
 
 /// A `Rejected by server: ⟨status⟩` Conflict, by the status the server

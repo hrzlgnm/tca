@@ -901,12 +901,7 @@ impl EventResource {
             // The Override may be spelled differently than when the Reply was
             // queued (a server rewrite): resolve the identity first, as a
             // placed Occurrence does, instead of matching raw text.
-            let resolve = |event: &Self| {
-                event
-                    .recurrence_identity(recurrence_id)
-                    .and_then(|identity| event.written_recurrence_id(&identity))
-                    .unwrap_or_else(|| recurrence_id.clone())
-            };
+            let resolve = |event: &Self| event.written_recurrence(recurrence_id);
             let mut target = resolve(self);
             if self.occurrence_mut(&target).is_none() {
                 // "This one" on an Occurrence with no Override yet: the
@@ -1382,21 +1377,30 @@ impl EventResource {
         None
     }
 
-    /// The ORGANIZER's `SCHEDULE-STATUS` for the Occurrence
-    /// `recurrence_id` names, as [`people`](Self::people) reads that
-    /// component: the server's report on the last scheduling message it
-    /// delivered.
-    pub fn organizer_schedule_status(&self, recurrence_id: &str) -> Option<String> {
-        let written = if recurrence_id.is_empty() {
-            String::new()
-        } else {
-            self.recurrence_identity(recurrence_id)
-                .and_then(|identity| self.written_recurrence_id(&identity))
-                .unwrap_or_else(|| recurrence_id.to_owned())
-        };
-        self.people(&written)
-            .organizer
-            .and_then(|organizer| organizer.schedule_status)
+    /// `recurrence_id`'s identity as this resource writes it: resolved
+    /// through the Series' clock first, so a server's respelling still
+    /// matches, and empty for a whole-Event answer.
+    pub fn written_recurrence(&self, recurrence_id: &str) -> String {
+        if recurrence_id.is_empty() {
+            return String::new();
+        }
+        self.recurrence_identity(recurrence_id)
+            .and_then(|identity| self.written_recurrence_id(&identity))
+            .unwrap_or_else(|| recurrence_id.to_owned())
+    }
+
+    /// Whether the attendee's line in the component `recurrence_id` names
+    /// already carries `partstat`: a plain PUT would write the same
+    /// PARTSTAT again, which RFC 6638 need not turn into a new REPLY.
+    pub fn carries_answer(&self, attendee: &str, partstat: &str, recurrence_id: &str) -> bool {
+        let written = self.written_recurrence(recurrence_id);
+        // A scoped answer must be on an actual Override: `partstat_for`
+        // would otherwise find the Primary's matching answer.
+        if !written.is_empty() && !self.has_override(&written) {
+            return false;
+        }
+        self.partstat_for(attendee, &written)
+            .is_some_and(|found| found.eq_ignore_ascii_case(partstat))
     }
 
     /// Adds `SCHEDULE-FORCE-SEND=REPLY` to the ORGANIZER line of the
@@ -1405,13 +1409,7 @@ impl EventResource {
     /// no PARTSTAT changed (RFC 6638 §3.2.7, §7.2). Answers whether an
     /// ORGANIZER line was there to carry the parameter.
     pub fn force_send_reply(&mut self, recurrence_id: &str) -> bool {
-        let written = if recurrence_id.is_empty() {
-            String::new()
-        } else {
-            self.recurrence_identity(recurrence_id)
-                .and_then(|identity| self.written_recurrence_id(&identity))
-                .unwrap_or_else(|| recurrence_id.to_owned())
-        };
+        let written = self.written_recurrence(recurrence_id);
         let component = if !written.is_empty() && self.has_override(&written) {
             self.occurrence_mut(&written)
         } else {
