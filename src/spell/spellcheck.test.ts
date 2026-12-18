@@ -237,6 +237,15 @@ test('a model answer merges into the dictionary suggestions', async () => {
   expect(options(input).filter((option) => option?.toLowerCase() === 'receive')).toHaveLength(1)
 })
 
+test('an explicit empty model answer leaves the dictionary suggestions', async () => {
+  vi.useFakeTimers()
+  mockIPC(() => [])
+  const { input } = field('recieve')
+  await vi.advanceTimersByTimeAsync(400)
+  // Merging: the empty union is the dictionary's own suggestions (#129).
+  expect(flags(input)).toEqual(['recieve'])
+})
+
 test('a non-empty model answer that is all skipped keeps the dictionary flags', async () => {
   vi.useFakeTimers()
   // The span covers `12:30`, which is never checked.
