@@ -472,6 +472,26 @@ test('w cycles Calendar, combined and entries, and the choice is remembered', as
   expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
 })
 
+test('w leaves focus in the mini-month it keeps open', async () => {
+  serve({ tracker: ada })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: /December.*2026.*W51/ }))
+  const picker = screen.getByRole('dialog', { name: 'Pick a week' })
+  const modes = await screen.findByRole('group', { name: 'Week view' })
+  const day = picker.querySelector<HTMLButtonElement>('.mmd')!
+  day.focus()
+
+  await fireEvent.keyDown(window, { key: 'w' })
+  await waitFor(() =>
+    expect(
+      within(modes).getByRole('button', { name: 'Time entries' }).getAttribute('aria-pressed'),
+    ).toBe('true'),
+  )
+  // The picker stays open, so its arrow keys must keep working.
+  await waitFor(() => expect(document.activeElement).toBe(day))
+  expect(screen.getByRole('dialog', { name: 'Pick a week' })).toBeTruthy()
+})
+
 test('the palette reaches each view (#134)', async () => {
   serve({ tracker: ada, entries: [mockups] })
   render(WeekView, { zone: 'UTC' })

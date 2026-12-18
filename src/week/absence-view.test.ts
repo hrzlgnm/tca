@@ -813,6 +813,57 @@ test('with no tracker connected, no Absence shows and none can be booked', async
   expect(screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeNull()
 })
 
+test('Calendar only draws no Absence', async () => {
+  serve({
+    tracker: ada,
+    absences: [{ ...bookedAbsence, startDate: '2026-12-14', endDate: '2026-12-14' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Holiday from quota, enquired/ })
+
+  const modes = screen.getByRole('group', { name: 'Week view' })
+  await fireEvent.click(within(modes).getByRole('button', { name: 'Calendar' }))
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: /Holiday from quota/ })).toBeNull(),
+  )
+})
+
+test('switching to Calendar from a focused Absence keeps focus on the switch', async () => {
+  serve({
+    tracker: ada,
+    absences: [{ ...bookedAbsence, startDate: '2026-12-14', endDate: '2026-12-14' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  const bar = await screen.findByRole('button', { name: /Holiday from quota, enquired/ })
+  bar.focus()
+  // Combined -> Time entries keeps the bar; Time entries -> Calendar drops it.
+  await fireEvent.keyDown(window, { key: 'w' })
+  await fireEvent.keyDown(window, { key: 'w' })
+
+  const modes = screen.getByRole('group', { name: 'Week view' })
+  await waitFor(() =>
+    expect(document.activeElement).toBe(within(modes).getByRole('button', { name: 'Calendar' })),
+  )
+})
+
+test('a switch away from an open Absence popover hands focus to the view switch', async () => {
+  serve({
+    tracker: ada,
+    absences: [{ ...bookedAbsence, startDate: '2026-12-14', endDate: '2026-12-14' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: /Holiday from quota, enquired/ }))
+  const pop = document.querySelector<HTMLElement>('.pop')!
+  expect(pop).toBeTruthy()
+  pop.focus()
+
+  const modes = screen.getByRole('group', { name: 'Week view' })
+  await fireEvent.click(within(modes).getByRole('button', { name: 'Calendar' }))
+  await waitFor(() =>
+    expect(document.activeElement).toBe(within(modes).getByRole('button', { name: 'Calendar' })),
+  )
+})
+
 test('a tracker that needs login greys Absences and offers no booking', async () => {
   serve({
     tracker: { ...ada, needsLogin: true },

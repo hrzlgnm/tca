@@ -640,7 +640,8 @@
     document.querySelector<HTMLElement>('button.run')?.focus()
   }
 
-  function setView(next: WeekViewMode) {
+  async function setView(next: WeekViewMode) {
+    const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null
     storedView = next
     try {
       localStorage.setItem(VIEW_KEY, next)
@@ -660,6 +661,14 @@
     }
     // No Event is drawn in the Time entries view, so none stays selected.
     if (next === 'entries') select(null)
+    await tick()
+    // A switch can unmount the focused control (an Absence bar when Calendar
+    // alone takes the lane away), or leave it in a popover playing its outro:
+    // keep keyboard users on a control that remains. Only popovers outro; a
+    // dialog the switch keeps open (the mini-month) keeps its focus.
+    if (focused && (!focused.isConnected || focused.closest('.pop'))) {
+      viewSwitch?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus()
+    }
   }
   const cycleView = () =>
     setView(view === 'calendar' ? 'combined' : view === 'combined' ? 'entries' : 'calendar')
@@ -800,6 +809,8 @@
 
   let palette = $state(false)
   let commandsButton = $state<HTMLButtonElement>()
+  /** The Calendar / Calendar + Time entries / Time entries switch. */
+  let viewSwitch = $state<HTMLElement>()
 
   // ---- Editing (decision #12) ----
 
@@ -951,12 +962,13 @@
   // The all-day row draws the core's Occurrences and a ghost preview alike
   // (#241 review): a preview stands in until the core answers. Absences
   // live here too (#128): they cover calendar dates, so they share the
-  // strip's rows with All-day Events rather than the timed lane. The lane
-  // is read when the tracker is: no tracker, no Absences to draw.
+  // strip's rows with All-day Events rather than the timed lane. Absences
+  // are Time-tracker data, drawn only where tracking is: no tracker or
+  // Calendar alone (#134), no Absences to draw.
   const allDayStrip = $derived(
     placeAllDay(
       view === 'entries' ? [] : [...shown, ...ghosts],
-      tracker ? absences : [],
+      tracker && view !== 'calendar' ? absences : [],
       visibleDays,
     ),
   )
@@ -3330,7 +3342,7 @@
          header so a sync never shifts the grid. -->
     <span class="syncing" role="status">{syncing ? 'Syncing…' : ''}</span>
     {#if tracker}
-      <span class="viewswitch" role="group" aria-label="Week view">
+      <span class="viewswitch" role="group" aria-label="Week view" bind:this={viewSwitch}>
         <button aria-pressed={view === 'calendar'} onclick={() => setView('calendar')}>
           Calendar
         </button>
