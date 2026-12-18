@@ -406,7 +406,7 @@
         categoryActive < 0
           ? categoryChoices.length - 1
           : (categoryActive - 1 + categoryChoices.length) % categoryChoices.length
-    } else if (key === 'Escape' && categoryOpen) {
+    } else if (key === 'Escape' && categoryOpen && categoryChoices.length) {
       // Closes the suggestions only, not the popover.
       event.preventDefault()
       event.stopPropagation()
@@ -433,6 +433,14 @@
     if (categoryActive >= categoryChoices.length) {
       categoryActive = categoryChoices.length ? categoryChoices.length - 1 : -1
     }
+  })
+  // The highlighted suggestion stays in the list's view, whether the
+  // arrows or the pointer moved it; runs after the row exists.
+  $effect(() => {
+    if (categoryActive < 0) return
+    document
+      .getElementById(categoryOptionId(categoryActive))
+      ?.scrollIntoView?.({ block: 'nearest' })
   })
 
   function addCustomReminder() {
@@ -972,6 +980,7 @@
                 aria-selected={index === categoryActive}
                 class="chip"
                 class:active={index === categoryActive}
+                onmouseenter={() => (categoryActive = index)}
                 onmousedown={(event) => event.preventDefault()}
                 onclick={() => addCategory(category)}
                 onkeydown={() => {}}
@@ -1172,6 +1181,8 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
+    max-height: 120px;
+    overflow-y: auto;
     margin: 0;
     padding: 0;
     list-style: none;

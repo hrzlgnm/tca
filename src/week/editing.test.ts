@@ -3361,6 +3361,10 @@ test('the Category field suggests known Categories in the app listbox', async ()
       .getAllByRole('option')
       .map((one) => one.textContent?.trim()),
   ).toEqual(['Errands', 'Personal'])
+  // Hovering a row moves the highlight with it.
+  const personal = within(list).getByRole('option', { name: 'Personal' })
+  await fireEvent.mouseEnter(personal)
+  expect(personal.getAttribute('aria-selected')).toBe('true')
   // Arrows highlight, Enter takes the highlighted Category.
   await fireEvent.keyDown(input, { key: 'ArrowDown' })
   await fireEvent.keyDown(input, { key: 'Enter' })
@@ -3391,6 +3395,19 @@ test('removing a Category chip resets the suggestion highlight', async () => {
   // The removed Category re-entered the list and shifted its rows: no
   // stale highlight may point at a different one.
   expect(input.getAttribute('aria-activedescendant')).toBeNull()
+})
+
+test('Escape with no suggestions closes the popover', async () => {
+  serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const input = within(popover).getByRole('combobox', { name: 'Category' })
+  await fireEvent.focus(input)
+  // Nothing is suggested, so no listbox is drawn and Escape is the popover's.
+  expect(within(popover).queryByRole('listbox', { name: 'Category suggestions' })).toBeNull()
+  await fireEvent.keyDown(input, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
 test('a read-only Event shows its Categories but offers no Category field', async () => {
