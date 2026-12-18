@@ -172,6 +172,21 @@ function serve(served: Served) {
   return calls
 }
 
+/** Picks an Absence type in the booking form's own dropdown. */
+async function pickType(label: string) {
+  await fireEvent.click(screen.getByRole('button', { name: /^Type/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: label }))
+}
+
+/** Serves the week, renders it and opens the Absence form on Monday. */
+async function openAbsenceForm(served: Served = { tracker: ada }) {
+  const calls = serve(served)
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  return calls
+}
+
 beforeEach(() => {
   localStorage.clear()
   // Wednesday, December 16th, 2026, 10:30 UTC.
@@ -255,18 +270,14 @@ test('half-day, hours and sick-note fields follow the chosen type and dates', as
 
   expect(screen.getByLabelText(/Half day/)).toBeTruthy()
   expect(screen.queryByLabelText(/Hours/)).toBeNull()
-  expect(screen.queryByLabelText(/Sick note/)).toBeNull()
+  expect(screen.queryByRole('button', { name: /^Sick note/ })).toBeNull()
 
-  const pickType = async (label: string) => {
-    await fireEvent.click(screen.getByRole('button', { name: /^Type/ }))
-    await fireEvent.click(await screen.findByRole('button', { name: label }))
-  }
   await pickType('Reduction of overtime')
   expect(screen.getByLabelText(/Hours/)).toBeTruthy()
   expect(screen.queryByLabelText(/Half day/)).toBeNull()
 
   await pickType('Sick day')
-  expect(screen.getByLabelText(/Sick note/)).toBeTruthy()
+  expect(screen.getByRole('button', { name: /^Sick note/ })).toBeTruthy()
   expect(screen.queryByLabelText(/Hours/)).toBeNull()
   expect(screen.getByLabelText(/Half day/)).toBeTruthy()
 
@@ -281,6 +292,117 @@ test('half-day, hours and sick-note fields follow the chosen type and dates', as
     'end date is before the start date',
   )
 })
+
+test('the sick note is a Without / With dropdown, offered for the sick-day types only', async () => {
+  await openAbsenceForm()
+
+  // No sick note question for a type that does not allow one.
+  expect(screen.queryByRole('button', { name: /^Sick note/ })).toBeNull()
+
+  await pickType('Sick day')
+  // A dropdown trigger naming the current value, not a checkbox.
+  const trigger = screen.getByRole('button', { name: /^Sick note/ })
+  expect(trigger.textContent).toContain('Without sick note')
+  expect(screen.queryByRole('checkbox', { name: /Sick note/ })).toBeNull()
+
+  await fireEvent.click(trigger)
+  const menu = await screen.findByRole('dialog', { name: 'Sick note' })
+  const options = within(menu).getAllByRole('button')
+  expect(options.map((one) => one.textContent?.trim())).toEqual([
+    'Without sick note',
+    'With sick note',
+  ])
+  expect(options[0].getAttribute('aria-pressed')).toBe('true')
+  await fireEvent.click(options[1])
+  expect(trigger.textContent).toContain('With sick note')
+
+  // The child type allows one too...
+  await pickType('Sick day of a child')
+  expect(screen.getByRole('button', { name: /^Sick note/ }).textContent).toContain('With sick note')
+  // ...another type hides it...
+  await pickType('Holiday from quota')
+  expect(screen.queryByRole('button', { name: /^Sick note/ })).toBeNull()
+  // ...and switching back starts from the neutral value again.
+  await pickType('Sick day')
+  expect(screen.getByRole('button', { name: /^Sick note/ }).textContent).toContain(
+    'Without sick note',
+  )
+})
+
+test('Escape closes the sick note menu, not the form', async () => {
+  await openAbsenceForm()
+  await pickType('Sick day')
+  await fireEvent.click(screen.getByRole('button', { name: /^Sick note/ }))
+  // Opening puts focus on the first option, so the menu hears the key.
+  const first = await screen.findByRole('button', { name: 'Without sick note' })
+  await fireEvent.keyDown(first, { key: 'Escape' })
+
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Sick note' })).toBeNull())
+  expect(screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeTruthy()
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Sick note/ }))
+})
+
+test('Escape closes the type menu, not the form', async () => {
+  await openAbsenceForm()
+  await fireEvent.click(screen.getByRole('button', { name: /^Type/ }))
+  // Opening puts focus on the first option, so the menu hears the key.
+  const first = await screen.findByRole('button', { name: 'Holiday from quota' })
+  await fireEvent.keyDown(first, { key: 'Escape' })
+
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Absence type' })).toBeNull())
+  expect(screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeTruthy()
+})
+
+test('Escape closes an open menu from its trigger too', async () => {
+  await openAbsenceForm()
+  await pickType('Sick day')
+  const trigger = screen.getByRole('button', { name: /^Sick note/ })
+  await fireEvent.click(trigger)
+  await screen.findByRole('dialog', { name: 'Sick note' })
+
+  // Shift+Tab from the first option lands back on the trigger, outside the menu.
+  trigger.focus()
+  await fireEvent.keyDown(trigger, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Sick note' })).toBeNull())
+  expect(screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeTruthy()
+  expect(document.activeElement).toBe(trigger)
+})
+
+test('Escape still closes the form after switching away from a sick-day type', async () => {
+  await openAbsenceForm()
+  await pickType('Sick day')
+  await fireEvent.click(screen.getByRole('button', { name: /^Sick note/ }))
+  await screen.findByRole('dialog', { name: 'Sick note' })
+
+  // Picking another type unmounts the sick note menu; it must not stay "open".
+  await pickType('Holiday from quota')
+  expect(screen.queryByRole('dialog', { name: 'Sick note' })).toBeNull()
+  await fireEvent.keyDown(screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' }), {
+    key: 'Escape',
+  })
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeNull(),
+  )
+})
+
+test.each([
+  { typeLabel: 'Sick day', absenceType: 4, option: 'With sick note', sickNote: true },
+  { typeLabel: 'Sick day', absenceType: 4, option: 'Without sick note', sickNote: false },
+  { typeLabel: 'Sick day of a child', absenceType: 5, option: 'With sick note', sickNote: true },
+])(
+  'the sick note "$option" travels with a $typeLabel booking',
+  async ({ typeLabel, absenceType, option, sickNote }) => {
+    const calls = await openAbsenceForm()
+    await pickType(typeLabel)
+    await fireEvent.click(screen.getByRole('button', { name: /^Sick note/ }))
+    await fireEvent.click(await screen.findByRole('button', { name: option }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
+
+    await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_absence'))
+    const [, args] = calls.find(([cmd]) => cmd === 'book_absence')!
+    expect(args.booking).toMatchObject({ absenceType, sickNote })
+  },
+)
 
 test('booked Absences shade their days, suppress untracked time, and open read-only', async () => {
   const holiday: AbsenceView = {
