@@ -524,9 +524,12 @@
     const current = ++loads
     const epoch = loginEpoch
     const week = days
+    // Display preferences are re-read on every load, cached or not: a cache
+    // hit skips the range read, not the local colour read.
+    void readCategoryColors()
     // A week the preload fully covers paints at once, with no round trip.
     const cached = preloadedMonth
-    if (cached && cached.from <= week[0] && cached.to >= week[6]) {
+    if (cached && cached.zone === zone && cached.from <= week[0] && cached.to >= week[6]) {
       paint({
         ...cached.range,
         occurrences: withinWeek(cached.range.occurrences, week),
@@ -536,7 +539,6 @@
       return
     }
     try {
-      void readCategoryColors()
       const listed = await listCalendars()
       const range = await getRange({
         fromDate: week[0],

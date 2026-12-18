@@ -484,14 +484,16 @@ export function touchesDays(occurrence: OccurrenceView, days: IsoDate[], zone: s
 }
 
 /** The Time entries overlapping a week, as a week range read returns them:
- * their shown days in the Display zone, either end included. */
+ * compared as instants against the week's window in the Display zone, so an
+ * entry ending exactly at its first midnight is not kept. */
 export function entriesInWeek(
   entries: TimeEntryView[],
   week: IsoDate[],
   zone: string,
 ): TimeEntryView[] {
-  const day = (instant: string) => wallAt(instant, zone).slice(0, 10)
-  return entries.filter((entry) => day(entry.start) <= week[6] && day(entry.end) >= week[0])
+  const from = Date.parse(zonedInstant(`${week[0]}T00:00`, zone))
+  const to = Date.parse(zonedInstant(`${addDays(week[6], 1)}T00:00`, zone))
+  return entries.filter((entry) => Date.parse(entry.start) < to && Date.parse(entry.end) > from)
 }
 
 /** The Absences overlapping a week, as a week range read returns them. */

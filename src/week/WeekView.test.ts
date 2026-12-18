@@ -409,6 +409,37 @@ test('a pending category-colour read still applies after a cached week switch', 
   )
 })
 
+test('a cached week switch re-reads the category colours', async () => {
+  let colors = [{ name: 'Work', color: '#ff0000' }]
+  serve(
+    (query) =>
+      query.fromDate === '2026-11-30'
+        ? [
+            {
+              ...timed('Retro', '2026-12-22T09:00:00Z', '2026-12-22T10:00:00Z'),
+              categories: ['Work'],
+            },
+          ]
+        : query.fromDate === '2026-12-14'
+          ? [{ ...standup(), categories: ['Work'] }]
+          : [],
+    { get_category_colors: () => colors },
+  )
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  await vi.waitFor(() =>
+    expect(document.querySelector('.catdot')?.getAttribute('style')).toContain('#ff0000'),
+  )
+
+  // The colours changed since: a cached switch still reads them again.
+  colors = [{ name: 'Work', color: '#0000ff' }]
+  await fireEvent.keyDown(window, { key: 'l' })
+  expect(await screen.findByRole('button', { name: /W52/ })).toBeTruthy()
+  await vi.waitFor(() =>
+    expect(document.querySelector('.catdot')?.getAttribute('style')).toContain('#0000ff'),
+  )
+})
+
 test('calendarChanged drops the preload, so the shown week is read again', async () => {
   const { queries } = serve(() => [])
   render(WeekView, { zone: 'UTC' })

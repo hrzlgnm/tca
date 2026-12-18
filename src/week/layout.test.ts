@@ -553,6 +553,8 @@ test('a week keeps only the Time entries and Absences that overlap it', () => {
         entry(1, '2026-12-13T23:00:00Z', '2026-12-14T01:00:00Z'),
         entry(2, '2026-12-20T23:00:00Z', '2026-12-20T23:30:00Z'),
         entry(3, '2026-12-21T00:00:00Z', '2026-12-21T01:00:00Z'),
+        // Ends exactly at the week's first midnight: no overlap.
+        entry(5, '2026-12-13T23:00:00Z', '2026-12-14T00:00:00Z'),
       ],
       week,
       'UTC',
