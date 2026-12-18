@@ -2313,25 +2313,16 @@ impl Store {
             .map(|((calendar, href), _)| (CalendarId::from_raw(*calendar), href.clone()))
             .collect();
 
-        // Reading one by one is best for a handful; a first run has thousands.
-        let locals: Vec<LocalEvent> = if needs.is_empty() {
-            Vec::new()
-        } else if needs.len() > 64 {
-            let wanted: std::collections::HashSet<(CalendarId, String)> =
-                needs.into_iter().collect();
-            self.local_events()?
-                .into_iter()
-                .filter(|local| wanted.contains(&(local.calendar, local.href.clone())))
-                .collect()
-        } else {
-            let mut locals = Vec::new();
-            for (calendar, href) in needs {
-                if let Some(local) = self.local_event_at(calendar, &href)? {
-                    locals.push(local);
-                }
+        // A bounded slice per read: a rebuild must not hold the store for
+        // the whole projection. The caller falls back to expansion and the
+        // next tick continues from the rows stamped here.
+        const BUILD_BUDGET: usize = 32;
+        let mut locals = Vec::new();
+        for (calendar, href) in needs.into_iter().take(BUILD_BUDGET) {
+            if let Some(local) = self.local_event_at(calendar, &href)? {
+                locals.push(local);
             }
-            locals
-        };
+        }
         if !locals.is_empty() {
             // Stamp the whole horizon, not just this query: the next tick's
             // window is a little later and must not rebuild everything.
@@ -2426,21 +2417,26 @@ impl Store {
             let reach = jiff::SignedDuration::from_secs(366 * 86_400);
             let span_from = from.saturating_sub(reach).unwrap_or(Timestamp::MIN);
             let span_to = to.saturating_add(reach).unwrap_or(Timestamp::MAX);
-            let spans: HashMap<String, (i64, i64)> = local
-                .event
-                .placed(span_from..span_to, display)
-                .into_iter()
-                .filter_map(|one| {
-                    let span = placed_span(&one, display)?;
-                    Some((
-                        one.recurrence_id
-                            .unwrap_or_default()
-                            .trim_end_matches('Z')
-                            .to_owned(),
-                        span,
-                    ))
-                })
-                .collect();
+            let mut spans: HashMap<String, (i64, i64)> = HashMap::new();
+            for one in local.event.placed(span_from..span_to, display) {
+                let Some(span) = placed_span(&one, display) else {
+                    continue;
+                };
+                let key = one
+                    .recurrence_id
+                    .unwrap_or_default()
+                    .trim_end_matches('Z')
+                    .to_owned();
+                // `reminders` spells a timed midnight Occurrence as a bare
+                // date; `placed` keeps its full date-time identity.
+                if key.len() > 8
+                    && key.as_bytes().get(8) == Some(&b'T')
+                    && key.get(9..).is_some_and(|time| time.starts_with("000000"))
+                {
+                    spans.insert(key[..8].to_owned(), span);
+                }
+                spans.insert(key, span);
+            }
             for reminder in local.event.reminders(from..to, display) {
                 let recurrence_id = reminder.recurrence_id.clone().unwrap_or_default();
                 let span = spans
@@ -4720,6 +4716,113 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             .unwrap()
             .expect("the projection answers");
         assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn a_midnight_timed_firing_keeps_its_occurrence_span() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_with(&dir.path().join("tca.db"), MIGRATIONS).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        store
+            .conn
+            .execute(
+                "INSERT INTO calendars (account_id, href, display_name)
+                 VALUES (?1, '/cal/', 'Work')",
+                params![account.0],
+            )
+            .unwrap();
+        let cal = CalendarId(store.conn.last_insert_rowid());
+        let midnight = format!("{}T000000Z", Timestamp::now().strftime("%Y%m%d"))
+            .parse::<Timestamp>()
+            .unwrap();
+        let end = midnight
+            .saturating_add(jiff::SignedDuration::from_secs(3600))
+            .unwrap();
+        let stamp = |at: Timestamp| at.strftime("%Y%m%dT%H%M%SZ").to_string();
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:midnight@tca\r\nDTSTAMP:{}\r\n\
+DTSTART:{}\r\nDTEND:{}\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nDESCRIPTION:Soon\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+            stamp(midnight),
+            stamp(midnight),
+            stamp(end)
+        );
+        store
+            .record_server_copy(cal, "/cal/midnight.ics", None, raw.as_bytes())
+            .unwrap();
+        let rows = store
+            .reminder_projection(
+                midnight
+                    .saturating_sub(jiff::SignedDuration::from_secs(900))
+                    .unwrap(),
+                midnight
+                    .saturating_add(jiff::SignedDuration::from_secs(300))
+                    .unwrap(),
+                "UTC",
+                &TimeZone::UTC,
+            )
+            .unwrap()
+            .expect("the projection answers");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].start_at, Some(midnight.as_second()));
+        assert_eq!(rows[0].end_at, Some(end.as_second()));
+    }
+
+    #[test]
+    fn a_reminder_rebuild_is_bounded_per_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_with(&dir.path().join("tca.db"), MIGRATIONS).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        store
+            .conn
+            .execute(
+                "INSERT INTO calendars (account_id, href, display_name)
+                 VALUES (?1, '/cal/', 'Work')",
+                params![account.0],
+            )
+            .unwrap();
+        let cal = CalendarId(store.conn.last_insert_rowid());
+        let start = Timestamp::now();
+        let end = start
+            .saturating_add(jiff::SignedDuration::from_secs(900))
+            .unwrap();
+        let stamp = |at: Timestamp| at.strftime("%Y%m%dT%H%M%SZ").to_string();
+        for index in 0..33 {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:event{index}@tca\r\nDTSTAMP:{}\r\n\
+DTSTART:{}\r\nDTEND:{}\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nDESCRIPTION:Soon\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+                stamp(start),
+                stamp(start),
+                stamp(end)
+            );
+            store
+                .record_server_copy(cal, &format!("/cal/{index}.ics"), None, raw.as_bytes())
+                .unwrap();
+        }
+        let from = start
+            .saturating_sub(jiff::SignedDuration::from_secs(15 * 60))
+            .unwrap();
+        let to = start
+            .saturating_sub(jiff::SignedDuration::from_secs(5 * 60))
+            .unwrap();
+        // One read rebuilds only its budget, so it cannot answer yet.
+        assert!(
+            store
+                .reminder_projection(from, to, "UTC", &TimeZone::UTC)
+                .unwrap()
+                .is_none()
+        );
+        // The next continues from what the first stamped.
+        let rows = store
+            .reminder_projection(from, to, "UTC", &TimeZone::UTC)
+            .unwrap()
+            .expect("the projection answers");
+        assert_eq!(rows.len(), 33);
     }
 
     #[test]

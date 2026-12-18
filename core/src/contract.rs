@@ -860,9 +860,11 @@ impl ReminderSource {
                 let Some(me) = calendars.get(&firing.calendar) else {
                     continue;
                 };
-                let Some(local) = self.events.iter().find(|local| {
-                    local.calendar == firing.calendar && local.event.uid() == firing.uid
-                }) else {
+                let Some(local) = self
+                    .events
+                    .iter()
+                    .find(|local| local.calendar == firing.calendar && local.href == firing.href)
+                else {
                     continue;
                 };
                 let recurrence_id = firing.recurrence_id.as_str();
@@ -880,7 +882,8 @@ impl ReminderSource {
                     continue;
                 }
                 if let Some(action) = actions.iter().find(|action| {
-                    action.uid == firing.uid
+                    action.calendar == firing.calendar
+                        && action.uid == firing.uid
                         && action.recurrence_id == recurrence_id
                         && action.trigger_at == firing.trigger_at
                 }) {
@@ -960,7 +963,8 @@ impl ReminderSource {
                     // A settled Reminder (shown, dismissed) needs no span: the
                     // expansion below may walk the whole Series.
                     if let Some(action) = actions.iter().find(|action| {
-                        action.uid == local.event.uid()
+                        action.calendar == local.calendar
+                            && action.uid == local.event.uid()
                             && action.recurrence_id == recurrence_id
                             && action.trigger_at == reminder.at.as_second()
                     }) {
