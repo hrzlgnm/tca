@@ -56,6 +56,18 @@ instead of basing a PR on another branch by hand.
   updated is expected, because `main` is checked out in the primary
   checkout; sync rebases onto `origin/main` instead.
 
+## UI controls
+
+Every form control wears the app's field style, never the platform's bare
+widget (ADR 0013, `docs/adr/0013-form-controls-wear-the-app-field-style.md`):
+the tokens in `src/tokens.css` and the app's own rows; the accent-tinted
+hover and focus ring belong to the app-drawn controls. A choice that opens a
+menu uses the app's own listbox, never a native menu (`<select>`,
+`<datalist>`): `ListPicker` for a picker, an inline chip listbox for a field
+that also takes free text. Text, date and time fields stay native, dressed.
+Reuse the existing field language before inventing one, and put a style both
+components need in one shared module, never in two copies.
+
 ## Formatting and linting
 
 When a change touches frontend code (`src/**`, including `.svelte` and
