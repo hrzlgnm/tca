@@ -1548,17 +1548,16 @@ pub fn create_event(
     if let Some(RecurrenceEnd::Until { date }) = new.recurrence.as_ref().map(|rule| &rule.end) {
         let start_day = if new.all_day {
             match &new.start {
-                TimeEdit::Wall(text) => text.clone(),
-                TimeEdit::Zoned(_) => String::new(),
+                TimeEdit::Wall(text) => Some(text.clone()),
+                TimeEdit::Zoned(_) => None,
             }
         } else {
             changes
                 .times
                 .and_then(|(start, _)| Timestamp::from_second(start).ok())
                 .map(|at| at.to_zoned_datetime(display.clone()).date().to_string())
-                .unwrap_or_default()
         };
-        if !start_day.is_empty() && *date < start_day {
+        if start_day.is_some_and(|start_day| *date < start_day) {
             return Err(ApiError::validation(
                 "the repeat can't end before it starts",
             ));
@@ -1885,20 +1884,20 @@ pub fn update_event(
             }
             (vec![whole_id], views)
         }
-        // A repeat change moves the Series' identities (or makes one): the
-        // whole old Series leaves and the new window comes back, as a shift.
-        Scope::All if fields.recurrence.is_some() => (
-            vec![whole_id],
-            find_event(store, id)
-                .map(|fresh| upserted_window(&context, &fresh, &display, around))
-                .unwrap_or_default(),
-        ),
-        Scope::All if local.event.is_series() && id.recurrence_id.is_some() => (
-            vec![whole_id],
-            find_event(store, id)
-                .map(|fresh| upserted_window(&context, &fresh, &display, around))
-                .unwrap_or_default(),
-        ),
+        // A repeat change moves the Series' identities (or makes one), as an
+        // "all" time shift does: the whole old Series leaves and the new
+        // window comes back.
+        Scope::All
+            if fields.recurrence.is_some()
+                || (local.event.is_series() && id.recurrence_id.is_some()) =>
+        {
+            (
+                vec![whole_id],
+                find_event(store, id)
+                    .map(|fresh| upserted_window(&context, &fresh, &display, around))
+                    .unwrap_or_default(),
+            )
+        }
         _ => (vec![], upserted(store, &context, id, &display)),
     };
     Ok(MutationResult { upserted, removed })

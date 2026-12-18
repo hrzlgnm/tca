@@ -4636,8 +4636,18 @@ fn removing_the_rule_keeps_overrides_in_the_resource() {
     let raw = raw_of(&f, "weekly@tca");
     assert!(!raw.contains("RRULE"), "{raw}");
     assert!(raw.contains("RECURRENCE-ID:20261222T100000Z"), "{raw}");
-    // The dangling Override no longer shows: only DTSTART remains.
-    assert_eq!(weekly_titles(&f, f.cal).len(), 1);
+    // The individually edited Occurrence is kept and still shows: with no
+    // rule left it is an Event of its own beside DTSTART.
+    let mut titles = weekly_titles(&f, f.cal);
+    titles.sort();
+    assert_eq!(
+        titles,
+        vec![
+            // The Primary is a plain one-off now: no recurrence identity.
+            ("".into(), "Weekly".into()),
+            ("20261222T100000Z".into(), "Weekly (moved)".into()),
+        ]
+    );
 }
 
 #[test]
@@ -4723,4 +4733,34 @@ fn a_new_events_rule_end_is_refused_before_composing() {
     assert_eq!(err.kind, ErrorKind::Validation);
     assert!(err.message.contains("before it starts"), "{err:?}");
     assert_eq!(f.store.pending_changes().unwrap(), vec![]);
+}
+
+#[test]
+fn an_unrepresentable_rule_is_summarised_in_full() {
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:sets@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+RRULE:FREQ=MONTHLY;BYDAY=FR;BYSETPOS=-1;COUNT=3\r\n\
+SUMMARY:Last Friday\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/sets.ics",
+            Some("\"1\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let detail = json_of(
+        contract::get_occurrence(
+            &f.store,
+            &id(f.cal, "sets@tca", Some("20261215T100000Z")),
+            "UTC",
+        )
+        .unwrap(),
+    );
+    assert_eq!(detail["recurrence"]["editable"], Value::Null);
+    let summary = detail["recurrence"]["summary"].as_str().unwrap();
+    assert!(summary.contains("position -1"), "{summary}");
+    assert!(summary.contains("3 times"), "{summary}");
 }

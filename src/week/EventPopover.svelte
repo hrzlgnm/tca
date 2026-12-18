@@ -184,10 +184,19 @@
   let repeatTouched = $state(false)
   let seededRepeat: RecurrenceView | undefined
   let lastSeededFreq: RepeatFreq = 'none'
+  let lastSeededEnd: 'never' | 'count' | 'until' = 'never'
+  // The pickers bind their value directly, so a change is seen here: a
+  // late detail must not overwrite what the user already chose.
   $effect(() => {
     if (repeatFreq !== lastSeededFreq) {
       repeatTouched = true
       lastSeededFreq = repeatFreq
+    }
+  })
+  $effect(() => {
+    if (repeatEnd !== lastSeededEnd) {
+      repeatTouched = true
+      lastSeededEnd = repeatEnd
     }
   })
   $effect.pre(() => {
@@ -212,11 +221,29 @@
         repeatFreq = 'none'
       }
       lastSeededFreq = repeatFreq
+      lastSeededEnd = repeatEnd
     })
   })
   /** The weekday the Event starts on, 1 = Monday: the weekly default. */
-  const startWeekday = $derived(isoWeekday(day || draft.start.slice(0, 10)))
-  const startDayOfMonth = $derived(Number((day || draft.start).slice(8, 10)))
+  /** The day the Series generates this Occurrence on, read from its
+   * identity: a moved Override still carries that day. For a new Event or
+   * a one-off it is the draft's own day. */
+  const seriesStartDate = $derived.by(() => {
+    const identity = occurrence?.id.recurrenceId
+    if (identity && /^\d{8}/.test(identity)) {
+      return `${identity.slice(0, 4)}-${identity.slice(4, 6)}-${identity.slice(6, 8)}`
+    }
+    return day || draft.start.slice(0, 10)
+  })
+  const startWeekday = $derived(isoWeekday(seriesStartDate))
+  const startDayOfMonth = $derived(Number(seriesStartDate.slice(8, 10)))
+  /** Where an end date is known to be comparable: the start itself for a
+   * new Event, a one-off or the first Occurrence; a later Occurrence's
+   * "all" scope starts earlier than it, so the core has the last word. */
+  const repeatFrom = $derived(
+    occurrence === null || !occurrence.isSeries || occurrence.isFirst ? seriesStartDate : null,
+  )
+
   const shownWeekdays = $derived(repeatWeekdaysTouched ? repeatWeekdays : [startWeekday])
   function isoWeekday(date: string): number {
     const at = new Date(`${date}T00:00:00Z`)
@@ -804,7 +831,7 @@
           error = 'The repeat needs an end date'
           return null
         }
-        if (repeatUntil < (day || draft.start.slice(0, 10))) {
+        if (repeatFrom && repeatUntil < repeatFrom) {
           error = "The repeat can't end before it starts"
           return null
         }
@@ -820,6 +847,25 @@
       changed.recurrence = { action: 'remove' }
     }
     return { fields: changed, calendarId, scope: 'all', allDay }
+  }
+
+  /** Saves at the picked scope; a repeat end the chosen scope cannot hold
+   * (the tail starts at this Occurrence) keeps the popover open. */
+  function pickScope(scope: Scope) {
+    if (!asking) return
+    const recurrence = asking.fields.recurrence
+    const until =
+      recurrence?.action === 'set' && recurrence.rule.end.kind === 'until'
+        ? recurrence.rule.end.date
+        : null
+    if (until && scope === 'thisAndFollowing' && until < seriesStartDate) {
+      error = "The repeat can't end before it starts"
+      asking = null
+      return
+    }
+    const saved = asking
+    asking = null
+    onsave({ ...saved, scope })
   }
 
   function save() {
@@ -940,7 +986,7 @@
     <ScopePrompt
       title="Save changes to"
       available={scopeChoices}
-      onpick={(scope) => asking && onsave({ ...asking, scope })}
+      onpick={pickScope}
       oncancel={() => (asking = null)}
     />
   {:else if readOnly}
@@ -998,6 +1044,7 @@
           {#each [{ partstat: 'accepted', label: 'Accept', key: 'a' }, { partstat: 'tentative', label: 'Maybe', key: 'm' }, { partstat: 'declined', label: 'Decline', key: 'x' }] as answer (answer.partstat)}
             <button
               type="button"
+              class="pill"
               class:chosen={myAttendee.partstat === answer.partstat}
               aria-pressed={myAttendee.partstat === answer.partstat}
               disabled={!replyable}
@@ -1052,6 +1099,7 @@
           {#each reminderChoices as minutes}
             <button
               type="button"
+              class="pill"
               class:chosen={reminderOffsets.includes(minutes)}
               aria-pressed={reminderOffsets.includes(minutes)}
               onclick={() => toggleReminder(minutes)}
@@ -1174,7 +1222,11 @@
       <div class="repeat">
         <div class="repeat-row">
           <span>Repeat</span>
-          <ListPicker label="Repeat" choices={FREQ_CHOICES} bind:value={repeatFreq} />
+          {#if repeatFreq === 'custom'}
+            <span class="muted">Custom</span>
+          {:else}
+            <ListPicker label="Repeat" choices={FREQ_CHOICES} bind:value={repeatFreq} />
+          {/if}
         </div>
         {#if repeatFreq === 'custom'}
           <p class="muted">{customSummary}</p>
@@ -1200,6 +1252,7 @@
               {#each WEEKDAYS as weekday (weekday.iso)}
                 <button
                   type="button"
+                  class="pill"
                   class:chosen={shownWeekdays.includes(weekday.iso)}
                   aria-pressed={shownWeekdays.includes(weekday.iso)}
                   onclick={() => toggleWeekday(weekday.iso)}
@@ -1227,7 +1280,7 @@
               <input
                 type="date"
                 aria-label="Repeat until"
-                min={day || draft.start.slice(0, 10)}
+                min={repeatFrom ?? undefined}
                 bind:value={repeatUntil}
                 oninput={() => (repeatTouched = true)}
               />
@@ -1336,6 +1389,7 @@
         {#each reminderChoices as minutes}
           <button
             type="button"
+            class="pill"
             class:chosen={reminderOffsets.includes(minutes)}
             aria-pressed={reminderOffsets.includes(minutes)}
             onclick={() => toggleReminder(minutes)}
@@ -1496,7 +1550,9 @@
     flex-wrap: wrap;
     gap: 4px;
   }
-  .weekdays button {
+  /* One pill for every app-drawn toggle (ADR 0013): weekdays, Replies and
+   * Reminders share it instead of each spelling it again. */
+  .pill {
     border: 1px solid var(--line2);
     border-radius: 999px;
     background: transparent;
@@ -1506,9 +1562,17 @@
     font-size: 12px;
     cursor: pointer;
   }
-  .weekdays button.chosen {
+  .pill:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+  .pill.chosen {
     border-color: var(--accent);
     background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  .pill:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
   .catlist {
     display: flex;
@@ -1583,24 +1647,6 @@
     align-items: center;
     gap: 6px;
   }
-  .reply button {
-    border: 1px solid var(--line2);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--fg);
-    padding: 4px 8px;
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-  }
-  .reply button:disabled {
-    cursor: not-allowed;
-    opacity: 0.55;
-  }
-  .reply button.chosen {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-  }
   .reply-state {
     display: inline-flex;
     align-items: center;
@@ -1610,19 +1656,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-  }
-  .reminders button {
-    border: 1px solid var(--line2);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--fg);
-    padding: 4px 8px;
-    font: inherit;
-    font-size: 12px;
-  }
-  .reminders button.chosen {
-    border-color: var(--accent);
-    color: var(--fg);
   }
   .custom-reminder {
     width: 5rem;

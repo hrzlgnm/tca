@@ -3705,3 +3705,41 @@ test('an end date before the start keeps the popover open and says so', async ()
   expect(screen.getByRole('dialog', { name: 'New Event' })).toBeTruthy()
   expect(sent).toEqual([])
 })
+
+test('an end date before a split tail keeps the popover open', async () => {
+  const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  const sent = serve([weekly], {
+    get_occurrence: () =>
+      detailOf(weekly, {
+        recurrence: {
+          editable: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
+          summary: 'Weekly',
+        },
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly/ })
+  const popover = await openFirst('Weekly')
+  await waitFor(() =>
+    expect(within(popover).getByRole('combobox', { name: 'Repeat' }).textContent).toContain(
+      'Weekly',
+    ),
+  )
+  await choose(popover, 'Ends', 'On a date')
+  await fireEvent.input(within(popover).getByLabelText('Repeat until'), {
+    target: { value: '2026-12-15' },
+  })
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Renamed' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  const scope = await screen.findByRole('listbox', { name: /Save changes/ })
+  // This and following is preselected; the tail starts at this Occurrence.
+  await fireEvent.keyDown(scope, { key: 'Enter' })
+  expect((await within(popover).findByRole('alert')).textContent).toContain(
+    "The repeat can't end before it starts",
+  )
+  expect(sent).toEqual([])
+})

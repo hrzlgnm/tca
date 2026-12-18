@@ -360,6 +360,9 @@ impl Recurrence {
             Some(days) if self.freq != RecurrenceFrequency::Weekly => {
                 return Some("only a weekly repeat picks weekdays");
             }
+            Some(days) if days.is_empty() => {
+                return Some("a weekly repeat needs at least one weekday");
+            }
             Some(days) if days.iter().any(|day| !(1..=7).contains(day)) => {
                 return Some("a weekday is 1 (Monday) to 7 (Sunday)");
             }
@@ -632,11 +635,6 @@ impl EventResource {
             return Vec::new();
         }
         let series = self.is_series();
-        // An Override is a component of its own: it shows only when the
-        // Primary's rules still generate its identity. (A resource of
-        // Overrides alone, an Invitation to one Occurrence, has no Primary
-        // and shows them as it stands.)
-        let has_primary = self.primary().is_some();
         let cal = self.cst.decode();
         let zones = tzdb::zones(&cal.components, through_year(&window));
         let timeline = IcalRecurTimeline::of_uid(&cal.components, &self.uid, &zones);
@@ -660,7 +658,10 @@ impl EventResource {
         let mut placed: Vec<_> = timeline
             .expand(from.as_second(), until.as_second())
             .filter_map(|instant| {
-                if has_primary && instant.over && !self.generated_by_rules(instant.id) {
+                // While the Primary still repeats, an Override shows only
+                // when its rule generates its identity. With the repeat
+                // gone, every Override is kept as an Event of its own.
+                if series && instant.over && !self.generated_by_rules(instant.id) {
                     return None;
                 }
                 let when = when_of(&instant, display)?;
@@ -816,10 +817,12 @@ impl EventResource {
                 let raw = line.raw_value_str().into_owned();
                 let parsed = IcalRecurRule::parse(&raw).ok();
                 rules.push((raw, parsed));
-            } else if name.eq_ignore_ascii_case("RDATE") {
-                rdates += line.value.decode_list().len();
-            } else if name.eq_ignore_ascii_case("EXDATE") {
-                exdates += line.value.decode_list().len();
+            } else if is_recurrence_prop(name) {
+                if name.eq_ignore_ascii_case("RDATE") {
+                    rdates += line.value.decode_list().len();
+                } else {
+                    exdates += line.value.decode_list().len();
+                }
             }
         }
         if rules.is_empty() && rdates == 0 && exdates == 0 {
@@ -839,6 +842,10 @@ impl EventResource {
             })
             .collect::<Vec<_>>()
             .join("; ");
+        if summary.is_empty() {
+            // RDATE/EXDATE alone: still a sentence, not a fragment.
+            summary = "No repeat rule".into();
+        }
         let mut add = |text: String| {
             if !summary.is_empty() {
                 summary.push_str(", ");
@@ -864,27 +871,24 @@ impl EventResource {
         let Some(primary) = self.primary() else {
             return matches!(change, RecurrenceChange::Remove);
         };
-        let has_any = primary.items.iter().any(|item| match item {
-            IcalItem::Prop(line) => {
-                let name = line.name.get();
-                name.eq_ignore_ascii_case("RRULE")
-                    || name.eq_ignore_ascii_case("RDATE")
-                    || name.eq_ignore_ascii_case("EXDATE")
-            }
-            _ => false,
-        });
+        let has_any = primary.items.iter().any(
+            |item| matches!(item, IcalItem::Prop(line) if is_recurrence_prop(line.name.get())),
+        );
         match change {
             RecurrenceChange::Remove => !has_any,
             RecurrenceChange::Set { rule } => {
                 let mut wanted = rule.clone();
-                if wanted.freq == RecurrenceFrequency::Weekly
-                    && let Some(days) = &mut wanted.weekdays
-                {
+                if wanted.freq == RecurrenceFrequency::Weekly {
+                    // The written rule always names its weekdays: an absent
+                    // list is the Primary start's weekday.
+                    let start = civil_of(primary, "DTSTART");
+                    let days = wanted.weekdays.get_or_insert_with(|| {
+                        start
+                            .map(|start| vec![iso_weekday(start)])
+                            .unwrap_or_default()
+                    });
                     days.sort_unstable();
                     days.dedup();
-                    if days.is_empty() {
-                        wanted.weekdays = None;
-                    }
                 }
                 self.recurrence_view().editable.as_ref() == Some(&wanted)
             }
@@ -2067,15 +2071,9 @@ impl EventResource {
             }
         };
         let primary = self.primary_mut();
-        primary.items.retain(|item| match item {
-            IcalItem::Prop(line) => {
-                let name = line.name.get();
-                !name.eq_ignore_ascii_case("RRULE")
-                    && !name.eq_ignore_ascii_case("RDATE")
-                    && !name.eq_ignore_ascii_case("EXDATE")
-            }
-            _ => true,
-        });
+        primary.items.retain(
+            |item| !matches!(item, IcalItem::Prop(line) if is_recurrence_prop(line.name.get())),
+        );
         let Some(parts) = parts else {
             return Ok(());
         };
@@ -2230,10 +2228,7 @@ impl EventResource {
             .filter_map(|(index, item)| match item {
                 IcalItem::Prop(line) => {
                     let name = line.name.get();
-                    (name.eq_ignore_ascii_case("EXDATE")
-                        || name.eq_ignore_ascii_case("RDATE")
-                        || name.eq_ignore_ascii_case("RRULE"))
-                    .then(|| {
+                    is_recurrence_prop(name).then(|| {
                         (
                             index,
                             name.to_owned(),
@@ -3629,6 +3624,97 @@ fn describe_rule(rule: &IcalRecurRule, clock: Option<&Clock>, until_utc: bool) -
             .collect();
         text.push_str(&format!(" in {}", months.join(", ")));
     }
+    // Everything else the rule says, so a rule the editor cannot represent
+    // is still fully readable: nothing is silently dropped.
+    let numbers = |values: &[i64]| {
+        values
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut extra: Vec<String> = Vec::new();
+    if !rule.by_hour.is_empty() {
+        extra.push(format!(
+            "hours {}",
+            numbers(
+                &rule
+                    .by_hour
+                    .iter()
+                    .map(|value| i64::from(*value))
+                    .collect::<Vec<_>>()
+            )
+        ));
+    }
+    if !rule.by_minute.is_empty() {
+        extra.push(format!(
+            "minutes {}",
+            numbers(
+                &rule
+                    .by_minute
+                    .iter()
+                    .map(|value| i64::from(*value))
+                    .collect::<Vec<_>>()
+            )
+        ));
+    }
+    if !rule.by_second.is_empty() {
+        extra.push(format!(
+            "seconds {}",
+            numbers(
+                &rule
+                    .by_second
+                    .iter()
+                    .map(|value| i64::from(*value))
+                    .collect::<Vec<_>>()
+            )
+        ));
+    }
+    if !rule.by_year_day.is_empty() {
+        extra.push(format!(
+            "days of the year {}",
+            numbers(
+                &rule
+                    .by_year_day
+                    .iter()
+                    .map(|value| i64::from(*value))
+                    .collect::<Vec<_>>()
+            )
+        ));
+    }
+    if !rule.by_week_no.is_empty() {
+        extra.push(format!(
+            "weeks {}",
+            numbers(
+                &rule
+                    .by_week_no
+                    .iter()
+                    .map(|value| i64::from(*value))
+                    .collect::<Vec<_>>()
+            )
+        ));
+    }
+    if !rule.by_set_pos.is_empty() {
+        extra.push(format!(
+            "position {}",
+            numbers(
+                &rule
+                    .by_set_pos
+                    .iter()
+                    .map(|value| i64::from(*value))
+                    .collect::<Vec<_>>()
+            )
+        ));
+    }
+    if !extra.is_empty() {
+        text.push_str(&format!(", {}", extra.join(", ")));
+    }
+    if let Some(scale) = &rule.scale {
+        text.push_str(&format!(", on the {scale} calendar"));
+    }
+    if rule.skip != IcalRecurSkip::Omit {
+        text.push_str(", skipping to the nearest valid date");
+    }
     if let Some(count) = rule.count {
         text.push_str(&format!(", {count} times"));
     } else if let Some(until) = rule.until {
@@ -3906,6 +3992,14 @@ fn filter_datelist(
     for index in drop.iter().rev() {
         component.items.remove(*index);
     }
+}
+
+/// Whether a property name belongs to a recurrence set: the rule, extra
+/// dates, or exclusions.
+fn is_recurrence_prop(name: &str) -> bool {
+    name.eq_ignore_ascii_case("RRULE")
+        || name.eq_ignore_ascii_case("RDATE")
+        || name.eq_ignore_ascii_case("EXDATE")
 }
 
 /// Whether a Primary is a Series at all: a recurrence rule, or RDATEs
