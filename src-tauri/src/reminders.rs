@@ -148,8 +148,7 @@ fn plan(
     let Ok(source) = source else {
         return;
     };
-    let Ok(reminders) = source.due(&format_instant(from), &format_instant(to), &display_zone())
-    else {
+    let Ok(reminders) = source.due() else {
         return;
     };
 

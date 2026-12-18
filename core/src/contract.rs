@@ -654,11 +654,7 @@ pub fn get_due_reminders(
     to_instant: &str,
     zone_name: &str,
 ) -> Result<Vec<ReminderView>, ApiError> {
-    ReminderSource::read(store, from_instant, to_instant, zone_name)?.due(
-        from_instant,
-        to_instant,
-        zone_name,
-    )
+    ReminderSource::read(store, from_instant, to_instant, zone_name)?.due()
 }
 
 /// What Reminder planning reads from the store, taken once: a plan over a
@@ -673,6 +669,11 @@ pub struct ReminderSource {
     events: Vec<LocalEvent>,
     /// Exact firings from the derived projection (#265), when it answered.
     projected: Option<Vec<StoredReminderFiring>>,
+    /// The request the source was read for: `due` answers exactly this,
+    /// never a later one the Display zone or clock moved under it.
+    from: Timestamp,
+    to: Timestamp,
+    display: TimeZone,
 }
 
 impl ReminderSource {
@@ -692,7 +693,11 @@ impl ReminderSource {
         let accounts = store.accounts()?;
         let calendars = store.all_calendars()?;
         let actions = store.reminder_actions()?;
-        let projected = store.reminder_projection(from, to, zone_name, &display)?;
+        // The projection is a cache: if indexing it fails, the canonical
+        // expansion below is still a correct answer and must run.
+        let projected = store
+            .reminder_projection(from, to, zone_name, &display)
+            .unwrap_or(None);
         let events = match &projected {
             Some(firings) => {
                 let enabled: HashSet<i64> = calendars
@@ -701,12 +706,13 @@ impl ReminderSource {
                     .map(|calendar| calendar.id.raw())
                     .collect();
                 let mut events = Vec::new();
-                let mut seen = HashSet::new();
+                let mut seen_hrefs = HashSet::new();
+                let mut seen_uids = HashSet::new();
                 for firing in firings
                     .iter()
                     .filter(|firing| enabled.contains(&firing.calendar.raw()))
                 {
-                    if !seen.insert((firing.calendar, firing.href.clone())) {
+                    if !seen_hrefs.insert((firing.calendar, firing.href.clone())) {
                         continue;
                     }
                     if let Some(local) = store.local_event_at(firing.calendar, &firing.href)? {
@@ -728,7 +734,7 @@ impl ReminderSource {
                     {
                         continue;
                     }
-                    if !seen.insert((action.calendar, action.uid.clone())) {
+                    if !seen_uids.insert((action.calendar, action.uid.clone())) {
                         continue;
                     }
                     if let Some(local) = store.local_event(action.calendar, &action.uid)? {
@@ -745,23 +751,16 @@ impl ReminderSource {
             actions,
             events,
             projected,
+            from,
+            to,
+            display,
         })
     }
 
     /// The Reminders due in `[from_instant, to_instant)`.
-    pub fn due(
-        &self,
-        from_instant: &str,
-        to_instant: &str,
-        zone_name: &str,
-    ) -> Result<Vec<ReminderView>, ApiError> {
-        let display = display_zone(zone_name)?;
-        let from: Timestamp = from_instant
-            .parse()
-            .map_err(|err| ApiError::validation(format!("bad from instant: {err}")))?;
-        let to: Timestamp = to_instant
-            .parse()
-            .map_err(|err| ApiError::validation(format!("bad to instant: {err}")))?;
+    pub fn due(&self) -> Result<Vec<ReminderView>, ApiError> {
+        let display = self.display.clone();
+        let (from, to) = (self.from, self.to);
 
         let mut addresses = HashMap::new();
         for account in &self.accounts {
@@ -794,7 +793,9 @@ impl ReminderSource {
                 continue;
             }
             let Some(local) = self.events.iter().find(|local| {
-                local.event.uid() == action.uid && calendars.contains_key(&local.calendar)
+                local.calendar == action.calendar
+                    && local.event.uid() == action.uid
+                    && calendars.contains_key(&local.calendar)
             }) else {
                 continue;
             };

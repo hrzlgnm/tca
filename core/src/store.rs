@@ -2333,9 +2333,15 @@ impl Store {
             locals
         };
         if !locals.is_empty() {
+            // Stamp the whole horizon, not just this query: the next tick's
+            // window is a little later and must not rebuild everything.
+            let window_from = Timestamp::from_second(now.saturating_sub(REMINDER_RETENTION))
+                .unwrap_or(Timestamp::MIN);
+            let window_to = Timestamp::from_second(now.saturating_add(REMINDER_HORIZON))
+                .unwrap_or(Timestamp::MAX);
             let tx = self.conn.unchecked_transaction()?;
             for local in &locals {
-                self.build_reminder_rows(&tx, local, from, to, zone_name, display)?;
+                self.build_reminder_rows(&tx, local, window_from, window_to, zone_name, display)?;
             }
             tx.commit()?;
         }
@@ -2415,9 +2421,14 @@ impl Store {
         let alarms = local.event.has_alarms();
         if alarms {
             // One expansion of the Occurrences gives every firing its span.
+            // A firing can precede its Occurrence, so look wider than the
+            // firing window: the same year the fallback search uses.
+            let reach = jiff::SignedDuration::from_secs(366 * 86_400);
+            let span_from = from.saturating_sub(reach).unwrap_or(Timestamp::MIN);
+            let span_to = to.saturating_add(reach).unwrap_or(Timestamp::MAX);
             let spans: HashMap<String, (i64, i64)> = local
                 .event
-                .placed(from..to, display)
+                .placed(span_from..span_to, display)
                 .into_iter()
                 .filter_map(|one| {
                     let span = placed_span(&one, display)?;
@@ -4654,16 +4665,31 @@ DTSTART:20270214T090000Z\r\nDTEND:20270214T091500Z\r\nEND:VEVENT\r\nEND:VCALENDA
             )
             .unwrap();
         let cal = CalendarId(store.conn.last_insert_rowid());
-        let with_alarm = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
-BEGIN:VEVENT\r\nUID:alarm@tca\r\nDTSTAMP:20261201T000000Z\r\n\
-DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\n\
-BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nDESCRIPTION:Soon\r\nEND:VALARM\r\n\
-END:VEVENT\r\nEND:VCALENDAR\r\n";
-        store
-            .record_server_copy(cal, "/cal/alarm.ics", None, with_alarm)
+        // Anchored to now: the projection only answers within its horizon.
+        let start = Timestamp::now();
+        let end = start
+            .saturating_add(jiff::SignedDuration::from_secs(900))
             .unwrap();
-        let from = "2026-12-14T08:45:00Z".parse::<Timestamp>().unwrap();
-        let to = "2026-12-14T08:55:00Z".parse::<Timestamp>().unwrap();
+        let stamp = |at: Timestamp| at.strftime("%Y%m%dT%H%M%SZ").to_string();
+        let with_alarm = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:alarm@tca\r\nDTSTAMP:{}\r\n\
+DTSTART:{}\r\nDTEND:{}\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nDESCRIPTION:Soon\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+            stamp(start),
+            stamp(start),
+            stamp(end)
+        );
+        store
+            .record_server_copy(cal, "/cal/alarm.ics", None, with_alarm.as_bytes())
+            .unwrap();
+        let from = start
+            .saturating_sub(jiff::SignedDuration::from_secs(15 * 60))
+            .unwrap();
+        let to = start
+            .saturating_sub(jiff::SignedDuration::from_secs(5 * 60))
+            .unwrap();
         let zone = TimeZone::UTC;
         let rows = store
             .reminder_projection(from, to, "UTC", &zone)
@@ -4671,17 +4697,15 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
             .expect("the projection answers");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].uid, "alarm@tca");
-        assert_eq!(
-            rows[0].trigger_at,
-            "2026-12-14T08:50:00Z"
-                .parse::<Timestamp>()
-                .unwrap()
-                .as_second()
-        );
+        assert_eq!(rows[0].trigger_at, start.as_second() - 10 * 60);
 
         // New raw bytes drop the firing and the stamp; the next query rebuilds.
+        let without_alarm = with_alarm.replace(
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nDESCRIPTION:Soon\r\nEND:VALARM\r\n",
+            "",
+        );
         store
-            .record_server_copy(cal, "/cal/alarm.ics", None, EVENT)
+            .record_server_copy(cal, "/cal/alarm.ics", None, without_alarm.as_bytes())
             .unwrap();
         let rows = store
             .reminder_projection(from, to, "UTC", &zone)

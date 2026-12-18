@@ -271,9 +271,7 @@ fn settling_a_plan_keeps_only_decisions_newer_than_its_snapshot() {
         "UTC",
     )
     .unwrap();
-    let planned = source
-        .due("2026-12-14T09:54:59Z", "2026-12-14T09:55:01Z", "UTC")
-        .unwrap();
+    let planned = source.due().unwrap();
     assert_eq!(planned.len(), 1);
     let delivered = source.delivered_snooze(&planned[0]);
     assert_eq!(delivered, Some(until.as_second()));
