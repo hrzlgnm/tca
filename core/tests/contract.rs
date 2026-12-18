@@ -900,6 +900,36 @@ fn retrying_a_waiting_answer_the_server_already_stored_asks_for_a_resend() {
 }
 
 #[test]
+fn retrying_a_waiting_reply_keeps_the_uid_it_answered() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let invite = id(f.cal, "invite@tca", None);
+    contract::reply_event(
+        &mut f.store,
+        &invite,
+        contract::Partstat::Accepted,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    // The href is reused for another Invitation naming the same attendee:
+    // retrying from that replacement must keep answering the original one,
+    // so the replay's UID guard still drops the Reply instead of sending it.
+    let replacement = INVITE.replace("UID:invite@tca", "UID:other@tca");
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), replacement.as_bytes())
+        .unwrap();
+    contract::retry_reply(&mut f.store, &id(f.cal, "other@tca", None), "UTC").unwrap();
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        changes[0].intent["uid"], "invite@tca",
+        "{:?}",
+        changes[0].intent
+    );
+}
+
+#[test]
 fn retry_reply_without_a_waiting_change_resends_the_stored_answer() {
     let mut f = fixture();
     f.store.set_account_scheduling(f.account, true).unwrap();

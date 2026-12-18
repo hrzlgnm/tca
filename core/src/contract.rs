@@ -2182,7 +2182,10 @@ pub fn retry_reply(
                     .eq_ignore_ascii_case(written.trim()))
             && change.state != ChangeState::Reverted
     }) && let Some(crate::intent::Intent::Edit(Edit::SetPartstat {
-        attendee, partstat, ..
+        uid,
+        attendee,
+        partstat,
+        ..
     })) = crate::intent::Intent::from_stored(&change.kind, &change.intent)
     {
         // The waiting answer is only re-sent if it may still be delivered:
@@ -2208,7 +2211,7 @@ pub fn retry_reply(
                 "this server has no CalDAV scheduling, so a Reply couldn't reach the organizer",
             ));
         }
-        queue_reply_retry(store, &local, &change.target, &attendee, &partstat)?;
+        queue_reply_retry(store, &local, &change.target, &uid, &attendee, &partstat)?;
         return Ok(MutationResult {
             upserted: upserted(store, &context, id, &display),
             removed: vec![],
@@ -2255,7 +2258,14 @@ pub fn retry_reply(
         href: local.href.clone(),
         recurrence_id,
     };
-    queue_reply_retry(store, &local, &target, &mine.address, answer)?;
+    queue_reply_retry(
+        store,
+        &local,
+        &target,
+        local.event.uid(),
+        &mine.address,
+        answer,
+    )?;
     Ok(MutationResult {
         upserted: upserted(store, &context, id, &display),
         removed: vec![],
@@ -2269,11 +2279,11 @@ fn queue_reply_retry(
     store: &Store,
     local: &LocalEvent,
     target: &Target,
+    uid: &str,
     attendee: &str,
     partstat: &str,
 ) -> Result<(), ApiError> {
     let resend = answer_stored(store, local, attendee, partstat, &target.recurrence_id)?;
-    let uid = local.event.uid();
     let queued = if resend {
         pending::queue_reply_resend(store, target, uid, attendee, partstat)
     } else {
