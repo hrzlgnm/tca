@@ -860,7 +860,7 @@ impl ReminderSource {
                 .event
                 .times()
                 .and_then(|(_, end)| Timestamp::from_second(end).ok())
-                .is_some_and(|end| end <= to)
+                .is_some_and(|end| end <= ended_by)
             {
                 continue;
             }
@@ -1074,6 +1074,16 @@ impl ReminderSource {
                 continue;
             };
             if at < from || at >= to {
+                continue;
+            }
+            // The instant is only worth waking for if delivery would not
+            // already drop it for an ended Event.
+            if reminder
+                .end_at
+                .as_deref()
+                .and_then(|end| end.parse::<Timestamp>().ok())
+                .is_some_and(|end| end <= at)
+            {
                 continue;
             }
             earliest = Some(earliest.map_or(at, |earliest| earliest.min(at)));

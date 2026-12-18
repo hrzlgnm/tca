@@ -301,22 +301,22 @@ fn plan(
             .body("Open the palette")
             .show()
             .is_ok();
+        let mut unsettled = Vec::new();
         if shown {
             for reminder in &reminders {
                 let Ok(store) = accounts.store.as_ref() else {
+                    unsettled.extend(failed(reminder));
                     break;
                 };
                 let store = lock(store);
                 settle(&store, reminder);
             }
+        } else {
+            unsettled.extend(reminders.iter().filter_map(failed));
         }
         return Tick {
             next: source.upcoming(to, ahead).ok().flatten(),
-            unsettled: Some(if shown {
-                Vec::new()
-            } else {
-                reminders.iter().filter_map(failed).collect()
-            }),
+            unsettled: Some(unsettled),
         };
     }
 

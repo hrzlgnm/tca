@@ -525,6 +525,41 @@ fn look_ahead_still_wakes_for_a_trigger_whose_event_ends_soon_after_it() {
 }
 
 #[test]
+fn look_ahead_skips_a_trigger_after_its_event_ended() {
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\n\
+    VERSION:2.0\r\n\
+    PRODID:-//tca//tests//EN\r\n\
+    BEGIN:VEVENT\r\n\
+    UID:overrun@tca\r\n\
+    DTSTAMP:20261201T000000Z\r\n\
+    DTSTART:20261214T100000Z\r\n\
+    DTEND:20261214T100300Z\r\n\
+    SUMMARY:Short\r\n\
+    BEGIN:VALARM\r\n\
+    ACTION:DISPLAY\r\n\
+    DESCRIPTION:Reminder\r\n\
+    TRIGGER:PT5M\r\n\
+    END:VALARM\r\n\
+    END:VEVENT\r\n\
+    END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/overrun.ics",
+            Some("\"2\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    // The trigger at 10:05 is past the Event's 10:03 end: delivery would
+    // drop it, so the planner must not wake for it.
+    assert_eq!(
+        upcoming(&f, "2026-12-14T10:02:59Z", "2026-12-14T10:05:15Z"),
+        None
+    );
+}
+
+#[test]
 fn a_woken_window_still_plans_a_trigger_whose_event_ends_in_its_second() {
     let f = fixture();
     let raw = "BEGIN:VCALENDAR\r\n\
