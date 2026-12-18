@@ -1182,6 +1182,32 @@ fn a_class_is_stored_as_v5_and_read_back() {
         None
     );
 }
+#[test]
+fn a_resend_reply_is_stored_and_read_back() {
+    use tca_core::ical::Edit;
+    use tca_core::intent::Intent;
+    let reply = |resend| {
+        Intent::Edit(Edit::SetPartstat {
+            attendee: "mailto:me@example.com".into(),
+            partstat: "ACCEPTED".into(),
+            recurrence_id: "20270112T090000Z".into(),
+            resend,
+        })
+    };
+    let (name, payload) = reply(true).to_stored();
+    assert_eq!(name, "reply");
+    assert_eq!(payload["resend"], true, "{payload}");
+    assert_eq!(Intent::from_stored(name, &payload), Some(reply(true)));
+    // An ordinary answer, and a payload written before resends existed,
+    // both read as a plain Reply.
+    let (_, plain) = reply(false).to_stored();
+    assert_eq!(Intent::from_stored("reply", &plain), Some(reply(false)));
+    let legacy = serde_json::json!({
+        "v": 1, "attendee": "mailto:me@example.com",
+        "partstat": "ACCEPTED", "recurrence_id": "20270112T090000Z",
+    });
+    assert_eq!(Intent::from_stored("reply", &legacy), Some(reply(false)));
+}
 
 #[test]
 fn a_switch_of_kind_is_stored_as_v2_and_read_back() {

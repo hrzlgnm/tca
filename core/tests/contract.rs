@@ -856,6 +856,40 @@ fn retry_reply_resends_the_waiting_answer_and_its_scope() {
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].id, before[0].id);
     assert!(after[0].intent.to_string().contains("TENTATIVE"));
+    // The server copy has not stored the answer yet, so the PUT itself is
+    // the change that makes the server send the REPLY: no resend needed.
+    assert!(
+        after[0].intent.get("resend").is_none(),
+        "{}",
+        after[0].intent
+    );
+}
+
+#[test]
+fn retrying_a_waiting_answer_the_server_already_stored_asks_for_a_resend() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let invite = id(f.cal, "invite@tca", None);
+    contract::reply_event(
+        &mut f.store,
+        &invite,
+        contract::Partstat::Accepted,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    // The server copy already carries the answer (a later delivery failed).
+    let answered = INVITE.replace(
+        "ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION:",
+        "ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:",
+    );
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), answered.as_bytes())
+        .unwrap();
+    contract::retry_reply(&mut f.store, &invite, "UTC").unwrap();
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].intent["resend"], true, "{:?}", changes[0].intent);
 }
 
 #[test]
@@ -875,6 +909,9 @@ fn retry_reply_without_a_waiting_change_resends_the_stored_answer() {
     assert_eq!(changes.len(), 1);
     assert!(changes[0].intent.to_string().contains("ACCEPTED"));
     assert!(changes[0].target.recurrence_id.is_empty());
+    // The answer is already stored: the retry must ask for a resend, or the
+    // PUT would write the same PARTSTAT and settle with no new REPLY.
+    assert_eq!(changes[0].intent["resend"], true);
 }
 
 #[test]

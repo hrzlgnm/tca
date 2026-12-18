@@ -2139,6 +2139,7 @@ pub fn reply_event(
             attendee: attendee.clone(),
             partstat: answer.into(),
             recurrence_id: target.recurrence_id.clone(),
+            resend: false,
         })
         .map_err(|err| ApiError::validation(err.to_string()))?;
     pending::queue_reply(store, &target, &attendee, answer).map_err(pending_error)?;
@@ -2205,7 +2206,21 @@ pub fn retry_reply(
                 "this server has no CalDAV scheduling, so a Reply couldn't reach the organizer",
             ));
         }
-        pending::queue_reply(store, &change.target, &attendee, &partstat).map_err(pending_error)?;
+        // An answer the server already stored would be written unchanged:
+        // ask it to resend the REPLY instead of settling on the read-back.
+        let resend = answer_stored(
+            store,
+            &local,
+            &attendee,
+            &partstat,
+            &change.target.recurrence_id,
+        )?;
+        let queued = if resend {
+            pending::queue_reply_resend(store, &change.target, &attendee, &partstat)
+        } else {
+            pending::queue_reply(store, &change.target, &attendee, &partstat)
+        };
+        queued.map_err(pending_error)?;
         return Ok(MutationResult {
             upserted: upserted(store, &context, id, &display),
             removed: vec![],
@@ -2252,11 +2267,48 @@ pub fn retry_reply(
         href: local.href.clone(),
         recurrence_id,
     };
-    pending::queue_reply(store, &target, &mine.address, answer).map_err(pending_error)?;
+    // The stored answer needs a resend: a plain PUT writes the same
+    // PARTSTAT, which RFC 6638 need not answer with a new REPLY.
+    let resend = answer_stored(store, &local, &mine.address, answer, &target.recurrence_id)?;
+    let queued = if resend {
+        pending::queue_reply_resend(store, &target, &mine.address, answer)
+    } else {
+        pending::queue_reply(store, &target, &mine.address, answer)
+    };
+    queued.map_err(pending_error)?;
     Ok(MutationResult {
         upserted: upserted(store, &context, id, &display),
         removed: vec![],
     })
+}
+
+/// Whether the server copy already carries this answer on the attendee's
+/// line: a plain PUT would write the same PARTSTAT again, which RFC 6638
+/// need not turn into a new REPLY, so a Retry must ask for a resend instead.
+fn answer_stored(
+    store: &Store,
+    local: &LocalEvent,
+    attendee: &str,
+    partstat: &str,
+    recurrence_id: &str,
+) -> Result<bool, ApiError> {
+    let Some(row) = store.server_copy(local.calendar, &local.href)? else {
+        return Ok(false);
+    };
+    let Ok(event) = EventResource::parse(&row.raw) else {
+        return Ok(false);
+    };
+    let written = if recurrence_id.is_empty() {
+        String::new()
+    } else {
+        event
+            .recurrence_identity(recurrence_id)
+            .and_then(|identity| event.written_recurrence_id(&identity))
+            .unwrap_or_else(|| recurrence_id.to_owned())
+    };
+    Ok(event
+        .partstat_for(attendee, &written)
+        .is_some_and(|found| found.eq_ignore_ascii_case(partstat)))
 }
 
 /// Whether a party already carries one of the three answers.

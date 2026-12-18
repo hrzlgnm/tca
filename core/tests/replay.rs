@@ -739,6 +739,125 @@ fn a_reply_pushes_its_partstat_and_a_gone_invitation_drops_it_silently() {
     assert!(lock(&store).pending_changes().unwrap().is_empty());
 }
 
+/// The Invitation with its answer stored and a server delivery report.
+fn answered_invitation(status: &str) -> String {
+    INVITATION
+        .replace(
+            "ORGANIZER:mailto:boss@example.org",
+            &format!("ORGANIZER;SCHEDULE-STATUS={status}:mailto:boss@example.org"),
+        )
+        .replace(
+            "ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@example.com",
+            "ATTENDEE;PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:me@example.com",
+        )
+}
+
+#[test]
+fn retrying_a_stored_reply_forces_the_server_to_send_it_again() {
+    let failed: &'static str = Box::leak(answered_invitation("5.1").into());
+    let sent: &'static str = Box::leak(answered_invitation("1.1").into());
+    let (base, requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: failed,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/a.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![("ETag", "\"2\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: sent,
+            headers: vec![("ETag", "\"2\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), failed.as_bytes())
+        .unwrap();
+    pending::queue_reply_resend(
+        &lock(&store),
+        &target(cal, "/cal/a.ics"),
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (1, 0));
+    let seen = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the fake served its exchanges");
+    assert!(seen[1].starts_with("PUT /cal/a.ics"), "{}", seen[1]);
+    // The unchanged PARTSTAT alone would send no REPLY: the parameter asks.
+    assert!(seen[1].contains("SCHEDULE-FORCE-SEND=REPLY"), "{}", seen[1]);
+    // A delivery instruction, never part of the canonical copy.
+    let stored = lock(&store)
+        .server_copy(cal, "/cal/a.ics")
+        .unwrap()
+        .unwrap();
+    let raw = String::from_utf8(stored.raw).unwrap().replace("\r\n ", "");
+    assert!(!raw.contains("SCHEDULE-FORCE-SEND"), "{raw}");
+    assert!(lock(&store).pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn a_resend_the_server_does_not_send_is_reported_failed() {
+    let failed: &'static str = Box::leak(answered_invitation("5.1").into());
+    let (base, _requests, _extra, _guard) = scripted(vec![
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: failed,
+            headers: vec![("ETag", "\"1\"")],
+        },
+        Exchange {
+            method: "PUT",
+            path: "/cal/a.ics",
+            status: "204 No Content",
+            body: "",
+            headers: vec![("ETag", "\"2\"")],
+        },
+        Exchange {
+            method: "GET",
+            path: "/cal/a.ics",
+            status: "200 OK",
+            body: failed,
+            headers: vec![("ETag", "\"2\"")],
+        },
+    ]);
+    let (_dir, store, creds, cal) = fake_store(&base);
+    lock(&store)
+        .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), failed.as_bytes())
+        .unwrap();
+    pending::queue_reply_resend(
+        &lock(&store),
+        &target(cal, "/cal/a.ics"),
+        "mailto:me@example.com",
+        "ACCEPTED",
+    )
+    .unwrap();
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!((report.pushed, report.conflicts), (0, 1));
+    let changes = lock(&store).pending_changes().unwrap();
+    // The same failure came back: the server did not resend, so the Reply is
+    // not silently reported as sent.
+    assert!(
+        matches!(&changes[0].state, ChangeState::Conflict(reason) if reason == pending::REPLY_NOT_RESENT),
+        "{changes:?}"
+    );
+}
+
 #[test]
 fn a_split_truncates_first_then_creates_the_new_series() {
     let (_dir, store) = rig();

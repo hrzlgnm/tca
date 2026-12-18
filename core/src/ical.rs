@@ -28,7 +28,7 @@ use ical::{
         line::IcalLine,
         param::{
             cn::CN, lens::IcalParamLens, partstat::PARTSTAT, schedule_agent::SCHEDULE_AGENT,
-            schedule_status::SCHEDULE_STATUS, tzid::TZID,
+            schedule_force_send::SCHEDULE_FORCE_SEND, schedule_status::SCHEDULE_STATUS, tzid::TZID,
         },
     },
     tz::IcalTz,
@@ -234,11 +234,15 @@ pub enum Edit {
     /// A Reply: the participation status on the attendee's own line. The
     /// address is the `mailto:` value as the resource writes it.
     /// `recurrence_id` scopes the Reply to one Occurrence's Override
-    /// (empty = the Series as a whole, the Primary's line).
+    /// (empty = the Series as a whole, the Primary's line). `resend` asks
+    /// for the REPLY to be delivered again even though `partstat` is
+    /// already stored (RFC 6638 §3.2.7): it is a delivery instruction,
+    /// not a change, so applying the edit changes no bytes for it.
     SetPartstat {
         attendee: String,
         partstat: String,
         recurrence_id: String,
+        resend: bool,
     },
 }
 
@@ -1376,6 +1380,78 @@ impl EventResource {
             }
         }
         None
+    }
+
+    /// The ORGANIZER's `SCHEDULE-STATUS` for the Occurrence
+    /// `recurrence_id` names, as [`people`](Self::people) reads that
+    /// component: the server's report on the last scheduling message it
+    /// delivered.
+    pub fn organizer_schedule_status(&self, recurrence_id: &str) -> Option<String> {
+        let written = if recurrence_id.is_empty() {
+            String::new()
+        } else {
+            self.recurrence_identity(recurrence_id)
+                .and_then(|identity| self.written_recurrence_id(&identity))
+                .unwrap_or_else(|| recurrence_id.to_owned())
+        };
+        self.people(&written)
+            .organizer
+            .and_then(|organizer| organizer.schedule_status)
+    }
+
+    /// Adds `SCHEDULE-FORCE-SEND=REPLY` to the ORGANIZER line of the
+    /// component `recurrence_id` names, as [`people`](Self::people) reads
+    /// it: the attendee asks the server to send the REPLY again even though
+    /// no PARTSTAT changed (RFC 6638 §3.2.7, §7.2). Answers whether an
+    /// ORGANIZER line was there to carry the parameter.
+    pub fn force_send_reply(&mut self, recurrence_id: &str) -> bool {
+        let written = if recurrence_id.is_empty() {
+            String::new()
+        } else {
+            self.recurrence_identity(recurrence_id)
+                .and_then(|identity| self.written_recurrence_id(&identity))
+                .unwrap_or_else(|| recurrence_id.to_owned())
+        };
+        let component = if !written.is_empty() && self.has_override(&written) {
+            self.occurrence_mut(&written)
+        } else {
+            Some(self.primary_mut())
+        };
+        let Some(component) = component else {
+            return false;
+        };
+        component
+            .items
+            .iter_mut()
+            .find_map(|item| match item {
+                IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case("ORGANIZER") => {
+                    Some(line)
+                }
+                _ => None,
+            })
+            .is_some_and(|line| {
+                let escaper = line.value.escaper;
+                let force = SCHEDULE_FORCE_SEND::encode(&Cow::from("REPLY"), escaper);
+                match line.param_mut::<SCHEDULE_FORCE_SEND>() {
+                    Some(found) => *found = force,
+                    None => line.params.push(force),
+                }
+                true
+            })
+    }
+
+    /// Removes every `SCHEDULE-FORCE-SEND` parameter, answering whether
+    /// any was there: the server must not keep it in the stored resource
+    /// (RFC 6638 §7.2), so a read-back that echoes it is cleaned before it
+    /// becomes the canonical copy.
+    pub fn strip_schedule_force_send(&mut self) -> bool {
+        let mut stripped = false;
+        for item in &mut self.cst.items {
+            if let IcalItem::Component(component) = item {
+                stripped |= strip_force_send(component);
+            }
+        }
+        stripped
     }
 
     /// Applies an [`Edit::Update`] to the Primary. New times are written
@@ -3526,6 +3602,25 @@ fn people_in(component: &IcalCst<'_>) -> People {
         }
     }
     people
+}
+
+/// Removes every `SCHEDULE-FORCE-SEND` parameter in a component (and its
+/// subcomponents), answering whether any was there.
+fn strip_force_send(component: &mut IcalCst<'_>) -> bool {
+    let mut stripped = false;
+    for item in &mut component.items {
+        match item {
+            IcalItem::Prop(line) => {
+                let before = line.params.len();
+                line.params
+                    .retain(|param| !param.name.get().eq_ignore_ascii_case("SCHEDULE-FORCE-SEND"));
+                stripped |= line.params.len() != before;
+            }
+            IcalItem::Component(child) => stripped |= strip_force_send(child),
+            IcalItem::Opaque(_) => {}
+        }
+    }
+    stripped
 }
 
 /// Whether a VEVENT is an Override: it names the Occurrence it replaces.
