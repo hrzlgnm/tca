@@ -410,6 +410,16 @@ BEGIN
      WHERE calendar_id = old.calendar_id AND href = old.href;
 END;
 "#,
+    r#"
+-- The one default Calendar for new Events (#238): a singleton local
+-- preference for this installation, never written to the server. The
+-- reference cascades, so removing the Calendar (or its Account) clears it
+-- and no stale id lingers.
+CREATE TABLE default_calendar (
+    singleton   INTEGER PRIMARY KEY CHECK (singleton = 1),
+    calendar_id INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE
+) STRICT;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -817,6 +827,9 @@ pub struct StoredCalendar {
     pub disabled: bool,
     /// The locally set Display name; `None` shows the server name.
     pub display_name_override: Option<String>,
+    /// The one default Calendar for new Events (#238); at most one
+    /// Calendar of the whole store has it.
+    pub is_default: bool,
 }
 
 impl StoredCalendar {
@@ -2000,8 +2013,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override FROM calendars
-                 WHERE id = ?1",
+                &format!("SELECT {CALENDAR_COLUMNS} FROM calendars WHERE id = ?1"),
                 [calendar.0],
                 calendar_from_row,
             )
@@ -2166,21 +2178,33 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// Makes one Calendar the default for new Events, replacing any
+    /// previous one: the singleton row is the whole preference. A local
+    /// choice, never written to the server. Returns whether it changed.
+    pub fn set_calendar_default(&self, calendar: CalendarId) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "INSERT INTO default_calendar (singleton, calendar_id) VALUES (1, ?1)
+             ON CONFLICT (singleton) DO UPDATE SET calendar_id = excluded.calendar_id
+             WHERE calendar_id <> excluded.calendar_id",
+            [calendar.0],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Every Calendar of one Account, oldest first.
     pub fn calendars(&self, account: AccountId) -> Result<Vec<StoredCalendar>, StoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override FROM calendars
-             WHERE account_id = ?1 ORDER BY id",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {CALENDAR_COLUMNS} FROM calendars WHERE account_id = ?1 ORDER BY id"
+        ))?;
         let rows = stmt.query_map([account.0], calendar_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Every Calendar of every Account, oldest first.
     pub fn all_calendars(&self) -> Result<Vec<StoredCalendar>, StoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override FROM calendars ORDER BY id",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {CALENDAR_COLUMNS} FROM calendars ORDER BY id"
+        ))?;
         let rows = stmt.query_map([], calendar_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -4310,6 +4334,11 @@ fn first_unused_color(conn: &Connection) -> Result<&'static str, StoreError> {
         .unwrap_or(CALENDAR_COLORS[used.len() % CALENDAR_COLORS.len()]))
 }
 
+/// The Calendar columns `calendar_from_row` reads, the default flag derived
+/// from the singleton row included, so every listing answers the same.
+const CALENDAR_COLUMNS: &str = "id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override,
+     id IN (SELECT calendar_id FROM default_calendar)";
+
 fn calendar_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCalendar> {
     Ok(StoredCalendar {
         id: CalendarId(row.get(0)?),
@@ -4322,6 +4351,7 @@ fn calendar_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCalendar
         hidden: row.get(7)?,
         disabled: row.get(8)?,
         display_name_override: row.get(9)?,
+        is_default: row.get(10)?,
     })
 }
 

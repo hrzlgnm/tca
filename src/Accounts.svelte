@@ -15,6 +15,7 @@
     previewAccountSetup,
     removeAccount,
     setCalendarColor,
+    setCalendarDefault,
     setCalendarDisabled,
     setCalendarDisplayName,
     setCategoryColor,
@@ -230,6 +231,29 @@
       await refresh()
     })
 
+  // One default Calendar for new Events (#238), shared by every Account's
+  // list: choosing another replaces it. Disabled, read-only or hidden
+  // Calendars can still be marked; creation falls back safely when the
+  // default can't take an Event.
+  const makeDefault = (calendar: CalendarView) => {
+    // Optimistic: the group shows the new choice at once, and a failed save
+    // puts the persisted one back (the refresh below has the last word).
+    const previousDefaultId = calendars.find((c) => c.isDefault)?.id
+    calendars = calendars.map((c) => ({ ...c, isDefault: c.id === calendar.id }))
+    return run(async () => {
+      try {
+        await setCalendarDefault(calendar.id)
+      } catch (err) {
+        // Revert only the choice: a field another save changed meanwhile
+        // stays as it landed.
+        calendars = calendars.map((c) => ({ ...c, isDefault: c.id === previousDefaultId }))
+        throw err
+      } finally {
+        await refresh()
+      }
+    })
+  }
+
   // Colour is a local display preference: a click saves it at once, and
   // the row always shows what the store kept, a failed save included.
   // Calendars with a save in flight keep their swatches disabled until the
@@ -390,6 +414,22 @@
                       <button type="submit">Save</button>
                     </form>
                   </div>
+                  <label class="row">
+                    <input
+                      type="radio"
+                      name="default-calendar"
+                      checked={calendar.isDefault}
+                      aria-disabled={busy}
+                      aria-label={`Default for new Events: ${calendar.name}`}
+                      onclick={(event) => {
+                        // Stay focusable and keep arrow-key movement alive:
+                        // cancel the activation instead of disabling it.
+                        if (busy) event.preventDefault()
+                        else makeDefault(calendar)
+                      }}
+                    />
+                    Default for new Events
+                  </label>
                   <div class="swatches" role="group" aria-label={`Colour of ${calendar.name}`}>
                     {#each CALENDAR_COLORS as swatch (swatch.hex)}
                       <button
@@ -626,6 +666,21 @@
     flex-wrap: wrap;
     gap: 0.5rem;
     align-items: center;
+  }
+  /* The default choice keeps its native radio semantics, dressed in the
+     app's tokens (ADR 0013): accent when checked, accent-tinted hover,
+     and a solid accent focus ring (ADR 0014). */
+  .calendar input[type='radio'] {
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .calendar input[type='radio']:hover {
+    outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
+    outline-offset: 2px;
+  }
+  .calendar input[type='radio']:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .badge {
     color: var(--accent);

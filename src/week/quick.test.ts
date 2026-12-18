@@ -16,6 +16,7 @@ const calendars = [
     readOnly: false,
     color: '#6e56cf',
     hidden: false,
+    isDefault: false,
   },
   {
     id: 2,
@@ -28,6 +29,7 @@ const calendars = [
     readOnly: false,
     color: '#0b8fd6',
     hidden: false,
+    isDefault: false,
   },
 ]
 // A Wednesday.
