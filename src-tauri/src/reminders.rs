@@ -267,7 +267,10 @@ fn plan(
         };
         let store = lock(store);
         let from = format_instant(from);
-        let to = format_instant(ahead);
+        // The store takes whole seconds: reach the end of the second that
+        // holds `ahead`, so a trigger or Snooze deadline there is in the
+        // snapshot `upcoming(to, ahead)` is planned from.
+        let to = format_instant(ahead + jiff::SignedDuration::from_secs(1));
         contract::ReminderSource::read(&store, &from, &to, &display_zone())
     };
     let Ok(source) = source else {
