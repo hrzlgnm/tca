@@ -784,8 +784,8 @@ impl ReminderSource {
 
     /// The Reminders due in `[from, to)`, planned over the same snapshot:
     /// the planner asks twice per tick, once for the window it delivers and
-    /// once for the look-ahead that decides when to wake next. The range
-    /// must lie within the one the source was read for.
+    /// once for the look-ahead that decides when to wake next. A range
+    /// extending past the one the source was read for is clamped to it.
     pub fn due_in(&self, from: Timestamp, to: Timestamp) -> Result<Vec<ReminderView>, ApiError> {
         self.due_in_ending_by(from, to, to)
     }
@@ -803,6 +803,9 @@ impl ReminderSource {
         to: Timestamp,
         ended_by: Timestamp,
     ) -> Result<Vec<ReminderView>, ApiError> {
+        // The snapshot only holds what was read: never plan past its end,
+        // however the caller rounds the window.
+        let to = to.min(self.to);
         let display = self.display.clone();
 
         let mut addresses = HashMap::new();
