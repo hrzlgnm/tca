@@ -3272,7 +3272,10 @@
               aria-pressed={!calendar.hidden}
               onclick={() => toggleHidden(calendar)}
             >
-              {calendar.readOnly ? '👁️ ' : ''}{calendar.name}
+              {#if calendar.readOnly}<span aria-hidden="true" title="Read-only Calendar">
+                  👁️
+                </span>{' '}
+                <span class="sronly">read-only </span>{/if}{calendar.name}
             </button>{/if}
         </li>
       {/each}

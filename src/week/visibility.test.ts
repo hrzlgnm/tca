@@ -269,7 +269,7 @@ test('hiding every Calendar says so, and Show all brings them all back', async (
   expect(await screen.findByRole('article', { name: /Standup/ })).toBeTruthy()
   expect(screen.queryByText('All Calendars hidden')).toBeNull()
   expect(legendButton('Work').getAttribute('aria-pressed')).toBe('true')
-  expect(legendButton('👁️ Shared').getAttribute('aria-pressed')).toBe('true')
+  expect(legendButton('read-only Shared').getAttribute('aria-pressed')).toBe('true')
   expect(calls).toContainEqual(['set_calendar_hidden', { calendarId: 2, hidden: false }])
   expect(calls).not.toContainEqual(['set_calendar_hidden', { calendarId: 3, hidden: false }])
 })
@@ -334,9 +334,9 @@ test('a read-only Calendar toggles like any other and keeps its eye', async () =
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Dentist/ })
 
-  await fireEvent.click(legendButton('👁️ Shared'))
+  await fireEvent.click(legendButton('read-only Shared'))
   await waitFor(() => expect(screen.queryByRole('article', { name: /Dentist/ })).toBeNull())
-  expect(legendButton('👁️ Shared').getAttribute('aria-pressed')).toBe('false')
+  expect(legendButton('read-only Shared').getAttribute('aria-pressed')).toBe('false')
 })
 
 test('Show all keeps the Calendars the store showed when another one fails', async () => {
