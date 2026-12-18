@@ -1098,7 +1098,9 @@
             {/if}
           </span>
           {#if detail.replyState === 'failed'}
-            <button type="button" disabled={!replyable} onclick={() => onretry?.()}>Retry</button>
+            <button type="button" class="pill" disabled={!replyable} onclick={() => onretry?.()}>
+              Retry
+            </button>
           {/if}
           {#if replyBlocked}
             <p class="muted">{replyBlocked}</p>
@@ -1459,7 +1461,7 @@
         {#if allDay}
           <input type="time" aria-label="Custom reminder time" bind:value={customReminderTime} />
         {/if}
-        <button type="button" onclick={addCustomReminder}>Add custom</button>
+        <button type="button" class="pill" onclick={addCustomReminder}>Add custom</button>
       </div>
       <ListPicker
         label="Calendar"
@@ -1603,8 +1605,8 @@
     flex-wrap: wrap;
     gap: 4px;
   }
-  /* One pill for every app-drawn toggle (ADR 0013): weekdays, Replies and
-   * Reminders share it instead of each spelling it again. */
+  /* One pill for every app-drawn inline control (ADR 0013): weekdays, Replies,
+   * Reminders and the Add custom action share it instead of each spelling it again. */
   .pill {
     border: 1px solid var(--line2);
     border-radius: 999px;
