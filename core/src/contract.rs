@@ -853,6 +853,9 @@ impl ReminderSource {
             }
         }
         if let Some(projected) = &self.projected {
+            // Serializing an Event costs as much as parsing it: once per
+            // resource, however many of its firings are due.
+            let mut meetings: HashMap<(i64, &str), Option<String>> = HashMap::new();
             for firing in projected {
                 let Some(me) = calendars.get(&firing.calendar) else {
                     continue;
@@ -919,7 +922,10 @@ impl ReminderSource {
                         .unwrap_or_default(),
                     title: firing.title.clone(),
                     location: firing.location.clone(),
-                    meeting_url: meeting_url(&local.event.to_bytes()),
+                    meeting_url: meetings
+                        .entry((firing.calendar.raw(), firing.href.as_str()))
+                        .or_insert_with(|| meeting_url(&local.event.to_bytes()))
+                        .clone(),
                     start_at: at(firing.start_at),
                     end_at: at(firing.end_at),
                 });
