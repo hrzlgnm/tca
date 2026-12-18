@@ -1,25 +1,20 @@
 <!-- Copyright 2026 hrzlgnm -->
 <!-- SPDX-License-Identifier: MIT -->
 
-<!-- The Calendar choice as an in-app listbox (issue #222): a select-only
-     combobox following the WAI-ARIA APG pattern. The trigger keeps focus;
-     the open list is followed through aria-activedescendant, and is drawn
-     with the same tokens and active-row treatment as the command palette
-     and the scope prompt. -->
+<!-- A choice as an in-app listbox (issue #222): a select-only combobox
+     following the WAI-ARIA APG pattern. The trigger keeps focus; the open
+     list is followed through aria-activedescendant, and is drawn with the
+     same tokens and active-row treatment as the command palette and the
+     scope prompt. -->
 <script lang="ts" module>
-  export interface Choice {
-    id: number
-    name: string
-    color?: string
-  }
-
   let count = 0
 </script>
 
-<script lang="ts">
+<script lang="ts" generics="T extends string | number">
   import { tick } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import { fly } from 'svelte/transition'
+  import type { Choice } from './choice'
   import { motion } from './motion'
 
   let {
@@ -27,27 +22,27 @@
     value = $bindable(),
     label,
   }: {
-    /** The Calendars to offer, in order. */
-    choices: Choice[]
-    /** The chosen Calendar's id. */
-    value: number
+    /** The choices to offer, in order. */
+    choices: Choice<T>[]
+    /** The chosen value. */
+    value: T
     /** The accessible name of the picker. */
     label: string
   } = $props()
 
   const uid = ++count
-  const listId = `calendar-${uid}-listbox`
-  const optionId = (index: number) => `calendar-${uid}-option-${index}`
+  const listId = `picker-${uid}-listbox`
+  const optionId = (index: number) => `picker-${uid}-option-${index}`
 
   let open = $state(false)
   let active = $state(0)
   let trigger = $state<HTMLButtonElement>()
   let typed = ''
   let typedAt = 0
-  const chosenIndex = $derived(choices.findIndex((choice) => choice.id === value))
+  const chosenIndex = $derived(choices.findIndex((choice) => choice.value === value))
   const chosen = $derived(chosenIndex >= 0 ? choices[chosenIndex] : undefined)
-  // A Calendar can leave the list while it is open (it turned read-only):
-  // the active row must stay on one that is still there.
+  // A choice can leave the list while it is open (a Calendar turned
+  // read-only): the active row must stay on one that is still there.
   $effect(() => {
     if (active >= choices.length) setActive(choices.length - 1)
   })
@@ -102,7 +97,7 @@
   function pick(index: number) {
     const choice = choices[index]
     if (!choice) return
-    value = choice.id
+    value = choice.value
     hide()
   }
 
@@ -110,7 +105,7 @@
     if (choices.length === 0) return
     const from = chosenIndex >= 0 ? chosenIndex : 0
     const next = (from + by + choices.length) % choices.length
-    value = choices[next].id
+    value = choices[next].value
   }
 
   function scrollActive() {
@@ -134,7 +129,7 @@
     setActive((active + by + choices.length) % choices.length)
   }
 
-  /** Typeahead over Calendar names, from the current one and wrapping. */
+  /** Typeahead over the labels, from the current one and wrapping. */
   function jump(key: string) {
     const now = Date.now()
     typed = now - typedAt > 600 ? key : typed + key
@@ -142,12 +137,12 @@
     const from = (open ? active : Math.max(chosenIndex, 0)) + 1
     const ordered = [...choices.slice(from), ...choices.slice(0, from)]
     const matches = (needle: string) =>
-      ordered.find((choice) => choice.name.toLowerCase().startsWith(needle))
+      ordered.find((choice) => choice.label.toLowerCase().startsWith(needle))
     const found =
       matches(typed.toLowerCase()) ?? (typed.length > 1 ? matches(key.toLowerCase()) : undefined)
     if (!found) return
-    if (open) setActive(choices.findIndex((choice) => choice.id === found.id))
-    else value = found.id
+    if (open) setActive(choices.findIndex((choice) => choice.value === found.value))
+    else value = found.value
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -267,8 +262,10 @@
     onclick={() => (open ? hide() : show())}
     {onkeydown}
   >
-    <span class="dot" style="--c:{chosen?.color ?? 'var(--muted)'}" aria-hidden="true"></span>
-    <span class="name">{chosen?.name ?? ''}</span>
+    {#if chosen?.color !== undefined}
+      <span class="dot" style="--c:{chosen.color}" aria-hidden="true"></span>
+    {/if}
+    <span class="name">{chosen?.label ?? ''}</span>
     <span class="chevron" aria-hidden="true">▾</span>
   </button>
   {#if open}
@@ -283,18 +280,20 @@
       transition:fly={{ y: place.below ? -4 : 4, duration: motion(120), easing: cubicOut }}
       onmousedown={(event) => event.preventDefault()}
     >
-      {#each choices as choice, index (choice.id)}
+      {#each choices as choice, index (choice.value)}
         <li
           id={optionId(index)}
           role="option"
-          aria-selected={choice.id === value}
+          aria-selected={choice.value === value}
           class:active={index === active}
           onmouseenter={() => (active = index)}
           onclick={() => pick(index)}
           onkeydown={() => {}}
         >
-          <span class="dot" style="--c:{choice.color ?? 'var(--muted)'}" aria-hidden="true"></span>
-          <span class="name">{choice.name}</span>
+          {#if choice.color !== undefined}
+            <span class="dot" style="--c:{choice.color}" aria-hidden="true"></span>
+          {/if}
+          <span class="name">{choice.label}</span>
         </li>
       {/each}
     </ul>
@@ -304,6 +303,7 @@
 <style>
   .picker {
     display: block;
+    min-width: 0;
   }
   .field {
     box-sizing: border-box;

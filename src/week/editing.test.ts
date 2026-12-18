@@ -3285,8 +3285,8 @@ test('the popover shows a class and saves only a changed one', async () => {
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
   const popover = await openFirst('Standup')
-  const select = within(popover).getByRole('combobox', { name: 'Class' })
-  expect((select as HTMLSelectElement).value).toBe('private')
+  const picker = within(popover).getByRole('combobox', { name: 'Class' })
+  expect(picker.textContent).toContain('Private')
   // Saving the class it already has is no edit at all.
   await fireEvent.click(within(popover).getByRole('button', { name: /Save/ }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -3298,9 +3298,12 @@ test('choosing another class saves it like any other field', async () => {
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
   const popover = await openFirst('Standup')
-  await fireEvent.change(within(popover).getByRole('combobox', { name: 'Class' }), {
-    target: { value: 'confidential' },
-  })
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Class' }))
+  await fireEvent.click(
+    within(within(popover).getByRole('listbox', { name: 'Class' })).getByRole('option', {
+      name: 'Confidential',
+    }),
+  )
   await fireEvent.click(within(popover).getByRole('button', { name: /Save/ }))
   await waitFor(() => expect(sent).toHaveLength(1))
   expect(sent[0][0]).toBe('update_event')

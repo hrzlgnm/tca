@@ -47,7 +47,7 @@
 
 <script lang="ts">
   import { untrack } from 'svelte'
-  import CalendarPicker from './CalendarPicker.svelte'
+  import ListPicker from './ListPicker.svelte'
   import {
     addDays,
     dayShift,
@@ -915,17 +915,14 @@
           {/each}
         </datalist>
       </div>
-      <label class="class-field">
+      <div class="class-field">
         <span>Class</span>
-        <span class="select">
-          <select aria-label="Class" bind:value={eventClass}>
-            {#each EVENT_CLASSES as value (value)}
-              <option {value}>{CLASS_LABEL[value]}</option>
-            {/each}
-          </select>
-          <span class="chevron" aria-hidden="true">▾</span>
-        </span>
-      </label>
+        <ListPicker
+          label="Class"
+          choices={EVENT_CLASSES.map((value) => ({ value, label: CLASS_LABEL[value] }))}
+          bind:value={eventClass}
+        />
+      </div>
       {#if detail?.meetingUrl}
         <div class="actions">
           <button
@@ -969,11 +966,11 @@
         {/if}
         <button type="button" onclick={addCustomReminder}>Add custom</button>
       </div>
-      <CalendarPicker
+      <ListPicker
         label="Calendar"
         choices={(isNew ? choices : moveChoices).map((calendar) => ({
-          id: calendar.id,
-          name: calendar.name,
+          value: calendar.id,
+          label: calendar.name,
           color: calendar.color,
         }))}
         bind:value={calendarId}
@@ -1074,39 +1071,8 @@
     gap: 8px;
     font-size: 13px;
   }
-  /* The class choice as the app's field: the Calendar picker's frame and
-   * chevron around a native select, so it keeps the platform's menu and
-   * keyboard while looking at home. */
-  .class-field .select {
-    position: relative;
+  .class-field :global(.picker) {
     flex: 1;
-    min-width: 0;
-  }
-  .class-field select {
-    appearance: none;
-    width: 100%;
-    padding: 6px 26px 6px 8px;
-    cursor: pointer;
-  }
-  .class-field select:hover {
-    border-color: color-mix(in srgb, var(--accent) 40%, var(--line2));
-  }
-  .class-field select:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
-    outline-offset: 1px;
-  }
-  .class-field option {
-    background: var(--surface);
-    color: var(--fg);
-  }
-  .class-field .chevron {
-    position: absolute;
-    top: 50%;
-    right: 8px;
-    transform: translateY(-50%);
-    color: var(--muted);
-    font-size: 10px;
-    pointer-events: none;
   }
   .catlist {
     display: flex;
