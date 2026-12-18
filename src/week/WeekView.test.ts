@@ -397,6 +397,37 @@ test('an overtaken week read does not clear the loading status of the newest', a
   expect(screen.queryByText('Loading week…')).toBeNull()
 })
 
+test('a read settling during a login change leaves the indicator to the replacement', async () => {
+  let releaseWeek!: (view: RangeView) => void
+  const weekGate = new Promise<RangeView>((resolve) => (releaseWeek = resolve))
+  let releaseTracker!: () => void
+  const trackerGate = new Promise<void>((resolve) => (releaseTracker = resolve))
+  let trackerReads = 0
+  serve((query) => (query.fromDate === '2026-12-14' ? weekGate : []), {
+    get_clockodo_status: () => {
+      trackerReads++
+      // The mount read answers at once; the clockodoChanged one is held.
+      return trackerReads === 1 ? null : trackerGate.then(() => null)
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await vi.waitFor(() => expect(trackerReads).toBe(1))
+  expect(screen.getByText('Loading week…')).toBeTruthy()
+
+  const announced = emit('clockodoChanged', null)
+  await vi.waitFor(() => expect(trackerReads).toBe(2))
+
+  // The old read settles before the replacement starts: its login is gone,
+  // so it must not clear the indicator the replacement will own.
+  releaseWeek({ occurrences: [] })
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.getByText('Loading week…')).toBeTruthy()
+
+  releaseTracker()
+  await announced
+  await vi.waitFor(() => expect(screen.queryByText('Loading week…')).toBeNull())
+})
+
 test('a cached week switch clears the loading status of a pending read', async () => {
   const pending: ((view: RangeView) => void)[] = []
   const { queries } = serve((query) => {

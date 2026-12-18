@@ -564,10 +564,10 @@
     } catch (err) {
       if (current === loads) error = apiError(err).message
     } finally {
-      // Only the newest read owns the indicator: an overtaken answer (or a
-      // read discarded after a login change, whose replacement already
-      // started) must not clear it.
-      if (current === loads) weekLoading = false
+      // Only the newest read owns the indicator: an overtaken answer must
+      // not clear it. Neither may a read discarded by a login change: the
+      // replacement read (started by that change) owns it from then on.
+      if (current === loads && epoch === loginEpoch) weekLoading = false
     }
   }
   /** An authoritative reload: drops the preload, then reads the week. */
@@ -3361,7 +3361,7 @@
     </div>
   </div>
 
-  <div class="allday">
+  <div class="allday" aria-busy={weekLoading}>
     <div class="gutter"></div>
     <div
       class="adrow"
@@ -4237,6 +4237,7 @@
     z-index: 5;
     height: 0;
     display: flex;
+    align-items: flex-start;
     justify-content: center;
     pointer-events: none;
   }
