@@ -562,6 +562,16 @@ impl EventResource {
             .is_some_and(|primary| !has_recurrence_id(primary) && is_series(primary))
     }
 
+    /// Whether any VEVENT component carries a VALARM: the cheap test for
+    /// whether Reminder expansion can produce anything at all.
+    pub fn has_alarms(&self) -> bool {
+        self.vevents().any(|event| {
+            event.items.iter().any(
+                |item| matches!(item, IcalItem::Component(child) if is_component(child, "VALARM")),
+            )
+        })
+    }
+
     /// A coarse bound on this Event's Occurrences for searching, read from
     /// the Primary's civil values without a zone database or expansion.
     /// Conservative: an Override, COUNT, DURATION or unreadable value only
@@ -3682,10 +3692,15 @@ fn primary_mut<'r, 'c>(root: &'r mut IcalCst<'c>) -> Option<&'r mut IcalCst<'c>>
 
 /// Whether a raw component is a VEVENT.
 fn is_vevent(component: &IcalCst<'_>) -> bool {
+    is_component(component, "VEVENT")
+}
+
+/// Whether a raw component's BEGIN names `name`.
+fn is_component(component: &IcalCst<'_>, name: &str) -> bool {
     component
         .begin
         .as_ref()
-        .is_some_and(|begin| begin.raw_value_str().eq_ignore_ascii_case("VEVENT"))
+        .is_some_and(|begin| begin.raw_value_str().eq_ignore_ascii_case(name))
 }
 
 /// Whether a raw component carries a RECURRENCE-ID.

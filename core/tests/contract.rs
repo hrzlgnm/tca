@@ -264,7 +264,13 @@ fn settling_a_plan_keeps_only_decisions_newer_than_its_snapshot() {
         until_text,
     )
     .unwrap();
-    let source = contract::ReminderSource::read(&f.store).unwrap();
+    let source = contract::ReminderSource::read(
+        &f.store,
+        "2026-12-14T09:54:59Z",
+        "2026-12-14T09:55:01Z",
+        "UTC",
+    )
+    .unwrap();
     let planned = source
         .due("2026-12-14T09:54:59Z", "2026-12-14T09:55:01Z", "UTC")
         .unwrap();
@@ -294,7 +300,13 @@ fn settling_a_plan_keeps_only_decisions_newer_than_its_snapshot() {
 
     // A Snooze recorded after the plan read the store is newer: kept.
     let f = reminder_fixture();
-    let _source = contract::ReminderSource::read(&f.store).unwrap();
+    let _source = contract::ReminderSource::read(
+        &f.store,
+        "2026-12-14T09:54:59Z",
+        "2026-12-14T09:55:01Z",
+        "UTC",
+    )
+    .unwrap();
     contract::snooze_reminder(
         &f.store,
         f.cal.raw(),
@@ -310,7 +322,13 @@ fn settling_a_plan_keeps_only_decisions_newer_than_its_snapshot() {
 
     // A Dismiss recorded after the plan read the store is newer: kept.
     let f = reminder_fixture();
-    let _source = contract::ReminderSource::read(&f.store).unwrap();
+    let _source = contract::ReminderSource::read(
+        &f.store,
+        "2026-12-14T09:54:59Z",
+        "2026-12-14T09:55:01Z",
+        "UTC",
+    )
+    .unwrap();
     contract::dismiss_reminder(&f.store, f.cal.raw(), "reminder@tca", None, trigger).unwrap();
     contract::mark_reminder_fired(&f.store, f.cal.raw(), "reminder@tca", None, trigger, None)
         .unwrap();

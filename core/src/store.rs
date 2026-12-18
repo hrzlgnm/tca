@@ -20,7 +20,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::{
-    ical::{EventResource, Occurrence, ParseError},
+    ical::{EventResource, Occurrence, ParseError, When},
     intent::Intent,
 };
 
@@ -372,6 +372,41 @@ CREATE INDEX resources_unindexed ON resources (calendar_id, href)
 CREATE TRIGGER resources_span_stale AFTER UPDATE OF raw ON resources
 BEGIN
     UPDATE resources SET span_known = 0
+     WHERE calendar_id = old.calendar_id AND href = old.href;
+END;
+"#,
+    r#"
+-- A derived index of Reminder firings (#265), so resolving due Reminders
+-- costs what is due rather than expanding every stored Event. The raw bytes
+-- stay canonical: rows here are a cache, stamped by resource version, and
+-- dropped whenever raw changes. `reminder_zone` is the Display zone they
+-- were expanded in; a query in another zone falls back to expansion.
+ALTER TABLE resources ADD COLUMN reminder_known INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE resources ADD COLUMN reminder_has_alarms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE resources ADD COLUMN reminder_zone TEXT;
+ALTER TABLE resources ADD COLUMN reminder_from INTEGER;
+ALTER TABLE resources ADD COLUMN reminder_to INTEGER;
+CREATE TABLE reminder_firings (
+    calendar_id   INTEGER NOT NULL,
+    href          TEXT NOT NULL,
+    uid           TEXT NOT NULL,
+    recurrence_id TEXT NOT NULL,
+    trigger_at    INTEGER NOT NULL,
+    start_at      INTEGER,
+    end_at        INTEGER,
+    title         TEXT NOT NULL,
+    location      TEXT,
+    cancelled     INTEGER NOT NULL,
+    PRIMARY KEY (calendar_id, href, recurrence_id, trigger_at),
+    FOREIGN KEY (calendar_id, href) REFERENCES resources (calendar_id, href) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+CREATE INDEX reminder_firings_at ON reminder_firings (trigger_at, uid);
+CREATE INDEX reminder_firings_uid ON reminder_firings (calendar_id, uid, recurrence_id, trigger_at);
+CREATE TRIGGER resources_reminder_stale AFTER UPDATE OF raw ON resources
+BEGIN
+    UPDATE resources SET reminder_known = 0
+     WHERE calendar_id = old.calendar_id AND href = old.href;
+    DELETE FROM reminder_firings
      WHERE calendar_id = old.calendar_id AND href = old.href;
 END;
 "#,
@@ -735,6 +770,31 @@ pub struct StoredReminderAction {
     pub trigger_at: i64,
     pub action: String,
     pub snooze_until: Option<i64>,
+}
+
+/// One materialised Reminder firing (#265): a derived row, rebuilt from the
+/// Event's raw bytes and dropped when they change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredReminderFiring {
+    pub calendar: CalendarId,
+    pub href: String,
+    pub uid: String,
+    pub recurrence_id: String,
+    pub trigger_at: i64,
+    pub start_at: Option<i64>,
+    pub end_at: Option<i64>,
+    pub title: String,
+    pub location: Option<String>,
+    pub cancelled: bool,
+}
+
+/// A resource's Reminder-projection stamp, read before any raw bytes.
+struct Meta {
+    known: bool,
+    alarms: bool,
+    zone: Option<String>,
+    from: Option<i64>,
+    to: Option<i64>,
 }
 
 /// A Calendar of an Account, as stored.
@@ -2202,6 +2262,222 @@ impl Store {
             .optional()?)
     }
 
+    /// The local view of one resource, addressed as the store holds it.
+    pub fn local_event_at(
+        &self,
+        calendar: CalendarId,
+        href: &str,
+    ) -> Result<Option<LocalEvent>, StoreError> {
+        Ok(self
+            .local_events_where(
+                "deleted_at IS NULL AND calendar_id = ?1 AND href = ?2",
+                params![calendar.0, href],
+            )?
+            .into_iter()
+            .next())
+    }
+
+    /// Due Reminder firings in `[from, to)` from the derived projection
+    /// (#265), or `None` when it cannot answer exactly and the caller must
+    /// expand Events instead. It never answers partially: Pending changes,
+    /// another Display zone, or a window outside the materialised horizon
+    /// all fall back. Missing per-Event projections are built first.
+    pub fn reminder_projection(
+        &self,
+        from: Timestamp,
+        to: Timestamp,
+        zone_name: &str,
+        display: &TimeZone,
+    ) -> Result<Option<Vec<StoredReminderFiring>>, StoreError> {
+        if !self.pending_changes()?.is_empty() {
+            return Ok(None);
+        }
+        let now = Timestamp::now().as_second();
+        if from.as_second() < now.saturating_sub(REMINDER_RETENTION)
+            || to.as_second() > now.saturating_add(REMINDER_HORIZON)
+        {
+            return Ok(None);
+        }
+
+        // One metadata row per live resource, read without touching raw.
+        let meta = self.reminder_meta()?;
+        let needs: Vec<(CalendarId, String)> = meta
+            .iter()
+            .filter(|(_, one)| {
+                !one.known
+                    || (one.alarms
+                        && (one.zone.as_deref() != Some(zone_name)
+                            || one.from.is_none_or(|at| at > from.as_second())
+                            || one.to.is_none_or(|at| at < to.as_second())))
+            })
+            .map(|((calendar, href), _)| (CalendarId::from_raw(*calendar), href.clone()))
+            .collect();
+
+        // Reading one by one is best for a handful; a first run has thousands.
+        let locals: Vec<LocalEvent> = if needs.is_empty() {
+            Vec::new()
+        } else if needs.len() > 64 {
+            let wanted: std::collections::HashSet<(CalendarId, String)> =
+                needs.into_iter().collect();
+            self.local_events()?
+                .into_iter()
+                .filter(|local| wanted.contains(&(local.calendar, local.href.clone())))
+                .collect()
+        } else {
+            let mut locals = Vec::new();
+            for (calendar, href) in needs {
+                if let Some(local) = self.local_event_at(calendar, &href)? {
+                    locals.push(local);
+                }
+            }
+            locals
+        };
+        if !locals.is_empty() {
+            let tx = self.conn.unchecked_transaction()?;
+            for local in &locals {
+                self.build_reminder_rows(&tx, local, from, to, zone_name, display)?;
+            }
+            tx.commit()?;
+        }
+        // A resource that could not be read or rebuilt leaves the answer
+        // incomplete: expand instead, never return part of it.
+        if self.reminder_meta()?.values().any(|one| {
+            !one.known
+                || (one.alarms
+                    && (one.zone.as_deref() != Some(zone_name)
+                        || one.from.is_none_or(|at| at > from.as_second())
+                        || one.to.is_none_or(|at| at < to.as_second())))
+        }) {
+            return Ok(None);
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT f.calendar_id, f.href, f.uid, f.recurrence_id, f.trigger_at,
+                    f.start_at, f.end_at, f.title, f.location, f.cancelled
+               FROM reminder_firings f
+               JOIN resources r ON r.calendar_id = f.calendar_id AND r.href = f.href
+              WHERE r.deleted_at IS NULL AND f.trigger_at >= ?1 AND f.trigger_at < ?2
+              ORDER BY f.trigger_at, f.uid",
+        )?;
+        let rows = stmt.query_map(params![from.as_second(), to.as_second()], |row| {
+            Ok(StoredReminderFiring {
+                calendar: CalendarId::from_raw(row.get(0)?),
+                href: row.get(1)?,
+                uid: row.get(2)?,
+                recurrence_id: row.get(3)?,
+                trigger_at: row.get(4)?,
+                start_at: row.get(5)?,
+                end_at: row.get(6)?,
+                title: row.get(7)?,
+                location: row.get(8)?,
+                cancelled: row.get::<_, i64>(9)? != 0,
+            })
+        })?;
+        Ok(Some(rows.collect::<Result<_, _>>()?))
+    }
+
+    /// Every live resource's Reminder-projection stamp, by identity.
+    fn reminder_meta(&self) -> Result<HashMap<(i64, String), Meta>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT calendar_id, href, reminder_known, reminder_has_alarms,
+                    reminder_zone, reminder_from, reminder_to
+               FROM resources WHERE deleted_at IS NULL",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                (row.get::<_, i64>(0)?, row.get::<_, String>(1)?),
+                Meta {
+                    known: row.get::<_, i64>(2)? != 0,
+                    alarms: row.get::<_, i64>(3)? != 0,
+                    zone: row.get(4)?,
+                    from: row.get(5)?,
+                    to: row.get(6)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Rebuilds one resource's firing rows over `[from, to)` and stamps it.
+    fn build_reminder_rows(
+        &self,
+        tx: &Transaction<'_>,
+        local: &LocalEvent,
+        from: Timestamp,
+        to: Timestamp,
+        zone_name: &str,
+        display: &TimeZone,
+    ) -> Result<(), StoreError> {
+        tx.execute(
+            "DELETE FROM reminder_firings WHERE calendar_id = ?1 AND href = ?2",
+            params![local.calendar.0, local.href],
+        )?;
+        let alarms = local.event.has_alarms();
+        if alarms {
+            // One expansion of the Occurrences gives every firing its span.
+            let spans: HashMap<String, (i64, i64)> = local
+                .event
+                .placed(from..to, display)
+                .into_iter()
+                .filter_map(|one| {
+                    let span = placed_span(&one, display)?;
+                    Some((
+                        one.recurrence_id
+                            .unwrap_or_default()
+                            .trim_end_matches('Z')
+                            .to_owned(),
+                        span,
+                    ))
+                })
+                .collect();
+            for reminder in local.event.reminders(from..to, display) {
+                let recurrence_id = reminder.recurrence_id.clone().unwrap_or_default();
+                let span = spans
+                    .get(recurrence_id.trim_end_matches('Z'))
+                    .copied()
+                    .or_else(|| {
+                        if !recurrence_id.is_empty() {
+                            return None;
+                        }
+                        local.event.times()
+                    });
+                tx.execute(
+                    "INSERT OR REPLACE INTO reminder_firings
+                     (calendar_id, href, uid, recurrence_id, trigger_at,
+                      start_at, end_at, title, location, cancelled)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        local.calendar.0,
+                        local.href,
+                        local.event.uid(),
+                        recurrence_id,
+                        reminder.at.as_second(),
+                        span.map(|(start, _)| start),
+                        span.map(|(_, end)| end),
+                        reminder.summary,
+                        local.event.location(&recurrence_id),
+                        i64::from(local.event.occurrence_cancelled(&recurrence_id)),
+                    ],
+                )?;
+            }
+        }
+        tx.execute(
+            "UPDATE resources
+                SET reminder_known = 1, reminder_has_alarms = ?3, reminder_zone = ?4,
+                    reminder_from = ?5, reminder_to = ?6
+              WHERE calendar_id = ?1 AND href = ?2",
+            params![
+                local.calendar.0,
+                local.href,
+                i64::from(alarms),
+                zone_name,
+                from.as_second(),
+                to.as_second(),
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Where a Calendar's sync stands; empty when it never synced.
     pub fn sync_state(&self, calendar: CalendarId) -> Result<SyncState, StoreError> {
         Ok(self
@@ -3643,6 +3919,22 @@ fn replayed_by_resource<'a>(
     by
 }
 
+/// An Occurrence's start and end as instants, All-day dates at midnight in
+/// the Display zone.
+fn placed_span(one: &crate::ical::Placed, display: &TimeZone) -> Option<(i64, i64)> {
+    match one.occurrence.when {
+        When::Timed { start, end } => Some((start.as_second(), end.as_second())),
+        When::AllDay { start, end } => {
+            let midnight = |date: jiff::civil::Date| {
+                date.to_zoned_datetime(display.clone())
+                    .ok()
+                    .map(|zoned| zoned.timestamp().as_second())
+            };
+            Some((midnight(start)?, midnight(end)?))
+        }
+    }
+}
+
 /// One resource's flags and intents for the read overlay.
 #[derive(Clone, Default)]
 struct ReplayFlags<'a> {
@@ -4085,6 +4377,11 @@ fn now_ms() -> i64 {
     Timestamp::now().as_millisecond()
 }
 
+/// How far back and ahead the Reminder projection is materialised (#265):
+/// the planner's startup catch-up spans a year, and ticks look ahead.
+const REMINDER_RETENTION: i64 = 366 * 86_400;
+const REMINDER_HORIZON: i64 = 366 * 86_400;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4263,6 +4560,9 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
                 href TEXT NOT NULL, uid TEXT NOT NULL, etag TEXT, raw BLOB NOT NULL,
                 deleted_at INTEGER, origin TEXT NOT NULL, version INTEGER NOT NULL,
                 span_known INTEGER NOT NULL DEFAULT 0, span_first INTEGER, span_last INTEGER,
+                reminder_known INTEGER NOT NULL DEFAULT 0,
+                reminder_has_alarms INTEGER NOT NULL DEFAULT 0,
+                reminder_zone TEXT, reminder_from INTEGER, reminder_to INTEGER,
                 PRIMARY KEY (calendar_id, href)
             ) STRICT, WITHOUT ROWID;
             INSERT INTO resources_new SELECT * FROM resources;
@@ -4338,6 +4638,64 @@ DTSTART:20270214T090000Z\r\nDTEND:20270214T091500Z\r\nEND:VEVENT\r\nEND:VCALENDA
         );
         assert!(store.local_events_in(window.clone()).unwrap().len() <= 2);
         assert!(hrefs(store.local_events_in(window).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_reminder_projection_is_built_and_dropped_with_its_raw() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open_with(&dir.path().join("tca.db"), MIGRATIONS).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        store
+            .conn
+            .execute(
+                "INSERT INTO calendars (account_id, href, display_name)
+                 VALUES (?1, '/cal/', 'Work')",
+                params![account.0],
+            )
+            .unwrap();
+        let cal = CalendarId(store.conn.last_insert_rowid());
+        let with_alarm = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:alarm@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nDESCRIPTION:Soon\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n";
+        store
+            .record_server_copy(cal, "/cal/alarm.ics", None, with_alarm)
+            .unwrap();
+        let from = "2026-12-14T08:45:00Z".parse::<Timestamp>().unwrap();
+        let to = "2026-12-14T08:55:00Z".parse::<Timestamp>().unwrap();
+        let zone = TimeZone::UTC;
+        let rows = store
+            .reminder_projection(from, to, "UTC", &zone)
+            .unwrap()
+            .expect("the projection answers");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].uid, "alarm@tca");
+        assert_eq!(
+            rows[0].trigger_at,
+            "2026-12-14T08:50:00Z"
+                .parse::<Timestamp>()
+                .unwrap()
+                .as_second()
+        );
+
+        // New raw bytes drop the firing and the stamp; the next query rebuilds.
+        store
+            .record_server_copy(cal, "/cal/alarm.ics", None, EVENT)
+            .unwrap();
+        let rows = store
+            .reminder_projection(from, to, "UTC", &zone)
+            .unwrap()
+            .expect("the projection answers");
+        assert!(rows.is_empty());
+
+        // A tombstoned resource's rows are not the week's, even if kept.
+        store.tombstone(cal, "/cal/alarm.ics").unwrap();
+        let rows = store
+            .reminder_projection(from, to, "UTC", &zone)
+            .unwrap()
+            .expect("the projection answers");
+        assert!(rows.is_empty());
     }
 
     #[test]
