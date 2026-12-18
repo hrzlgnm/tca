@@ -32,6 +32,7 @@ pub struct ReminderRuntime {
     identities: Mutex<HashMap<i32, Identity>>,
     summaries: Mutex<HashSet<i32>>,
     previous: Mutex<Timestamp>,
+    retried: Mutex<HashSet<FailedReminder>>,
 }
 
 impl ReminderRuntime {
@@ -41,6 +42,7 @@ impl ReminderRuntime {
             identities: Mutex::new(HashMap::new()),
             summaries: Mutex::new(HashSet::new()),
             previous: Mutex::new(Timestamp::now()),
+            retried: Mutex::new(HashSet::new()),
         }
     }
 
@@ -67,12 +69,90 @@ impl ReminderRuntime {
         lock(&self.summaries).contains(&id)
     }
 
-    fn take_previous(&self, now: Timestamp) -> Timestamp {
+    /// The window to plan next: from the end of the last plan, clamped to
+    /// `now`, up to `now` or the end of the trigger second it woke for.
+    /// Stores the window's end for the next tick, less one second: the end
+    /// second is planned again, so a Reminder whose delivery failed is
+    /// retried once, while a settled one stays filtered by its stored action.
+    /// The start never moves back, so a jumped-back clock keeps planning
+    /// empty windows until it catches up.
+    fn next_window(
+        &self,
+        now: Timestamp,
+        next_trigger: Option<Timestamp>,
+    ) -> (Timestamp, Timestamp) {
         let mut previous = lock(&self.previous);
-        let from = *previous;
-        *previous = now;
-        from
+        let window = window(*previous, now, next_trigger);
+        *previous = (*previous).max(window.1 - jiff::SignedDuration::from_secs(1));
+        window
     }
+
+    /// Pulls the next window back to each newly failed Reminder, once: a
+    /// recorded failure is not retried again, so the window cannot grow while
+    /// the notification server is down, but a later failure still gets its
+    /// own retry. Records older than the next window start are dropped, and a
+    /// completed plan that shows everything clears the record. A plan that did
+    /// not run (`None`) keeps the record and plans its earliest trigger again.
+    fn retry_once(&self, unsettled: Option<Vec<FailedReminder>>) {
+        let mut retried = lock(&self.retried);
+        let Some(unsettled) = unsettled else {
+            if let Some(trigger) = retried.iter().map(|failure| failure.trigger).min() {
+                let mut previous = lock(&self.previous);
+                *previous = (*previous).min(trigger);
+            }
+            return;
+        };
+        if unsettled.is_empty() {
+            retried.clear();
+            return;
+        }
+        let mut previous = lock(&self.previous);
+        for failure in unsettled {
+            let trigger = failure.trigger;
+            if retried.insert(failure) {
+                *previous = (*previous).min(trigger);
+            }
+        }
+        retried.retain(|failure| failure.trigger >= *previous);
+    }
+}
+
+/// The delivery window for a tick that woke at `now` for `next_trigger`.
+/// The start never runs past `now`, so the range never inverts (a backward
+/// clock jump leaves it empty until the clock catches up). The end reaches
+/// the whole trigger second, since a hidden half-open window ending at `T`
+/// would skip the very Reminder at `T`; a trigger ahead of `now` (a
+/// backward jump) extends nothing, so no future Reminder is delivered early.
+fn window(
+    previous: Timestamp,
+    now: Timestamp,
+    next_trigger: Option<Timestamp>,
+) -> (Timestamp, Timestamp) {
+    let from = previous.min(now);
+    let to = match next_trigger {
+        Some(trigger) if trigger <= now => (trigger + jiff::SignedDuration::from_secs(1)).max(now),
+        _ => now,
+    };
+    (from, to)
+}
+
+/// The longest the planner sleeps: 15 s is the safety net that still catches
+/// syncs, clock jumps, resumes and zone changes, so no wake-up source beyond
+/// the next known trigger is needed.
+const REFRESH: Duration = Duration::from_secs(15);
+
+/// How long to sleep before the next tick: until `upcoming` when it is
+/// within `cap`, and the full `cap` otherwise. A trigger that is not after
+/// `now` is already due, so it falls back to the cap rather than spinning.
+fn sleep_for(now: Timestamp, upcoming: Option<Timestamp>, cap: Duration) -> Duration {
+    let Some(upcoming) = upcoming else {
+        return cap;
+    };
+    let wait = upcoming.as_second() - now.as_second();
+    if wait <= 0 {
+        return cap;
+    }
+    Duration::from_secs(wait as u64).min(cap)
 }
 
 fn display_zone() -> String {
@@ -126,30 +206,80 @@ fn relative_start(start: Timestamp, now: Timestamp) -> String {
     }
 }
 
+/// What makes a failed Reminder distinct: a trigger time alone is not an
+/// identity, since different Reminders can share one.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FailedReminder {
+    calendar_id: i64,
+    uid: String,
+    recurrence_id: Option<String>,
+    trigger: Timestamp,
+}
+
+fn failed(reminder: &ReminderView, source: &contract::ReminderSource) -> Option<FailedReminder> {
+    Some(FailedReminder {
+        calendar_id: reminder.calendar_id,
+        uid: reminder.uid.clone(),
+        recurrence_id: reminder.recurrence_id.clone(),
+        trigger: source.delivered_at(reminder)?,
+    })
+}
+
+/// What one plan leaves for the next tick: the upcoming trigger to sleep
+/// until, and the Reminders that could not be shown and are retried once.
+/// `unsettled` is `None` when the plan did not run, so an error is not
+/// mistaken for a tick that showed everything.
+struct Tick {
+    next: Option<Timestamp>,
+    unsettled: Option<Vec<FailedReminder>>,
+}
+
 fn plan(
     app: &tauri::AppHandle,
     accounts: &Arc<Accounts>,
     runtime: &ReminderRuntime,
     from: Timestamp,
     to: Timestamp,
-) {
+) -> Tick {
+    // The look-ahead is one refresh interval wide, plus the one second the
+    // half-open, second-granular windows need to still see a trigger sitting
+    // exactly on the interval's end: enough to reach any trigger the next
+    // tick's cap could cover, and no wider, so the same snapshot serves both
+    // passes.
+    let ahead = to + jiff::SignedDuration::from_secs(REFRESH.as_secs() as i64 + 1);
+    // Taken before the store read: that read can outlast the trigger second,
+    // and the instant the tick woke, not the read's end, decides which
+    // Events count as over.
+    let ended_by = to.min(Timestamp::now());
     // The startup catch-up spans a year, and expanding every Event over it
     // takes seconds: take the store's data once and plan after releasing it,
     // so the week view's reads are never stuck behind Reminder planning.
     let source = {
         let Ok(store) = accounts.store.as_ref() else {
-            return;
+            return Tick {
+                next: None,
+                unsettled: None,
+            };
         };
         let store = lock(store);
         let from = format_instant(from);
-        let to = format_instant(to);
+        // The store takes whole seconds: reach the end of the second that
+        // holds `ahead`, so a trigger or Snooze deadline there is in the
+        // snapshot `upcoming(to, ahead)` is planned from.
+        let to = format_instant(ahead + jiff::SignedDuration::from_secs(1));
         contract::ReminderSource::read(&store, &from, &to, &display_zone())
     };
     let Ok(source) = source else {
-        return;
+        return Tick {
+            next: None,
+            unsettled: None,
+        };
     };
-    let Ok(reminders) = source.due() else {
-        return;
+    let Ok(reminders) = source.due_in_ending_by(from, to, ended_by) else {
+        return Tick {
+            next: None,
+            unsettled: None,
+        };
     };
 
     // The Snooze this plan delivered, if any, is settled; a Snooze or
@@ -168,27 +298,43 @@ fn plan(
     if reminders.len() > 3 {
         let id = runtime.id();
         runtime.remember_summary(id);
-        if app
+        let shown = app
             .notification()
             .builder()
             .id(id)
             .title(format!("{} Reminders", reminders.len()))
             .body("Open the palette")
             .show()
-            .is_ok()
-        {
-            for reminder in &reminders {
+            .is_ok();
+        let mut unsettled = Vec::new();
+        if shown {
+            for (index, reminder) in reminders.iter().enumerate() {
                 let Ok(store) = accounts.store.as_ref() else {
-                    return;
+                    unsettled.extend(
+                        reminders[index..]
+                            .iter()
+                            .filter_map(|reminder| failed(reminder, &source)),
+                    );
+                    break;
                 };
                 let store = lock(store);
                 settle(&store, reminder);
             }
+        } else {
+            unsettled.extend(
+                reminders
+                    .iter()
+                    .filter_map(|reminder| failed(reminder, &source)),
+            );
         }
-        return;
+        return Tick {
+            next: source.upcoming(to, ahead).ok().flatten(),
+            unsettled: Some(unsettled),
+        };
     }
 
-    for reminder in &reminders {
+    let mut unsettled = Vec::new();
+    for (index, reminder) in reminders.iter().enumerate() {
         let mut parts = Vec::new();
         if let (Some(start), Some(end)) = (&reminder.start_at, &reminder.end_at) {
             let zone_name = display_zone();
@@ -208,7 +354,12 @@ fn plan(
         }
         let body = parts.join(" · ");
         let Ok(store) = accounts.store.as_ref() else {
-            return;
+            unsettled.extend(
+                reminders[index..]
+                    .iter()
+                    .filter_map(|reminder| failed(reminder, &source)),
+            );
+            break;
         };
         // Held across the check, the dispatch and the settle: a Calendar
         // hidden, disabled or removed meanwhile must not still surface its
@@ -249,7 +400,13 @@ fn plan(
         }
         if builder.show().is_ok() {
             settle(&store, reminder);
+        } else {
+            unsettled.extend(failed(reminder, &source));
         }
+    }
+    Tick {
+        next: source.upcoming(to, ahead).ok().flatten(),
+        unsettled: Some(unsettled),
     }
 }
 
@@ -365,18 +522,22 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
     let tick_runtime = Arc::clone(&runtime);
     tauri::async_runtime::spawn_blocking(move || {
         let now = Timestamp::now();
-        plan(
+        let tick = plan(
             &tick_app,
             &tick_accounts,
             &tick_runtime,
             now - jiff::SignedDuration::from_secs(366 * 24 * 60 * 60),
             now,
         );
+        tick_runtime.retry_once(tick.unsettled);
+        let mut next_trigger = tick.next;
         loop {
-            std::thread::sleep(Duration::from_secs(15));
-            let to = Timestamp::now();
-            let from = tick_runtime.take_previous(to);
-            plan(&tick_app, &tick_accounts, &tick_runtime, from, to);
+            std::thread::sleep(sleep_for(Timestamp::now(), next_trigger, REFRESH));
+            let now = Timestamp::now();
+            let (from, to) = tick_runtime.next_window(now, next_trigger);
+            let tick = plan(&tick_app, &tick_accounts, &tick_runtime, from, to);
+            tick_runtime.retry_once(tick.unsettled);
+            next_trigger = tick.next;
         }
     });
     Ok(())
@@ -458,5 +619,148 @@ mod tests {
         for (now, expected) in cases {
             assert_eq!(relative_start(start, now.parse().unwrap()), expected);
         }
+    }
+
+    #[test]
+    fn sleeping_targets_the_next_trigger_within_the_cap() {
+        let now: Timestamp = "2026-12-16T18:00:00Z".parse().unwrap();
+        let cap = Duration::from_secs(15);
+        let at = |text: &str| Some(text.parse::<Timestamp>().unwrap());
+        assert_eq!(
+            sleep_for(now, at("2026-12-16T18:00:05Z"), cap),
+            Duration::from_secs(5)
+        );
+        assert_eq!(sleep_for(now, at("2026-12-16T18:00:15Z"), cap), cap);
+        assert_eq!(sleep_for(now, at("2026-12-16T18:00:20Z"), cap), cap);
+        // A trigger that is not after `now` keeps the retry cadence.
+        assert_eq!(sleep_for(now, at("2026-12-16T18:00:00Z"), cap), cap);
+        assert_eq!(sleep_for(now, at("2026-12-16T17:59:59Z"), cap), cap);
+        assert_eq!(sleep_for(now, None, cap), cap);
+    }
+
+    #[test]
+    fn a_trigger_wake_keeps_the_trigger_second_for_one_retry() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        let runtime = ReminderRuntime::new();
+        *lock(&runtime.previous) = at("2026-12-16T17:59:40Z");
+        let t = at("2026-12-16T18:00:00Z");
+        assert_eq!(
+            runtime.next_window(t, Some(t)),
+            (at("2026-12-16T17:59:40Z"), at("2026-12-16T18:00:01Z"))
+        );
+        // The next window starts at the trigger second, so a Reminder whose
+        // delivery failed is planned again instead of being skipped.
+        assert_eq!(
+            runtime.next_window(at("2026-12-16T18:00:15Z"), None),
+            (t, at("2026-12-16T18:00:15Z"))
+        );
+    }
+
+    fn failed_at(uid: &str, trigger: &str) -> FailedReminder {
+        FailedReminder {
+            calendar_id: 1,
+            uid: uid.into(),
+            recurrence_id: None,
+            trigger: trigger.parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_failed_trigger_is_retried_once_even_after_a_late_wake() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        let runtime = ReminderRuntime::new();
+        let a = failed_at("a@tca", "2026-12-16T18:00:00Z");
+        let b = failed_at("b@tca", "2026-12-16T18:00:03Z");
+        // A late wake stored a next start after A...
+        *lock(&runtime.previous) = at("2026-12-16T18:00:04Z");
+        runtime.retry_once(Some(vec![a.clone()]));
+        // ...so it is pulled back to A for one retry.
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:00Z"));
+        // An error tick keeps the record and plans A again: the retry is not
+        // consumed by a plan that did not run.
+        *lock(&runtime.previous) = at("2026-12-16T18:00:14Z");
+        runtime.retry_once(None);
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:00Z"));
+        // A fails again together with a new B: A is not retried twice, but B
+        // still gets its retry.
+        *lock(&runtime.previous) = at("2026-12-16T18:00:14Z");
+        runtime.retry_once(Some(vec![a.clone(), b.clone()]));
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:03Z"));
+        // A tick that shows everything clears the record for the next failure.
+        runtime.retry_once(Some(Vec::new()));
+        *lock(&runtime.previous) = at("2026-12-16T18:00:44Z");
+        runtime.retry_once(Some(vec![b]));
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:03Z"));
+    }
+
+    #[test]
+    fn a_reminder_sharing_a_trigger_with_an_earlier_failure_still_gets_its_retry() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        let runtime = ReminderRuntime::new();
+        let a = failed_at("a@tca", "2026-12-16T18:00:00Z");
+        // A new Reminder with A's trigger appears in a later snapshot.
+        let b = failed_at("b@tca", "2026-12-16T18:00:00Z");
+        *lock(&runtime.previous) = at("2026-12-16T18:00:04Z");
+        runtime.retry_once(Some(vec![a.clone()]));
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:00Z"));
+        // B fails on A's retry tick after a late wake: the trigger alone is
+        // already recorded, but B has not been retried.
+        *lock(&runtime.previous) = at("2026-12-16T18:00:14Z");
+        runtime.retry_once(Some(vec![a, b]));
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:00Z"));
+    }
+
+    #[test]
+    fn a_backward_clock_jump_keeps_the_window_ahead() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        let runtime = ReminderRuntime::new();
+        *lock(&runtime.previous) = at("2026-12-16T18:00:10Z");
+        // The clock jumped back: the empty window must not pull the stored
+        // start back, or the already-planned interval is planned again.
+        assert_eq!(
+            runtime.next_window(at("2026-12-16T18:00:00Z"), None),
+            (at("2026-12-16T18:00:00Z"), at("2026-12-16T18:00:00Z"))
+        );
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:10Z"));
+        // Still empty until the clock catches up.
+        assert_eq!(
+            runtime.next_window(at("2026-12-16T18:00:05Z"), None),
+            (at("2026-12-16T18:00:05Z"), at("2026-12-16T18:00:05Z"))
+        );
+    }
+
+    #[test]
+    fn a_woken_window_covers_the_trigger_second_and_never_the_future() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        let t = at("2026-12-16T18:00:00Z");
+        // Woken for T: the window must include second T.
+        assert_eq!(
+            window(at("2026-12-16T17:59:40Z"), t, Some(t)),
+            (at("2026-12-16T17:59:40Z"), at("2026-12-16T18:00:01Z"))
+        );
+        // Woken late: nothing beyond now.
+        assert_eq!(
+            window(
+                at("2026-12-16T17:59:40Z"),
+                at("2026-12-16T18:00:05Z"),
+                Some(t)
+            ),
+            (at("2026-12-16T17:59:40Z"), at("2026-12-16T18:00:05Z"))
+        );
+        // A backward clock jump: the trigger is ahead again, so the window
+        // stays empty instead of delivering it early.
+        assert_eq!(
+            window(
+                at("2026-12-16T18:01:40Z"),
+                t,
+                Some(at("2026-12-16T18:01:40Z"))
+            ),
+            (t, t)
+        );
+        // No trigger: plan up to now.
+        assert_eq!(
+            window(at("2026-12-16T17:59:40Z"), t, None),
+            (at("2026-12-16T17:59:40Z"), t)
+        );
     }
 }

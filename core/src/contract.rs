@@ -599,6 +599,13 @@ pub fn range_window(
     Ok(midnight(from)?..midnight(after)?)
 }
 
+/// Whether the whole second `at` lies at or after `to`. The window end can
+/// carry a fraction of a second, and `to.as_second()` would then wrongly
+/// exclude the second it falls in.
+fn second_at_or_after(at: i64, to: Timestamp) -> bool {
+    Timestamp::from_second(at).is_ok_and(|at| at >= to)
+}
+
 fn reminder_span(
     local: &LocalEvent,
     recurrence_id: &str,
@@ -783,10 +790,36 @@ impl ReminderSource {
         })
     }
 
-    /// The Reminders due in `[from_instant, to_instant)`.
+    /// The Reminders due in the window this source was read for.
     pub fn due(&self) -> Result<Vec<ReminderView>, ApiError> {
+        self.due_in(self.from, self.to)
+    }
+
+    /// The Reminders due in `[from, to)`, planned over the same snapshot:
+    /// the planner asks twice per tick, once for the window it delivers and
+    /// once for the look-ahead that decides when to wake next. A range
+    /// extending past the one the source was read for is clamped to it.
+    pub fn due_in(&self, from: Timestamp, to: Timestamp) -> Result<Vec<ReminderView>, ApiError> {
+        self.due_in_ending_by(from, to, to)
+    }
+
+    /// `due_in` with a separate Event expiry: `[from, to)` selects the
+    /// Reminders, while `ended_by` decides which Events count as over. The
+    /// planner wakes for a trigger at the end of its window and passes the
+    /// instant it woke, not the extended end, so an Event ending in the
+    /// trigger second still has its trigger delivered. The look-ahead passes
+    /// its start, so an Event ending within it does not hide a trigger that
+    /// would still be delivered at its own second.
+    pub fn due_in_ending_by(
+        &self,
+        from: Timestamp,
+        to: Timestamp,
+        ended_by: Timestamp,
+    ) -> Result<Vec<ReminderView>, ApiError> {
+        // The snapshot only holds what was read: never plan past its end,
+        // however the caller rounds the window.
+        let to = to.min(self.to);
         let display = self.display.clone();
-        let (from, to) = (self.from, self.to);
 
         let mut addresses = HashMap::new();
         for account in &self.accounts {
@@ -815,7 +848,7 @@ impl ReminderSource {
             let Some(until) = action.snooze_until else {
                 continue;
             };
-            if until < from.as_second() || until >= to.as_second() {
+            if until < from.as_second() || second_at_or_after(until, to) {
                 continue;
             }
             let Some(local) = self.events.iter().find(|local| {
@@ -843,14 +876,14 @@ impl ReminderSource {
             }
             let span = reminder_span(local, recurrence_id, &display, from, to);
             if let Some((_, end)) = span {
-                if end <= to {
+                if end <= ended_by {
                     continue;
                 }
             } else if local
                 .event
                 .times()
                 .and_then(|(_, end)| Timestamp::from_second(end).ok())
-                .is_some_and(|end| end <= to)
+                .is_some_and(|end| end <= ended_by)
             {
                 continue;
             }
@@ -883,6 +916,12 @@ impl ReminderSource {
             // resource, however many of its firings are due.
             let mut meetings: HashMap<(i64, &str), Option<String>> = HashMap::new();
             for firing in projected {
+                // The projection was queried for the source's whole window;
+                // this pass may ask for a narrower one.
+                if firing.trigger_at < from.as_second() || second_at_or_after(firing.trigger_at, to)
+                {
+                    continue;
+                }
                 let Some(me) = calendars.get(&firing.calendar) else {
                     continue;
                 };
@@ -918,14 +957,14 @@ impl ReminderSource {
                         "snooze"
                             if action
                                 .snooze_until
-                                .is_some_and(|until| until > to.as_second()) =>
+                                .is_some_and(|until| second_at_or_after(until, to)) =>
                         {
                             continue;
                         }
                         _ => {}
                     }
                 }
-                if firing.end_at.is_some_and(|end| end <= to.as_second()) {
+                if firing.end_at.is_some_and(|end| end <= ended_by.as_second()) {
                     continue;
                 }
                 let key = (
@@ -999,7 +1038,7 @@ impl ReminderSource {
                             "snooze"
                                 if action
                                     .snooze_until
-                                    .is_some_and(|until| until > to.as_second()) =>
+                                    .is_some_and(|until| second_at_or_after(until, to)) =>
                             {
                                 continue;
                             }
@@ -1011,7 +1050,7 @@ impl ReminderSource {
                     // keeps a long plan from expanding the same Event five times.
                     let span = reminder_span(local, recurrence_id, &display, from, to);
                     if let Some((_, end)) = span
-                        && end <= to
+                        && end <= ended_by
                     {
                         continue;
                     }
@@ -1042,6 +1081,43 @@ impl ReminderSource {
         }
         found.sort_by(|a, b| a.trigger_at.cmp(&b.trigger_at).then(a.uid.cmp(&b.uid)));
         Ok(found)
+    }
+
+    /// The earliest instant in `[from, to)` at which a Reminder will be
+    /// delivered: a Snoozed one resolves to its deadline, anything else to
+    /// its trigger. `None` when nothing is due. The planner sleeps until
+    /// this, capped at its refresh interval.
+    pub fn upcoming(&self, from: Timestamp, to: Timestamp) -> Result<Option<Timestamp>, ApiError> {
+        let mut earliest: Option<Timestamp> = None;
+        for reminder in self.due_in_ending_by(from, to, from)? {
+            let Some(at) = self.delivered_at(&reminder) else {
+                continue;
+            };
+            if at < from || at >= to {
+                continue;
+            }
+            // The instant is only worth waking for if delivery would not
+            // already drop it for an ended Event.
+            if reminder
+                .end_at
+                .as_deref()
+                .and_then(|end| end.parse::<Timestamp>().ok())
+                .is_some_and(|end| end <= at)
+            {
+                continue;
+            }
+            earliest = Some(earliest.map_or(at, |earliest| earliest.min(at)));
+        }
+        Ok(earliest)
+    }
+
+    /// The instant `reminder` is delivered: its Snooze deadline when it has
+    /// one, else its trigger.
+    pub fn delivered_at(&self, reminder: &ReminderView) -> Option<Timestamp> {
+        match self.delivered_snooze(reminder) {
+            Some(until) => Timestamp::from_second(until).ok(),
+            None => reminder.trigger_at.parse().ok(),
+        }
     }
 
     /// The Snooze deadline this source holds for `reminder`, when the plan
