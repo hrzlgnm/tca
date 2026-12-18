@@ -114,6 +114,13 @@ interface Served {
   lastUsed?: unknown
   /** How many initial `get_clockodo_status` reads fail (#126 review). */
   statusFailures?: number
+  /** What `get_clockodo_pickers` answers, instead of the booking lists: the
+   * full lists an editor reads (#254). */
+  fullPickers?: unknown
+  /** What `get_clockodo_booking_pickers` answers (#254). */
+  bookingPickers?: unknown
+  /** Rejects the full picker read (#254). */
+  fullPickersError?: unknown
   /** What `get_clockodo_pickers` answers, instead of the one-service lists. */
   pickers?: unknown
   /** Rejects the picker read (until unset, so a later open retries). */
@@ -214,9 +221,16 @@ function serve(served: Served) {
         }
         case 'get_clockodo_pickers':
         case 'get_clockodo_booking_pickers': {
-          if (served.pickersError) throw served.pickersError
+          const full = cmd === 'get_clockodo_pickers'
+          const failure = full
+            ? (served.fullPickersError ?? served.pickersError)
+            : served.pickersError
+          if (failure) throw failure
+          const lists = full
+            ? (served.fullPickers ?? served.pickers)
+            : (served.bookingPickers ?? served.pickers)
           const answer = () =>
-            served.pickers ?? {
+            lists ?? {
               customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
               projects: [],
               subprojects: [],
@@ -497,6 +511,216 @@ test('a Customer hidden from the picker in an Event mapping is explained and not
   expect(screen.getByRole('button', { name: 'Globex' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Acme' })).toBeNull()
   expect(screen.queryByRole('button', { name: /^Book/ })).toBeNull()
+})
+
+const hiddenAcme = {
+  customerId: 1,
+  customer: 'Acme',
+  projectDefaultSet: false,
+  projectId: null,
+  project: null,
+  serviceId: null,
+  service: null,
+  hiddenFromPicker: true,
+}
+
+const globex = { id: 2, name: 'Globex', billableDefault: true, serviceAssignments: [] }
+const acme = { id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }
+const meetings = [{ id: 5, name: 'Meetings' }]
+/** What a new booking reads: the core drops hidden Customers (#254). */
+const bookingLists = {
+  customers: [globex],
+  projects: [],
+  subprojects: [],
+  services: meetings,
+}
+/** What an editor reads: every Customer, hidden ones included. */
+const fullLists = { ...bookingLists, customers: [acme, globex] }
+
+test('a hidden Customer can be revealed from the booking dialog (#254)', async () => {
+  serve({
+    tracker: ada,
+    preferences: [hiddenAcme],
+    bookingPickers: bookingLists,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  const toggle = await screen.findByRole('checkbox', { name: /show hidden/i })
+  expect((toggle as HTMLInputElement).checked).toBe(false)
+})
+
+test('revealing hidden Customers reads the full picker lists and marks them (#254)', async () => {
+  const calls = serve({
+    tracker: ada,
+    preferences: [hiddenAcme],
+    bookingPickers: bookingLists,
+    fullPickers: fullLists,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('checkbox', { name: /show hidden/i }))
+
+  expect(await screen.findByRole('button', { name: /Acme.*hidden/ })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Globex' })).toBeTruthy()
+  expect(calls.map(([cmd]) => cmd)).toContain('get_clockodo_pickers')
+})
+
+test('a revealed hidden Customer books like any other (#254)', async () => {
+  const calls = serve({
+    tracker: ada,
+    preferences: [hiddenAcme],
+    bookingPickers: bookingLists,
+    fullPickers: fullLists,
+    booked: manualBooked,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('checkbox', { name: /show hidden/i }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme.*hidden/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({ choice: { customerId: 1, serviceId: 5 } })
+})
+
+test('unchecking after picking a hidden Customer clears it and returns to the Customer step (#254)', async () => {
+  serve({
+    tracker: ada,
+    preferences: [hiddenAcme],
+    bookingPickers: bookingLists,
+    fullPickers: fullLists,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await fireEvent.click(await screen.findByRole('checkbox', { name: /show hidden/i }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme.*hidden/ }))
+  // The Customer chip jumps back to its step, where the reveal option lives.
+  await fireEvent.click(screen.getByRole('button', { name: 'Acme' }))
+  await fireEvent.click(screen.getByRole('checkbox', { name: /show hidden/i }))
+
+  expect(screen.getByRole('textbox', { name: 'Search customer' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Acme/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /^Book/ })).toBeNull()
+})
+
+test('the reveal option is absent when nothing is hidden (#254)', async () => {
+  serve({ tracker: ada, bookingPickers: bookingLists })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('textbox', { name: 'Search customer' })
+  expect(screen.queryByRole('checkbox', { name: /show hidden/i })).toBeNull()
+})
+
+test('the reveal option is absent when editing an entry (#254)', async () => {
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    pickers: entryPickers,
+    preferences: [hiddenAcme],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Change/ }))
+
+  await screen.findByRole('textbox', { name: 'Search customer' })
+  expect(screen.queryByRole('checkbox', { name: /show hidden/i })).toBeNull()
+  // The entry's own Customer stays offered even though it is hidden.
+  expect(within(screen.getByRole('dialog')).getByRole('button', { name: /Acme/ })).toBeTruthy()
+})
+
+test('a failed reveal keeps the shown list and the toggle state, and says why (#254)', async () => {
+  serve({
+    tracker: ada,
+    preferences: [hiddenAcme],
+    bookingPickers: bookingLists,
+    fullPickersError: { kind: 'internal', message: 'pickers boom' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  const toggle = await screen.findByRole('checkbox', { name: /show hidden/i })
+  await fireEvent.click(toggle)
+
+  expect((await screen.findByRole('alert')).textContent).toContain('pickers boom')
+  // Nothing half-applied: the booking list stays, the box stays unchecked.
+  expect((toggle as HTMLInputElement).checked).toBe(false)
+  expect(screen.getByRole('button', { name: 'Globex' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Acme/ })).toBeNull()
+})
+
+test('the reveal option waits for its list read (#254)', async () => {
+  const served: Served = {
+    tracker: ada,
+    preferences: [hiddenAcme],
+    bookingPickers: bookingLists,
+    fullPickers: fullLists,
+  }
+  serve(served)
+  render(WeekView, { zone: 'UTC' })
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'b' })
+  const toggle = await screen.findByRole('checkbox', { name: /show hidden/i })
+  let release!: () => void
+  served.pickersGate = new Promise<void>((resolve) => (release = resolve))
+  try {
+    await fireEvent.click(toggle)
+    await waitFor(() => expect((toggle as HTMLInputElement).disabled).toBe(true))
+    // Still checked while loading: the box shows what the user asked for.
+    expect((toggle as HTMLInputElement).checked).toBe(true)
+  } finally {
+    release()
+  }
+  await waitFor(() => expect((toggle as HTMLInputElement).disabled).toBe(false))
+  expect(await screen.findByRole('button', { name: /Acme.*hidden/ })).toBeTruthy()
+})
+
+test('revealing hidden Customers suppresses the hidden remembered Customer warning (#254)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  serve({
+    tracker: ada,
+    occurrences: [planning],
+    suggestion: {
+      choice: lastUsed,
+      customer: 'Acme',
+      project: null,
+      subproject: null,
+      service: 'Meetings',
+      via: 'title',
+    },
+    preferences: [hiddenAcme],
+    bookingPickers: bookingLists,
+    fullPickers: fullLists,
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(
+    await screen.findByText(/remembered Customer Acme is hidden from the booking picker/),
+  ).toBeTruthy()
+  await fireEvent.click(screen.getByRole('checkbox', { name: /show hidden/i }))
+
+  await waitFor(() =>
+    expect(
+      screen.queryByText(/remembered Customer Acme is hidden from the booking picker/),
+    ).toBeNull(),
+  )
 })
 
 test('an unavailable Service default is explained even when a singleton can be selected', async () => {
