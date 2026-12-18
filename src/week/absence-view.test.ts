@@ -255,7 +255,7 @@ test('half-day, hours and sick-note fields follow the chosen type and dates', as
 
   expect(screen.getByLabelText(/Half day/)).toBeTruthy()
   expect(screen.queryByLabelText(/Hours/)).toBeNull()
-  expect(screen.queryByLabelText(/Sick note/)).toBeNull()
+  expect(screen.queryByRole('button', { name: /^Sick note/ })).toBeNull()
 
   const pickType = async (label: string) => {
     await fireEvent.click(screen.getByRole('button', { name: /^Type/ }))
@@ -266,7 +266,7 @@ test('half-day, hours and sick-note fields follow the chosen type and dates', as
   expect(screen.queryByLabelText(/Half day/)).toBeNull()
 
   await pickType('Sick day')
-  expect(screen.getByLabelText(/Sick note/)).toBeTruthy()
+  expect(screen.getByRole('button', { name: /^Sick note/ })).toBeTruthy()
   expect(screen.queryByLabelText(/Hours/)).toBeNull()
   expect(screen.getByLabelText(/Half day/)).toBeTruthy()
 
@@ -280,6 +280,65 @@ test('half-day, hours and sick-note fields follow the chosen type and dates', as
   expect((await screen.findByRole('alert')).textContent).toContain(
     'end date is before the start date',
   )
+})
+
+test('the sick note is a Without / With dropdown, offered for the sick-day types only', async () => {
+  serve({ tracker: ada })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  const pickType = async (label: string) => {
+    await fireEvent.click(screen.getByRole('button', { name: /^Type/ }))
+    await fireEvent.click(await screen.findByRole('button', { name: label }))
+  }
+
+  // No sick note question for a type that does not allow one.
+  expect(screen.queryByRole('button', { name: /^Sick note/ })).toBeNull()
+
+  await pickType('Sick day')
+  // A dropdown trigger naming the current value, not a checkbox.
+  const trigger = screen.getByRole('button', { name: /^Sick note/ })
+  expect(trigger.textContent).toContain('Without sick note')
+  expect(screen.queryByRole('checkbox', { name: /Sick note/ })).toBeNull()
+
+  await fireEvent.click(trigger)
+  const menu = await screen.findByRole('dialog', { name: 'Sick note' })
+  const options = within(menu).getAllByRole('button')
+  expect(options.map((one) => one.textContent?.trim())).toEqual([
+    'Without sick note',
+    'With sick note',
+  ])
+  expect(options[0].getAttribute('aria-pressed')).toBe('true')
+  await fireEvent.click(options[1])
+  expect(trigger.textContent).toContain('With sick note')
+
+  // The child type allows one too...
+  await pickType('Sick day of a child')
+  expect(screen.getByRole('button', { name: /^Sick note/ }).textContent).toContain('With sick note')
+  // ...another type hides it...
+  await pickType('Holiday from quota')
+  expect(screen.queryByRole('button', { name: /^Sick note/ })).toBeNull()
+  // ...and switching back starts from the neutral value again.
+  await pickType('Sick day')
+  expect(screen.getByRole('button', { name: /^Sick note/ }).textContent).toContain(
+    'Without sick note',
+  )
+})
+
+test('the chosen sick note travels with the booking', async () => {
+  const calls = serve({ tracker: ada })
+  render(WeekView, { zone: 'UTC' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
+  await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  await fireEvent.click(screen.getByRole('button', { name: /^Type/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Sick day' }))
+  await fireEvent.click(screen.getByRole('button', { name: /^Sick note/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'With sick note' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_absence'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_absence')!
+  expect(args.booking).toMatchObject({ absenceType: 4, sickNote: true })
 })
 
 test('booked Absences shade their days, suppress untracked time, and open read-only', async () => {

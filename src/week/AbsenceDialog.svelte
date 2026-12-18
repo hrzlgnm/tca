@@ -60,6 +60,9 @@
   let halfDay = $state(false)
   let hours = $state('')
   let sickNote = $state(false)
+  /** The sick note menu is open: the same app-styled list as the type's. */
+  let sickNoteOpen = $state(false)
+  let sickNoteTrigger = $state<HTMLButtonElement>()
   let note = $state('')
   let publicNote = $state('')
   let busy = $state(false)
@@ -75,6 +78,13 @@
   const showHalfDay = $derived(!info.hourBased && !isMultiDay)
   const showHours = $derived(info.hourBased)
   const showSickNote = $derived(info.sickNote)
+  /** The two states of a sick note, as the dropdown offers them: Clockodo's
+   * field is a boolean, nothing else. */
+  const SICK_NOTE_OPTIONS = [
+    { value: false, label: 'Without sick note' },
+    { value: true, label: 'With sick note' },
+  ] as const
+  const sickNoteLabel = $derived(sickNote ? 'With sick note' : 'Without sick note')
 
   function pickType(type: number) {
     absenceType = type
@@ -90,6 +100,19 @@
     event.stopPropagation()
     typeOpen = false
     typeTrigger?.focus()
+  }
+  function pickSickNote(value: boolean) {
+    sickNote = value
+    sickNoteOpen = false
+    sickNoteTrigger?.focus()
+  }
+  function onSickNoteKey(event: KeyboardEvent) {
+    // Escape closes the sick note menu, not the whole form around it.
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopPropagation()
+    sickNoteOpen = false
+    sickNoteTrigger?.focus()
   }
 
   /** Tracked Time entries already on the span (#128, story 20), listed
@@ -201,7 +224,7 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape' && !busy && !typeOpen) onclose()
+    if (event.key === 'Escape' && !busy && !typeOpen && !sickNoteOpen) onclose()
   }
 </script>
 
@@ -238,7 +261,7 @@
           onclose={() => (typeOpen = false)}
           onkeydown={onTypeKey}
         >
-          <div class="type-menu">
+          <div class="menu">
             {#each ABSENCE_TYPES as one (one.type)}
               <button
                 type="button"
@@ -278,10 +301,43 @@
       </label>
     {/if}
     {#if showSickNote}
-      <label class="check">
-        <input type="checkbox" bind:checked={sickNote} />
-        Sick note
-      </label>
+      <div class="field">
+        <span class="label" id="absence-sick-note">Sick note</span>
+        <button
+          type="button"
+          class="choose"
+          bind:this={sickNoteTrigger}
+          aria-haspopup="dialog"
+          aria-expanded={sickNoteOpen}
+          aria-labelledby="absence-sick-note absence-sick-note-value"
+          onclick={() => (sickNoteOpen = !sickNoteOpen)}
+        >
+          <span class="current" id="absence-sick-note-value">{sickNoteLabel}</span>
+          <span class="caret" aria-hidden="true"></span>
+        </button>
+        {#if sickNoteOpen}
+          <Popover
+            anchor={sickNoteTrigger ?? null}
+            label="Sick note"
+            width={220}
+            onclose={() => (sickNoteOpen = false)}
+            onkeydown={onSickNoteKey}
+          >
+            <div class="menu">
+              {#each SICK_NOTE_OPTIONS as option (option.label)}
+                <button
+                  type="button"
+                  class:on={option.value === sickNote}
+                  aria-pressed={option.value === sickNote}
+                  onclick={() => pickSickNote(option.value)}
+                >
+                  {option.label}
+                </button>
+              {/each}
+            </div>
+          </Popover>
+        {/if}
+      </div>
     {/if}
     <label>
       Note
@@ -406,12 +462,12 @@
     border-bottom: 1.5px solid var(--muted);
     transform: translateY(-2px) rotate(45deg);
   }
-  .absence .type-menu {
+  .absence .menu {
     display: flex;
     flex-direction: column;
     gap: 2px;
   }
-  .absence .type-menu button {
+  .absence .menu button {
     padding: 5px 8px;
     border: 0;
     border-radius: 7px;
@@ -422,11 +478,11 @@
     text-align: left;
     cursor: pointer;
   }
-  .absence .type-menu button:hover {
+  .absence .menu button:hover {
     background: var(--line);
     color: var(--fg);
   }
-  .absence .type-menu button.on {
+  .absence .menu button.on {
     background: color-mix(in srgb, var(--accent) 18%, transparent);
     color: var(--fg);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
