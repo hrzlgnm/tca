@@ -1405,18 +1405,11 @@ impl EventResource {
                                     .seconds(),
                             )
                         } else {
-                            let written_line =
-                                primary.items.iter().find_map(|item| match item {
-                                    IcalItem::Prop(line)
-                                        if line.name.get().eq_ignore_ascii_case("RDATE") =>
-                                    {
-                                        Some(line.clone())
-                                    }
-                                    _ => None,
-                                })?;
+                            // The matching line, not the first RDATE one: its
+                            // TZID is the clock this end was written on.
                             let written_civil =
                                 IcalRecurDateTime::parse(end.trim_end_matches(['Z', 'z'])).ok()?;
-                            instant_of_civil(written_civil, &written_line, clock)
+                            instant_of_civil(written_civil, line, clock)
                         }
                     }
                     None => {

@@ -2626,3 +2626,25 @@ fn an_until_on_an_unresolved_zone_is_refused() {
         .try_apply(&Edit::Update(set(RecurrenceEnd::Count { count: 3 })))
         .unwrap();
 }
+
+#[test]
+fn an_override_keeps_a_period_end_written_on_its_own_rdate_line() {
+    let mut event = resource(
+        "BEGIN:VEVENT\r\nUID:p@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\n\
+         RDATE:20261222T150000Z\r\n\
+         RDATE;VALUE=PERIOD;TZID=America/New_York:20261228T100000/20261228T130000\r\n\
+         SUMMARY:Periods\r\nEND:VEVENT\r\n",
+    );
+    event
+        .try_apply(&Edit::Occurrence {
+            recurrence_id: "20261228T150000".into(),
+            changes: Changes::default(),
+        })
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    // 10:00-13:00 in New York is 15:00-18:00 UTC: the end must be read on
+    // its own RDATE line, not the first one's UTC clock.
+    assert!(text.contains("DTSTART:20261228T150000Z"), "{text}");
+    assert!(text.contains("DTEND:20261228T180000Z"), "{text}");
+}
