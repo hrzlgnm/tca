@@ -69,7 +69,9 @@ impl ReminderRuntime {
 
     /// The window to plan next: from the end of the last plan, clamped to
     /// `now`, up to `now` or the end of the trigger second it woke for.
-    /// Stores the window's end for the next tick.
+    /// Stores the window's end for the next tick, less one second: the end
+    /// second is planned again, so a Reminder whose delivery failed is
+    /// retried once, while a settled one stays filtered by its stored action.
     fn next_window(
         &self,
         now: Timestamp,
@@ -77,7 +79,7 @@ impl ReminderRuntime {
     ) -> (Timestamp, Timestamp) {
         let mut previous = lock(&self.previous);
         let window = window(*previous, now, next_trigger);
-        *previous = window.1;
+        *previous = window.1 - jiff::SignedDuration::from_secs(1);
         window
     }
 }
@@ -178,10 +180,12 @@ fn plan(
     from: Timestamp,
     to: Timestamp,
 ) -> Option<Timestamp> {
-    // The look-ahead is one refresh interval wide: enough to reach any
-    // trigger the next tick's cap could cover, and no wider, so the same
-    // snapshot serves both passes.
-    let ahead = to + jiff::SignedDuration::from_secs(REFRESH.as_secs() as i64);
+    // The look-ahead is one refresh interval wide, plus the one second the
+    // half-open, second-granular windows need to still see a trigger sitting
+    // exactly on the interval's end: enough to reach any trigger the next
+    // tick's cap could cover, and no wider, so the same snapshot serves both
+    // passes.
+    let ahead = to + jiff::SignedDuration::from_secs(REFRESH.as_secs() as i64 + 1);
     // The startup catch-up spans a year, and expanding every Event over it
     // takes seconds: take the store's data once and plan after releasing it,
     // so the week view's reads are never stuck behind Reminder planning.
@@ -525,6 +529,24 @@ mod tests {
         assert_eq!(sleep_for(now, at("2026-12-16T18:00:00Z"), cap), cap);
         assert_eq!(sleep_for(now, at("2026-12-16T17:59:59Z"), cap), cap);
         assert_eq!(sleep_for(now, None, cap), cap);
+    }
+
+    #[test]
+    fn a_trigger_wake_keeps_the_trigger_second_for_one_retry() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        let runtime = ReminderRuntime::new();
+        *lock(&runtime.previous) = at("2026-12-16T17:59:40Z");
+        let t = at("2026-12-16T18:00:00Z");
+        assert_eq!(
+            runtime.next_window(t, Some(t)),
+            (at("2026-12-16T17:59:40Z"), at("2026-12-16T18:00:01Z"))
+        );
+        // The next window starts at the trigger second, so a Reminder whose
+        // delivery failed is planned again instead of being skipped.
+        assert_eq!(
+            runtime.next_window(at("2026-12-16T18:00:15Z"), None),
+            (t, at("2026-12-16T18:00:15Z"))
+        );
     }
 
     #[test]
