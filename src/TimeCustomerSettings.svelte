@@ -24,6 +24,7 @@
     timeCustomerColorHex,
     timeCustomerColorName,
   } from './week/layout'
+  import Spinner from './Spinner.svelte'
 
   interface CustomerRow extends CustomerBookingPreference {
     available: boolean
@@ -258,7 +259,7 @@
   </p>
   {#if preferencesLoading || colorsLoading || savingColor}
     <p class="loading" role="status">
-      <span class="spinner" aria-hidden="true"></span>
+      <Spinner size="0.9rem" />
       {savingColor
         ? 'Saving customer color…'
         : colorsLoading
@@ -268,7 +269,7 @@
   {/if}
   {#if pickersPending && !preferencesLoading && !colorsLoading && !savingColor && savingCustomer === null}
     <p class="loading" role="status">
-      <span class="spinner" aria-hidden="true"></span>
+      <Spinner size="0.9rem" />
       Loading current Clockodo choices…
     </p>
   {/if}
@@ -504,26 +505,6 @@
     gap: 0.5rem;
     color: var(--muted);
     font-size: 0.9em;
-  }
-  .spinner {
-    width: 0.9rem;
-    height: 0.9rem;
-    flex: none;
-    box-sizing: border-box;
-    border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: spin 0.9s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .spinner {
-      animation: none;
-    }
   }
   .customers {
     display: grid;

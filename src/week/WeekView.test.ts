@@ -354,6 +354,105 @@ test('an older preload answer does not replace a newer one', async () => {
   expect(screen.queryByRole('article', { name: /Older/ })).toBeNull()
 })
 
+test('a week read shows a loading status and marks the week busy until it answers', async () => {
+  let releaseWeek!: () => void
+  const weekGate = new Promise<void>((resolve) => (releaseWeek = resolve))
+  serve((query) =>
+    query.fromDate === '2026-12-14' ? weekGate.then(() => ({ occurrences: [standup()] })) : [],
+  )
+  render(WeekView, { zone: 'UTC' })
+
+  const loading = await screen.findByText('Loading week…')
+  expect(loading.closest('[role="status"]')).toBeTruthy()
+  expect(document.querySelector('[aria-busy="true"]')).toBeTruthy()
+
+  releaseWeek()
+  expect(await screen.findByRole('article', { name: /Standup/ })).toBeTruthy()
+  expect(screen.queryByText('Loading week…')).toBeNull()
+  expect(document.querySelector('[aria-busy="true"]')).toBeNull()
+})
+
+test('an overtaken week read does not clear the loading status of the newest', async () => {
+  const pending: { from: string; resolve: (view: RangeView) => void }[] = []
+  serve((query) => {
+    if (query.fromDate === '2026-11-30') return []
+    return new Promise<RangeView>((resolve) => pending.push({ from: query.fromDate, resolve }))
+  })
+  render(WeekView, { zone: 'UTC' })
+  await vi.waitFor(() => expect(pending).toHaveLength(1))
+
+  await fireEvent.keyDown(window, { key: 'l' })
+  await vi.waitFor(() => expect(pending).toHaveLength(2))
+  expect(screen.getByText('Loading week…')).toBeTruthy()
+
+  // The older answer lands late: it is discarded and must not clear the status.
+  pending[0].resolve({ occurrences: [standup()] })
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.getByText('Loading week…')).toBeTruthy()
+
+  pending[1].resolve({
+    occurrences: [timed('Retro', '2026-12-21T09:00:00Z', '2026-12-21T10:00:00Z')],
+  })
+  expect(await screen.findByRole('article', { name: /Retro/ })).toBeTruthy()
+  expect(screen.queryByText('Loading week…')).toBeNull()
+})
+
+test('a cached week switch clears the loading status of a pending read', async () => {
+  const pending: ((view: RangeView) => void)[] = []
+  const { queries } = serve((query) => {
+    if (query.fromDate === '2027-01-04')
+      return new Promise<RangeView>((resolve) => pending.push(resolve))
+    return []
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await vi.waitFor(() => expect(queries).toHaveLength(2))
+
+  // Three weeks on opens January, outside the preloaded month: a real read.
+  await fireEvent.keyDown(window, { key: 'l' })
+  await fireEvent.keyDown(window, { key: 'l' })
+  await fireEvent.keyDown(window, { key: 'l' })
+  await vi.waitFor(() => expect(pending).toHaveLength(1))
+  expect(screen.getByText('Loading week…')).toBeTruthy()
+
+  // Back inside the preloaded month: the cached week clears it at once.
+  await fireEvent.keyDown(window, { key: 'h' })
+  expect(screen.queryByText('Loading week…')).toBeNull()
+
+  // The superseded read landing late cannot bring it back.
+  pending[0]({ occurrences: [] })
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.queryByText('Loading week…')).toBeNull()
+})
+
+test('a failed week read clears the loading status and shows the error', async () => {
+  serve((query) => {
+    if (query.fromDate === '2026-12-14') throw new Error('week read failed')
+    return []
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  expect(await screen.findByText(/week read failed/)).toBeTruthy()
+  expect(screen.queryByText('Loading week…')).toBeNull()
+  expect(document.querySelector('[aria-busy="true"]')).toBeNull()
+})
+
+test('the month preload never raises the loading status', async () => {
+  let releasePreload!: () => void
+  const preloadGate = new Promise<void>((resolve) => (releasePreload = resolve))
+  const { queries } = serve((query) =>
+    query.fromDate === '2026-11-30' ? preloadGate.then(() => ({ occurrences: [] })) : [],
+  )
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await vi.waitFor(() => expect(queries).toHaveLength(2))
+  expect(screen.queryByText('Loading week…')).toBeNull()
+
+  releasePreload()
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.queryByText('Loading week…')).toBeNull()
+})
+
 test('a cached week narrows to that week, so an off-week Event cannot stay selected', async () => {
   const retro = timed('Retro', '2026-12-22T09:00:00Z', '2026-12-22T10:00:00Z')
   const { queries } = serve((query) =>

@@ -125,6 +125,7 @@
   import { parseQuick } from './quick'
   import { classMark } from './event-class'
   import ScopePrompt from './ScopePrompt.svelte'
+  import Spinner from '../Spinner.svelte'
   import {
     bookedText,
     choiceOfEntry,
@@ -424,6 +425,9 @@
    * an older one is discarded, so it cannot restore the previous login's
    * Absences after they were dropped. */
   let loginEpoch = $state(0)
+  /** True while the newest read of the shown week is in flight: only a real
+   * read sets it, never the month preload, the tracker refresh or sync. */
+  let weekLoading = $state(false)
   // Pending until the calendarChanged listener is registered (onMount
   // resolves it once registration completes); the load effect waits on
   // this very promise — one created up front, so an effect running
@@ -531,6 +535,9 @@
     // A week the preload fully covers paints at once, with no round trip.
     const cached = preloadedMonth
     if (cached && cached.zone === zone && cached.from <= week[0] && cached.to >= week[6]) {
+      // The cached paint supersedes any read still in flight: it is newest,
+      // so the indicator goes with it and never shows for this switch.
+      weekLoading = false
       paint({
         ...cached.range,
         occurrences: withinWeek(cached.range.occurrences, week),
@@ -539,6 +546,7 @@
       })
       return
     }
+    weekLoading = true
     try {
       const listed = await listCalendars()
       const range = await getRange({
@@ -555,6 +563,11 @@
       void preloadMonth(anchor)
     } catch (err) {
       if (current === loads) error = apiError(err).message
+    } finally {
+      // Only the newest read owns the indicator: an overtaken answer (or a
+      // read discarded after a login change, whose replacement already
+      // started) must not clear it.
+      if (current === loads) weekLoading = false
     }
   }
   /** An authoritative reload: drops the preload, then reads the week. */
@@ -3415,7 +3428,14 @@
   </div>
 
   <div class="scroll" bind:this={scroller} bind:clientHeight={viewHeight}>
-    <div class="body">
+    <!-- Kept mounted so the live region announces reliably; the chip only
+         shows while the newest read is in flight. -->
+    <div class="weekloading" role="status">
+      {#if weekLoading}
+        <span class="chip"><Spinner size="0.9rem" />Loading week…</span>
+      {/if}
+    </div>
+    <div class="body" aria-busy={weekLoading}>
       <div class="gutter hours" aria-hidden="true">
         {#each { length: 24 } as _, hour (hour)}
           <span style="top:{hour * HOUR}px">{hour ? clockText(hour) : ''}</span>
@@ -4209,6 +4229,29 @@
   .scroll {
     flex: 1;
     overflow-y: auto;
+  }
+  .weekloading {
+    /* A zero-height overlay: it never reflows the grid and never blocks it. */
+    position: sticky;
+    top: 8px;
+    z-index: 5;
+    height: 0;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 4px 10px;
+    border: 1px solid var(--line2);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+    color: var(--fg);
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
   }
   .scroll::-webkit-scrollbar {
     width: 6px;
