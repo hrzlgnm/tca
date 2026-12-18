@@ -58,6 +58,15 @@
   const STOPS =
     'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
 
+  /** The platform's settings chord (Ctrl+, / Cmd+,) opens Accounts; it never closes it. */
+  function settingsKey(event: KeyboardEvent) {
+    if (event.key !== ',' || !(event.ctrlKey || event.metaKey)) return
+    event.preventDefault()
+    if (screen !== 'week' || accountsOpen) return
+    accountsAnchor = null
+    accountsOpen = true
+  }
+
   /** Escape closes; Tab wraps around inside the dialog. */
   function dialogKeys(event: KeyboardEvent) {
     if (event.key === 'Escape') {
@@ -79,7 +88,7 @@
   }
 </script>
 
-<svelte:window onfocus={checkZone} />
+<svelte:window onfocus={checkZone} onkeydown={settingsKey} />
 
 <main>
   {#if screen === 'loading'}

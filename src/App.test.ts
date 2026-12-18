@@ -188,6 +188,36 @@ test('with Accounts, the week view shows; Accounts open from the palette', async
   )
 })
 
+test.each([
+  { name: 'Control', chord: { ctrlKey: true } },
+  { name: 'Command', chord: { metaKey: true } },
+])('$name+, opens Accounts over the calendar, and again does not close it', async ({ chord }) => {
+  serve([account])
+  render(App)
+  await screen.findByRole('button', { name: /Commands/ })
+
+  await fireEvent.keyDown(window, { key: ',', ...chord })
+  const dialog = await screen.findByRole('dialog', { name: 'Accounts' })
+  expect(dialog.contains(document.activeElement)).toBe(true)
+
+  // Not a toggle: the chord again leaves the one dialog open.
+  await fireEvent.keyDown(window, { key: ',', ...chord })
+  expect(screen.getAllByRole('dialog', { name: 'Accounts' })).toHaveLength(1)
+
+  await fireEvent.keyDown(dialog, { key: 'Escape' })
+  await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull())
+})
+
+test('the settings chord leaves first-run setup alone', async () => {
+  serve([])
+  render(App)
+  await screen.findByRole('button', { name: 'Open the calendar' })
+
+  await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
+  expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
+  expect(screen.getByRole('heading', { name: 'Accounts' })).toBeTruthy()
+})
+
 test('a slow check for Accounts never leaves setup while a lookup runs', async () => {
   let listed: (value: unknown) => void = () => {}
   let lookedUp: (value: unknown) => void = () => {}
