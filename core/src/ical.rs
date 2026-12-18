@@ -82,6 +82,30 @@ pub struct Placed {
     pub local: Option<(DateTime, DateTime)>,
 }
 
+/// A coarse bound on an Event's Occurrences: none starts before `first`,
+/// and none ends after `last` (`None`: no bound known). Unix seconds with a
+/// wide safety margin, so a search may skip an Event whose span misses its
+/// window without expanding it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchSpan {
+    pub first: i64,
+    pub last: Option<i64>,
+}
+
+impl SearchSpan {
+    /// No bound known: the Event may have an Occurrence anywhere.
+    pub const UNBOUNDED: Self = Self {
+        first: i64::MIN,
+        last: None,
+    };
+
+    /// Whether an Occurrence could overlap `window`.
+    pub fn overlaps(&self, window: &Range<Timestamp>) -> bool {
+        self.first < window.end.as_second()
+            && self.last.is_none_or(|last| last > window.start.as_second())
+    }
+}
+
 /// Someone an Event names: its organizer or an attendee, with the
 /// scheduling parameters their line carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -477,6 +501,9 @@ impl EventResource {
     /// [`EventResource::occurrences`], each with its identity and the clock
     /// its times were written on.
     pub fn placed(&self, window: Range<Timestamp>, display: &TimeZone) -> Vec<Placed> {
+        if !self.search_span().overlaps(&window) {
+            return Vec::new();
+        }
         let series = self.is_series();
         let cal = self.cst.decode();
         let zones = tzdb::zones(&cal.components, through_year(&window));
@@ -533,6 +560,94 @@ impl EventResource {
     pub fn is_series(&self) -> bool {
         self.primary()
             .is_some_and(|primary| !has_recurrence_id(primary) && is_series(primary))
+    }
+
+    /// A coarse bound on this Event's Occurrences for searching, read from
+    /// the Primary's civil values without a zone database or expansion.
+    /// Conservative: an Override, COUNT, DURATION or unreadable value only
+    /// widens it. Two days of margin covers every zone offset and a DST step.
+    pub fn search_span(&self) -> SearchSpan {
+        const MARGIN: i64 = 2 * 86_400;
+        let Some(primary) = self.primary() else {
+            return SearchSpan::UNBOUNDED;
+        };
+        if self.vevents().any(has_recurrence_id) {
+            return SearchSpan::UNBOUNDED;
+        }
+        let Some(start) = civil_of(primary, "DTSTART") else {
+            return SearchSpan::UNBOUNDED;
+        };
+        let start = start.seconds();
+        let length = match civil_of(primary, "DTEND") {
+            Some(end) => (end.seconds() - start).max(0),
+            // A DURATION is not read here: a day's fallback could cut a
+            // longer Event short, so no bound is claimed.
+            None if prop_line(primary, "DURATION").is_some() => return SearchSpan::UNBOUNDED,
+            None => 86_400,
+        };
+        let mut first = start.saturating_sub(MARGIN);
+        let mut last = Some(start.saturating_add(length).saturating_add(MARGIN));
+        for item in &primary.items {
+            let IcalItem::Prop(line) = item else {
+                continue;
+            };
+            let name = line.name.get();
+            if name.eq_ignore_ascii_case("RDATE") {
+                // A whole local date, read as midnight: a day wide plus the
+                // margin covers any time and zone it is written in.
+                for value in line.raw_value_str().split(',') {
+                    let value = value.trim();
+                    let (start, period) = match value.split_once('/') {
+                        Some((start, period)) => (start, Some(period)),
+                        None => (value, None),
+                    };
+                    let Some(date) = start.get(..8) else {
+                        return SearchSpan::UNBOUNDED;
+                    };
+                    let Ok(date) = IcalRecurDateTime::parse(date) else {
+                        return SearchSpan::UNBOUNDED;
+                    };
+                    let at = date.seconds();
+                    first = first.min(at.saturating_sub(MARGIN));
+                    // A period names its own end, which can be far past the
+                    // Primary's length; only a bare date is a day wide.
+                    let end = match period {
+                        Some(period) if period.starts_with(['P', 'p']) => {
+                            let Ok(span) = period.parse::<jiff::Span>() else {
+                                return SearchSpan::UNBOUNDED;
+                            };
+                            // Months and years need a date to resolve; no
+                            // bound is claimed rather than guessing short.
+                            if span.get_months() != 0 || span.get_years() != 0 {
+                                return SearchSpan::UNBOUNDED;
+                            }
+                            at.saturating_add(span_total_seconds(&span))
+                        }
+                        Some(period) => {
+                            let Some(end) = period.get(..8) else {
+                                return SearchSpan::UNBOUNDED;
+                            };
+                            let Ok(end) = IcalRecurDateTime::parse(end) else {
+                                return SearchSpan::UNBOUNDED;
+                            };
+                            end.seconds().saturating_add(86_400)
+                        }
+                        None => at.saturating_add(86_400).saturating_add(length),
+                    };
+                    last = last.map(|seen| seen.max(end.saturating_add(MARGIN)));
+                }
+            } else if name.eq_ignore_ascii_case("RRULE") {
+                match rrule_until(&line.raw_value_str()) {
+                    Ok(Some(at)) => {
+                        let end = at.as_second().saturating_add(length).saturating_add(MARGIN);
+                        last = last.map(|seen| seen.max(end));
+                    }
+                    // A rule without a certain upper bound has no last.
+                    Ok(None) | Err(()) => last = None,
+                }
+            }
+        }
+        SearchSpan { first, last }
     }
 
     /// The RECURRENCE-ID text this resource writes for the Occurrence an
@@ -3193,6 +3308,45 @@ fn is_series(component: &IcalCst<'_>) -> bool {
     prop_line(component, "RRULE").is_some() || prop_line(component, "RDATE").is_some()
 }
 
+/// The UTC instant an RRULE's `UNTIL` names: `Ok(None)` when the rule has
+/// none, `Err` when it carries one that is not a plain UTC date-time (a
+/// DATE or a local value). Only a certain bound may cut a Series short.
+fn rrule_until(rule: &str) -> Result<Option<Timestamp>, ()> {
+    let mut until = None;
+    for part in rule.split(';') {
+        let Some((name, value)) = part.split_once('=') else {
+            continue;
+        };
+        if !name.trim().eq_ignore_ascii_case("UNTIL") {
+            continue;
+        }
+        let value = value.trim();
+        let Some(stamp) = value.strip_suffix(['Z', 'z']) else {
+            return Err(());
+        };
+        // ASCII first: the slices below are byte offsets, and a multi-byte
+        // character straddling one would panic instead of widening the span.
+        if !stamp.is_ascii() || stamp.len() != 15 || stamp.as_bytes().get(8) != Some(&b'T') {
+            return Err(());
+        }
+        let read = format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &stamp[0..4],
+            &stamp[4..6],
+            &stamp[6..8],
+            &stamp[9..11],
+            &stamp[11..13],
+            &stamp[13..15]
+        )
+        .parse::<Timestamp>();
+        let Ok(at) = read else {
+            return Err(());
+        };
+        until = Some(until.map_or(at, |seen: Timestamp| seen.max(at)));
+    }
+    Ok(until)
+}
+
 /// The first property line of `name` in a component.
 fn prop_line<'c, 'i>(component: &'c IcalCst<'i>, name: &str) -> Option<&'c IcalLine<'i>> {
     component.items.iter().find_map(|item| match item {
@@ -3832,7 +3986,170 @@ impl std::error::Error for ParseError {}
 
 #[cfg(test)]
 mod tests {
-    use super::is_task_only;
+    use super::{EventResource, is_task_only};
+    use jiff::Timestamp;
+
+    fn event(body: &str) -> EventResource {
+        EventResource::parse(format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n{body}END:VCALENDAR\r\n"
+        ))
+        .unwrap()
+    }
+
+    fn week() -> std::ops::Range<Timestamp> {
+        "2026-12-14T00:00:00Z".parse().unwrap().."2026-12-21T00:00:00Z".parse().unwrap()
+    }
+
+    #[test]
+    fn an_ended_series_does_not_reach_the_window() {
+        let ended = event(
+            "BEGIN:VEVENT\r\n\
+UID:old@tca\r\n\
+DTSTAMP:20260101T000000Z\r\n\
+DTSTART:20260101T100000Z\r\n\
+DTEND:20260101T110000Z\r\n\
+RRULE:FREQ=WEEKLY;UNTIL=20260131T100000Z\r\n\
+END:VEVENT\r\n",
+        );
+        assert!(!ended.search_span().overlaps(&week()));
+        assert!(ended.placed(week(), &jiff::tz::TimeZone::UTC).is_empty());
+
+        let running = event(
+            "BEGIN:VEVENT\r\n\
+UID:now@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261201T100000Z\r\n\
+DTEND:20261201T110000Z\r\n\
+RRULE:FREQ=WEEKLY;UNTIL=20261231T100000Z\r\n\
+END:VEVENT\r\n",
+        );
+        assert!(running.search_span().overlaps(&week()));
+        assert!(!running.placed(week(), &jiff::tz::TimeZone::UTC).is_empty());
+    }
+
+    #[test]
+    fn an_rdate_or_override_widens_the_span() {
+        let with_rdate = event(
+            "BEGIN:VEVENT\r\n\
+UID:rdate@tca\r\n\
+DTSTAMP:20260101T000000Z\r\n\
+DTSTART:20260101T100000Z\r\n\
+DTEND:20260101T110000Z\r\n\
+RRULE:FREQ=WEEKLY;UNTIL=20260131T100000Z\r\n\
+RDATE:20261218T100000Z\r\n\
+END:VEVENT\r\n",
+        );
+        assert!(with_rdate.search_span().overlaps(&week()));
+
+        let with_override = event(
+            "BEGIN:VEVENT\r\n\
+UID:override@tca\r\n\
+DTSTAMP:20260101T000000Z\r\n\
+DTSTART:20260101T100000Z\r\n\
+DTEND:20260101T110000Z\r\n\
+RRULE:FREQ=WEEKLY;UNTIL=20260131T100000Z\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:override@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261218T100000Z\r\n\
+DTSTART:20261218T120000Z\r\n\
+DTEND:20261218T130000Z\r\n\
+END:VEVENT\r\n",
+        );
+        assert!(with_override.search_span().overlaps(&week()));
+    }
+
+    #[test]
+    fn an_unbounded_rule_or_duration_is_never_cut_short() {
+        let counted = event(
+            "BEGIN:VEVENT\r\n\
+UID:count@tca\r\n\
+DTSTAMP:20260101T000000Z\r\n\
+DTSTART:20260101T100000Z\r\n\
+DTEND:20260101T110000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=2\r\n\
+END:VEVENT\r\n",
+        );
+        assert!(counted.search_span().overlaps(&week()));
+
+        let duration = event(
+            "BEGIN:VEVENT\r\n\
+UID:duration@tca\r\n\
+DTSTAMP:20260101T000000Z\r\n\
+DTSTART:20260101T100000Z\r\n\
+DURATION:PT10H\r\n\
+END:VEVENT\r\n",
+        );
+        assert_eq!(duration.search_span().last, None);
+    }
+
+    #[test]
+    fn a_one_off_is_judged_by_its_own_span() {
+        let one_off = |start: &str, end: &str| {
+            event(&format!(
+                "BEGIN:VEVENT\r\nUID:one@tca\r\nDTSTAMP:20260101T000000Z\r\n\
+DTSTART:{start}\r\nDTEND:{end}\r\nEND:VEVENT\r\n"
+            ))
+        };
+        assert!(
+            !one_off("20261201T100000Z", "20261201T110000Z")
+                .search_span()
+                .overlaps(&week())
+        );
+        assert!(
+            !one_off("20270101T100000Z", "20270101T110000Z")
+                .search_span()
+                .overlaps(&week())
+        );
+        assert!(
+            one_off("20261218T100000Z", "20261218T110000Z")
+                .search_span()
+                .overlaps(&week())
+        );
+    }
+
+    #[test]
+    fn a_malformed_until_widens_the_span_instead_of_panicking() {
+        let malformed = event(
+            "BEGIN:VEVENT\r\n\
+UID:malformed@tca\r\n\
+DTSTAMP:20260101T000000Z\r\n\
+DTSTART:20260101T100000Z\r\n\
+DTEND:20260101T110000Z\r\n\
+RRULE:FREQ=WEEKLY;UNTIL=123é456T123456Z\r\n\
+END:VEVENT\r\n",
+        );
+        assert_eq!(malformed.search_span().last, None);
+        let _ = malformed.placed(week(), &jiff::tz::TimeZone::UTC);
+    }
+
+    #[test]
+    fn an_rdate_period_extends_the_span_to_its_end() {
+        let january = "2027-01-10T00:00:00Z".parse::<Timestamp>().unwrap()
+            .."2027-01-20T00:00:00Z".parse::<Timestamp>().unwrap();
+        let period = event(
+            "BEGIN:VEVENT\r\n\
+UID:period@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261218T090000Z\r\n\
+DTEND:20261218T100000Z\r\n\
+RDATE:20261218T090000Z/20270118T090000Z\r\n\
+END:VEVENT\r\n",
+        );
+        assert!(period.search_span().overlaps(&january));
+
+        let duration = event(
+            "BEGIN:VEVENT\r\n\
+UID:duration@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261218T090000Z\r\n\
+DTEND:20261218T100000Z\r\n\
+RDATE:20261218T090000Z/P30D\r\n\
+END:VEVENT\r\n",
+        );
+        assert!(duration.search_span().overlaps(&january));
+    }
 
     #[test]
     fn task_only_is_decided_by_every_component_in_order() {

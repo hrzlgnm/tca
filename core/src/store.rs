@@ -349,6 +349,32 @@ ALTER TABLE accounts ADD COLUMN schedule_status_written INTEGER;
 ALTER TABLE accounts ADD COLUMN scheduling_probed INTEGER NOT NULL DEFAULT 0;
 UPDATE accounts SET scheduling_probed = 1 WHERE scheduling_available = 1;
 "#,
+    r#"
+-- A coarse search span per Event resource, in Unix seconds: no Occurrence
+-- starts before span_first, none ends after span_last (NULL: no bound).
+-- Occurrences stay expanded on demand (ADR 0006); this only lets a range
+-- read skip resources that cannot reach its window. span_known = 0 means
+-- "read it once": the next read parses the resource and fills it in.
+ALTER TABLE resources ADD COLUMN span_known INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE resources ADD COLUMN span_first INTEGER;
+ALTER TABLE resources ADD COLUMN span_last INTEGER;
+-- Open-ended Events are searched by their first start, bounded ones by
+-- their last end: one index each, so neither has to walk the other's rows.
+CREATE INDEX resources_span_open ON resources (span_first)
+    WHERE deleted_at IS NULL AND span_known = 1 AND span_last IS NULL;
+CREATE INDEX resources_span_closed ON resources (span_last, span_first)
+    WHERE deleted_at IS NULL AND span_known = 1 AND span_last IS NOT NULL;
+-- Rows still to index, so a warm store does not scan every blob to find none.
+CREATE INDEX resources_unindexed ON resources (calendar_id, href)
+    WHERE deleted_at IS NULL AND span_known = 0;
+-- Any new bytes may move the Event: forget the span, so the next read
+-- refills it from the new raw. Filling the span itself does not touch raw.
+CREATE TRIGGER resources_span_stale AFTER UPDATE OF raw ON resources
+BEGIN
+    UPDATE resources SET span_known = 0
+     WHERE calendar_id = old.calendar_id AND href = old.href;
+END;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -2798,7 +2824,7 @@ impl Store {
         display: &TimeZone,
     ) -> Result<Vec<StoredOccurrence>, StoreError> {
         let mut found = Vec::new();
-        for local in self.local_events()? {
+        for local in self.local_events_in(window.clone())? {
             found.extend(
                 local
                     .event
@@ -2861,37 +2887,111 @@ impl Store {
         filter: &str,
         params: impl rusqlite::Params,
     ) -> Result<Vec<LocalEvent>, StoreError> {
+        self.local_events_matching(filter, params, None)
+    }
+
+    /// The live Events that may have an Occurrence in `window`, skipping the
+    /// ones whose stored search span cannot reach it. A resource whose span
+    /// is not known yet is read and indexed here, once. Pending changes can
+    /// move an Event past its stored span, so while any exist every resource
+    /// is read, as before.
+    pub fn local_events_in(&self, window: Range<Timestamp>) -> Result<Vec<LocalEvent>, StoreError> {
+        self.local_events_matching("deleted_at IS NULL", [], Some(&window))
+    }
+
+    fn local_events_matching(
+        &self,
+        filter: &str,
+        params: impl rusqlite::Params,
+        window: Option<&Range<Timestamp>>,
+    ) -> Result<Vec<LocalEvent>, StoreError> {
         let changes = self.pending_changes()?;
         let replayed = replayed_by_resource(&changes);
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT calendar_id, href, raw FROM resources WHERE {filter} ORDER BY calendar_id, href"
-        ))?;
-        let mut rows = stmt.query(params)?;
         let mut found = Vec::new();
-        while let Some(row) = rows.next()? {
-            let calendar = CalendarId(row.get(0)?);
-            let href: String = row.get(1)?;
-            let flags = replayed
-                .get(&(calendar, href.as_str()))
-                .cloned()
-                .unwrap_or_default();
-            // Bytes were parsed when stored; if a newer parser rejects
-            // them, the other Events must still show. The raw bytes stay.
-            let Ok(mut event) = EventResource::parse(row.get_ref(2)?.as_blob()?) else {
-                continue;
-            };
-            for change in flags.changes {
-                if let Some(intent) = Intent::from_stored(&change.kind, &change.intent) {
-                    let _ = intent.replay_over(&mut event);
+        let mut spans = Vec::new();
+        let mut read = |rows: &mut rusqlite::Rows<'_>| -> Result<(), StoreError> {
+            while let Some(row) = rows.next()? {
+                let calendar = CalendarId(row.get(0)?);
+                let href: String = row.get(1)?;
+                let known: bool = row.get(3)?;
+                let flags = replayed
+                    .get(&(calendar, href.as_str()))
+                    .cloned()
+                    .unwrap_or_default();
+                // Bytes were parsed when stored; if a newer parser rejects
+                // them, the other Events must still show. The raw bytes stay.
+                let Ok(mut event) = EventResource::parse(row.get_ref(2)?.as_blob()?) else {
+                    continue;
+                };
+                let span = (!known).then(|| event.search_span());
+                for change in flags.changes {
+                    if let Some(intent) = Intent::from_stored(&change.kind, &change.intent) {
+                        let _ = intent.replay_over(&mut event);
+                    }
+                }
+                found.push(LocalEvent {
+                    calendar,
+                    href: href.clone(),
+                    event,
+                    pending: flags.pending,
+                    conflict: flags.conflict,
+                });
+                if let Some(span) = span {
+                    spans.push((calendar, href, span));
                 }
             }
-            found.push(LocalEvent {
-                calendar,
-                href,
-                event,
-                pending: flags.pending,
-                conflict: flags.conflict,
-            });
+            Ok(())
+        };
+        match window {
+            // Two reads, not one `OR`: each uses its own partial index
+            // instead of scanning every raw blob. The window's seconds are
+            // this process's own integers, never text from outside.
+            Some(window) if changes.is_empty() => {
+                let unindexed = "SELECT calendar_id, href, raw, span_known FROM resources \
+                                  WHERE deleted_at IS NULL AND span_known = 0";
+                read(&mut self.conn.prepare(unindexed)?.query([])?)?;
+                let open = format!(
+                    "SELECT calendar_id, href, raw, span_known FROM resources \
+                      WHERE deleted_at IS NULL AND span_known = 1 AND span_last IS NULL \
+                        AND span_first <= {}",
+                    window.end.as_second()
+                );
+                read(&mut self.conn.prepare(&open)?.query([])?)?;
+                let closed = format!(
+                    "SELECT calendar_id, href, raw, span_known FROM resources \
+                      WHERE deleted_at IS NULL AND span_known = 1 AND span_last IS NOT NULL \
+                        AND span_last >= {} AND span_first <= {}",
+                    window.start.as_second(),
+                    window.end.as_second()
+                );
+                read(&mut self.conn.prepare(&closed)?.query([])?)?;
+            }
+            _ => {
+                let sql = format!(
+                    "SELECT calendar_id, href, raw, span_known FROM resources WHERE {filter}"
+                );
+                read(&mut self.conn.prepare(&sql)?.query(params)?)?;
+            }
+        }
+        // The two indexed branches come back unordered.
+        found.sort_by(|a, b| {
+            a.calendar
+                .0
+                .cmp(&b.calendar.0)
+                .then_with(|| a.href.cmp(&b.href))
+        });
+        if !spans.is_empty() {
+            // One transaction: a store's first read indexes thousands of rows,
+            // and each autocommit would be its own fsync.
+            let tx = self.conn.unchecked_transaction()?;
+            for (calendar, href, span) in spans {
+                tx.execute(
+                    "UPDATE resources SET span_known = 1, span_first = ?3, span_last = ?4
+                      WHERE calendar_id = ?1 AND href = ?2 AND span_known = 0",
+                    params![calendar.0, href, span.first, span.last],
+                )?;
+            }
+            tx.commit()?;
         }
         Ok(found)
     }
@@ -4162,6 +4262,7 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
                 calendar_id INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
                 href TEXT NOT NULL, uid TEXT NOT NULL, etag TEXT, raw BLOB NOT NULL,
                 deleted_at INTEGER, origin TEXT NOT NULL, version INTEGER NOT NULL,
+                span_known INTEGER NOT NULL DEFAULT 0, span_first INTEGER, span_last INTEGER,
                 PRIMARY KEY (calendar_id, href)
             ) STRICT, WITHOUT ROWID;
             INSERT INTO resources_new SELECT * FROM resources;
@@ -4171,6 +4272,72 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         let upgraded: Vec<&str> = MIGRATIONS.iter().copied().chain([rebuild]).collect();
         let store = Store::open_with(&path, &upgraded).unwrap();
         assert_eq!(store.pending_changes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_range_read_indexes_search_spans_once_and_skips_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_with(&dir.path().join("tca.db"), MIGRATIONS).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        store
+            .conn
+            .execute(
+                "INSERT INTO calendars (account_id, href, display_name)
+                 VALUES (?1, '/cal/', 'Work')",
+                params![account.0],
+            )
+            .unwrap();
+        let cal = CalendarId(store.conn.last_insert_rowid());
+        let far = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:far@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20270214T090000Z\r\nDTEND:20270214T091500Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        store
+            .record_server_copy(cal, "/cal/near.ics", None, EVENT)
+            .unwrap();
+        store
+            .record_server_copy(cal, "/cal/far.ics", None, far)
+            .unwrap();
+        let window = "2026-12-14T00:00:00Z".parse::<Timestamp>().unwrap()
+            .."2026-12-21T00:00:00Z".parse::<Timestamp>().unwrap();
+        let hrefs = |events: Vec<LocalEvent>| -> Vec<String> {
+            events.into_iter().map(|event| event.href).collect()
+        };
+        // Unknown spans are read once, both of them.
+        assert_eq!(
+            hrefs(store.local_events_in(window.clone()).unwrap()),
+            ["/cal/far.ics", "/cal/near.ics"]
+        );
+        let known: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM resources WHERE span_known = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(known, 2);
+        // Now the far one is skipped by its span.
+        assert_eq!(
+            hrefs(store.local_events_in(window.clone()).unwrap()),
+            ["/cal/near.ics"]
+        );
+        // New bytes make the span stale, so the next read reindexes it.
+        store
+            .record_server_copy(cal, "/cal/near.ics", None, far)
+            .unwrap();
+        assert_eq!(
+            store
+                .conn
+                .query_row(
+                    "SELECT span_known FROM resources WHERE href = '/cal/near.ics'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+        assert!(store.local_events_in(window.clone()).unwrap().len() <= 2);
+        assert!(hrefs(store.local_events_in(window).unwrap()).is_empty());
     }
 
     #[test]
