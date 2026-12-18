@@ -3854,7 +3854,8 @@ fn describe_rule(
     }
     if let Some(count) = rule.count {
         text.push_str(&format!(", {count} times"));
-    } else if let Some(until) = rule.until {
+    }
+    if let Some(until) = rule.until {
         let date = match clock {
             Some(clock) => until_date(until, clock, until_utc),
             None => format!("{:04}-{:02}-{:02}", until.year, until.month, until.day),
@@ -3962,6 +3963,9 @@ fn editable_rule(
         Some(days)
     };
     let end = match (rule.count, rule.until) {
+        // The editor writes one end only: a rule carrying both stays custom,
+        // so a save cannot silently drop one of its bounds.
+        (Some(_), Some(_)) => return None,
         (Some(count), _) => RecurrenceEnd::Count { count },
         (None, Some(until)) => {
             let date = until_date(until, clock, until_utc);

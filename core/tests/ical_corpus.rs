@@ -2648,3 +2648,20 @@ fn an_override_keeps_a_period_end_written_on_its_own_rdate_line() {
     assert!(text.contains("DTSTART:20261228T150000Z"), "{text}");
     assert!(text.contains("DTEND:20261228T180000Z"), "{text}");
 }
+
+#[test]
+fn a_rule_with_both_count_and_until_stays_custom_and_says_both() {
+    // RFC 5545 forbids both bounds, but an imported rule can carry them:
+    // the editor writes one end only, so it must not look exactly editable,
+    // and the summary must not silently drop one of them.
+    let event = resource(
+        "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\n\
+         RRULE:FREQ=DAILY;COUNT=3;UNTIL=20261220T090000Z\r\n\
+         SUMMARY:Daily\r\nEND:VEVENT\r\n",
+    );
+    let view = event.recurrence_view();
+    assert!(view.editable.is_none());
+    assert!(view.summary.contains("3 times"), "{}", view.summary);
+    assert!(view.summary.contains("until"), "{}", view.summary);
+}

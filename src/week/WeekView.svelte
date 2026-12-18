@@ -1518,6 +1518,7 @@
       ...times,
     }
     anchorOf = cardElement(occurrence)
+    saveError = null
     editing = { occurrence, detail: null, draft }
     // The initial read takes a token too: a refresh that landed meanwhile is
     // newer, and this slower answer must not put the old detail back.

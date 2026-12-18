@@ -179,6 +179,8 @@
   let repeatInterval = $state(1)
   let repeatWeekdays = $state<number[]>([])
   let repeatWeekdaysTouched = $state(false)
+  // Why the last selected weekday was not removed: shown, not silent.
+  let weekdayNote = $state('')
   let repeatEnd = $state<'never' | 'count' | 'until'>('never')
   let repeatCount = $state(10)
   let repeatUntil = $state('')
@@ -242,10 +244,15 @@
   const startDayOfMonth = $derived(Number(seriesStartDate.slice(8, 10)))
   /** Where an end date is known to be comparable: the start itself for a
    * new Event, a one-off or the first Occurrence; a later Occurrence's
-   * "all" scope starts earlier than it, so the core has the last word. */
+   * "all" scope starts earlier than it, so the core has the last word.
+   * A first Occurrence may be a moved Override: the All-scope rule lands on
+   * the Primary, so its floor is the earlier of the moved day and the
+   * Series start, and the core decides the rest. */
   const repeatFrom = $derived(
     occurrence === null || !occurrence.isSeries || occurrence.isFirst
-      ? day || draft.start.slice(0, 10)
+      ? day && day < seriesStartDate
+        ? day
+        : seriesStartDate
       : null,
   )
 
@@ -327,12 +334,20 @@
   }
   function toggleWeekday(iso: number) {
     const days = new Set(shownWeekdays)
-    if (days.has(iso)) days.delete(iso)
-    else days.add(iso)
+    if (days.has(iso)) {
+      // Never leave a weekly rule with no day at all: RFC 5545 would then
+      // fall back to the start's weekday, silently ignoring the choice.
+      // Say so instead of leaving the button apparently unresponsive.
+      if (days.size === 1) {
+        weekdayNote = 'Pick another day first: a weekly repeat needs at least one.'
+        return
+      }
+      days.delete(iso)
+    } else {
+      days.add(iso)
+    }
+    weekdayNote = ''
     repeatWeekdays = [...days].sort((a, b) => a - b)
-    // Never leave a weekly rule with no day at all: RFC 5545 would then
-    // fall back to the start's weekday, silently ignoring the choice.
-    if (repeatWeekdays.length === 0) repeatWeekdays = [iso]
     repeatWeekdaysTouched = true
     repeatTouched = true
   }
@@ -341,6 +356,7 @@
     repeatInterval = 1
     repeatWeekdays = [startWeekday]
     repeatWeekdaysTouched = false
+    weekdayNote = ''
     repeatEnd = 'never'
     customSummary = ''
     repeatTouched = true
@@ -432,6 +448,17 @@
     })
   })
   let error = $state<string | null>(null)
+  const errorId = 'popover-error'
+  /** Which repeat control the shown error is about, when it is one. */
+  const repeatError = $derived.by(() => {
+    if (!error) return null
+    const text = error.toLowerCase()
+    if (text.includes('interval')) return 'interval'
+    if (text.includes('weekday')) return 'weekdays'
+    if (text.includes('times')) return 'count'
+    if (text.includes('repeat') || text.includes('end')) return 'until'
+    return null
+  })
   let asking = $state<Saved | null>(null)
   /** Which scopes the save may reach: a repeat change belongs to the
    * Series, so it never offers "this one"; at the first Occurrence only
@@ -1248,13 +1275,20 @@
               min="1"
               max="99"
               aria-label="Repeat every"
+              aria-invalid={repeatError === 'interval'}
+              aria-describedby={repeatError === 'interval' ? errorId : undefined}
               bind:value={repeatInterval}
               oninput={() => (repeatTouched = true)}
             />
             <span>{repeatUnit}{repeatInterval === 1 ? '' : 's'}</span>
           </div>
           {#if repeatFreq === 'weekly'}
-            <div class="weekdays" role="group" aria-label="Repeat on">
+            <div
+              class="weekdays"
+              role="group"
+              aria-label="Repeat on"
+              aria-describedby={repeatError === 'weekdays' ? errorId : undefined}
+            >
               {#each WEEKDAYS as weekday (weekday.iso)}
                 <button
                   type="button"
@@ -1267,6 +1301,7 @@
                 </button>
               {/each}
             </div>
+            {#if weekdayNote}<p class="repeat-note">{weekdayNote}</p>{/if}
           {:else if repeatFreq === 'monthly' && startDayOfMonth > 28}
             <p class="repeat-note">Months without this day are skipped.</p>
           {/if}
@@ -1279,6 +1314,8 @@
                 min="1"
                 max="999"
                 aria-label="Repeat times"
+                aria-invalid={repeatError === 'count'}
+                aria-describedby={repeatError === 'count' ? errorId : undefined}
                 bind:value={repeatCount}
                 oninput={() => (repeatTouched = true)}
               />
@@ -1287,12 +1324,14 @@
                 type="date"
                 aria-label="Repeat until"
                 min={repeatFrom ?? undefined}
+                aria-invalid={repeatError === 'until'}
+                aria-describedby={repeatError === 'until' ? errorId : undefined}
                 bind:value={repeatUntil}
                 oninput={() => (repeatTouched = true)}
               />
             {/if}
           </div>
-          <p class="repeat-note" aria-live="polite">{repeatSummary()}</p>
+          <p class="repeat-note">{repeatSummary()}</p>
         {/if}
       </div>
       <input aria-label="Location" placeholder="Location" bind:value={location} />
@@ -1431,7 +1470,9 @@
         }))}
         bind:value={calendarId}
       />
-      {#if error || saveError}<p class="error" role="alert">{error || saveError}</p>{/if}
+      {#if error || saveError}<p id={errorId} class="error" role="alert">
+          {error || saveError}
+        </p>{/if}
       <div class="actions">
         {#if !isNew}
           <button type="button" class="delete" onclick={ondelete}>Delete</button>
