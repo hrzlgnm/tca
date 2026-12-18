@@ -66,6 +66,7 @@
   import ScopePrompt from './ScopePrompt.svelte'
   import TimeField from './TimeField.svelte'
   import { CLASS_LABEL, CLASS_SYMBOL, EVENT_CLASSES } from './event-class'
+  import { spellcheck } from '../spell/spellcheck'
 
   let {
     anchor,
@@ -1183,6 +1184,7 @@
         bind:value={title}
         oninput={() => (error = null)}
         {@attach focusTitle}
+        {@attach spellcheck}
       />
       {#if canSwitchKind}
         <label class="all-day">
@@ -1336,9 +1338,18 @@
           <p class="repeat-note">{repeatSummary()}</p>
         {/if}
       </div>
-      <input aria-label="Location" placeholder="Location" bind:value={location} />
-      <textarea aria-label="Description" placeholder="Description" rows="3" bind:value={description}
-      ></textarea>
+      <input
+        aria-label="Location"
+        placeholder="Location"
+        bind:value={location}
+        {@attach spellcheck}
+      />
+      <textarea
+        aria-label="Description"
+        placeholder="Description"
+        rows="3"
+        bind:value={description}
+        {@attach spellcheck}></textarea>
       <div class="category-field">
         {#if categories.length}
           <ul class="catlist" aria-label="Categories">

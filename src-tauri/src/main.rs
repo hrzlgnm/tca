@@ -10,6 +10,7 @@ mod calendar;
 mod identity;
 mod navigation;
 mod reminders;
+mod spell;
 mod sync;
 mod time_tracker;
 mod tray;
@@ -76,6 +77,7 @@ fn main() {
                 store,
             });
             app.manage(Arc::clone(&accounts));
+            app.manage(spell::SpellConfig::from_env());
             // Booking choices for an already-connected tracker, warmed
             // in the background so the first dialog reads the cache
             // instead of fetching on click (#214).
@@ -172,6 +174,7 @@ fn main() {
             reminders::get_due_reminders,
             reminders::snooze_reminder,
             reminders::dismiss_reminder,
+            spell::check_spelling,
             autostart::get_autostart,
             autostart::set_autostart,
         ])

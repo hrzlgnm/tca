@@ -688,6 +688,19 @@ fn json_of(value: impl serde::Serialize) -> Value {
     serde_json::to_value(value).unwrap()
 }
 
+#[test]
+fn spelling_suggestions_are_camel_case_spans() {
+    let suggestion = contract::SpellingSuggestion {
+        start: 2,
+        end: 5,
+        replacement: "Haus".into(),
+    };
+    assert_eq!(
+        json_of(suggestion),
+        json!({"start": 2, "end": 5, "replacement": "Haus"})
+    );
+}
+
 fn titles(range: &Value) -> Vec<&str> {
     range["occurrences"]
         .as_array()
