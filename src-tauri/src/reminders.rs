@@ -155,10 +155,6 @@ fn sleep_for(now: Timestamp, upcoming: Option<Timestamp>, cap: Duration) -> Dura
     Duration::from_secs(wait as u64).min(cap)
 }
 
-fn trigger(text: &str) -> Option<Timestamp> {
-    text.parse().ok()
-}
-
 fn display_zone() -> String {
     if let Ok(zone) = std::env::var("TZ")
         && !zone.is_empty()
@@ -220,12 +216,12 @@ struct FailedReminder {
     trigger: Timestamp,
 }
 
-fn failed(reminder: &ReminderView) -> Option<FailedReminder> {
+fn failed(reminder: &ReminderView, source: &contract::ReminderSource) -> Option<FailedReminder> {
     Some(FailedReminder {
         calendar_id: reminder.calendar_id,
         uid: reminder.uid.clone(),
         recurrence_id: reminder.recurrence_id.clone(),
-        trigger: trigger(&reminder.trigger_at)?,
+        trigger: source.delivered_at(reminder)?,
     })
 }
 
@@ -314,14 +310,22 @@ fn plan(
         if shown {
             for (index, reminder) in reminders.iter().enumerate() {
                 let Ok(store) = accounts.store.as_ref() else {
-                    unsettled.extend(reminders[index..].iter().filter_map(failed));
+                    unsettled.extend(
+                        reminders[index..]
+                            .iter()
+                            .filter_map(|reminder| failed(reminder, &source)),
+                    );
                     break;
                 };
                 let store = lock(store);
                 settle(&store, reminder);
             }
         } else {
-            unsettled.extend(reminders.iter().filter_map(failed));
+            unsettled.extend(
+                reminders
+                    .iter()
+                    .filter_map(|reminder| failed(reminder, &source)),
+            );
         }
         return Tick {
             next: source.upcoming(to, ahead).ok().flatten(),
@@ -350,7 +354,11 @@ fn plan(
         }
         let body = parts.join(" · ");
         let Ok(store) = accounts.store.as_ref() else {
-            unsettled.extend(reminders[index..].iter().filter_map(failed));
+            unsettled.extend(
+                reminders[index..]
+                    .iter()
+                    .filter_map(|reminder| failed(reminder, &source)),
+            );
             break;
         };
         // Held across the check, the dispatch and the settle: a Calendar
@@ -393,7 +401,7 @@ fn plan(
         if builder.show().is_ok() {
             settle(&store, reminder);
         } else {
-            unsettled.extend(failed(reminder));
+            unsettled.extend(failed(reminder, &source));
         }
     }
     Tick {

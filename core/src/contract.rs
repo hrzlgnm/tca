@@ -1077,11 +1077,7 @@ impl ReminderSource {
     pub fn upcoming(&self, from: Timestamp, to: Timestamp) -> Result<Option<Timestamp>, ApiError> {
         let mut earliest: Option<Timestamp> = None;
         for reminder in self.due_in_ending_by(from, to, from)? {
-            let at = match self.delivered_snooze(&reminder) {
-                Some(until) => Timestamp::from_second(until).ok(),
-                None => reminder.trigger_at.parse::<Timestamp>().ok(),
-            };
-            let Some(at) = at else {
+            let Some(at) = self.delivered_at(&reminder) else {
                 continue;
             };
             if at < from || at >= to {
@@ -1100,6 +1096,15 @@ impl ReminderSource {
             earliest = Some(earliest.map_or(at, |earliest| earliest.min(at)));
         }
         Ok(earliest)
+    }
+
+    /// The instant `reminder` is delivered: its Snooze deadline when it has
+    /// one, else its trigger.
+    pub fn delivered_at(&self, reminder: &ReminderView) -> Option<Timestamp> {
+        match self.delivered_snooze(reminder) {
+            Some(until) => Timestamp::from_second(until).ok(),
+            None => reminder.trigger_at.parse().ok(),
+        }
     }
 
     /// The Snooze deadline this source holds for `reminder`, when the plan
