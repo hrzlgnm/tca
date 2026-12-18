@@ -838,7 +838,12 @@ impl EventResource {
         let mut summary = rules
             .iter()
             .map(|(raw, rule)| match rule {
-                Some(rule) => describe_rule(rule, clock.as_ref(), until_is_utc(raw)),
+                Some(rule) => describe_rule(
+                    rule,
+                    civil_of(primary, "DTSTART"),
+                    clock.as_ref(),
+                    until_is_utc(raw),
+                ),
                 None => format!("Custom repeat ({raw})"),
             })
             .collect::<Vec<_>>()
@@ -1652,14 +1657,15 @@ impl EventResource {
         let cut = cut_identity(at, &clock).ok_or(EditError::NotTimed)?;
         let cut_start = series_instant(cut, &clock);
         let (tail_start, tail_end) = tail.times().ok_or(EditError::NotTimed)?;
-        if cut_start >= tail_start {
+        // An explicit RDATE period end is the selected Occurrence's own span
+        // even when the tail already starts at the cut (the period was the
+        // last Occurrence): the repeat change removes the RDATE below, so
+        // this is the last chance to keep its duration.
+        let period_end = self.rdate_period(cut, &clock, false);
+        if cut_start >= tail_start && period_end.is_none() {
             return Ok(());
         }
-        // The selected Occurrence's own span: an RDATE period carries its
-        // end, which the tail (starting at the next rule Occurrence) would
-        // otherwise lose; a plain RDATE keeps the tail's duration.
-        let duration = self
-            .rdate_period(cut, &clock, false)
+        let duration = period_end
             .map(|end| end - cut_start)
             .unwrap_or(tail_end - tail_start);
         let (start, end) = {
@@ -2133,6 +2139,12 @@ impl EventResource {
         let clock = self
             .clock_through(until_year)
             .map_err(|_| EditError::NotTimed)?;
+        // Without the zone a zoned Series' UNTIL would be written on the wrong
+        // clock (or without its UTC form): refuse it, but Never and Count
+        // need no zone.
+        if clock.unresolved && until_year.is_some() {
+            return Err(EditError::NotTimed);
+        }
         let start = self
             .primary()
             .and_then(|primary| civil_of(primary, "DTSTART"))
@@ -3596,6 +3608,56 @@ fn until_date(until: IcalRecurDateTime, clock: &Clock, utc: bool) -> String {
     format!("{:04}-{:02}-{:02}", shown.year, shown.month, shown.day)
 }
 
+/// Whether the imported UNTIL names the cutoff the date editor would write
+/// for `start` on its shown date: when it does not, re-saving would add or
+/// drop the last Occurrence.
+fn until_round_trips(
+    until: IcalRecurDateTime,
+    start: IcalRecurDateTime,
+    clock: &Clock,
+    until_utc: bool,
+) -> bool {
+    let date = until_date(until, clock, until_utc);
+    let Ok(shown) = date.parse::<Date>() else {
+        return false;
+    };
+    let mut bound = start;
+    bound.year = shown.year() as i32;
+    bound.month = shown.month() as u8;
+    bound.day = shown.day() as u8;
+    if clock.date {
+        return (until.year, until.month, until.day) == (bound.year, bound.month, bound.day);
+    }
+    let instant = |at: IcalRecurDateTime| match &clock.zone {
+        Some(zone) => zone.resolve(at).literal_instant(at),
+        None => at.seconds(),
+    };
+    let imported = if until_utc {
+        // A `Z` value is UTC already, whatever DTSTART's zone.
+        until.seconds()
+    } else {
+        instant(until)
+    };
+    instant(bound) == imported
+}
+
+/// The cutoff's clock time as a reader sees it: local for a UTC value on a
+/// zoned Series, as written otherwise.
+fn until_time(until: IcalRecurDateTime, clock: &Clock, until_utc: bool) -> String {
+    let (hour, minute, second) = match (&clock.zone, until_utc, clock.date) {
+        (Some(zone), true, false) => {
+            let local = zone.local(until.seconds());
+            (local.hour, local.minute, local.second)
+        }
+        _ => (until.hour, until.minute, until.second),
+    };
+    if second == 0 {
+        format!("{hour:02}:{minute:02}")
+    } else {
+        format!("{hour:02}:{minute:02}:{second:02}")
+    }
+}
+
 /// `YYYY-MM-DD` as a summary reads it: `31 Mar 2027`.
 fn pretty_date(iso: &str) -> String {
     const MONTHS: [&str; 12] = [
@@ -3615,7 +3677,12 @@ fn pretty_date(iso: &str) -> String {
 }
 
 /// A rule as one readable sentence.
-fn describe_rule(rule: &IcalRecurRule, clock: Option<&Clock>, until_utc: bool) -> String {
+fn describe_rule(
+    rule: &IcalRecurRule,
+    start: Option<IcalRecurDateTime>,
+    clock: Option<&Clock>,
+    until_utc: bool,
+) -> String {
     let interval = rule.interval.max(1);
     let unit = match rule.freq {
         IcalRecurFreq::Secondly => "second",
@@ -3800,6 +3867,14 @@ fn describe_rule(rule: &IcalRecurRule, clock: Option<&Clock>, until_utc: bool) -
             None => format!("{:04}-{:02}-{:02}", until.year, until.month, until.day),
         };
         text.push_str(&format!(", until {}", pretty_date(&date)));
+        // The date alone hides the cutoff time: show it when moving the
+        // bound to DTSTART's wall time would change which Occurrences count.
+        if let (Some(clock), Some(start)) = (clock, start)
+            && !clock.date
+            && !until_round_trips(until, start, clock, until_utc)
+        {
+            text.push_str(&format!(" at {}", until_time(until, clock, until_utc)));
+        }
     }
     text
 }
@@ -3901,27 +3976,7 @@ fn editable_rule(
             // An imported cutoff anywhere else would move when the rule is
             // re-saved (adding or dropping the last Occurrence), so such a
             // rule stays custom rather than round-tripping wrongly.
-            let shown = date.parse::<Date>().ok()?;
-            let mut bound = start;
-            bound.year = shown.year() as i32;
-            bound.month = shown.month() as u8;
-            bound.day = shown.day() as u8;
-            let same = if clock.date {
-                (until.year, until.month, until.day) == (bound.year, bound.month, bound.day)
-            } else {
-                let instant = |at: IcalRecurDateTime| match &clock.zone {
-                    Some(zone) => zone.resolve(at).literal_instant(at),
-                    None => at.seconds(),
-                };
-                let imported = if until_utc {
-                    // A `Z` value is UTC already, whatever DTSTART's zone.
-                    until.seconds()
-                } else {
-                    instant(until)
-                };
-                instant(bound) == imported
-            };
-            if !same {
+            if !until_round_trips(until, start, clock, until_utc) {
                 return None;
             }
             RecurrenceEnd::Until { date }

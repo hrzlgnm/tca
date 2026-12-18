@@ -2584,9 +2584,45 @@ fn an_until_the_date_editor_cannot_reproduce_keeps_its_rule_custom() {
     };
     // DTSTART's own time: the editor can write it back exactly.
     let exact = with_until("20261220T090000Z");
-    assert!(exact.recurrence_view().editable.is_some());
+    let view = exact.recurrence_view();
+    assert!(view.editable.is_some());
+    assert!(!view.summary.contains(" at "), "{}", view.summary);
     // One minute earlier: the editor would move the bound to 09:00 and
-    // include the last Occurrence, so the rule must stay custom.
+    // include the last Occurrence, so the rule must stay custom, and the
+    // summary must say why the day alone is ambiguous.
     let lossy = with_until("20261220T085900Z");
-    assert!(lossy.recurrence_view().editable.is_none());
+    let view = lossy.recurrence_view();
+    assert!(view.editable.is_none());
+    assert!(view.summary.contains("at 08:59"), "{}", view.summary);
+}
+
+#[test]
+fn an_until_on_an_unresolved_zone_is_refused() {
+    let mut event = resource(
+        "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART;TZID=Unknown/Zone:20261214T090000\r\n\
+         DTEND;TZID=Unknown/Zone:20261214T100000\r\nSUMMARY:X\r\nEND:VEVENT\r\n",
+    );
+    let set = |end| Changes {
+        recurrence: Some(RecurrenceChange::Set {
+            rule: Recurrence {
+                freq: RecurrenceFrequency::Daily,
+                interval: 1,
+                weekdays: None,
+                end,
+            },
+        }),
+        ..Changes::default()
+    };
+    // Without the zone the UNTIL would be written on the wrong clock.
+    let err = event
+        .try_apply(&Edit::Update(set(RecurrenceEnd::Until {
+            date: "2026-12-20".into(),
+        })))
+        .unwrap_err();
+    assert_eq!(err, EditError::NotTimed);
+    // Never and Count need no zone.
+    event
+        .try_apply(&Edit::Update(set(RecurrenceEnd::Count { count: 3 })))
+        .unwrap();
 }

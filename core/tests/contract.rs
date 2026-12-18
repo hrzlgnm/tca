@@ -4970,3 +4970,57 @@ SUMMARY:Period\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         "{tail_raw}"
     );
 }
+
+#[test]
+fn a_repeat_change_at_the_last_period_rdate_keeps_its_duration() {
+    let mut f = fixture();
+    // The period is the last Occurrence, after the rule has ended: the tail
+    // starts at the cut itself, so the reanchor has nothing to move but
+    // must still keep the period's three hours.
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:last@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=2\r\nRDATE;VALUE=PERIOD:20261228T100000Z/20261228T130000Z\r\n\
+SUMMARY:Last\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/last.ics",
+            Some("\"1\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let occurrence = id(f.cal, "last@tca", Some("20261228T100000Z"));
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &repeat_fields(repeat(
+            RecurrenceFrequency::Daily,
+            1,
+            None,
+            RecurrenceEnd::Never,
+        )),
+        Scope::ThisAndFollowing,
+        "UTC",
+    )
+    .unwrap();
+    let tail = f
+        .store
+        .local_events()
+        .unwrap()
+        .into_iter()
+        .find(|local| {
+            local.event.uid() != "last@tca"
+                && String::from_utf8_lossy(&local.event.to_bytes()).contains("FREQ=DAILY")
+        })
+        .expect("the tail is its own Series");
+    let tail_raw = String::from_utf8(tail.event.to_bytes()).unwrap();
+    assert!(
+        tail_raw.contains("DTSTART:20261228T100000Z\r\n"),
+        "{tail_raw}"
+    );
+    assert!(
+        tail_raw.contains("DTEND:20261228T130000Z\r\n"),
+        "{tail_raw}"
+    );
+}
