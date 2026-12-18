@@ -586,6 +586,13 @@ pub fn range_window(
     Ok(midnight(from)?..midnight(after)?)
 }
 
+/// Whether the whole second `at` lies at or after `to`. The window end can
+/// carry a fraction of a second, and `to.as_second()` would then wrongly
+/// exclude the second it falls in.
+fn second_at_or_after(at: i64, to: Timestamp) -> bool {
+    Timestamp::from_second(at).is_ok_and(|at| at >= to)
+}
+
 fn reminder_span(
     local: &LocalEvent,
     recurrence_id: &str,
@@ -825,7 +832,7 @@ impl ReminderSource {
             let Some(until) = action.snooze_until else {
                 continue;
             };
-            if until < from.as_second() || until >= to.as_second() {
+            if until < from.as_second() || second_at_or_after(until, to) {
                 continue;
             }
             let Some(local) = self.events.iter().find(|local| {
@@ -895,7 +902,8 @@ impl ReminderSource {
             for firing in projected {
                 // The projection was queried for the source's whole window;
                 // this pass may ask for a narrower one.
-                if firing.trigger_at < from.as_second() || firing.trigger_at >= to.as_second() {
+                if firing.trigger_at < from.as_second() || second_at_or_after(firing.trigger_at, to)
+                {
                     continue;
                 }
                 let Some(me) = calendars.get(&firing.calendar) else {
@@ -933,7 +941,7 @@ impl ReminderSource {
                         "snooze"
                             if action
                                 .snooze_until
-                                .is_some_and(|until| until >= to.as_second()) =>
+                                .is_some_and(|until| second_at_or_after(until, to)) =>
                         {
                             continue;
                         }
@@ -1014,7 +1022,7 @@ impl ReminderSource {
                             "snooze"
                                 if action
                                     .snooze_until
-                                    .is_some_and(|until| until >= to.as_second()) =>
+                                    .is_some_and(|until| second_at_or_after(until, to)) =>
                             {
                                 continue;
                             }

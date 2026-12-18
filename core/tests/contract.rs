@@ -647,6 +647,25 @@ fn a_snooze_deadline_at_the_window_end_suppresses_the_original_firing() {
 }
 
 #[test]
+fn a_fractional_window_end_still_includes_its_second() {
+    let f = reminder_fixture();
+    // A non-trigger wake ends mid-second: the 09:50:00 trigger is before
+    // 09:50:00.5 and must be planned, not left for the next tick.
+    let from: jiff::Timestamp = "2026-12-14T09:49:59Z".parse().unwrap();
+    let to: jiff::Timestamp = "2026-12-14T09:50:00.5Z".parse().unwrap();
+    let source = contract::ReminderSource::read(
+        &f.store,
+        "2026-12-14T09:49:59Z",
+        "2026-12-14T09:50:01Z",
+        "UTC",
+    )
+    .unwrap();
+    let planned = source.due_in(from, to).unwrap();
+    assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0].trigger_at, "2026-12-14T09:50:00Z");
+}
+
+#[test]
 fn reminder_only_edits_are_refused_on_a_read_only_calendar() {
     let mut f = fixture();
     f.store.set_calendar_read_only(f.cal, true).unwrap();
