@@ -395,6 +395,13 @@
    * suggestion); arrows walk the suggestions; Backspace on an empty input
    * removes the last chip. Never the form's Enter, which would save. */
   function onCategoryKey(event: KeyboardEvent) {
+    // IME candidate navigation and confirmation are not Category commands:
+    // leave their default alone, but keep Enter from reaching the form's
+    // save handler.
+    if (event.isComposing || event.keyCode === 229) {
+      event.stopPropagation()
+      return
+    }
     const { key } = event
     if (key === 'ArrowDown' && categoryChoices.length) {
       event.preventDefault()
