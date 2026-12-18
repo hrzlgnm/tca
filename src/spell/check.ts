@@ -217,7 +217,9 @@ export function matchCase(suggestion: string, word: string): string {
   const lower = (character: string) => character === character.toLocaleLowerCase()
   if (letters.every(upper)) return suggestion.toLocaleUpperCase()
   if (upper(letters[0]) && letters.slice(1).every(lower)) {
-    return suggestion[0].toLocaleUpperCase() + suggestion.slice(1)
+    // Code points: an astral first letter must not be split in half.
+    const [first, ...rest] = [...suggestion]
+    return first.toLocaleUpperCase() + rest.join('')
   }
   return suggestion
 }

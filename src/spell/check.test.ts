@@ -88,6 +88,10 @@ test('German suggestions come first, de-duplicated case-insensitively, then Engl
   ])
 })
 
+test('capitalising a suggestion keeps an astral first letter whole', () => {
+  expect(mergeSuggestions([], ['𐐨bc'], 'Qwertz')).toEqual(['𐐀bc'])
+})
+
 test('punctuation around a word does not make it capitalised', () => {
   expect(mergeSuggestions([], ['receive'], "'qwertz")).toEqual(['receive'])
   expect(mergeSuggestions([], ['receive'], "'RECIEVE")).toEqual(['RECEIVE'])

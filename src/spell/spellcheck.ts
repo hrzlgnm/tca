@@ -68,14 +68,15 @@ function ensureStyles(): void {
 function toFlags(text: string, suggestions: SpellingSuggestion[]): Flag[] {
   return suggestions
     .filter((suggestion) => !spanIsSkipped(text, suggestion.start, suggestion.end))
-    .map((suggestion) => ({
-      start: suggestion.start,
-      end: suggestion.end,
-      word: sliceCodePoints(text, suggestion.start, suggestion.end),
-      suggestions: [
-        matchCase(suggestion.replacement, sliceCodePoints(text, suggestion.start, suggestion.end)),
-      ],
-    }))
+    .map((suggestion) => {
+      const word = sliceCodePoints(text, suggestion.start, suggestion.end)
+      return {
+        start: suggestion.start,
+        end: suggestion.end,
+        word,
+        suggestions: [matchCase(suggestion.replacement, word)],
+      }
+    })
 }
 
 /** Character index -> UTF-16 index, for selection APIs. */
