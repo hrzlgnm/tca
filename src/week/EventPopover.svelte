@@ -916,12 +916,15 @@
         </datalist>
       </div>
       <label class="class-field">
-        Class
-        <select aria-label="Class" bind:value={eventClass}>
-          {#each EVENT_CLASSES as value (value)}
-            <option {value}>{CLASS_LABEL[value]}</option>
-          {/each}
-        </select>
+        <span>Class</span>
+        <span class="select">
+          <select aria-label="Class" bind:value={eventClass}>
+            {#each EVENT_CLASSES as value (value)}
+              <option {value}>{CLASS_LABEL[value]}</option>
+            {/each}
+          </select>
+          <span class="chevron" aria-hidden="true">▾</span>
+        </span>
       </label>
       {#if detail?.meetingUrl}
         <div class="actions">
@@ -1071,8 +1074,39 @@
     gap: 8px;
     font-size: 13px;
   }
+  /* The class choice as the app's field: the Calendar picker's frame and
+   * chevron around a native select, so it keeps the platform's menu and
+   * keyboard while looking at home. */
+  .class-field .select {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+  }
   .class-field select {
-    width: auto;
+    appearance: none;
+    width: 100%;
+    padding: 6px 26px 6px 8px;
+    cursor: pointer;
+  }
+  .class-field select:hover {
+    border-color: color-mix(in srgb, var(--accent) 40%, var(--line2));
+  }
+  .class-field select:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    outline-offset: 1px;
+  }
+  .class-field option {
+    background: var(--surface);
+    color: var(--fg);
+  }
+  .class-field .chevron {
+    position: absolute;
+    top: 50%;
+    right: 8px;
+    transform: translateY(-50%);
+    color: var(--muted);
+    font-size: 10px;
+    pointer-events: none;
   }
   .catlist {
     display: flex;
