@@ -3265,18 +3265,39 @@ test('a card shows Category dots in their colours and names them for a screen re
   expect(dots[1].style.getPropertyValue('--cat')).toContain('var(--muted)')
 })
 
-test('a non-public Event is marked on its card and named for a screen reader', async () => {
+test('each class has its own mark on the card, and Public has none', async () => {
   serve([
     standup({ class: 'private' }),
-    timed('Lunch', '2026-12-16T12:00:00Z', '2026-12-16T13:00:00Z'),
+    timed('Lunch', '2026-12-16T12:00:00Z', '2026-12-16T13:00:00Z', { class: 'confidential' }),
+    timed('Coffee', '2026-12-16T15:00:00Z', '2026-12-16T16:00:00Z'),
+    timed('Offsite', '2026-12-17T00:00:00Z', '2026-12-18T00:00:00Z', {
+      allDay: true,
+      start: '2026-12-17',
+      end: '2026-12-18',
+      class: 'confidential',
+    }),
   ])
   render(WeekView, { zone: 'UTC' })
   const secret = await screen.findByRole('article', { name: /Standup/ })
-  // One lock for every class; the accessible name says which one.
+  const confidential = screen.getByRole('article', { name: /Lunch/ })
+  const plain = screen.getByRole('article', { name: /Coffee/ })
+  const allDay = screen.getByRole('article', { name: /Offsite/ })
+
+  // The mark is decorative; the accessible name says the class in words.
   expect(secret.getAttribute('aria-label')).toContain('Private')
-  expect(secret.querySelector('.lock')?.getAttribute('title')).toBe('Private')
-  const plain = screen.getByRole('article', { name: /Lunch/ })
-  expect(plain.getAttribute('aria-label')).not.toContain('Private')
+  expect(confidential.getAttribute('aria-label')).toContain('Confidential')
+  expect(plain.getAttribute('aria-label')).not.toContain('Public')
+  const lock = secret.querySelector('.lock')
+  const closedLock = confidential.querySelector('.lock')
+  expect(lock?.getAttribute('title')).toBe('Private')
+  expect(closedLock?.getAttribute('title')).toBe('Confidential')
+  expect(lock?.textContent).toBe('🔒')
+  expect(closedLock?.textContent).toBe('🔐')
+  expect(lock?.textContent).not.toBe(closedLock?.textContent)
+  expect(lock?.getAttribute('aria-hidden')).toBe('true')
+  expect(closedLock?.getAttribute('aria-hidden')).toBe('true')
+  // The all-day bar carries the same mark as a timed card.
+  expect(allDay.querySelector('.lock')?.textContent).toBe('🔐')
   expect(plain.querySelector('.lock')).toBeNull()
 })
 
@@ -3315,6 +3336,7 @@ test('a read-only Invitation shows its class but offers no Class control', async
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
   const popover = await openFirst('Standup')
+  expect(within(popover).getByText('🔐').getAttribute('aria-hidden')).toBe('true')
   expect(within(popover).getByText('Confidential')).toBeTruthy()
   expect(within(popover).queryByRole('combobox', { name: 'Class' })).toBeNull()
 })

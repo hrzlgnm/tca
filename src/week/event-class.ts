@@ -15,6 +15,13 @@ export const CLASS_LABEL: Record<EventClass, string> = {
   confidential: 'Confidential',
 }
 
+/** The symbol each class shows on its card; none for a public Event. */
+export const CLASS_SYMBOL: Record<EventClass, string | null> = {
+  public: null,
+  private: '🔒',
+  confidential: '🔐',
+}
+
 /** The word a card marks a non-public Event with; null for a public one. */
 export const classMark = (eventClass: EventClass): string | null =>
   eventClass === 'public' ? null : CLASS_LABEL[eventClass]
