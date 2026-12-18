@@ -39,7 +39,6 @@ function ensureStyles(): void {
   style.textContent = `
 .spell-field { position: relative; display: block; width: 100%; }
 .spell-field > :is(input, textarea) { position: relative; z-index: 1; }
-.spell-field > :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; -webkit-text-fill-color: var(--muted); }
 .spell-mirror {
   position: absolute; inset: 0; z-index: 0; overflow: hidden;
   pointer-events: none; white-space: pre; color: transparent;
@@ -114,11 +113,6 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   let sequence = 0
   let inFlight = false
   let queued = false
-
-  const originalTextFill = input.style.webkitTextFillColor
-  const originalCaret = input.style.caretColor
-  input.style.webkitTextFillColor = 'transparent'
-  input.style.caretColor = getComputedStyle(input).color
 
   const flags = (): Flag[] => {
     const source = fromModel ?? checkText(input.value)
@@ -356,8 +350,6 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     input.removeEventListener('blur', onBlur)
     window.removeEventListener('resize', onResize)
     close()
-    input.style.webkitTextFillColor = originalTextFill
-    input.style.caretColor = originalCaret
     field.replaceWith(input)
   }
 }

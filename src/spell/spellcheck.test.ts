@@ -67,6 +67,13 @@ test('Ctrl+. reaches the next flagged word and the keyboard accepts', () => {
   expect(input.value.startsWith(first!)).toBe(true)
 })
 
+test("the typed text stays the input's own visible text", () => {
+  const { input } = field('Das recieve')
+  // The overlay only paints underlines; it never hides or replaces the text.
+  expect(input.style.webkitTextFillColor).toBe('')
+  expect(input.style.caretColor).toBe('')
+})
+
 test('a textarea is checked and accepts suggestions too', () => {
   const { input } = field('Das recieve Haus', 'textarea')
   expect(flags(input)).toEqual(['recieve'])
