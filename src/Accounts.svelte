@@ -400,22 +400,6 @@
                       />
                       Enabled
                     </label>
-                    <label class="row">
-                      <input
-                        type="radio"
-                        name="default-calendar"
-                        checked={calendar.isDefault}
-                        aria-disabled={busy}
-                        aria-label={`Default for new Events: ${calendar.name}`}
-                        onclick={(event) => {
-                          // Stay focusable and keep arrow-key movement alive:
-                          // cancel the activation instead of disabling it.
-                          if (busy) event.preventDefault()
-                          else makeDefault(calendar)
-                        }}
-                      />
-                      Default for new Events
-                    </label>
                     <form
                       class="row"
                       onsubmit={(e) => (e.preventDefault(), saveDisplayName(calendar))}
@@ -428,6 +412,22 @@
                       <button type="submit">Save</button>
                     </form>
                   </div>
+                  <label class="row">
+                    <input
+                      type="radio"
+                      name="default-calendar"
+                      checked={calendar.isDefault}
+                      aria-disabled={busy}
+                      aria-label={`Default for new Events: ${calendar.name}`}
+                      onclick={(event) => {
+                        // Stay focusable and keep arrow-key movement alive:
+                        // cancel the activation instead of disabling it.
+                        if (busy) event.preventDefault()
+                        else makeDefault(calendar)
+                      }}
+                    />
+                    Default for new Events
+                  </label>
                   <div class="swatches" role="group" aria-label={`Colour of ${calendar.name}`}>
                     {#each CALENDAR_COLORS as swatch (swatch.hex)}
                       <button
