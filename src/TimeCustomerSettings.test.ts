@@ -24,6 +24,24 @@ const colorProps = {
   onChooseCustomerColor: async () => {},
 }
 
+const preferenceFor = (customer: string, customerId: number) => ({
+  customerId,
+  customer,
+  projectDefaultSet: false,
+  projectId: null,
+  project: null,
+  serviceId: null,
+  service: null,
+  hiddenFromPicker: false,
+})
+
+const pickersFor = (customerId: number, customer: string) => ({
+  customers: [{ id: customerId, name: customer, billableDefault: true, serviceAssignments: [] }],
+  projects: [],
+  subprojects: [],
+  services: [],
+})
+
 afterEach(async () => {
   cleanup()
   await new Promise((resolve) => setTimeout(resolve))
@@ -357,7 +375,9 @@ test('a failed preference read does not prevent the Clockodo customer list from 
 
   render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
 
-  expect(await screen.findByText(/Local store unavailable/)).toBeTruthy()
+  expect(
+    await screen.findByText(/Could not load saved booking preferences: Local store unavailable/),
+  ).toBeTruthy()
   expect(await screen.findByText('Current customer')).toBeTruthy()
 })
 
@@ -377,36 +397,51 @@ test('a slower earlier refresh does not overwrite a newer answer', async () => {
     { shouldMockEvents: true },
   )
 
-  const preference = (customer: string, customerId: number) => ({
-    customerId,
-    customer,
-    projectDefaultSet: false,
-    projectId: null,
-    project: null,
-    serviceId: null,
-    service: null,
-    hiddenFromPicker: false,
-  })
-  const pickerFor = (customerId: number, customer: string) => ({
-    customers: [{ id: customerId, name: customer, billableDefault: true, serviceAssignments: [] }],
-    projects: [],
-    subprojects: [],
-    services: [],
-  })
-
   render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
   await waitFor(() => expect(preferenceResolvers).toHaveLength(1))
   await emit('clockodoChanged', null)
   await waitFor(() => expect(preferenceResolvers).toHaveLength(2))
 
-  preferenceResolvers[1]([preference('New customer', 2)])
-  pickerResolvers[1](pickerFor(2, 'New customer'))
+  preferenceResolvers[1]([preferenceFor('New customer', 2)])
+  pickerResolvers[1](pickersFor(2, 'New customer'))
   expect(await screen.findByText('New customer')).toBeTruthy()
 
-  preferenceResolvers[0]([preference('Old customer', 1)])
-  pickerResolvers[0](pickerFor(1, 'Old customer'))
+  preferenceResolvers[0]([preferenceFor('Old customer', 1)])
+  pickerResolvers[0](pickersFor(1, 'Old customer'))
   await new Promise((resolve) => setTimeout(resolve))
 
   expect(screen.queryByText('Old customer')).toBeNull()
   expect(screen.getByText('New customer')).toBeTruthy()
+})
+
+test('clockodoChanged discards the previous login before the new reads settle', async () => {
+  const preferenceResolvers: Array<(value: unknown) => void> = []
+  const pickerResolvers: Array<(value: unknown) => void> = []
+  mockIPC(
+    (cmd) => {
+      switch (cmd) {
+        case 'get_customer_booking_preferences':
+          return new Promise((resolve) => preferenceResolvers.push(resolve))
+        case 'get_clockodo_pickers':
+          return new Promise((resolve) => pickerResolvers.push(resolve))
+      }
+      throw new Error(`unexpected command ${cmd}`)
+    },
+    { shouldMockEvents: true },
+  )
+
+  render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
+  await waitFor(() => expect(preferenceResolvers).toHaveLength(1))
+  preferenceResolvers[0]([preferenceFor('Old customer', 1)])
+  pickerResolvers[0](pickersFor(1, 'Old customer'))
+  expect(await screen.findByText('Old customer')).toBeTruthy()
+
+  await emit('clockodoChanged', null)
+  await waitFor(() => expect(preferenceResolvers).toHaveLength(2))
+  expect(screen.queryByText('Old customer')).toBeNull()
+
+  preferenceResolvers[1]([preferenceFor('New customer', 2)])
+  pickerResolvers[1](pickersFor(2, 'New customer'))
+  expect(await screen.findByText('New customer')).toBeTruthy()
+  expect(screen.queryByText('Old customer')).toBeNull()
 })

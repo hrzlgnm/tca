@@ -27,7 +27,7 @@
 
   interface CustomerRow extends CustomerBookingPreference {
     available: boolean
-    pending: boolean
+    awaitingPickers: boolean
     configured: boolean
     color: TimeCustomerColorView | null
   }
@@ -76,7 +76,7 @@
         service: saved?.service ?? null,
         hiddenFromPicker: saved?.hiddenFromPicker ?? false,
         available: true,
-        pending: false,
+        awaitingPickers: false,
         configured: !!saved,
         color: colors.get(customer.id) ?? null,
       })
@@ -87,7 +87,7 @@
           all.set(saved.customerId, {
             ...saved,
             available: false,
-            pending: pickersPending,
+            awaitingPickers: pickersPending,
             configured: true,
             color: colors.get(saved.customerId) ?? null,
           })
@@ -105,7 +105,7 @@
             service: null,
             hiddenFromPicker: false,
             available: false,
-            pending: pickersPending,
+            awaitingPickers: pickersPending,
             configured: false,
             color,
           })
@@ -159,7 +159,15 @@
 
   onMount(() => {
     void refresh()
-    const stop = onCoreEvent(CoreEvent.clockodoChanged, () => void refresh())
+    const stop = onCoreEvent(CoreEvent.clockodoChanged, () => {
+      // Clockodo-scoped state may belong to a previous login: discard it
+      // before reading again.
+      preferences = []
+      pickers = null
+      error = ''
+      pickerError = ''
+      void refresh()
+    })
     return () => void stop.then((unlisten) => unlisten())
   })
 
@@ -289,7 +297,7 @@
       {#each rows as row (row.customerId)}
         <fieldset class="customer">
           <legend>{row.customer}</legend>
-          {#if !row.available && !row.pending}
+          {#if !row.available && !row.awaitingPickers}
             <p class="hint">This Customer is no longer in Clockodo’s bookable list.</p>
           {/if}
           <label class="hidden-from-picker">
@@ -396,7 +404,7 @@
                   <option value="no-project">No project</option>
                   {#if row.projectDefaultSet && row.projectId !== null && !hasProject(row)}
                     <option value="project:{row.projectId}">
-                      {row.pending
+                      {row.awaitingPickers
                         ? `Saved: ${row.project ?? 'Project'}`
                         : `Unavailable: ${row.project ?? 'saved Project'}`}
                     </option>
@@ -435,7 +443,7 @@
                   <option value="unset">No default</option>
                   {#if row.serviceId !== null && !hasService(row)}
                     <option value="service:{row.serviceId}">
-                      {row.pending
+                      {row.awaitingPickers
                         ? `Saved: ${row.service ?? 'Service'}`
                         : `Unavailable: ${row.service ?? 'saved Service'}`}
                     </option>
