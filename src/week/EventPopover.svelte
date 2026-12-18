@@ -14,6 +14,10 @@
     OccurrenceDetail,
     OccurrenceView,
     Partstat,
+    Recurrence,
+    RecurrenceEnd,
+    RecurrenceFrequency,
+    RecurrenceView,
     Scope,
     ZonedTime,
   } from '../api'
@@ -72,6 +76,7 @@
     calendars,
     categorySuggestions = [],
     categoryColors = new Map(),
+    saveError = '',
     deletable,
     onsave,
     ondelete,
@@ -91,6 +96,8 @@
     categorySuggestions?: string[]
     /** Configured Category colours, keyed by lowercase name. */
     categoryColors?: Map<string, string>
+    /** The core's refusal of the last save, shown in this popover. */
+    saveError?: string
     /** Whether the Occurrence may be deleted: its owner knows the Calendar. */
     deletable: boolean
     onsave: (saved: Saved) => void
@@ -143,6 +150,226 @@
   let reminderOffsets = $state<number[]>([])
   let customReminder = $state('')
   let customReminderTime = $state('09:00')
+
+  // The Repeat row: a simple rule, a custom rule shown as a summary only,
+  // or none. The core writes the RRULE from this structure.
+  type RepeatFreq = RecurrenceFrequency | 'none' | 'custom'
+  const FREQ_CHOICES: { value: RepeatFreq; label: string }[] = [
+    { value: 'none', label: 'Does not repeat' },
+    { value: 'daily', label: 'Daily' },
+    { value: 'weekly', label: 'Weekly' },
+    { value: 'monthly', label: 'Monthly' },
+    { value: 'yearly', label: 'Yearly' },
+  ]
+  const END_CHOICES: { value: 'never' | 'count' | 'until'; label: string }[] = [
+    { value: 'never', label: 'Never' },
+    { value: 'count', label: 'After a number of times' },
+    { value: 'until', label: 'On a date' },
+  ]
+  const WEEKDAYS = [
+    { iso: 1, short: 'Mon' },
+    { iso: 2, short: 'Tue' },
+    { iso: 3, short: 'Wed' },
+    { iso: 4, short: 'Thu' },
+    { iso: 5, short: 'Fri' },
+    { iso: 6, short: 'Sat' },
+    { iso: 7, short: 'Sun' },
+  ]
+  let repeatFreq = $state<RepeatFreq>('none')
+  let repeatInterval = $state(1)
+  let repeatWeekdays = $state<number[]>([])
+  let repeatWeekdaysTouched = $state(false)
+  // Why the last selected weekday was not removed: shown, not silent.
+  let weekdayNote = $state('')
+  let repeatEnd = $state<'never' | 'count' | 'until'>('never')
+  let repeatCount = $state(10)
+  let repeatUntil = $state('')
+  let customSummary = $state('')
+  // A user change wins over a detail that arrives late, as with reminders.
+  let repeatTouched = $state(false)
+  let seededRepeat: RecurrenceView | undefined
+  let lastSeededFreq: RepeatFreq = 'none'
+  let lastSeededEnd: 'never' | 'count' | 'until' = 'never'
+  // The pickers bind their value directly, so a change is seen here: a
+  // late detail must not overwrite what the user already chose.
+  $effect(() => {
+    if (repeatFreq !== lastSeededFreq) {
+      repeatTouched = true
+      lastSeededFreq = repeatFreq
+    }
+  })
+  $effect(() => {
+    if (repeatEnd !== lastSeededEnd) {
+      repeatTouched = true
+      lastSeededEnd = repeatEnd
+    }
+  })
+  $effect.pre(() => {
+    const view = detail?.recurrence
+    untrack(() => {
+      if (!view || view === seededRepeat) return
+      seededRepeat = view
+      if (repeatTouched) return
+      if (view.editable) {
+        repeatFreq = view.editable.freq
+        repeatInterval = view.editable.interval
+        repeatWeekdays = view.editable.weekdays ?? []
+        repeatWeekdaysTouched = view.editable.weekdays !== undefined
+        repeatEnd = view.editable.end.kind
+        if (view.editable.end.kind === 'count') repeatCount = view.editable.end.count
+        if (view.editable.end.kind === 'until') repeatUntil = view.editable.end.date
+        customSummary = ''
+      } else if (view.summary !== 'Does not repeat') {
+        repeatFreq = 'custom'
+        customSummary = view.summary
+      } else {
+        repeatFreq = 'none'
+      }
+      lastSeededFreq = repeatFreq
+      lastSeededEnd = repeatEnd
+    })
+  })
+  /** The weekday the Event starts on, 1 = Monday: the weekly default. */
+  /** The day the Series generates this Occurrence on, read from its
+   * identity: a moved Override still carries that day. For a new Event or
+   * a one-off it is the draft's own day. */
+  const seriesStartDate = $derived.by(() => {
+    const identity = occurrence?.id.recurrenceId
+    if (identity && /^\d{8}/.test(identity)) {
+      return `${identity.slice(0, 4)}-${identity.slice(4, 6)}-${identity.slice(6, 8)}`
+    }
+    return day || draft.start.slice(0, 10)
+  })
+  const startWeekday = $derived(isoWeekday(seriesStartDate))
+  const startDayOfMonth = $derived(Number(seriesStartDate.slice(8, 10)))
+  /** Where an end date is known to be comparable: the start itself for a
+   * new Event, a one-off or the first Occurrence; a later Occurrence's
+   * "all" scope starts earlier than it, so the core has the last word.
+   * A first Occurrence may be a moved Override: the All-scope rule lands on
+   * the Primary, so its floor is the earlier of the moved day and the
+   * Series start, and the core decides the rest. */
+  const repeatFrom = $derived(
+    occurrence === null || !occurrence.isSeries || occurrence.isFirst
+      ? day && day < seriesStartDate
+        ? day
+        : seriesStartDate
+      : null,
+  )
+
+  const shownWeekdays = $derived(repeatWeekdaysTouched ? repeatWeekdays : [startWeekday])
+  function isoWeekday(date: string): number {
+    const at = new Date(`${date}T00:00:00Z`)
+    const sundayBased = at.getUTCDay()
+    return Number.isNaN(sundayBased) ? 1 : sundayBased === 0 ? 7 : sundayBased
+  }
+  const weekdayName = (iso: number) => WEEKDAYS.find((weekday) => weekday.iso === iso)?.short ?? ''
+  const repeatUnit = $derived(
+    repeatFreq === 'daily'
+      ? 'day'
+      : repeatFreq === 'weekly'
+        ? 'week'
+        : repeatFreq === 'monthly'
+          ? 'month'
+          : repeatFreq === 'yearly'
+            ? 'year'
+            : 'period',
+  )
+  function repeatRule(): Recurrence | null {
+    if (repeatFreq === 'none' || repeatFreq === 'custom') return null
+    const end: RecurrenceEnd =
+      repeatEnd === 'count'
+        ? { kind: 'count', count: repeatCount }
+        : repeatEnd === 'until'
+          ? { kind: 'until', date: repeatUntil }
+          : { kind: 'never' }
+    return {
+      freq: repeatFreq,
+      interval: repeatInterval,
+      ...(repeatFreq === 'weekly' ? { weekdays: [...shownWeekdays].sort((a, b) => a - b) } : {}),
+      end,
+    }
+  }
+  /** The parts of a rule that matter for "did it change": weekdays as a
+   * set, an absent weekly list as the start's weekday. */
+  function ruleKey(rule: Recurrence): string {
+    return JSON.stringify({
+      freq: rule.freq,
+      interval: rule.interval,
+      weekdays:
+        rule.freq === 'weekly' ? [...(rule.weekdays ?? [startWeekday])].sort((a, b) => a - b) : [],
+      end: rule.end,
+    })
+  }
+  function repeatSummary(): string {
+    if (repeatFreq === 'none') return 'Does not repeat'
+    if (repeatFreq === 'custom') return customSummary
+    const label =
+      repeatFreq === 'daily'
+        ? 'Daily'
+        : repeatFreq === 'weekly'
+          ? 'Weekly'
+          : repeatFreq === 'monthly'
+            ? 'Monthly'
+            : 'Yearly'
+    let text = repeatInterval > 1 ? `Every ${repeatInterval} ${repeatUnit}s` : label
+    if (repeatFreq === 'weekly') {
+      text += ` on ${shownWeekdays.map(weekdayName).join(', ')}`
+    }
+    if (repeatEnd === 'count') {
+      text += Number.isFinite(repeatCount) ? `, ${repeatCount} times` : ', a number of times'
+    } else if (repeatEnd === 'until') {
+      text += repeatUntil ? `, until ${prettyDate(repeatUntil)}` : ', until a date'
+    }
+    return text
+  }
+  function prettyDate(iso: string): string {
+    const at = new Date(`${iso}T00:00:00Z`)
+    if (Number.isNaN(at.getTime())) return iso
+    return at.toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    })
+  }
+  function toggleWeekday(iso: number) {
+    const days = new Set(shownWeekdays)
+    if (days.has(iso)) {
+      // Never leave a weekly rule with no day at all: RFC 5545 would then
+      // fall back to the start's weekday, silently ignoring the choice.
+      // Say so instead of leaving the button apparently unresponsive.
+      if (days.size === 1) {
+        weekdayNote = 'Pick another day first: a weekly repeat needs at least one.'
+        return
+      }
+      days.delete(iso)
+    } else {
+      days.add(iso)
+    }
+    weekdayNote = ''
+    repeatWeekdays = [...days].sort((a, b) => a - b)
+    repeatWeekdaysTouched = true
+    repeatTouched = true
+  }
+  function replaceCustom() {
+    repeatFreq = 'weekly'
+    repeatInterval = 1
+    repeatWeekdays = [startWeekday]
+    repeatWeekdaysTouched = false
+    weekdayNote = ''
+    repeatEnd = 'never'
+    customSummary = ''
+    repeatTouched = true
+  }
+  function removeCustom() {
+    repeatFreq = 'none'
+    customSummary = ''
+    repeatTouched = true
+  }
+  /** Whether the Event repeats now, as the details read it back. */
+  const originalRepeat = $derived(
+    detail?.recurrence !== undefined && detail.recurrence.summary !== 'Does not repeat',
+  )
   // An All-day Event starts at midnight, so its Reminders are offered by
   // day and clock time: on the day, 1 day before, and 1 week before, at
   // 09:00. They stay plain offsets from that midnight in the iCalendar.
@@ -221,7 +448,30 @@
     })
   })
   let error = $state<string | null>(null)
+  const errorId = 'popover-error'
+  /** Which repeat control the shown error is about, when it is one. */
+  const repeatError = $derived.by(() => {
+    if (!error) return null
+    const text = error.toLowerCase()
+    if (text.includes('interval')) return 'interval'
+    if (text.includes('weekday')) return 'weekdays'
+    if (text.includes('times')) return 'count'
+    if (text.includes('repeat') || text.includes('end')) return 'until'
+    return null
+  })
   let asking = $state<Saved | null>(null)
+  /** Which scopes the save may reach: a repeat change belongs to the
+   * Series, so it never offers "this one"; at the first Occurrence only
+   * "all" differs from "this and following". */
+  const scopeChoices = $derived<Scope[] | undefined>(
+    asking?.fields.recurrence !== undefined
+      ? occurrence?.isFirst
+        ? ['all']
+        : ['thisAndFollowing', 'all']
+      : occurrence?.isFirst
+        ? ['thisOne', 'all']
+        : undefined,
+  )
   // A Reply waiting on its scope: a Series occurrence asks "this one" or all.
   let askingReply = $state<Partstat | null>(null)
   const myAttendee = $derived(detail?.attendees.find((attendee) => attendee.isMe) ?? null)
@@ -593,7 +843,62 @@
     if (!isNew && occurrence && calendarId !== occurrence.id.calendarId) {
       changed.calendarId = calendarId
     }
+    // The repeat: a bad end keeps the popover open with a message.
+    if (repeatFreq !== 'none' && repeatFreq !== 'custom') {
+      if (!Number.isInteger(repeatInterval) || repeatInterval < 1 || repeatInterval > 99) {
+        error = 'The repeat interval is 1 to 99'
+        return null
+      }
+      if (
+        repeatEnd === 'count' &&
+        (!Number.isInteger(repeatCount) || repeatCount < 1 || repeatCount > 999)
+      ) {
+        error = 'A repeat ends after 1 to 999 times'
+        return null
+      }
+      if (repeatEnd === 'until') {
+        const valid =
+          /^\d{4}-\d{2}-\d{2}$/.test(repeatUntil) &&
+          new Date(`${repeatUntil}T00:00:00Z`).toISOString().slice(0, 10) === repeatUntil
+        if (!valid) {
+          error = 'The repeat needs an end date'
+          return null
+        }
+        if (repeatFrom && repeatUntil < repeatFrom) {
+          error = "The repeat can't end before it starts"
+          return null
+        }
+      }
+    }
+    const rule = repeatRule()
+    const wasRule = detail?.recurrence?.editable ?? null
+    if (rule) {
+      if (isNew || !wasRule || ruleKey(rule) !== ruleKey(wasRule)) {
+        changed.recurrence = { action: 'set', rule }
+      }
+    } else if (repeatFreq === 'none' && originalRepeat) {
+      changed.recurrence = { action: 'remove' }
+    }
     return { fields: changed, calendarId, scope: 'all', allDay }
+  }
+
+  /** Saves at the picked scope; a repeat end the chosen scope cannot hold
+   * (the tail starts at this Occurrence) keeps the popover open. */
+  function pickScope(scope: Scope) {
+    if (!asking) return
+    const recurrence = asking.fields.recurrence
+    const until =
+      recurrence?.action === 'set' && recurrence.rule.end.kind === 'until'
+        ? recurrence.rule.end.date
+        : null
+    if (until && scope === 'thisAndFollowing' && until < seriesStartDate) {
+      error = "The repeat can't end before it starts"
+      asking = null
+      return
+    }
+    const saved = asking
+    asking = null
+    onsave({ ...saved, scope })
   }
 
   function save() {
@@ -713,8 +1018,8 @@
   {:else if asking}
     <ScopePrompt
       title="Save changes to"
-      available={occurrence?.isFirst ? ['thisOne', 'all'] : undefined}
-      onpick={(scope) => asking && onsave({ ...asking, scope })}
+      available={scopeChoices}
+      onpick={pickScope}
       oncancel={() => (asking = null)}
     />
   {:else if readOnly}
@@ -751,6 +1056,9 @@
         </p>
       {/if}
       <p class="muted">{calendarName}</p>
+      {#if detail?.recurrence && detail.recurrence.summary !== 'Does not repeat'}
+        <p class="repeat-note">Repeats: {detail.recurrence.summary}</p>
+      {/if}
       {#if detail?.organizer}
         <p class="muted">Organized by {detail.organizer.name ?? detail.organizer.email}</p>
       {/if}
@@ -769,6 +1077,7 @@
           {#each [{ partstat: 'accepted', label: 'Accept', key: 'a' }, { partstat: 'tentative', label: 'Maybe', key: 'm' }, { partstat: 'declined', label: 'Decline', key: 'x' }] as answer (answer.partstat)}
             <button
               type="button"
+              class="pill"
               class:chosen={myAttendee.partstat === answer.partstat}
               aria-pressed={myAttendee.partstat === answer.partstat}
               disabled={!replyable}
@@ -823,6 +1132,7 @@
           {#each reminderChoices as minutes}
             <button
               type="button"
+              class="pill"
               class:chosen={reminderOffsets.includes(minutes)}
               aria-pressed={reminderOffsets.includes(minutes)}
               onclick={() => toggleReminder(minutes)}
@@ -942,6 +1252,88 @@
           <p class="muted">Written in {detail.originalZone}</p>
         {/if}
       {/if}
+      <div class="repeat">
+        <div class="repeat-row">
+          <span>Repeat</span>
+          {#if repeatFreq === 'custom'}
+            <span>Custom</span>
+          {:else}
+            <ListPicker label="Repeat" choices={FREQ_CHOICES} bind:value={repeatFreq} />
+          {/if}
+        </div>
+        {#if repeatFreq === 'custom'}
+          <p class="repeat-note">{customSummary}</p>
+          <div class="actions">
+            <button type="button" onclick={replaceCustom}>Replace…</button>
+            <button type="button" onclick={removeCustom}>Remove</button>
+          </div>
+        {:else if repeatFreq !== 'none'}
+          <div class="repeat-row">
+            <span>Every</span>
+            <input
+              type="number"
+              min="1"
+              max="99"
+              aria-label="Repeat every"
+              aria-invalid={repeatError === 'interval'}
+              aria-describedby={repeatError === 'interval' ? errorId : undefined}
+              bind:value={repeatInterval}
+              oninput={() => (repeatTouched = true)}
+            />
+            <span>{repeatUnit}{repeatInterval === 1 ? '' : 's'}</span>
+          </div>
+          {#if repeatFreq === 'weekly'}
+            <div
+              class="weekdays"
+              role="group"
+              aria-label="Repeat on"
+              aria-describedby={repeatError === 'weekdays' ? errorId : undefined}
+            >
+              {#each WEEKDAYS as weekday (weekday.iso)}
+                <button
+                  type="button"
+                  class="pill"
+                  class:chosen={shownWeekdays.includes(weekday.iso)}
+                  aria-pressed={shownWeekdays.includes(weekday.iso)}
+                  onclick={() => toggleWeekday(weekday.iso)}
+                >
+                  {weekday.short}
+                </button>
+              {/each}
+            </div>
+            {#if weekdayNote}<p class="repeat-note">{weekdayNote}</p>{/if}
+          {:else if repeatFreq === 'monthly' && startDayOfMonth > 28}
+            <p class="repeat-note">Months without this day are skipped.</p>
+          {/if}
+          <div class="repeat-row">
+            <span>Ends</span>
+            <ListPicker label="Ends" choices={END_CHOICES} bind:value={repeatEnd} />
+            {#if repeatEnd === 'count'}
+              <input
+                type="number"
+                min="1"
+                max="999"
+                aria-label="Repeat times"
+                aria-invalid={repeatError === 'count'}
+                aria-describedby={repeatError === 'count' ? errorId : undefined}
+                bind:value={repeatCount}
+                oninput={() => (repeatTouched = true)}
+              />
+            {:else if repeatEnd === 'until'}
+              <input
+                type="date"
+                aria-label="Repeat until"
+                min={repeatFrom ?? undefined}
+                aria-invalid={repeatError === 'until'}
+                aria-describedby={repeatError === 'until' ? errorId : undefined}
+                bind:value={repeatUntil}
+                oninput={() => (repeatTouched = true)}
+              />
+            {/if}
+          </div>
+          <p class="repeat-note">{repeatSummary()}</p>
+        {/if}
+      </div>
       <input aria-label="Location" placeholder="Location" bind:value={location} />
       <textarea aria-label="Description" placeholder="Description" rows="3" bind:value={description}
       ></textarea>
@@ -1042,6 +1434,7 @@
         {#each reminderChoices as minutes}
           <button
             type="button"
+            class="pill"
             class:chosen={reminderOffsets.includes(minutes)}
             aria-pressed={reminderOffsets.includes(minutes)}
             onclick={() => toggleReminder(minutes)}
@@ -1077,7 +1470,9 @@
         }))}
         bind:value={calendarId}
       />
-      {#if error}<p class="error" role="alert">{error}</p>{/if}
+      {#if error || saveError}<p id={errorId} class="error" role="alert">
+          {error || saveError}
+        </p>{/if}
       <div class="actions">
         {#if !isNew}
           <button type="button" class="delete" onclick={ondelete}>Delete</button>
@@ -1176,6 +1571,62 @@
   .class-field :global(.picker) {
     flex: 1;
   }
+  /* Readable text, not secondary decoration: --muted misses AA on the
+   * dark surface (ADR 0014). */
+  .repeat-note {
+    color: var(--fg);
+    font-size: 12.5px;
+  }
+  .repeat {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .repeat-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .repeat-row :global(.picker) {
+    flex: 1;
+  }
+  .repeat-row input[type='number'] {
+    width: 5rem;
+  }
+  .repeat-row input[type='date'] {
+    flex: 1;
+    min-width: 0;
+  }
+  .weekdays {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  /* One pill for every app-drawn toggle (ADR 0013): weekdays, Replies and
+   * Reminders share it instead of each spelling it again. */
+  .pill {
+    border: 1px solid var(--line2);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--fg);
+    padding: 4px 8px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .pill:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+  .pill.chosen {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  .pill:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
   .catlist {
     display: flex;
     flex-wrap: wrap;
@@ -1249,24 +1700,6 @@
     align-items: center;
     gap: 6px;
   }
-  .reply button {
-    border: 1px solid var(--line2);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--fg);
-    padding: 4px 8px;
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-  }
-  .reply button:disabled {
-    cursor: not-allowed;
-    opacity: 0.55;
-  }
-  .reply button.chosen {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-  }
   .reply-state {
     display: inline-flex;
     align-items: center;
@@ -1276,19 +1709,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-  }
-  .reminders button {
-    border: 1px solid var(--line2);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--fg);
-    padding: 4px 8px;
-    font: inherit;
-    font-size: 12px;
-  }
-  .reminders button.chosen {
-    border-color: var(--accent);
-    color: var(--fg);
   }
   .custom-reminder {
     width: 5rem;

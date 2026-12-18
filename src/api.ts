@@ -388,6 +388,36 @@ export interface AttendeeView extends PersonView {
   isMe: boolean
 }
 
+/** The simple repeat rule the popover edits. The core writes the RRULE. */
+export interface Recurrence {
+  freq: RecurrenceFrequency
+  /** Every how many periods, 1 to 99. */
+  interval: number
+  /** Weekly only: ISO weekdays, 1 = Monday to 7 = Sunday. Absent repeats
+   * on the start's weekday. */
+  weekdays?: number[]
+  end: RecurrenceEnd
+}
+
+export type RecurrenceFrequency = 'daily' | 'weekly' | 'monthly' | 'yearly'
+
+export type RecurrenceEnd =
+  | { kind: 'never' }
+  | { kind: 'count'; count: number }
+  /** The last day, inclusive, `YYYY-MM-DD`. */
+  | { kind: 'until'; date: string }
+
+/** A repeat change an edit sends: set a rule, or remove them all. */
+export type RecurrenceChange = { action: 'set'; rule: Recurrence } | { action: 'remove' }
+
+/** How an Event repeats, as the popover reads it back. */
+export interface RecurrenceView {
+  /** The structured rule when the editor can represent it, else null. */
+  editable: Recurrence | null
+  /** A human sentence for whatever the Event writes. */
+  summary: string
+}
+
 export interface OccurrenceDetail {
   occurrence: OccurrenceView
   calendarName: string
@@ -401,6 +431,7 @@ export interface OccurrenceDetail {
    * Invitation doesn't ask the client to send it. */
   replySupported: boolean
   reminders?: number[]
+  recurrence: RecurrenceView
   meetingUrl?: string | null
 }
 
@@ -551,6 +582,8 @@ export interface EventFields {
   reminders?: number[]
   /** Switches a single Event between timed and All-day, with both endpoints. */
   allDay?: boolean
+  /** Sets or removes the repeat rule; left out keeps it as it is. */
+  recurrence?: RecurrenceChange
 }
 
 export interface NewEvent {
@@ -565,6 +598,8 @@ export interface NewEvent {
   start: WallTime | ZonedTime
   end: WallTime | ZonedTime
   reminders?: number[]
+  /** Makes the new Event repeat; left out creates a one-off. */
+  recurrence?: Recurrence
 }
 
 export const createEvent = (event: NewEvent, zone = displayZone()) =>

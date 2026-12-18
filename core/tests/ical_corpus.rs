@@ -12,7 +12,10 @@
 use std::{fs, path::PathBuf};
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use tca_core::ical::{Changes, Edit, EditError, EventResource, Occurrence, Reminder, When};
+use tca_core::ical::{
+    Changes, Edit, EditError, EventResource, Occurrence, Recurrence, RecurrenceChange,
+    RecurrenceEnd, RecurrenceFrequency, Reminder, When,
+};
 use tca_core::intent::Intent;
 
 fn corpus_dirs() -> [PathBuf; 2] {
@@ -2543,4 +2546,122 @@ fn an_all_week_shift_rejects_an_ordinal_byday_rule() {
         }))
         .unwrap_err();
     assert_eq!(err, EditError::UnsupportedRuleShift);
+}
+
+fn resource(body: &str) -> EventResource {
+    EventResource::parse(
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn composing_an_all_day_event_reports_a_bad_rule() {
+    let changes = Changes {
+        recurrence: Some(RecurrenceChange::Set {
+            rule: Recurrence {
+                freq: RecurrenceFrequency::Daily,
+                interval: 1,
+                weekdays: None,
+                end: RecurrenceEnd::Count { count: 0 },
+            },
+        }),
+        ..Changes::default()
+    };
+    let err = EventResource::compose_all_day("u@tca", 0, &changes, "2026-12-14", "2026-12-15")
+        .unwrap_err();
+    assert!(err.to_string().contains("repeat rule"), "{err}");
+}
+
+#[test]
+fn an_until_the_date_editor_cannot_reproduce_keeps_its_rule_custom() {
+    let with_until = |until: &str| {
+        resource(&format!(
+            "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\n\
+             RRULE:FREQ=DAILY;UNTIL={until}\r\nSUMMARY:Daily\r\nEND:VEVENT\r\n"
+        ))
+    };
+    // DTSTART's own time: the editor can write it back exactly.
+    let exact = with_until("20261220T090000Z");
+    let view = exact.recurrence_view();
+    assert!(view.editable.is_some());
+    assert!(!view.summary.contains(" at "), "{}", view.summary);
+    // One minute earlier: the editor would move the bound to 09:00 and
+    // include the last Occurrence, so the rule must stay custom, and the
+    // summary must say why the day alone is ambiguous.
+    let lossy = with_until("20261220T085900Z");
+    let view = lossy.recurrence_view();
+    assert!(view.editable.is_none());
+    assert!(view.summary.contains("at 08:59"), "{}", view.summary);
+}
+
+#[test]
+fn an_until_on_an_unresolved_zone_is_refused() {
+    let mut event = resource(
+        "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART;TZID=Unknown/Zone:20261214T090000\r\n\
+         DTEND;TZID=Unknown/Zone:20261214T100000\r\nSUMMARY:X\r\nEND:VEVENT\r\n",
+    );
+    let set = |end| Changes {
+        recurrence: Some(RecurrenceChange::Set {
+            rule: Recurrence {
+                freq: RecurrenceFrequency::Daily,
+                interval: 1,
+                weekdays: None,
+                end,
+            },
+        }),
+        ..Changes::default()
+    };
+    // Without the zone the UNTIL would be written on the wrong clock.
+    let err = event
+        .try_apply(&Edit::Update(set(RecurrenceEnd::Until {
+            date: "2026-12-20".into(),
+        })))
+        .unwrap_err();
+    assert_eq!(err, EditError::NotTimed);
+    // Never and Count need no zone.
+    event
+        .try_apply(&Edit::Update(set(RecurrenceEnd::Count { count: 3 })))
+        .unwrap();
+}
+
+#[test]
+fn an_override_keeps_a_period_end_written_on_its_own_rdate_line() {
+    let mut event = resource(
+        "BEGIN:VEVENT\r\nUID:p@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\n\
+         RDATE:20261222T150000Z\r\n\
+         RDATE;VALUE=PERIOD;TZID=America/New_York:20261228T100000/20261228T130000\r\n\
+         SUMMARY:Periods\r\nEND:VEVENT\r\n",
+    );
+    event
+        .try_apply(&Edit::Occurrence {
+            recurrence_id: "20261228T150000".into(),
+            changes: Changes::default(),
+        })
+        .unwrap();
+    let text = String::from_utf8(event.to_bytes()).unwrap();
+    // 10:00-13:00 in New York is 15:00-18:00 UTC: the end must be read on
+    // its own RDATE line, not the first one's UTC clock.
+    assert!(text.contains("DTSTART:20261228T150000Z"), "{text}");
+    assert!(text.contains("DTEND:20261228T180000Z"), "{text}");
+}
+
+#[test]
+fn a_rule_with_both_count_and_until_stays_custom_and_says_both() {
+    // RFC 5545 forbids both bounds, but an imported rule can carry them:
+    // the editor writes one end only, so it must not look exactly editable,
+    // and the summary must not silently drop one of them.
+    let event = resource(
+        "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\n\
+         RRULE:FREQ=DAILY;COUNT=3;UNTIL=20261220T090000Z\r\n\
+         SUMMARY:Daily\r\nEND:VEVENT\r\n",
+    );
+    let view = event.recurrence_view();
+    assert!(view.editable.is_none());
+    assert!(view.summary.contains("3 times"), "{}", view.summary);
+    assert!(view.summary.contains("until"), "{}", view.summary);
 }
