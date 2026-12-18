@@ -3343,6 +3343,35 @@ test('the popover adds and removes Category chips, and Enter adds instead of sav
   expect((sent[0][1].fields as EventFields).categories).toEqual(['Private'])
 })
 
+test('the Category field suggests known Categories in the app listbox', async () => {
+  serve([standup({ categories: ['Work'] })], {
+    get_category_colors: () => [
+      { name: 'Personal', color: '#0b8fd6' },
+      { name: 'Errands', color: '#12a37f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const input = within(popover).getByRole('combobox', { name: 'Category' })
+  await fireEvent.focus(input)
+  const list = within(popover).getByRole('listbox', { name: 'Category suggestions' })
+  expect(
+    within(list)
+      .getAllByRole('option')
+      .map((one) => one.textContent?.trim()),
+  ).toEqual(['Errands', 'Personal'])
+  // Arrows highlight, Enter takes the highlighted Category.
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  const chips = within(popover).getByRole('list', { name: 'Categories' })
+  expect(chips.textContent).toContain('Errands')
+  expect((input as HTMLInputElement).value).toBe('')
+  // A click takes another.
+  await fireEvent.click(within(popover).getByRole('option', { name: 'Personal' }))
+  expect(chips.textContent).toContain('Personal')
+})
+
 test('a read-only Event shows its Categories but offers no Category field', async () => {
   serve([standup({ categories: ['Work'], readOnly: true })])
   render(WeekView, { zone: 'UTC' })
