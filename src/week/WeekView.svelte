@@ -123,6 +123,7 @@
   import Palette, { type Command } from './Palette.svelte'
   import Popover from './Popover.svelte'
   import { parseQuick } from './quick'
+  import { classMark } from './event-class'
   import ScopePrompt from './ScopePrompt.svelte'
   import {
     bookedText,
@@ -954,6 +955,7 @@
       title: '',
       description: null,
       categories: [],
+      class: 'public',
       allDay: false,
       start: at(start),
       end: at(end),
@@ -1495,6 +1497,7 @@
       location: '',
       description: occurrence.description ?? '',
       categories: occurrence.categories,
+      class: occurrence.class,
       calendarId: occurrence.id.calendarId,
       ...times,
     }
@@ -1517,6 +1520,7 @@
           location: detail.location ?? '',
           description: detail.description ?? '',
           categories: detail.occurrence.categories,
+          class: detail.occurrence.class,
           reminders: detail.reminders,
         },
       }
@@ -1555,6 +1559,7 @@
         location: '',
         description: '',
         categories: [],
+        class: 'public',
         start,
         end,
         calendarId: chosen ? calendarId! : defaultCalendars[0].id,
@@ -1589,6 +1594,7 @@
         location,
         description,
         categories,
+        class: eventClass,
         start = '',
         end = '',
         reminders,
@@ -1603,6 +1609,7 @@
         ...(location ? { location } : {}),
         ...(description ? { description } : {}),
         ...(categories?.length ? { categories } : {}),
+        ...(eventClass && eventClass !== 'public' ? { class: eventClass } : {}),
       }
       // The card is there the moment Create is pressed: a preview of its
       // own, held until the core answers, then the real Occurrence replaces
@@ -1677,6 +1684,7 @@
                 ...editing.draft,
                 location: detail.location ?? '',
                 description: detail.description ?? '',
+                class: detail.occurrence.class,
                 reminders: detail.reminders,
               },
             }
@@ -3173,6 +3181,10 @@
 
 <svelte:window {onkeydown} {onclick} />
 
+{#snippet classLock(label: string | null)}
+  {#if label}<span class="lock" aria-hidden="true" title={label}>🔒</span>{/if}
+{/snippet}
+
 {#snippet categoryDots(categories: string[])}
   {#if categories.length}
     <span class="catdots" aria-hidden="true">
@@ -3373,6 +3385,7 @@
         {@const first = cols[bar.first]}
         {@const last = cols[bar.first + bar.span - 1]}
         {@const ghostBar = isGhost(bar.occurrence)}
+        {@const classOf = classMark(bar.occurrence.class)}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
         <article
           class="ad"
@@ -3384,7 +3397,7 @@
             ? ' ›'
             : ''}, all day{bar.occurrence.categories.length
             ? `, ${bar.occurrence.categories.join(', ')}`
-            : ''}{bar.occurrence.declined ? ', declined' : ''}"
+            : ''}{classOf ? `, ${classOf}` : ''}{bar.occurrence.declined ? ', declined' : ''}"
           aria-current={key(bar.occurrence) === selectedKey || undefined}
           onclick={() => ghostBar || openPopover(bar.occurrence)}
           style="left:calc({first.left}% + 3px); width:calc({last.left +
@@ -3394,7 +3407,8 @@
             : colorOf.get(bar.occurrence.id.calendarId)}"
         >
           {@render categoryDots(bar.occurrence.categories)}
-          {bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter ? ' ›' : ''}
+          {@render classLock(classOf)}{bar.continuesBefore ? '‹' : ''}{bar.occurrence
+            .title}{bar.continuesAfter ? ' ›' : ''}
         </article>
       {/each}
     </div>
@@ -3446,6 +3460,7 @@
                 {@const from = clockText(card.start)}
                 {@const to = clockText(card.endLabel)}
                 {@const ghostly = isGhost(card.occurrence)}
+                {@const classOf = classMark(card.occurrence.class)}
                 <article
                   class="ev"
                   class:ghost={ghostly}
@@ -3460,7 +3475,9 @@
                   class:conflict={card.occurrence.conflict}
                   aria-label="{card.occurrence.title}, {from}–{to}{card.occurrence.categories.length
                     ? `, ${card.occurrence.categories.join(', ')}`
-                    : ''}{card.occurrence.declined ? ', declined' : ''}"
+                    : ''}{classOf ? `, ${classOf}` : ''}{card.occurrence.declined
+                    ? ', declined'
+                    : ''}"
                   title={card.occurrence.conflict
                     ? 'Not synced: a Conflict waits for you'
                     : card.occurrence.pending
@@ -3486,6 +3503,7 @@
                 >
                   <div class="t">
                     {@render categoryDots(card.occurrence.categories)}
+                    {@render classLock(classOf)}
                     {#if card.occurrence.trackedEntryId !== null}<span
                         class="check"
                         title="Tracked in Clockodo"
@@ -4132,6 +4150,12 @@
     height: 6px;
     border-radius: 50%;
     background: var(--cat);
+  }
+  /* The class mark: one lock for any non-public Event; the card's
+   * aria-label and the mark's title say which class. */
+  .lock {
+    margin-right: 3px;
+    vertical-align: middle;
   }
   /* A preview stands in for an Event the core is still creating (#241
    * review): drawn, never clicked. */

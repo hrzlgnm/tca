@@ -30,6 +30,7 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     title,
     description: null,
     categories: [],
+    class: 'public',
     allDay: false,
     start: at(startUtc),
     end: at(endUtc),

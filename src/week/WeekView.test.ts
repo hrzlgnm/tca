@@ -22,6 +22,7 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId = 1):
     title,
     description: null,
     categories: [],
+    class: 'public',
     allDay: false,
     start: at(startUtc),
     end: at(endUtc),

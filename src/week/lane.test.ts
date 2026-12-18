@@ -41,6 +41,7 @@ function event(start: string, end: string, more: Partial<OccurrenceView> = {}): 
     title: 'Planned',
     description: null,
     categories: [],
+    class: 'public',
     allDay: false,
     start: { local: start, zoneId: 'UTC', instantUtc: start },
     end: { local: end, zoneId: 'UTC', instantUtc: end },

@@ -34,6 +34,7 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId: numb
     title,
     description: null,
     categories: [],
+    class: 'public',
     allDay: false,
     start: at(startUtc),
     end: at(endUtc),
@@ -185,7 +186,7 @@ test('quick-create defaults to the first shown writable Calendar; its picker sti
   expect(picker.textContent).toContain('Home')
   await fireEvent.click(picker)
   expect(
-    within(popover)
+    within(within(popover).getByRole('listbox', { name: 'Calendar' }))
       .getAllByRole('option')
       .map((o) => o.textContent?.trim()),
   ).toEqual(['Work', 'Home'])

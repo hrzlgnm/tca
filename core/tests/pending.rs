@@ -1159,6 +1159,31 @@ fn a_description_is_stored_as_v3_and_read_back() {
 }
 
 #[test]
+fn a_class_is_stored_as_v5_and_read_back() {
+    use tca_core::ical::{Changes, Edit, EventClass};
+    use tca_core::intent::Intent;
+    for class in [
+        EventClass::Private,
+        EventClass::Confidential,
+        EventClass::Public,
+    ] {
+        let intent = Intent::Edit(Edit::Update(Changes {
+            class: Some(class),
+            ..Changes::default()
+        }));
+        let (name, payload) = intent.to_stored();
+        // A v4 reader would drop the class silently.
+        assert_eq!(payload["v"], 5, "{payload}");
+        assert_eq!(Intent::from_stored(name, &payload), Some(intent));
+    }
+    // v5 marks Changes only, like the versions before it.
+    assert_eq!(
+        Intent::from_stored("delete", &serde_json::json!({"v": 5})),
+        None
+    );
+}
+
+#[test]
 fn a_switch_of_kind_is_stored_as_v2_and_read_back() {
     use tca_core::ical::{Changes, Edit, Kind};
     use tca_core::intent::Intent;
