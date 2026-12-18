@@ -249,6 +249,10 @@ fn plan(
     // tick's cap could cover, and no wider, so the same snapshot serves both
     // passes.
     let ahead = to + jiff::SignedDuration::from_secs(REFRESH.as_secs() as i64 + 1);
+    // Taken before the store read: that read can outlast the trigger second,
+    // and the instant the tick woke, not the read's end, decides which
+    // Events count as over.
+    let ended_by = to.min(Timestamp::now());
     // The startup catch-up spans a year, and expanding every Event over it
     // takes seconds: take the store's data once and plan after releasing it,
     // so the week view's reads are never stuck behind Reminder planning.
@@ -270,7 +274,7 @@ fn plan(
             unsettled: None,
         };
     };
-    let Ok(reminders) = source.due_in_ending_by(from, to, to.min(Timestamp::now())) else {
+    let Ok(reminders) = source.due_in_ending_by(from, to, ended_by) else {
         return Tick {
             next: None,
             unsettled: None,
@@ -303,9 +307,9 @@ fn plan(
             .is_ok();
         let mut unsettled = Vec::new();
         if shown {
-            for reminder in &reminders {
+            for (index, reminder) in reminders.iter().enumerate() {
                 let Ok(store) = accounts.store.as_ref() else {
-                    unsettled.extend(failed(reminder));
+                    unsettled.extend(reminders[index..].iter().filter_map(failed));
                     break;
                 };
                 let store = lock(store);
@@ -321,7 +325,7 @@ fn plan(
     }
 
     let mut unsettled = Vec::new();
-    for reminder in &reminders {
+    for (index, reminder) in reminders.iter().enumerate() {
         let mut parts = Vec::new();
         if let (Some(start), Some(end)) = (&reminder.start_at, &reminder.end_at) {
             let zone_name = display_zone();
@@ -341,7 +345,7 @@ fn plan(
         }
         let body = parts.join(" · ");
         let Ok(store) = accounts.store.as_ref() else {
-            unsettled.extend(failed(reminder));
+            unsettled.extend(reminders[index..].iter().filter_map(failed));
             break;
         };
         // Held across the check, the dispatch and the settle: a Calendar
