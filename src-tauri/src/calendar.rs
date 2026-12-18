@@ -158,6 +158,20 @@ pub async fn set_calendar_display_name(
 }
 
 #[tauri::command]
+pub async fn set_calendar_default(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    calendar_id: i64,
+) -> Result<(), ApiError> {
+    with_store(&accounts, move |store| {
+        contract::set_calendar_default(store, calendar_id)
+    })
+    .await?;
+    announce(&app, vec![calendar_id]);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn set_calendar_hidden(
     app: AppHandle,
     accounts: Shared<'_>,

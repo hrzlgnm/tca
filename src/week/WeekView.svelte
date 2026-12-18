@@ -263,9 +263,16 @@
     calendars.filter((calendar) => !calendar.gone && !calendar.readOnly && !calendar.disabled),
   )
   /** Where a new Event goes unless a Calendar is named: the writable ones
-   * the user has not hidden. The popover's picker still offers every
-   * writable Calendar. */
-  const defaultCalendars = $derived(writableCalendars.filter((calendar) => !calendar.hidden))
+   * the user has not hidden, with the default Calendar (#238) first. A
+   * default that is gone, disabled, read-only or hidden is not in the list,
+   * so creation falls back to the first one exactly as before. The
+   * popover's picker still offers every writable Calendar. */
+  const defaultCalendars = $derived.by(() => {
+    const shown = writableCalendars.filter((calendar) => !calendar.hidden)
+    const at = shown.findIndex((calendar) => calendar.isDefault)
+    if (at > 0) shown.unshift(...shown.splice(at, 1))
+    return shown
+  })
   let occurrences = $state<OccurrenceView[]>([])
   let timeEntries = $state<TimeEntryView[]>([])
   /** The signed-in login's Absences (#128), read with the lane. */

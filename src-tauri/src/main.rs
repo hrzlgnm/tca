@@ -130,6 +130,7 @@ fn main() {
             calendar::list_known_categories,
             calendar::set_category_color,
             calendar::set_calendar_hidden,
+            calendar::set_calendar_default,
             calendar::set_calendar_disabled,
             calendar::set_calendar_display_name,
             calendar::remove_calendar,

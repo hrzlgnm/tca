@@ -15,6 +15,7 @@
     previewAccountSetup,
     removeAccount,
     setCalendarColor,
+    setCalendarDefault,
     setCalendarDisabled,
     setCalendarDisplayName,
     setCategoryColor,
@@ -230,6 +231,27 @@
       await refresh()
     })
 
+  // One default Calendar for new Events (#238), shared by every Account's
+  // list: choosing another replaces it. Disabled, read-only or hidden
+  // Calendars can still be marked; creation falls back safely when the
+  // default can't take an Event.
+  const makeDefault = (calendar: CalendarView) => {
+    // Optimistic: the group shows the new choice at once, and a failed save
+    // puts the persisted one back (the refresh below has the last word).
+    const previous = calendars
+    calendars = calendars.map((c) => ({ ...c, isDefault: c.id === calendar.id }))
+    return run(async () => {
+      try {
+        await setCalendarDefault(calendar.id)
+      } catch (err) {
+        calendars = previous
+        throw err
+      } finally {
+        await refresh()
+      }
+    })
+  }
+
   // Colour is a local display preference: a click saves it at once, and
   // the row always shows what the store kept, a failed save included.
   // Calendars with a save in flight keep their swatches disabled until the
@@ -377,6 +399,17 @@
                         onchange={(event) => toggleEnabled(calendar, event)}
                       />
                       Enabled
+                    </label>
+                    <label class="row">
+                      <input
+                        type="radio"
+                        name="default-calendar"
+                        checked={calendar.isDefault}
+                        disabled={busy}
+                        aria-label={`Default for new Events: ${calendar.name}`}
+                        onchange={() => makeDefault(calendar)}
+                      />
+                      Default for new Events
                     </label>
                     <form
                       class="row"

@@ -503,6 +503,8 @@ pub struct CalendarView {
     pub color: String,
     /// The user hid it from the week view.
     pub hidden: bool,
+    /// The one default Calendar for new Events (#238), across Accounts.
+    pub is_default: bool,
 }
 
 /// One Category's local display colour, as Accounts lists it.
@@ -2783,6 +2785,15 @@ pub fn set_calendar_display_name(
     Ok(())
 }
 
+/// Marks one Calendar as the default for new Events (#238), replacing any
+/// previous one. A local preference for the whole installation, never
+/// written to the server; a gone Calendar can't become the default.
+pub fn set_calendar_default(store: &Store, calendar_id: i64) -> Result<(), ApiError> {
+    let calendar = live_calendar(store, calendar_id)?;
+    store.set_calendar_default(calendar)?;
+    Ok(())
+}
+
 /// A Calendar whose display preferences may change: one that exists and
 /// is not gone from the server.
 fn live_calendar(store: &Store, calendar_id: i64) -> Result<CalendarId, ApiError> {
@@ -2829,6 +2840,7 @@ pub fn list_calendars(store: &Store) -> Result<Vec<CalendarView>, ApiError> {
             read_only: calendar.read_only,
             color: calendar.color,
             hidden: calendar.hidden,
+            is_default: calendar.is_default,
         })
         .collect())
 }

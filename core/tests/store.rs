@@ -184,6 +184,39 @@ fn a_calendar_starts_shown_and_a_hidden_choice_survives_reopening() {
 }
 
 #[test]
+fn a_default_calendar_survives_reopening_and_its_removal_clears_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tca.db");
+    {
+        let store = Store::open(&path).unwrap();
+        let work = calendar(&store);
+        assert!(store.all_calendars().unwrap().iter().all(|c| !c.is_default));
+
+        assert!(store.set_calendar_default(work).unwrap());
+        assert!(!store.set_calendar_default(work).unwrap());
+    }
+    let mut store = Store::open(&path).unwrap();
+    let work = store.all_calendars().unwrap()[0].id;
+    assert!(store.all_calendars().unwrap()[0].is_default);
+
+    // Removing the Calendar (once gone) cascades the preference away.
+    store.mark_calendar_gone(work).unwrap();
+    assert!(store.remove_gone_calendar(work).unwrap());
+    let account = store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "you".into(),
+            email_address: "Home".into(),
+        })
+        .unwrap();
+    let home = store.add_calendar(account, "/home/", "Home").unwrap();
+    let calendars = store.all_calendars().unwrap();
+    assert_eq!(calendars.len(), 1);
+    assert_eq!(calendars[0].id, home);
+    assert!(!calendars[0].is_default);
+}
+
+#[test]
 fn colour_assignment_reuses_a_freed_colour_and_cycles_when_the_palette_is_exhausted() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
@@ -507,6 +540,7 @@ fn calendars_lists_the_calendars_of_one_account_only() {
             hidden: false,
             disabled: false,
             display_name_override: None,
+            is_default: false,
         }]
     );
 }

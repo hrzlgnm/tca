@@ -855,6 +855,106 @@ test('dragging on empty grid opens a new Event popover, and Enter creates it', a
   )
 })
 
+test('a grid-created Event starts on the default Calendar, and the picker still lists every writable one', async () => {
+  const sent = serve([], {
+    list_calendars: () => [{ ...calendars[0] }, { ...calendars[1], isDefault: true }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14.5))
+
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const picker = within(popover).getByRole('combobox', { name: 'Calendar' })
+  expect(picker.textContent).toContain('Home')
+  await fireEvent.click(picker)
+  expect(
+    within(within(popover).getByRole('listbox', { name: 'Calendar' }))
+      .getAllByRole('option')
+      .map((option) => option.textContent?.trim()),
+  ).toEqual(['Work', 'Home'])
+  await fireEvent.keyDown(picker, { key: 'Escape' })
+
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Focus' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'create_event',
+        {
+          event: {
+            calendarId: 2,
+            title: 'Focus',
+            start: '2026-12-17T13:00',
+            end: '2026-12-17T14:30',
+          },
+          displayZone: 'UTC',
+        },
+      ],
+    ]),
+  )
+})
+
+test('the palette preview and its created Event use the default, while #name still wins', async () => {
+  const sent = serve([], {
+    list_calendars: () => [{ ...calendars[0] }, { ...calendars[1], isDefault: true }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await screen.findByText('Home')
+  await fireEvent.keyDown(window, { key: 'n' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+
+  await fireEvent.input(input, { target: { value: 'Lunch with Ana fri 13-14' } })
+  expect(screen.getByRole('option', { selected: true }).textContent).toContain(
+    'Create “Lunch with Ana”, Fri 13:00–14:00 in Home',
+  )
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'create_event',
+        expect.objectContaining({ event: expect.objectContaining({ calendarId: 2 }) }),
+      ],
+    ]),
+  )
+
+  // An explicit #name is the user overriding the default for this Event.
+  sent.length = 0
+  await fireEvent.keyDown(window, { key: 'n' })
+  const again = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(again, { target: { value: 'Focus fri 13-14 #work' } })
+  expect(screen.getByRole('option', { selected: true }).textContent).toContain(
+    'Create “Focus”, Fri 13:00–14:00 in Work',
+  )
+  await fireEvent.keyDown(again, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent).toEqual([
+      [
+        'create_event',
+        expect.objectContaining({ event: expect.objectContaining({ calendarId: 1 }) }),
+      ],
+    ]),
+  )
+})
+
+for (const state of ['hidden', 'disabled', 'readOnly', 'gone'] as const) {
+  test(`a ${state} default Calendar falls back to the first shown writable one`, async () => {
+    const extra = { [state]: true }
+    serve([], {
+      list_calendars: () => [{ ...calendars[0] }, { ...calendars[1], isDefault: true, ...extra }],
+    })
+    render(WeekView, { zone: 'UTC' })
+    await screen.findByRole('button', { name: /W51/ })
+    await drag(sizeGrid(), point(3, 13), point(3, 14.5))
+
+    const popover = await screen.findByRole('dialog', { name: 'New Event' })
+    expect(within(popover).getByRole('combobox', { name: 'Calendar' }).textContent).toContain(
+      'Work',
+    )
+  })
+}
+
 test('a new Event sends its description, and Enter in the textarea does not save', async () => {
   const sent = serve([])
   render(WeekView, { zone: 'UTC' })

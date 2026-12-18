@@ -436,6 +436,7 @@ const calendarRow = (over: Partial<CalendarView> = {}): CalendarView => ({
   readOnly: false,
   color: '#6e56cf',
   hidden: false,
+  isDefault: false,
   ...over,
 })
 
@@ -484,6 +485,7 @@ test('a Calendar row shows badges, the differing server name, and toggles Disabl
   expect(screen.getByText('Gone')).toBeTruthy()
   expect(screen.queryByLabelText('Enable Old')).toBeNull()
   expect(screen.queryByLabelText('Display name for Old')).toBeNull()
+  expect(screen.queryByLabelText('Default for new Events: Old')).toBeNull()
 
   const toggle = screen.getByLabelText('Enable My Work') as HTMLInputElement
   expect(toggle.checked).toBe(true)
@@ -587,6 +589,55 @@ test('saving a Display name sends it for that Calendar; blank clears it server-s
       'set_calendar_display_name',
       { calendarId: 1, displayName: 'Mine' },
     ]),
+  )
+})
+
+test('the default Calendar radio reflects the list and choosing another replaces it across Accounts', async () => {
+  let calendars = [
+    calendarRow({ id: 1, accountId: 7, name: 'Work', isDefault: true }),
+    calendarRow({ id: 2, accountId: 8, name: 'Home', isDefault: false }),
+  ]
+  const calls = serve({
+    list_accounts: () => [oneAccount, { ...oneAccount, id: 8, emailAddress: 'Home' }],
+    list_calendars: () => calendars,
+    set_calendar_default: (args) => {
+      calendars = calendars.map((c) => ({ ...c, isDefault: c.id === (args as Args).calendarId }))
+      return null
+    },
+  })
+  render(Accounts)
+
+  const work = (await screen.findByLabelText('Default for new Events: Work')) as HTMLInputElement
+  const home = screen.getByLabelText('Default for new Events: Home') as HTMLInputElement
+  expect(work.checked).toBe(true)
+  expect(home.checked).toBe(false)
+
+  await fireEvent.click(home)
+  await vi.waitFor(() => expect(calls).toContainEqual(['set_calendar_default', { calendarId: 2 }]))
+  // After the refreshed list exactly one radio is checked in the whole view.
+  await vi.waitFor(() => expect(home.checked).toBe(true))
+  expect(work.checked).toBe(false)
+})
+
+test('a refused default change reports an error and keeps the persisted radio', async () => {
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [
+      calendarRow({ id: 1, name: 'Work', isDefault: true }),
+      calendarRow({ id: 2, name: 'Home' }),
+    ],
+    set_calendar_default: () => {
+      throw { kind: 'internal', message: 'default boom' }
+    },
+  })
+  render(Accounts)
+
+  const home = (await screen.findByLabelText('Default for new Events: Home')) as HTMLInputElement
+  await fireEvent.click(home)
+  expect((await screen.findByRole('alert')).textContent?.trim()).toBe('default boom')
+  await vi.waitFor(() => expect(home.checked).toBe(false))
+  expect((screen.getByLabelText('Default for new Events: Work') as HTMLInputElement).checked).toBe(
+    true,
   )
 })
 
