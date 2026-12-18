@@ -9,11 +9,13 @@
      approval status is never sent: Clockodo assigns it, and the
      answer's status is what the caller shows. -->
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import {
     apiError,
     bookAbsence,
     deleteTimeEntry,
+    getRange,
+    refreshTimeEntries,
     type AbsenceBooking,
     type AbsenceView,
     type TimeEntryView,
@@ -25,7 +27,6 @@
   let {
     anchor,
     start,
-    entries,
     login,
     zone,
     onbooked,
@@ -36,8 +37,6 @@
     anchor: Element | null
     /** The day the form opens on, as a plain calendar date. */
     start: IsoDate
-    /** The lane's Time entries, for the already-tracked warning. */
-    entries: TimeEntryView[]
     /** The connected Clockodo login: the booking is refused if it changes. */
     login: string | null
     zone: string
@@ -106,8 +105,59 @@
 
   /** Tracked Time entries already on the span (#128, story 20), listed
    * with a Remove each: the warning informs but never blocks the booking,
-   * and removing the work is the user's own choice. */
+   * and removing the work is the user's own choice. The entries are read
+   * fresh for the dates actually picked (#268), never taken from the shown
+   * week, and only a landed read may show the warning. */
+  let spanRead = $state<'reading' | 'ready' | 'failed'>('reading')
+  let spanEntries = $state<TimeEntryView[]>([])
+  let spanError = $state<string | null>(null)
+  $effect(() => {
+    const from = startDate
+    const to = resolvedEnd
+    const readZone = zone
+    const iso = /^\d{4}-\d{2}-\d{2}$/
+    if (!iso.test(from) || !iso.test(to) || to < from) {
+      spanRead = 'ready'
+      spanEntries = []
+      spanError = null
+      return
+    }
+    spanRead = 'reading'
+    spanEntries = []
+    spanError = null
+    let cancelled = false
+    // Coalesce rapid date edits: only the latest span starts a refresh.
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          // The lane's own range query over a refreshed span: Clockodo is
+          // the authority on what sits on these dates.
+          await refreshTimeEntries(from, to, readZone)
+          if (cancelled) return
+          const range = await getRange({
+            fromDate: from,
+            toDate: to,
+            calendarIds: [],
+            displayZone: readZone,
+            includeTimeEntries: true,
+          })
+          if (cancelled) return
+          spanEntries = range.timeEntries ?? []
+          spanRead = 'ready'
+        } catch (err) {
+          if (cancelled) return
+          spanError = apiError(err).message
+          spanRead = 'failed'
+        }
+      })()
+    }, 200)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  })
   const clashing = $derived.by(() => {
+    if (spanRead !== 'ready') return []
     const iso = /^\d{4}-\d{2}-\d{2}$/
     if (!iso.test(startDate) || !iso.test(resolvedEnd) || resolvedEnd < startDate) {
       return []
@@ -118,7 +168,7 @@
       halfDay && startDate === resolvedEnd
         ? Date.parse(zonedInstant(`${startDate}T12:00`, zone))
         : Date.parse(zonedInstant(`${addDays(resolvedEnd, 1)}T00:00`, zone))
-    return entries
+    return spanEntries
       .filter((entry) => Date.parse(entry.start) < to && Date.parse(entry.end) > from)
       .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
   })
@@ -126,7 +176,7 @@
     ...new Set(clashing.map((entry) => wallAt(entry.start, zone).slice(0, 10))),
   ])
   const warning = $derived.by(() => {
-    if (!clashDays.length) return null
+    if (spanRead !== 'ready' || !clashDays.length) return null
     const shown = clashDays.slice(0, 3).map(absenceDateText).join(', ')
     const more = clashDays.length > 3 ? ` and ${clashDays.length - 3} more` : ''
     return `You already have tracked time on ${shown}${more}. Booking the Absence does not remove it.`
@@ -135,14 +185,29 @@
   /** Entries whose removal is in flight, and why the last one failed. */
   let removing = $state<ReadonlySet<number>>(new Set())
   let removalError = $state<string | null>(null)
+  let warningBox = $state<HTMLDivElement>()
+  let startInput = $state<HTMLInputElement>()
+  /** After a removal, focus the next Remove, else the warning, else the
+   * start date: never the body the unmounted button drops to. */
+  async function focusAfterRemoval(at: number) {
+    await tick()
+    const buttons = warningBox?.querySelectorAll<HTMLButtonElement>('button:not([disabled])')
+    const next = buttons?.[Math.max(0, Math.min(at, buttons.length - 1))]
+    if (next) next.focus()
+    else if (warningBox) warningBox.focus()
+    else startInput?.focus()
+  }
   async function removeEntry(entry: TimeEntryView) {
     // A projection is not in Clockodo yet: nothing to delete.
     if (entry.id < 0 || removing.has(entry.id)) return
+    const at = clashing.findIndex((one) => one.id === entry.id)
     removing = new Set(removing).add(entry.id)
     removalError = null
     try {
       await deleteTimeEntry(entry.id, zone)
+      spanEntries = spanEntries.filter((one) => one.id !== entry.id)
       onremoved?.(entry.id)
+      await focusAfterRemoval(at)
     } catch (err) {
       removalError = apiError(err).message
       // The DELETE may have landed without an answer: reconcile from
@@ -281,7 +346,7 @@
     <div class="dates">
       <label>
         Start date
-        <input type="date" bind:value={startDate} required />
+        <input type="date" bind:this={startInput} bind:value={startDate} required />
       </label>
       <label>
         End date
@@ -353,8 +418,15 @@
       <input type="text" bind:value={publicNote} placeholder="Optional" />
       <span class="hint">Visible to co-workers</span>
     </label>
+    {#if spanRead === 'reading'}
+      <p class="loading" role="status">Reading tracked time on these dates…</p>
+    {:else if spanError}
+      <p class="error" role="alert">
+        Could not read the tracked time on these dates: {spanError}
+      </p>
+    {/if}
     {#if warning}
-      <div class="warn" role="status">
+      <div class="warn" role="status" bind:this={warningBox} tabindex="-1">
         <p>{warning}</p>
         <ul>
           {#each clashing as entry (entry.id)}
@@ -501,12 +573,25 @@
     font-size: 0.92em;
     color: var(--muted);
   }
+  /* The span read's status: full foreground, since the muted hint falls
+   * below 4.5:1 at this size on the dark surface. */
+  .absence .loading {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--fg);
+  }
   /* Plain amber text on the surface, as the booking dialog's warning:
    * a tint behind 13px text drops below 4.5:1 in the light theme. */
   .absence .warn {
     margin: 0;
     color: var(--warn);
     font-size: 12.5px;
+  }
+  /* Focused by the form after a removal, so the key user sees where it
+   * landed: the week view's accent outline. */
+  .absence .warn:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .absence .warn p {
     margin: 0;

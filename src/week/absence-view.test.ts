@@ -78,6 +78,13 @@ const bookedAbsence: AbsenceView = {
 interface Served {
   tracker?: TimeTrackerStatus | null
   entries?: TimeEntryView[]
+  /** Entries the selected-span read answers with, when that span leaves
+   * the shown week (#268). */
+  spanEntries?: TimeEntryView[]
+  /** Holds the selected-span range answer until resolved. */
+  spanGate?: Promise<void>
+  /** Rejects the selected-span range read. */
+  spanError?: unknown
   occurrences?: OccurrenceView[]
   absences?: AbsenceView[]
   bookedAbsence?: AbsenceView
@@ -97,17 +104,24 @@ function serve(served: Served) {
   const liveEntries = (served.entries ?? []).map((one) => ({ ...one }))
   const liveAbsences = (served.absences ?? []).map((one) => ({ ...one }))
   mockIPC(
-    (cmd, args) => {
+    async (cmd, args) => {
       calls.push([cmd, args as Args])
       switch (cmd) {
         case 'list_calendars':
           return calendars
-        case 'get_range':
+        case 'get_range': {
+          const toDate = (args as { query?: { toDate?: string } }).query?.toDate ?? ''
+          const outside = served.spanEntries && toDate >= '2026-12-21'
+          if (outside) {
+            if (served.spanGate) await served.spanGate
+            if (served.spanError) throw served.spanError
+          }
           return {
             occurrences: served.occurrences ?? [],
-            timeEntries: liveEntries,
+            timeEntries: outside ? served.spanEntries : liveEntries,
             absences: liveAbsences,
           }
+        }
         case 'sync_activity':
           return false
         case 'get_autostart':
@@ -247,6 +261,39 @@ test('the palette shortcut opens the form on today, books, and offers no Undo', 
   expect(
     await screen.findAllByRole('button', { name: /Holiday from quota, enquired/ }),
   ).toHaveLength(1)
+})
+
+test('the tracked-time warning follows the selected dates outside the shown week', async () => {
+  const outside: TimeEntryView = {
+    ...mockups,
+    id: 2,
+    start: '2026-12-21T09:00:00Z',
+    end: '2026-12-21T10:00:00Z',
+    text: 'Outside the week',
+  }
+  const calls = await openAbsenceForm({ tracker: ada, entries: [], spanEntries: [outside] })
+  // Nothing tracked in the shown week, where the form opens.
+  expect(screen.queryByText(/already have tracked time/)).toBeNull()
+
+  await fireEvent.input(screen.getByLabelText(/Start date/), { target: { value: '2026-12-21' } })
+  await waitFor(() =>
+    expect(
+      calls.some(([cmd, args]) => cmd === 'refresh_time_entries' && args.fromDate === '2026-12-21'),
+    ).toBe(true),
+  )
+  expect(
+    await screen.findByText((content) =>
+      content.includes(`You already have tracked time on ${absenceDateText('2026-12-21')}`),
+    ),
+  ).toBeTruthy()
+  // The span was refreshed from Clockodo before it was read.
+  const refresh = calls.filter(([cmd]) => cmd === 'refresh_time_entries').at(-1)
+  expect(refresh?.[1]).toMatchObject({ fromDate: '2026-12-21', toDate: '2026-12-21' })
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('delete_time_entry'))
+  expect(calls.find(([cmd]) => cmd === 'delete_time_entry')?.[1].entryId).toBe(2)
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull())
 })
 
 test('a day header opens the form on that day, and Esc books nothing', async () => {
@@ -462,12 +509,62 @@ test('tracked time on the span warns without blocking the booking', async () => 
   render(WeekView, { zone: 'UTC' })
   await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
   await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
-  expect(screen.getByText(/already have tracked time/).textContent).toContain(
+  expect((await screen.findByText(/already have tracked time/)).textContent).toContain(
     'already have tracked time',
   )
 
   await fireEvent.click(screen.getByRole('button', { name: 'Book Absence' }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_absence'))
+})
+
+test('the span read shows its loading status, and the warning only after it lands', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  const outside: TimeEntryView = {
+    ...mockups,
+    id: 2,
+    start: '2026-12-21T09:00:00Z',
+    end: '2026-12-21T10:00:00Z',
+  }
+  await openAbsenceForm({ tracker: ada, spanEntries: [outside], spanGate: gate })
+  await fireEvent.input(screen.getByLabelText(/Start date/), { target: { value: '2026-12-21' } })
+
+  expect(await screen.findByText(/Reading tracked time on these dates/)).toBeTruthy()
+  expect(screen.queryByText(/already have tracked time/)).toBeNull()
+  release()
+  expect(await screen.findByText(/already have tracked time/)).toBeTruthy()
+})
+
+test('a failed span read shows its error and no shown-week warning', async () => {
+  await openAbsenceForm({
+    tracker: ada,
+    entries: [{ ...mockups, start: '2026-12-19T08:00:00Z', end: '2026-12-19T09:00:00Z' }],
+    spanEntries: [],
+    spanError: { kind: 'network', message: 'Clockodo is offline' },
+  })
+  await fireEvent.input(screen.getByLabelText(/Start date/), { target: { value: '2026-12-18' } })
+  await fireEvent.input(screen.getByLabelText(/End date/), { target: { value: '2026-12-22' } })
+
+  expect(await screen.findByText(/Could not read the tracked time on these dates/)).toBeTruthy()
+  // The shown week's Dec 19 entry is not presented as the selected span's.
+  expect(screen.queryByText(/already have tracked time/)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull()
+})
+
+test('rapid span edits refresh only the latest span', async () => {
+  const calls = await openAbsenceForm({ tracker: ada, spanEntries: [] })
+  const start = screen.getByLabelText(/Start date/)
+  await fireEvent.input(start, { target: { value: '2026-12-21' } })
+  await fireEvent.input(start, { target: { value: '2026-12-22' } })
+
+  await waitFor(() =>
+    expect(
+      calls.some(([cmd, args]) => cmd === 'refresh_time_entries' && args.fromDate === '2026-12-22'),
+    ).toBe(true),
+  )
+  expect(
+    calls.some(([cmd, args]) => cmd === 'refresh_time_entries' && args.fromDate === '2026-12-21'),
+  ).toBe(false)
 })
 
 test('the warned tracked entry is listed and can be removed from the tracker', async () => {
@@ -478,7 +575,7 @@ test('the warned tracked entry is listed and can be removed from the tracker', a
 
   // Listed in the form with its time, Project and Service.
   const form = screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' })
-  expect(within(form).getByText(/08:00–09:00/).textContent).toContain('Website · Design')
+  expect((await within(form).findByText(/08:00–09:00/)).textContent).toContain('Website · Design')
 
   await fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('delete_time_entry'))
@@ -487,6 +584,8 @@ test('the warned tracked entry is listed and can be removed from the tracker', a
   // The warning goes with it, and the Absence form stays open.
   await waitFor(() => expect(screen.queryByText(/already have tracked time/)).toBeNull())
   expect(screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeTruthy()
+  // Focus moved on deliberately instead of falling to the body.
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(/Start date/)))
 })
 
 test('a sick day blocks booking work on its days, naming the Absence', async () => {
@@ -738,7 +837,7 @@ test('a failed removal resyncs the lane and keeps the error visible', async () =
   await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
   await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
 
-  await fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('refresh_time_entries'))
   const cmds = calls.map(([cmd]) => cmd)
   const deleted = cmds.indexOf('delete_time_entry')
@@ -846,7 +945,7 @@ test('a half-day Absence only clashes with the morning', async () => {
   render(WeekView, { zone: 'UTC' })
   await fireEvent.click(await screen.findByRole('button', { name: 'Absence starting Monday' }))
   await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
-  expect(screen.getByText(/already have tracked time/)).toBeTruthy()
+  expect(await screen.findByText(/already have tracked time/)).toBeTruthy()
   await fireEvent.click(screen.getByLabelText(/Half day/))
   await waitFor(() => expect(screen.queryByText(/already have tracked time/)).toBeNull())
 })

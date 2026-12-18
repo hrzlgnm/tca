@@ -14,15 +14,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     clockodo::{
-        ABSENCE_TYPES, NewAbsence, NewEntry, Pickers, TimeTracker, TrackerError, allows_sick_note,
-        is_hour_based,
+        ABSENCE_TYPES, NewAbsence, NewEntry, Pickers, TimeTracker, TrackerError,
+        absence_blocks_work, absence_type_label, allows_sick_note, is_hour_based,
     },
     contract::{
         self, AbsenceView, ApiError, ErrorKind, OccurrenceId, TimeEntrySnapshot, TimeEntryView,
     },
     store::{
-        CalendarId, MappingKey, Store, StoredCustomerBookingPreference, StoredMapping,
-        StoredTimeEntry, TrackedOccurrence,
+        CalendarId, MappingKey, Store, StoredAbsence, StoredCustomerBookingPreference,
+        StoredMapping, StoredTimeEntry, TrackedOccurrence,
     },
 };
 
@@ -521,6 +521,12 @@ pub fn book(
     let pickers = tracker.fresh_pickers(store)?;
     ensure_same_tracker(&lock(store), &picker_tracker)?;
     let mapping = named(&booking.choice, &pickers)?;
+    // The Absence guard reads its span fresh too (#268): the week on
+    // screen is no proof of what covers the submitted day.
+    guard_absence(tracker, store, since, until, &booking.zone, None)?;
+    // The guard's own read can take a while: a login replaced meanwhile
+    // must not post the old mapping under the new one.
+    ensure_same_tracker(&lock(store), &picker_tracker)?;
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (time_since, time_until) = (utc(since), utc(until));
     let text = Some(booking.text.trim()).filter(|text| !text.is_empty());
@@ -626,6 +632,188 @@ fn span_of(start: &str, end: &str) -> Result<(Timestamp, Timestamp), ApiError> {
         return Err(ApiError::validation("the entry must end after it starts"));
     }
     Ok((since, until))
+}
+
+/// The years an Absence read for `since..until` must ask for, by the span's
+/// days in `zone`: an Absence is a local calendar date, and the Display
+/// zone's year can differ from UTC's at a boundary (#268).
+fn absence_years_in(zone: &str, since: Timestamp, until: Timestamp) -> Vec<i64> {
+    let tz = jiff::tz::TimeZone::get(zone).unwrap_or(jiff::tz::TimeZone::UTC);
+    let year = |at: Timestamp| i64::from(at.to_zoned_datetime(tz.clone()).date().year());
+    (year(since).saturating_sub(1)..=year(until)).collect()
+}
+
+/// Adds every blocking Absence whose plain dates overlap `from..=to`: the
+/// conservative answer when a zoned conversion fails, so an unreadable day
+/// never lets a booking through.
+fn keep_overlapping<'a>(
+    found: &mut Vec<&'a StoredAbsence>,
+    absences: &'a [StoredAbsence],
+    from: &str,
+    to: &str,
+) {
+    for absence in absences
+        .iter()
+        .filter(|absence| absence_blocks_work(absence))
+    {
+        if absence.since.as_str() <= to
+            && absence.until.as_str() >= from
+            && !found.iter().any(|one| one.id == absence.id)
+        {
+            found.push(absence);
+        }
+    }
+}
+
+/// The Absences blocking a work span `since..until` in `zone` (#268): the
+/// core policy is [`absence_blocks_work`], and a half day covers only its
+/// morning, ending at wall noon. Every blocker is returned, by id, so the
+/// same-Absence exception can tell a move within one Absence from a move
+/// that lands on another too.
+fn blocking_absences<'a>(
+    absences: &'a [StoredAbsence],
+    since: Timestamp,
+    until: Timestamp,
+    zone: &str,
+) -> Vec<&'a StoredAbsence> {
+    if until <= since {
+        return Vec::new();
+    }
+    let tz = jiff::tz::TimeZone::get(zone).unwrap_or(jiff::tz::TimeZone::UTC);
+    let day_of = |at: Timestamp| at.to_zoned_datetime(tz.clone()).date();
+    let first = day_of(since);
+    // An end exactly at midnight closes the day before, as spans_days counts it.
+    let Ok(last) = Timestamp::from_second(until.as_second().saturating_sub(1)).map(day_of) else {
+        return Vec::new();
+    };
+    let mut found: Vec<&StoredAbsence> = Vec::new();
+    let last_label = last.strftime("%Y-%m-%d").to_string();
+    let mut day = first;
+    while day <= last {
+        let label = day.strftime("%Y-%m-%d").to_string();
+        let Ok(day_start) = day.to_zoned_datetime(tz.clone()) else {
+            keep_overlapping(&mut found, absences, &label, &last_label);
+            break;
+        };
+        let Ok(next) = day.tomorrow() else {
+            keep_overlapping(&mut found, absences, &label, &last_label);
+            break;
+        };
+        let (day_start, next) = (day_start.timestamp(), next);
+        let Ok(day_end) = next.to_zoned_datetime(tz.clone()) else {
+            keep_overlapping(&mut found, absences, &label, &last_label);
+            break;
+        };
+        let Ok(noon) = day.at(12, 0, 0, 0).to_zoned_datetime(tz.clone()) else {
+            keep_overlapping(&mut found, absences, &label, &last_label);
+            break;
+        };
+        for absence in absences
+            .iter()
+            .filter(|absence| absence_blocks_work(absence))
+        {
+            if absence.since > label || label > absence.until {
+                continue;
+            }
+            let blocked_end = if absence.half_day {
+                noon.timestamp()
+            } else {
+                day_end.timestamp()
+            };
+            if since < blocked_end
+                && until > day_start
+                && !found.iter().any(|one| one.id == absence.id)
+            {
+                found.push(absence);
+            }
+        }
+        day = next;
+    }
+    found
+}
+
+/// A `YYYY-MM-DD` date as `(Dec 21, 2026)`, or `None` when malformed.
+fn plain_date(text: &str) -> Option<(String, String)> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut parts = text.split('-');
+    let year = parts.next()?.parse::<u32>().ok()?;
+    let month = parts.next()?.parse::<usize>().ok()?;
+    let day = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() || day == 0 {
+        return None;
+    }
+    let name = MONTHS.get(month.checked_sub(1)?)?;
+    Some((format!("{name} {day}"), year.to_string()))
+}
+
+/// An Absence's span in plain words, as a refusal names it: the same date
+/// once, or both ends, sharing a year when they do (`Dec 21 to Dec 23,
+/// 2026`).
+fn absence_span_text(absence: &StoredAbsence) -> String {
+    let (Some((from, from_year)), Some((to, to_year))) =
+        (plain_date(&absence.since), plain_date(&absence.until))
+    else {
+        return if absence.since == absence.until {
+            absence.since.clone()
+        } else {
+            format!("{} to {}", absence.since, absence.until)
+        };
+    };
+    if absence.since == absence.until {
+        format!("{from}, {from_year}")
+    } else if from_year == to_year {
+        format!("{from} to {to}, {from_year}")
+    } else {
+        format!("{from}, {from_year} to {to}, {to_year}")
+    }
+}
+
+/// Refuses work on a non-working Absence (#268): the Absences covering the
+/// submitted span are read fresh first, never trusted from the shown week.
+/// Updating an entry whose new span is covered only by Absences it already
+/// lay on stays allowed; a copy never inherits the exception.
+fn guard_absence(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    since: Timestamp,
+    until: Timestamp,
+    zone: &str,
+    current: Option<&StoredTimeEntry>,
+) -> Result<(), ApiError> {
+    let years = absence_years_in(zone, since, until);
+    let absences = tracker.fresh_absences(store, &years)?;
+    let blockers = blocking_absences(&absences, since, until, zone);
+    let Some(first) = blockers.first() else {
+        return Ok(());
+    };
+    let existing = current
+        .and_then(|entry| {
+            Timestamp::from_second(entry.since)
+                .ok()
+                .zip(Timestamp::from_second(entry.until).ok())
+        })
+        .map(|(from, to)| blocking_absences(&absences, from, to, zone))
+        .unwrap_or_default();
+    // Only a move that stays within what already blocked the entry: a span
+    // newly reaching another Absence is refused even if one is shared.
+    let named = blockers
+        .iter()
+        .find(|blocker| !existing.iter().any(|one| one.id == blocker.id))
+        .copied()
+        .unwrap_or(*first);
+    if blockers
+        .iter()
+        .all(|blocker| existing.iter().any(|one| one.id == blocker.id))
+    {
+        return Ok(());
+    }
+    Err(ApiError::validation(format!(
+        "Cannot book work on {}: {}",
+        absence_span_text(named),
+        absence_type_label(named.absence_type)
+    )))
 }
 
 /// The day (`YYYY-MM-DD`) an instant falls on in `zone`; ISO dates
@@ -748,6 +936,13 @@ pub fn update_time_entry(
         return Err(ApiError::validation(
             "Clockodo was reconnected while saving: pick the entry up again",
         ));
+    }
+    // Moving work onto a non-working Absence is refused here, not only in
+    // the dialog (#268); an entry already on that same Absence stays editable.
+    // A text-only edit keeps the span, so the same-Absence exception covers
+    // it without a fresh Absence read.
+    if current.since != since.as_second() || current.until != until.as_second() {
+        guard_absence(tracker, store, since, until, &edit.zone, Some(&current))?;
     }
     let mapping = match named(&edit.choice, &pickers) {
         Ok(mapping) => mapping,
@@ -1111,11 +1306,11 @@ pub fn book_absence(
         // Clockodo confirmed the Absence but the local write failed:
         // resync its year into the cache and record once more — never
         // surface a retryable failure that invites a duplicate POST.
-        // adopt_absences writes nothing when the login changed meanwhile,
+        // fresh_absences writes nothing when the login changed meanwhile,
         // and the retry checks the same under its own lock, so the
         // previous login's Absence never enters the new login's cache.
         let year: i64 = valid.since[..4].parse().unwrap_or(0);
-        let _ = tracker.adopt_absences(store, &[year]);
+        let _ = tracker.fresh_absences(store, &[year]);
         let mut store = lock(store);
         if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
             return Err(ApiError::new(
