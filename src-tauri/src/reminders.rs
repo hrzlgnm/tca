@@ -32,6 +32,7 @@ pub struct ReminderRuntime {
     identities: Mutex<HashMap<i32, Identity>>,
     summaries: Mutex<HashSet<i32>>,
     previous: Mutex<Timestamp>,
+    retried: Mutex<Option<Timestamp>>,
 }
 
 impl ReminderRuntime {
@@ -41,6 +42,7 @@ impl ReminderRuntime {
             identities: Mutex::new(HashMap::new()),
             summaries: Mutex::new(HashSet::new()),
             previous: Mutex::new(Timestamp::now()),
+            retried: Mutex::new(None),
         }
     }
 
@@ -82,6 +84,24 @@ impl ReminderRuntime {
         *previous = window.1 - jiff::SignedDuration::from_secs(1);
         window
     }
+
+    /// Pulls the next window back to an undelivered trigger, once: after the
+    /// retry the trigger is the window start, so a second failure is not kept
+    /// forever, which would grow the window while the notification server is
+    /// down. A tick that shows everything clears the record.
+    fn retry_once(&self, unsettled: Option<Timestamp>) {
+        let mut retried = lock(&self.retried);
+        let Some(trigger) = unsettled else {
+            *retried = None;
+            return;
+        };
+        if retried.as_ref() == Some(&trigger) {
+            return;
+        }
+        *retried = Some(trigger);
+        let mut previous = lock(&self.previous);
+        *previous = (*previous).min(trigger);
+    }
 }
 
 /// The delivery window for a tick that woke at `now` for `next_trigger`.
@@ -120,6 +140,18 @@ fn sleep_for(now: Timestamp, upcoming: Option<Timestamp>, cap: Duration) -> Dura
         return cap;
     }
     Duration::from_secs(wait as u64).min(cap)
+}
+
+fn trigger(text: &str) -> Option<Timestamp> {
+    text.parse().ok()
+}
+
+fn earliest(current: Option<Timestamp>, at: Option<Timestamp>) -> Option<Timestamp> {
+    match (current, at) {
+        (Some(current), Some(at)) => Some(current.min(at)),
+        (current, None) => current,
+        (None, at) => at,
+    }
 }
 
 fn display_zone() -> String {
@@ -173,13 +205,21 @@ fn relative_start(start: Timestamp, now: Timestamp) -> String {
     }
 }
 
+/// What one plan leaves for the next tick: the upcoming trigger to sleep
+/// until, and the earliest Reminder that could not be shown and is retried
+/// once.
+struct Tick {
+    next: Option<Timestamp>,
+    unsettled: Option<Timestamp>,
+}
+
 fn plan(
     app: &tauri::AppHandle,
     accounts: &Arc<Accounts>,
     runtime: &ReminderRuntime,
     from: Timestamp,
     to: Timestamp,
-) -> Option<Timestamp> {
+) -> Tick {
     // The look-ahead is one refresh interval wide, plus the one second the
     // half-open, second-granular windows need to still see a trigger sitting
     // exactly on the interval's end: enough to reach any trigger the next
@@ -191,7 +231,10 @@ fn plan(
     // so the week view's reads are never stuck behind Reminder planning.
     let source = {
         let Ok(store) = accounts.store.as_ref() else {
-            return None;
+            return Tick {
+                next: None,
+                unsettled: None,
+            };
         };
         let store = lock(store);
         let from = format_instant(from);
@@ -199,10 +242,16 @@ fn plan(
         contract::ReminderSource::read(&store, &from, &to, &display_zone())
     };
     let Ok(source) = source else {
-        return None;
+        return Tick {
+            next: None,
+            unsettled: None,
+        };
     };
     let Ok(reminders) = source.due_in(from, to) else {
-        return None;
+        return Tick {
+            next: None,
+            unsettled: None,
+        };
     };
 
     // The Snooze this plan delivered, if any, is settled; a Snooze or
@@ -221,15 +270,15 @@ fn plan(
     if reminders.len() > 3 {
         let id = runtime.id();
         runtime.remember_summary(id);
-        if app
+        let shown = app
             .notification()
             .builder()
             .id(id)
             .title(format!("{} Reminders", reminders.len()))
             .body("Open the palette")
             .show()
-            .is_ok()
-        {
+            .is_ok();
+        if shown {
             for reminder in &reminders {
                 let Ok(store) = accounts.store.as_ref() else {
                     break;
@@ -238,9 +287,19 @@ fn plan(
                 settle(&store, reminder);
             }
         }
-        return source.upcoming(to, ahead).ok().flatten();
+        return Tick {
+            next: source.upcoming(to, ahead).ok().flatten(),
+            unsettled: if shown {
+                None
+            } else {
+                reminders
+                    .first()
+                    .and_then(|reminder| trigger(&reminder.trigger_at))
+            },
+        };
     }
 
+    let mut unsettled: Option<Timestamp> = None;
     for reminder in &reminders {
         let mut parts = Vec::new();
         if let (Some(start), Some(end)) = (&reminder.start_at, &reminder.end_at) {
@@ -261,6 +320,7 @@ fn plan(
         }
         let body = parts.join(" · ");
         let Ok(store) = accounts.store.as_ref() else {
+            unsettled = earliest(unsettled, trigger(&reminder.trigger_at));
             break;
         };
         // Held across the check, the dispatch and the settle: a Calendar
@@ -302,9 +362,14 @@ fn plan(
         }
         if builder.show().is_ok() {
             settle(&store, reminder);
+        } else {
+            unsettled = earliest(unsettled, trigger(&reminder.trigger_at));
         }
     }
-    source.upcoming(to, ahead).ok().flatten()
+    Tick {
+        next: source.upcoming(to, ahead).ok().flatten(),
+        unsettled,
+    }
 }
 
 pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), String> {
@@ -419,18 +484,22 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
     let tick_runtime = Arc::clone(&runtime);
     tauri::async_runtime::spawn_blocking(move || {
         let now = Timestamp::now();
-        let mut next_trigger = plan(
+        let tick = plan(
             &tick_app,
             &tick_accounts,
             &tick_runtime,
             now - jiff::SignedDuration::from_secs(366 * 24 * 60 * 60),
             now,
         );
+        tick_runtime.retry_once(tick.unsettled);
+        let mut next_trigger = tick.next;
         loop {
             std::thread::sleep(sleep_for(Timestamp::now(), next_trigger, REFRESH));
             let now = Timestamp::now();
             let (from, to) = tick_runtime.next_window(now, next_trigger);
-            next_trigger = plan(&tick_app, &tick_accounts, &tick_runtime, from, to);
+            let tick = plan(&tick_app, &tick_accounts, &tick_runtime, from, to);
+            tick_runtime.retry_once(tick.unsettled);
+            next_trigger = tick.next;
         }
     });
     Ok(())
@@ -547,6 +616,28 @@ mod tests {
             runtime.next_window(at("2026-12-16T18:00:15Z"), None),
             (t, at("2026-12-16T18:00:15Z"))
         );
+    }
+
+    #[test]
+    fn a_failed_trigger_is_retried_once_even_after_a_late_wake() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        let runtime = ReminderRuntime::new();
+        let t = at("2026-12-16T18:00:00Z");
+        // A late wake stored a next start after the trigger...
+        *lock(&runtime.previous) = at("2026-12-16T18:00:04Z");
+        runtime.retry_once(Some(t));
+        // ...so it is pulled back to the trigger for one retry.
+        assert_eq!(*lock(&runtime.previous), t);
+        // A second failure at the retry tick is not kept forever: the window
+        // must not grow while the notification server is down.
+        *lock(&runtime.previous) = at("2026-12-16T18:00:14Z");
+        runtime.retry_once(Some(t));
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:14Z"));
+        // A tick that shows everything clears the record for the next failure.
+        runtime.retry_once(None);
+        *lock(&runtime.previous) = at("2026-12-16T18:00:29Z");
+        runtime.retry_once(Some(at("2026-12-16T18:00:20Z")));
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:20Z"));
     }
 
     #[test]
