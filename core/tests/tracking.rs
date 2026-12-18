@@ -1179,10 +1179,15 @@ fn replace_event(f: &Fixture, href: &str, raw: &str) {
         .unwrap();
 }
 
-/// The range's Occurrence titled `title` on `date`, by its id.
-fn occurrence_id(f: &Fixture, title: &str, date: &str) -> OccurrenceId {
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+/// The id of `query`'s Occurrence titled `title` on `date`.
+fn occurrence_id_in(f: &Fixture, query: &RangeQuery, title: &str, date: &str) -> OccurrenceId {
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), query).unwrap());
     serde_json::from_value(occurrence(&range, title, date)["id"].clone()).unwrap()
+}
+
+/// The id of the week's Occurrence titled `title` on `date`.
+fn occurrence_id(f: &Fixture, title: &str, date: &str) -> OccurrenceId {
+    occurrence_id_in(f, &week(f.cal), title, date)
 }
 
 /// Booking `occurrence` at `start`–`end` (UTC) as the Standup's choice.
@@ -1197,7 +1202,7 @@ fn booking_of(occurrence: OccurrenceId, start: &str, end: &str) -> Booking {
 }
 
 #[test]
-fn a_tracked_one_off_that_gains_a_rule_keeps_its_time_entry_on_the_primary_only() {
+fn a_tracked_one_off_that_gains_a_recurrence_rule_keeps_its_time_entry_on_the_primary_only() {
     let f = fixture(
         [
             PICKERS.to_vec(),
@@ -1235,7 +1240,7 @@ fn a_tracked_one_off_that_gains_a_rule_keeps_its_time_entry_on_the_primary_only(
 }
 
 #[test]
-fn a_tracked_primary_that_loses_its_rule_keeps_its_time_entry() {
+fn a_tracked_primary_that_loses_its_recurrence_rule_keeps_its_time_entry() {
     let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
     let primary = occurrence_id(&f, "Weekly", "2026-12-15");
     tracking::book(
@@ -1260,7 +1265,7 @@ fn a_tracked_primary_that_loses_its_rule_keeps_its_time_entry() {
 }
 
 #[test]
-fn a_later_occurrences_time_entry_does_not_move_to_the_primary_when_the_rule_goes() {
+fn a_later_occurrences_time_entry_does_not_move_to_the_primary_when_the_recurrence_rule_goes() {
     let f = fixture(
         [
             PICKERS.to_vec(),
@@ -1273,9 +1278,7 @@ fn a_later_occurrences_time_entry_does_not_move_to_the_primary_when_the_rule_goe
     let mut later_week = week(f.cal);
     later_week.from_date = "2026-12-21".into();
     later_week.to_date = "2026-12-27".into();
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &later_week).unwrap());
-    let later: OccurrenceId =
-        serde_json::from_value(occurrence(&range, "Weekly", "2026-12-22")["id"].clone()).unwrap();
+    let later = occurrence_id_in(&f, &later_week, "Weekly", "2026-12-22");
     tracking::book(
         &f.tracker,
         &f.store,

@@ -480,7 +480,7 @@ pub fn book(
                 })
                 .map(|(tracked, entry)| (tracked.recurrence_id, entry))
                 .collect();
-            if contract::tracked_entry(&local.event, &tracked, id.recurrence_id.as_deref())
+            if contract::tracked_entry_id(&local.event, &tracked, id.recurrence_id.as_deref())
                 .is_some()
             {
                 return Err(ApiError::new(

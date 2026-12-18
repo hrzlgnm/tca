@@ -3334,7 +3334,11 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
         declined: facts.invitation && declined(local, one, &facts.me),
         pending: local.pending,
         conflict: local.conflict,
-        tracked_entry_id: tracked_entry(&local.event, &facts.tracked, one.recurrence_id.as_deref()),
+        tracked_entry_id: tracked_entry_id(
+            &local.event,
+            &facts.tracked,
+            one.recurrence_id.as_deref(),
+        ),
     }
 }
 
@@ -3343,7 +3347,7 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
 /// entry when a rule is added or removed (#312): its key turns from `''`
 /// into its DTSTART identity, or back, so for the Primary either form
 /// counts. Other Occurrences match their own key only.
-pub(crate) fn tracked_entry(
+pub(crate) fn tracked_entry_id(
     event: &EventResource,
     tracked: &HashMap<String, i64>,
     recurrence_id: Option<&str>,
