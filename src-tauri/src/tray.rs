@@ -52,10 +52,10 @@ impl TrayStatus {
 /// menu actions. Left click toggles the window (with the `linux-ksni`
 /// backend on Linux, tauri 2.13); right click opens the menu.
 pub fn start(app: &tauri::App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, SHOW_ID, "Open tca", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, SHOW_ID, "Open", true, None::<&str>)?;
     let status = MenuItem::with_id(app, STATUS_ID, "Idle", false, None::<&str>)?;
     let sync = MenuItem::with_id(app, SYNC_ID, "Sync now", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, QUIT_ID, "Quit tca", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, QUIT_ID, "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -107,7 +107,7 @@ pub fn present(app: &AppHandle) -> bool {
     app.try_state::<TrayStatus>().is_some()
 }
 
-/// Shows the main window, raising it over others: the tray's "Open tca" and
+/// Shows the main window, raising it over others: the tray's "Open" and
 /// a second launch both land here.
 pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
