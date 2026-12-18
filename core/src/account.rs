@@ -234,7 +234,10 @@ impl AccountSetup {
         // a keyring write is not. Interrupted in between, the Account shows
         // Needs login instead of leaving a password nobody owns.
         let id = store.add_account_with_calendars(&account, &pairs)?;
-        if let Err(err) = store.set_account_user_addresses(id, &found.user_addresses) {
+        if let Err(err) = store
+            .set_account_user_addresses(id, &found.user_addresses)
+            .and_then(|()| store.set_account_scheduling(id, found.scheduling_available))
+        {
             // No password is stored yet: leave no half-added Account.
             store.remove_account(id)?;
             return Err(err.into());
@@ -304,6 +307,7 @@ impl AccountSetup {
         }
         entry(keyring, &self.app_id, &account)?.set_password(password)?;
         store.set_account_user_addresses(id, &found.user_addresses)?;
+        store.set_account_scheduling(id, found.scheduling_available)?;
         store.set_needs_login(id, false)?;
         Ok(())
     }

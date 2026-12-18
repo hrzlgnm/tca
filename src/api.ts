@@ -391,6 +391,9 @@ export interface OccurrenceDetail {
   organizer: PersonView | null
   attendees: AttendeeView[]
   replyState: ReplyState | null
+  /** Whether a Reply can be delivered: the server schedules, and the
+   * Invitation doesn't ask the client to send it. */
+  replySupported: boolean
   reminders?: number[]
   meetingUrl?: string | null
 }
@@ -564,6 +567,15 @@ export const updateEvent = (
 ) => invoke<MutationResult>('update_event', { id, fields, scope, displayZone: zone })
 export const deleteEvent = (id: OccurrenceId, scope: Scope, zone = displayZone()) =>
   invoke<MutationResult>('delete_event', { id, scope, displayZone: zone })
+export const replyEvent = (
+  id: OccurrenceId,
+  partstat: Partstat,
+  scope: Scope,
+  zone = displayZone(),
+) => invoke<MutationResult>('reply_event', { id, partstat, scope, displayZone: zone })
+/** Re-sends the failed Reply exactly as it was (or the stored answer). */
+export const retryReply = (id: OccurrenceId, zone = displayZone()) =>
+  invoke<MutationResult>('retry_reply', { id, displayZone: zone })
 export const listPendingChanges = () => invoke<PendingChangeView[]>('list_pending_changes')
 export const discardPendingChange = (changeId: number) =>
   invoke<null>('discard_pending_change', { changeId })

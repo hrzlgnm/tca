@@ -389,6 +389,10 @@ fn fake_store(
             email_address: "Fake".into(),
         })
         .unwrap();
+    // These fakes script the requests after discovery: mark it as probed so
+    // the one-time principal probe does not ask for an exchange they do not
+    // expect (the rig-based tests exercise the real probe).
+    store.set_account_scheduling(account, false).unwrap();
     let cal = store.add_calendar(account, cal_href, "Fake").unwrap();
     let creds = Credentials {
         account,

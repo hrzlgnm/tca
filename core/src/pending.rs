@@ -31,6 +31,12 @@ pub const MOVE_TARGET_TAKEN: &str = "move-target-taken";
 /// The server changed the Event so that the edit no longer applies: a
 /// move of one it made All-day or a Series.
 pub const EDIT_NO_LONGER_APPLIES: &str = "edit-no-longer-applies";
+/// A Reply's PUT was accepted but the read-back did not carry the answer
+/// (decision #22): the popover shows it failed, and Retry re-sends it.
+pub const REPLY_NOT_STORED: &str = "reply-not-stored";
+/// The server refused this Reply (403, RFC 6638 §3.2.4.4): the Reply fails,
+/// but the Calendar's other changes are not reverted.
+pub const REPLY_REFUSED: &str = "reply-refused";
 
 /// A `Rejected by server: ⟨status⟩` Conflict, by the status the server
 /// answered with.

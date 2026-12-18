@@ -36,6 +36,40 @@ fn calendar(store: &Store) -> CalendarId {
         .unwrap()
 }
 
+#[test]
+fn an_account_remembers_scheduling_and_learned_status_support() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let account = store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "me".into(),
+            email_address: "me@example.org".into(),
+        })
+        .unwrap();
+    let read = |store: &Store| {
+        let found = store.accounts().unwrap().into_iter().next().unwrap();
+        (
+            found.scheduling_available,
+            found.scheduling_probed,
+            found.schedule_status_written,
+        )
+    };
+    // Nothing probed or learned yet.
+    assert_eq!(read(&store), (false, false, None));
+    store.set_account_scheduling(account, true).unwrap();
+    store
+        .set_account_schedule_status_written(account, false)
+        .unwrap();
+    // The probe ran, whatever it found.
+    assert_eq!(read(&store), (true, true, Some(false)));
+    // Self-correcting: a later Reply carrying SCHEDULE-STATUS flips it back.
+    store
+        .set_account_schedule_status_written(account, true)
+        .unwrap();
+    assert_eq!(read(&store), (true, true, Some(true)));
+}
+
 fn summaries(store: &Store) -> Vec<String> {
     let window: std::ops::Range<Timestamp> =
         "2026-12-14T00:00:00Z".parse().unwrap().."2026-12-15T00:00:00Z".parse().unwrap();

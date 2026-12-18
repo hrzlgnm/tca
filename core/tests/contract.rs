@@ -581,6 +581,290 @@ fn a_stored_partstat_reads_as_sent_and_a_delivery_failure_as_failed() {
 }
 
 #[test]
+fn reply_supported_needs_scheduling_and_no_client_agent() {
+    let mut f = fixture();
+    let invite = id(f.cal, "invite@tca", None);
+    let read = |store: &Store| {
+        json_of(contract::get_occurrence(store, &invite, "UTC").unwrap())["replySupported"].clone()
+    };
+    // Nothing was probed for this Account yet: no scheduling, no Reply.
+    assert_eq!(read(&f.store), false);
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    assert_eq!(read(&f.store), true);
+
+    // SCHEDULE-AGENT=CLIENT asks the client to deliver the Reply itself.
+    let client = INVITE.replace(
+        "ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION:",
+        "ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=CLIENT:",
+    );
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), client.as_bytes())
+        .unwrap();
+    assert_eq!(read(&f.store), false);
+
+    // An organizer who left scheduling to the client suppresses delivery too
+    // (RFC 6638 §3.2.2.3).
+    let organizer_client = INVITE.replace(
+        "ORGANIZER;CN=Chair:",
+        "ORGANIZER;CN=Chair;SCHEDULE-AGENT=NONE:",
+    );
+    f.store
+        .record_server_copy(
+            f.cal,
+            INVITE_HREF,
+            Some("\"3\""),
+            organizer_client.as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(read(&f.store), false);
+    let err = contract::reply_event(
+        &mut f.store,
+        &invite,
+        contract::Partstat::Accepted,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+}
+
+#[test]
+fn reply_event_queues_the_answer_and_shows_it_at_once() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let invite = id(f.cal, "invite@tca", None);
+    let result = json_of(
+        contract::reply_event(
+            &mut f.store,
+            &invite,
+            contract::Partstat::Accepted,
+            Scope::All,
+            "UTC",
+        )
+        .unwrap(),
+    );
+    assert_eq!(result["upserted"][0]["title"], "Planning");
+    let detail = json_of(contract::get_occurrence(&f.store, &invite, "UTC").unwrap());
+    assert_eq!(detail["attendees"][0]["partstat"], "accepted");
+    assert_eq!(detail["replyState"], "pending");
+    // One Reply intent, amendable while it waits.
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, "reply");
+
+    // Changing the answer amends that one intent instead of queueing another.
+    contract::reply_event(
+        &mut f.store,
+        &invite,
+        contract::Partstat::Declined,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].intent.to_string().contains("DECLINED"));
+}
+
+#[test]
+fn reply_event_refuses_what_cannot_be_delivered() {
+    let mut f = fixture();
+    let invite = id(f.cal, "invite@tca", None);
+    // No scheduling was probed: a local-only "Accepted" would deliver nothing.
+    let err = contract::reply_event(
+        &mut f.store,
+        &invite,
+        contract::Partstat::Accepted,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    // An Event the user organizes is not theirs to answer.
+    let own = id(f.cal, "standup@tca", None);
+    let err = contract::reply_event(
+        &mut f.store,
+        &own,
+        contract::Partstat::Accepted,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+
+    // Only an actual answer is a Reply.
+    let err = contract::reply_event(
+        &mut f.store,
+        &invite,
+        contract::Partstat::NeedsAction,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(f.store.pending_changes().unwrap().is_empty());
+}
+
+#[test]
+fn reply_event_this_one_answers_the_override_it_makes() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let source = INVITE.replace(
+        "DTSTART;TZID=America/New_York:20261216T090000\r\n\
+         DTEND;TZID=America/New_York:20261216T100000\r\n",
+        "DTSTART;TZID=America/New_York:20261216T090000\r\n\
+         DTEND;TZID=America/New_York:20261216T100000\r\n\
+         RRULE:FREQ=DAILY;COUNT=3\r\n",
+    );
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), source.as_bytes())
+        .unwrap();
+    let occurrence = contract::get_range(&f.store, &week(f.cal, "America/New_York"))
+        .unwrap()
+        .occurrences
+        .into_iter()
+        .find(|one| one.id.uid == "invite@tca" && one.id.recurrence_id.is_some())
+        .expect("a Series Occurrence");
+    contract::reply_event(
+        &mut f.store,
+        &occurrence.id,
+        contract::Partstat::Tentative,
+        Scope::ThisOne,
+        "America/New_York",
+    )
+    .unwrap();
+    let detail =
+        json_of(contract::get_occurrence(&f.store, &occurrence.id, "America/New_York").unwrap());
+    assert_eq!(detail["attendees"][0]["partstat"], "tentative");
+    let changes = f.store.pending_changes().unwrap();
+    assert!(
+        !changes[0].target.recurrence_id.is_empty(),
+        "the Reply is scoped to that Occurrence"
+    );
+}
+
+#[test]
+fn a_server_that_writes_schedule_status_is_judged_by_it() {
+    let f = fixture();
+    let answered = INVITE.replace(
+        "ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION:",
+        "ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:",
+    );
+    let read = |store: &Store| {
+        json_of(contract::get_occurrence(store, &id(f.cal, "invite@tca", None), "UTC").unwrap())
+            ["replyState"]
+            .clone()
+    };
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), answered.as_bytes())
+        .unwrap();
+    // By the stored answer's read-back alone, it reads as sent.
+    assert_eq!(read(&f.store), "sent");
+    let with = |status: &str| {
+        answered.replace(
+            "ORGANIZER;CN=Chair:",
+            &format!("ORGANIZER;CN=Chair;SCHEDULE-STATUS={status}:"),
+        )
+    };
+    // RFC 6638 §3.2.9: 1.0 is an attempt still in progress, in either branch.
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2b\""), with("1.0").as_bytes())
+        .unwrap();
+    assert_eq!(read(&f.store), "pending");
+    // Once the Account is known to write SCHEDULE-STATUS, its absence is no
+    // confirmation: the Reply is not reported as sent.
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2c\""), answered.as_bytes())
+        .unwrap();
+    f.store
+        .set_account_schedule_status_written(f.account, true)
+        .unwrap();
+    assert_eq!(read(&f.store), Value::Null);
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"3\""), with("1.1").as_bytes())
+        .unwrap();
+    assert_eq!(read(&f.store), "sent");
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"4\""), with("5.1").as_bytes())
+        .unwrap();
+    assert_eq!(read(&f.store), "failed");
+}
+
+#[test]
+fn retrying_a_primary_answer_from_an_occurrence_stays_on_the_primary() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    // A Series Invitation whose Primary already carries the answer.
+    let source = INVITE
+        .replace(
+            "DTEND;TZID=America/New_York:20261216T100000\r\n",
+            "DTEND;TZID=America/New_York:20261216T100000\r\nRRULE:FREQ=DAILY;COUNT=3\r\n",
+        )
+        .replace(
+            "ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION:",
+            "ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:",
+        );
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), source.as_bytes())
+        .unwrap();
+    let occurrence = contract::get_range(&f.store, &week(f.cal, "America/New_York"))
+        .unwrap()
+        .occurrences
+        .into_iter()
+        .find(|one| one.id.uid == "invite@tca" && one.id.recurrence_id.is_some())
+        .expect("a Series Occurrence");
+    contract::retry_reply(&mut f.store, &occurrence.id, "UTC").unwrap();
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    // The Primary's answer is retried on the Primary, not copied onto an Override.
+    assert!(changes[0].target.recurrence_id.is_empty());
+    assert!(changes[0].intent.to_string().contains("ACCEPTED"));
+}
+
+#[test]
+fn retry_reply_resends_the_waiting_answer_and_its_scope() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let invite = id(f.cal, "invite@tca", None);
+    contract::reply_event(
+        &mut f.store,
+        &invite,
+        contract::Partstat::Tentative,
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let before = f.store.pending_changes().unwrap();
+    contract::retry_reply(&mut f.store, &invite, "UTC").unwrap();
+    let after = f.store.pending_changes().unwrap();
+    // The same intent is amended in place, not duplicated.
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].id, before[0].id);
+    assert!(after[0].intent.to_string().contains("TENTATIVE"));
+}
+
+#[test]
+fn retry_reply_without_a_waiting_change_resends_the_stored_answer() {
+    let mut f = fixture();
+    f.store.set_account_scheduling(f.account, true).unwrap();
+    let answered = INVITE.replace(
+        "ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION:",
+        "ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:",
+    );
+    f.store
+        .record_server_copy(f.cal, INVITE_HREF, Some("\"2\""), answered.as_bytes())
+        .unwrap();
+    let invite = id(f.cal, "invite@tca", None);
+    contract::retry_reply(&mut f.store, &invite, "UTC").unwrap();
+    let changes = f.store.pending_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].intent.to_string().contains("ACCEPTED"));
+    assert!(changes[0].target.recurrence_id.is_empty());
+}
+
+#[test]
 fn get_occurrence_finds_a_series_occurrence_outside_any_visible_range() {
     let f = fixture();
     let detail = json_of(

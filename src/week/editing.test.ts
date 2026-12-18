@@ -63,6 +63,7 @@ function detailOf(occurrence: OccurrenceView, more: Partial<OccurrenceDetail> = 
     organizer: null,
     attendees: [],
     replyState: null,
+    replySupported: false,
     ...more,
   }
 }
@@ -1726,6 +1727,136 @@ test('an Invitation in a writable Calendar offers Delete in its details, which d
   expect(sent[0]).toEqual(['delete_event', { id: invite.id, scope: 'all', displayZone: 'UTC' }])
   // The core's removed identity stands: the card does not come back.
   await waitFor(() => expect(screen.queryByRole('article', { name: /Board/ })).toBeNull())
+})
+
+/** Opens the Invitation's details from the keyboard. */
+async function openInvitation(title: string) {
+  await screen.findByRole('article', { name: new RegExp(title) })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  return screen.findByRole('dialog', { name: title })
+}
+
+test('an Invitation that supports Replies answers from its details', async () => {
+  const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    isInvitation: true,
+    readOnly: true,
+  })
+  const sent = serve([invite], {
+    get_occurrence: () =>
+      detailOf(invite, {
+        organizer: { email: 'boss@example.com', name: 'Boss' },
+        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
+        replySupported: true,
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Board')
+  await waitFor(() => expect(within(popover).getByRole('button', { name: /Accept/ })).toBeTruthy())
+  // A modified key is the browser's (Ctrl+A selects), never a Reply.
+  await fireEvent.keyDown(popover.querySelector('.details')!, { key: 'a', ctrlKey: true })
+  expect(sent).toEqual([])
+  await fireEvent.click(within(popover).getByRole('button', { name: /Maybe/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0]).toEqual([
+    'reply_event',
+    { id: invite.id, partstat: 'tentative', scope: 'all', displayZone: 'UTC' },
+  ])
+})
+
+test('reply shortcuts match by letter, so Caps Lock still answers', async () => {
+  const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    isInvitation: true,
+    readOnly: true,
+  })
+  const sent = serve([invite], {
+    get_occurrence: () =>
+      detailOf(invite, {
+        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
+        replySupported: true,
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Board')
+  await waitFor(() => expect(within(popover).getByRole('button', { name: /Accept/ })).toBeTruthy())
+  await fireEvent.keyDown(popover.querySelector('.details')!, { key: 'M' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1]).toMatchObject({ partstat: 'tentative' })
+})
+
+test('a Series Invitation asks which Occurrences a Reply reaches', async () => {
+  const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    isInvitation: true,
+    isSeries: true,
+    readOnly: true,
+    id: { calendarId: 1, uid: 'Board', recurrenceId: '20261216T130000Z' },
+  })
+  const sent = serve([invite], {
+    get_occurrence: () =>
+      detailOf(invite, {
+        organizer: { email: 'boss@example.com', name: 'Boss' },
+        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
+        replySupported: true,
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Board')
+  await waitFor(() => expect(within(popover).getByRole('button', { name: /Accept/ })).toBeTruthy())
+  await fireEvent.click(within(popover).getByRole('button', { name: /Accept/ }))
+  const prompt = await screen.findByRole('listbox', { name: 'Reply to' })
+  await fireEvent.click(within(prompt).getByRole('option', { name: /This one/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][1]).toMatchObject({ partstat: 'accepted', scope: 'thisOne' })
+})
+
+test('Reply controls are disabled when the server cannot deliver one', async () => {
+  const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    isInvitation: true,
+    readOnly: true,
+  })
+  const sent = serve([invite], {
+    get_occurrence: () =>
+      detailOf(invite, {
+        attendees: [{ email: 'me@example.com', name: null, partstat: 'accepted', isMe: true }],
+        replySupported: false,
+        replyState: 'failed',
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Board')
+  await waitFor(() => expect(within(popover).getByRole('button', { name: /Accept/ })).toBeTruthy())
+  expect(
+    (within(popover).getByRole('button', { name: /Accept/ }) as HTMLButtonElement).disabled,
+  ).toBe(true)
+  // Retry is held to the same rule: no answer can be delivered here.
+  expect(
+    (within(popover).getByRole('button', { name: 'Retry' }) as HTMLButtonElement).disabled,
+  ).toBe(true)
+  expect(popover.textContent).toContain("can't deliver Replies")
+  expect(sent).toEqual([])
+})
+
+test('a failed Reply offers Retry with the same answer', async () => {
+  const invite = timed('Board', '2026-12-16T13:00:00Z', '2026-12-16T14:00:00Z', {
+    isInvitation: true,
+    readOnly: true,
+  })
+  const sent = serve([invite], {
+    get_occurrence: () =>
+      detailOf(invite, {
+        // The displayed line still says no answer, but the failed intent can
+        // be retried: Retry must not be gated on it.
+        attendees: [{ email: 'me@example.com', name: null, partstat: 'needsAction', isMe: true }],
+        replySupported: true,
+        replyState: 'failed',
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  const popover = await openInvitation('Board')
+  await waitFor(() => expect(within(popover).getByRole('button', { name: 'Retry' })).toBeTruthy())
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0]).toEqual(['retry_reply', { id: invite.id, displayZone: 'UTC' }])
 })
 
 test('Delete on a selected Invitation deletes the whole resource, gone at once', async () => {

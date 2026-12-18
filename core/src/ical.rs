@@ -27,8 +27,8 @@ use ical::{
         cst::{IcalCst, IcalItem},
         line::IcalLine,
         param::{
-            cn::CN, lens::IcalParamLens, partstat::PARTSTAT, schedule_status::SCHEDULE_STATUS,
-            tzid::TZID,
+            cn::CN, lens::IcalParamLens, partstat::PARTSTAT, schedule_agent::SCHEDULE_AGENT,
+            schedule_status::SCHEDULE_STATUS, tzid::TZID,
         },
     },
     tz::IcalTz,
@@ -94,6 +94,10 @@ pub struct Party {
     /// The `SCHEDULE-STATUS` parameter (RFC 6638): how the server's
     /// delivery of the last scheduling message to this party went.
     pub schedule_status: Option<String>,
+    /// The `SCHEDULE-AGENT` parameter (RFC 6638): `SERVER` (or absent) lets
+    /// the server deliver scheduling messages, `CLIENT` asks the calendar
+    /// client to send them itself, `NONE` sends none at all.
+    pub schedule_agent: Option<String>,
 }
 
 /// A calendar address without its `mailto:`.
@@ -129,6 +133,13 @@ impl Party {
 pub struct People {
     pub organizer: Option<Party>,
     pub attendees: Vec<Party>,
+}
+
+impl People {
+    /// The attendee who is any of the user's addresses `me`.
+    pub fn me(&self, me: &[String]) -> Option<&Party> {
+        self.attendees.iter().find(|party| party.is_me(me))
+    }
 }
 
 /// An alert the user asked to receive at a set time before an Occurrence.
@@ -501,6 +512,30 @@ impl EventResource {
         Some(identity.to_owned())
     }
 
+    /// Whether any property line carries a `SCHEDULE-STATUS` parameter: the
+    /// server's own delivery report, never text that merely says so.
+    pub fn has_schedule_status(&self) -> bool {
+        let cal = self.cst.decode();
+        events(&cal.components).any(|event| {
+            event.props.iter().any(|prop| {
+                prop.params
+                    .iter()
+                    .any(|param| matches!(param, ical::param::IcalParam::ScheduleStatus(_)))
+            })
+        })
+    }
+
+    /// Whether an Override component names `recurrence_id` as written.
+    pub fn has_override(&self, recurrence_id: &str) -> bool {
+        self.vevents().any(|event| {
+            prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
+                line.raw_value_str()
+                    .trim()
+                    .eq_ignore_ascii_case(recurrence_id.trim())
+            })
+        })
+    }
+
     /// The identity (as [`Placed::recurrence_id`] gives it) of the
     /// Occurrence a RECURRENCE-ID value names as written: the reverse of
     /// [`EventResource::written_recurrence_id`]. A value that can't be told
@@ -797,10 +832,43 @@ impl EventResource {
         let scoped =
             matches!(edit, Edit::SetPartstat { recurrence_id, .. } if !recurrence_id.is_empty());
         let event = if scoped {
-            let Edit::SetPartstat { recurrence_id, .. } = edit else {
+            let Edit::SetPartstat {
+                recurrence_id,
+                attendee,
+                ..
+            } = edit
+            else {
                 unreachable!()
             };
-            match self.occurrence_mut(recurrence_id) {
+            // The Override may be spelled differently than when the Reply was
+            // queued (a server rewrite): resolve the identity first, as a
+            // placed Occurrence does, instead of matching raw text.
+            let resolve = |event: &Self| {
+                event
+                    .recurrence_identity(recurrence_id)
+                    .and_then(|identity| event.written_recurrence_id(&identity))
+                    .unwrap_or_else(|| recurrence_id.clone())
+            };
+            let mut target = resolve(self);
+            if self.occurrence_mut(&target).is_none() {
+                // "This one" on an Occurrence with no Override yet: the
+                // Override is made from the Primary first (as an Occurrence
+                // edit does), then the answer lands on its attendee line.
+                // The attendee is checked before that write: a Reply that
+                // can't apply must leave the resource unchanged.
+                let present = self.primary().is_some_and(|primary| {
+                    people_in(primary)
+                        .attendees
+                        .iter()
+                        .any(|party| party.address.eq_ignore_ascii_case(attendee))
+                });
+                if !present {
+                    return Err(EditError::AttendeeGone);
+                }
+                self.apply_override(recurrence_id, &Changes::default())?;
+                target = resolve(self);
+            }
+            match self.occurrence_mut(&target) {
                 Some(event) => event,
                 None => return Err(EditError::AttendeeGone),
             }
@@ -2240,19 +2308,22 @@ impl EventResource {
         let start = instant_of(start_line, &clock)?;
         let end = match prop_line(primary, "DTEND") {
             Some(end_line) => instant_of(end_line, &clock)?,
-            None => {
-                let Some(line) = prop_line(primary, "DURATION") else {
-                    return self.is_all_day().then_some((start, start + 86_400));
-                };
-                let duration = line.raw_value_str();
-                let span: jiff::Span = duration.trim().parse().ok()?;
-                let seconds = if self.is_all_day() {
-                    span_total_seconds(&span)
-                } else {
-                    span.total(jiff::Unit::Second).ok()? as i64
-                };
-                start.saturating_add(seconds)
-            }
+            None => match prop_line(primary, "DURATION") {
+                // RFC 5545 3.6.1: without DTEND or DURATION an All-day Event
+                // lasts one day and a timed one ends when it starts.
+                None if self.is_all_day() => start + 86_400,
+                None => start,
+                Some(line) => {
+                    let duration = line.raw_value_str();
+                    let span: jiff::Span = duration.trim().parse().ok()?;
+                    let seconds = if self.is_all_day() {
+                        span_total_seconds(&span)
+                    } else {
+                        span.total(jiff::Unit::Second).ok()? as i64
+                    };
+                    start.saturating_add(seconds)
+                }
+            },
         };
         Some((start, end))
     }
@@ -3367,6 +3438,7 @@ fn people_in(component: &IcalCst<'_>) -> People {
         name: line.param::<CN>().map(Cow::into_owned),
         partstat: line.param::<PARTSTAT>().map(Cow::into_owned),
         schedule_status: line.param::<SCHEDULE_STATUS>().map(Cow::into_owned),
+        schedule_agent: line.param::<SCHEDULE_AGENT>().map(Cow::into_owned),
     };
     let mut people = People::default();
     for item in &component.items {

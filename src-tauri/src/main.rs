@@ -137,6 +137,8 @@ fn main() {
             calendar::get_occurrence,
             calendar::create_event,
             calendar::update_event,
+            calendar::reply_event,
+            calendar::retry_reply,
             calendar::delete_event,
             calendar::list_pending_changes,
             calendar::discard_pending_change,

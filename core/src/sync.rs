@@ -251,6 +251,37 @@ impl Sync {
         }
     }
 
+    /// Fills in what only discovery knows for an Account stored before it
+    /// was asked: the principal's addresses and whether it schedules. Runs
+    /// once per Account (the probe is recorded either way); a failed probe
+    /// is left for the next sync rather than failing this one.
+    fn refresh_discovery(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        base: &Url,
+    ) -> Result<(), SyncError> {
+        let unprobed = lock(store)
+            .accounts()?
+            .into_iter()
+            .find(|account| account.id == creds.account)
+            .is_some_and(|account| !account.scheduling_probed);
+        if !unprobed {
+            return Ok(());
+        }
+        let login = Login {
+            username: &creds.username,
+            password: &creds.password,
+        };
+        let Ok(found) = dav::calendars(&self.client, base, &login) else {
+            return Ok(());
+        };
+        let store = lock(store);
+        store.set_account_user_addresses(creds.account, &found.user_addresses)?;
+        store.set_account_scheduling(creds.account, found.scheduling_available)?;
+        Ok(())
+    }
+
     /// Syncs every Calendar of the Account: the `sync-collection` delta,
     /// then the full ETag reconcile when it is due or the ctag moved.
     /// `force_reconcile` runs the reconcile regardless: the tray passes it
@@ -281,6 +312,9 @@ impl Sync {
             Ok(base) => base,
             Err(err) => return (Vec::new(), Some(SyncError::Setup(err.to_string()))),
         };
+        if let Err(err) = self.refresh_discovery(store, creds, &base) {
+            return (Vec::new(), Some(err));
+        }
         let calendars = match lock(store).calendars(creds.account) {
             Ok(calendars) => calendars,
             Err(err) => return (Vec::new(), Some(err.into())),
@@ -1018,6 +1052,18 @@ impl Sync {
             // An edit that can't apply over the fresh copy must not PUT
             // that copy unchanged: it is the user's Conflict to settle.
             if let Err(err) = intent.replay_over(&mut event) {
+                // A Reply whose attendee left the Invitation has nothing to
+                // answer: drop it silently, as a deleted Invitation's Reply
+                // is dropped (decision #9).
+                if intent.is_reply()
+                    && matches!(
+                        &err,
+                        crate::intent::ReplayError::Edit(EditError::AttendeeGone)
+                    )
+                {
+                    lock(store).remove_change_at_revision(change.id, change.revision)?;
+                    return Ok(Outcome::Pushed);
+                }
                 use crate::ical::SplitError;
                 let reason: String = match &err {
                     crate::intent::ReplayError::Split(split) => match split {
@@ -1060,6 +1106,34 @@ impl Sync {
                     // when the read-back actually carries the edit;
                     // otherwise it may be the pre-write copy and the
                     // intent stays queued for a later sync.
+                    if intent.is_reply() {
+                        let persisted =
+                            reply_persisted(&stored.raw, intent, &change.target.recurrence_id);
+                        // The learned flag (decision #22) reads parsed
+                        // parameters, and only from a body that tells us
+                        // something: a verified answer, or one carrying a
+                        // status. Never from an unverified body that lacks it.
+                        let status_written =
+                            parse_fresh(&stored.raw).is_ok_and(|copy| copy.has_schedule_status());
+                        if persisted || status_written {
+                            lock(store).set_account_schedule_status_written(
+                                creds.account,
+                                status_written,
+                            )?;
+                        }
+                        // A 2xx alone is not enough for a Reply: the answer
+                        // must show in the read-back, or it failed (Retry),
+                        // never a silent "sent". A receipt-chain answer may
+                        // just be the pre-write copy, so it stays queued.
+                        if !persisted {
+                            if !stored.confirmed {
+                                return Ok(Outcome::RetryLater);
+                            }
+                            return Ok(Outcome::Conflict(pending::REPLY_NOT_STORED.into()));
+                        }
+                        lock(store).remove_change_at_revision(change.id, change.revision)?;
+                        return Ok(Outcome::Pushed);
+                    }
                     // Settle only on what we actually wrote: the
                     // read-back, canonicalized by a parse round-trip
                     // on both sides, must equal the bytes sent. Field
@@ -1078,6 +1152,12 @@ impl Sync {
                     return Ok(Outcome::Pushed);
                 }
                 Err(SyncError::PreconditionFailed) | Err(SyncError::NotFound) => continue,
+                // A resource-specific refusal of a Reply (RFC 6638 §3.2.4.4)
+                // is that Reply's failure, not the Calendar losing write
+                // access: reverting every other change there would be wrong.
+                Err(SyncError::Forbidden) if intent.is_reply() => {
+                    return Ok(Outcome::Conflict(pending::REPLY_REFUSED.into()));
+                }
                 Err(err) => return classify(err),
             }
         }
@@ -2685,6 +2765,42 @@ fn parse_fresh(raw: &[u8]) -> Result<EventResource, ()> {
     EventResource::parse(raw).map_err(|_| ())
 }
 
+/// Whether a Reply's answer shows on the very attendee line the intent named
+/// of the read-back: a 2xx PUT that did not store it is a failed Reply, not a
+/// sent one (#22 rule 3). The returned resource may spell the Override's
+/// RECURRENCE-ID differently than the copy the intent was queued against, so
+/// the queued identity is resolved against it first.
+fn reply_persisted(raw: &[u8], intent: &Intent, recurrence_id: &str) -> bool {
+    let Intent::Edit(crate::ical::Edit::SetPartstat {
+        attendee, partstat, ..
+    }) = intent
+    else {
+        return false;
+    };
+    parse_fresh(raw).is_ok_and(|event| {
+        let written = if recurrence_id.is_empty() {
+            String::new()
+        } else {
+            event
+                .recurrence_identity(recurrence_id)
+                .and_then(|identity| event.written_recurrence_id(&identity))
+                .unwrap_or_else(|| recurrence_id.to_owned())
+        };
+        // A scoped answer must be on an actual Override: `people` falls back
+        // to the Primary, whose matching answer is not the one stored.
+        if !written.is_empty() && !event.has_override(&written) {
+            return false;
+        }
+        event
+            .people(&written)
+            .attendees
+            .iter()
+            .find(|party| party.address.eq_ignore_ascii_case(attendee))
+            .and_then(|party| party.partstat.as_deref())
+            .is_some_and(|found| found.eq_ignore_ascii_case(partstat))
+    })
+}
+
 /// The URL of one stored resource path on this Account's server.
 fn resource_url_for(
     creds: &Credentials,
@@ -2950,4 +3066,87 @@ fn resource_url(calendar: &Url, path: &str) -> Result<Url, SyncError> {
     calendar
         .join(path)
         .map_err(|_| SyncError::Setup(format!("the resource path {path:?} does not resolve")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_schedule_status_is_read_from_parameters_not_text() {
+        let with = parse_fresh(
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+              BEGIN:VEVENT\r\nUID:x@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+              DTSTART:20261214T090000Z\r\n\
+              ORGANIZER;SCHEDULE-STATUS=1.1:mailto:chair@example.org\r\n\
+              END:VEVENT\r\nEND:VCALENDAR\r\n",
+        )
+        .unwrap();
+        assert!(with.has_schedule_status());
+        // Text that merely says it is not the parameter.
+        let text = parse_fresh(
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+              BEGIN:VEVENT\r\nUID:x@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+              DTSTART:20261214T090000Z\r\nSUMMARY:SCHEDULE-STATUS\r\n\
+              END:VEVENT\r\nEND:VCALENDAR\r\n",
+        )
+        .unwrap();
+        assert!(!text.has_schedule_status());
+    }
+
+    #[test]
+    fn a_reply_is_persisted_only_when_the_intents_line_carries_the_answer() {
+        let raw = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+            BEGIN:VEVENT\r\nUID:x@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T090000Z\r\nORGANIZER:mailto:chair@example.org\r\n\
+            ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let answer = |attendee: &str, partstat: &str| {
+            Intent::Edit(crate::ical::Edit::SetPartstat {
+                attendee: attendee.into(),
+                partstat: partstat.into(),
+                recurrence_id: String::new(),
+            })
+        };
+        assert!(reply_persisted(
+            raw,
+            &answer("mailto:me@example.org", "ACCEPTED"),
+            ""
+        ));
+        assert!(!reply_persisted(
+            raw,
+            &answer("mailto:me@example.org", "DECLINED"),
+            ""
+        ));
+        // The line the intent names is the one checked, not any of the user's.
+        assert!(!reply_persisted(
+            raw,
+            &answer("mailto:other@example.org", "ACCEPTED"),
+            ""
+        ));
+
+        // A scoped answer must be on an actual Override: the Primary's own
+        // matching answer is not read as the Occurrence's.
+        let series = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+            BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+            DTSTART:20261214T090000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\n\
+            ORGANIZER:mailto:chair@example.org\r\n\
+            ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert!(!reply_persisted(
+            series,
+            &answer("mailto:me@example.org", "ACCEPTED"),
+            "20261215T090000Z"
+        ));
+        let with_override = String::from_utf8(series.to_vec()).unwrap().replace(
+            "END:VCALENDAR\r\n",
+            "BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             RECURRENCE-ID:20261215T090000Z\r\nDTSTART:20261215T090000Z\r\n\
+             ORGANIZER:mailto:chair@example.org\r\n\
+             ATTENDEE;PARTSTAT=TENTATIVE:mailto:me@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        );
+        assert!(reply_persisted(
+            with_override.as_bytes(),
+            &answer("mailto:me@example.org", "TENTATIVE"),
+            "20261215T090000Z"
+        ));
+    }
 }

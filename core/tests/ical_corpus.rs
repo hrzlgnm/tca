@@ -1318,6 +1318,119 @@ fn a_scoped_reply_edits_only_that_occurrences_override() {
     assert_eq!(series.to_bytes(), raw.as_bytes());
 }
 
+#[test]
+fn a_scoped_reply_makes_the_override_when_the_occurrence_has_none() {
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:scoped@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Scoped\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series
+        .try_apply(&Edit::SetPartstat {
+            attendee: "mailto:me@example.com".into(),
+            partstat: "DECLINED".into(),
+            recurrence_id: "20270112T090000Z".into(),
+        })
+        .unwrap();
+    let text = String::from_utf8(series.to_bytes()).unwrap();
+    assert!(
+        text.contains("RECURRENCE-ID:20270112T090000Z"),
+        "the answered Occurrence got its Override: {text}"
+    );
+    assert_eq!(
+        text.matches("PARTSTAT=DECLINED").count(),
+        1,
+        "only the Override carries the answer: {text}"
+    );
+    assert_eq!(
+        text.matches("PARTSTAT=NEEDS-ACTION").count(),
+        1,
+        "the Primary keeps its own: {text}"
+    );
+}
+
+#[test]
+fn a_scoped_reply_to_an_absent_attendee_creates_no_override() {
+    // The attendee isn't on the Primary, so the Override a scoped Reply would
+    // make has nothing to answer: it must not be committed before the check.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:atomic@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nDTEND:20270105T093000Z\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Atomic\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    assert_eq!(
+        series.try_apply(&Edit::SetPartstat {
+            attendee: "mailto:gone@example.com".into(),
+            partstat: "ACCEPTED".into(),
+            recurrence_id: "20270112T090000Z".into(),
+        }),
+        Err(tca_core::ical::EditError::AttendeeGone)
+    );
+    assert_eq!(series.to_bytes(), raw.as_bytes());
+    assert!(!series.has_override("20270112T090000Z"));
+}
+
+#[test]
+fn a_scoped_reply_resolves_an_override_the_server_respelled() {
+    // The Override is written in UTC while the identity is on Berlin time:
+    // the raw text differs, the instant does not. The Reply must edit that
+    // Override, not make a second one for the same Occurrence.
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:rewrite@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART;TZID=Europe/Berlin:20270105T090000\r\n\
+         DTEND;TZID=Europe/Berlin:20270105T093000\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Rewrite\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:rewrite@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         RECURRENCE-ID:20270112T080000Z\r\n\
+         DTSTART;TZID=Europe/Berlin:20270112T090000\r\n\
+         DTEND;TZID=Europe/Berlin:20270112T093000\r\n\
+         SUMMARY:Rewrite\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com\r\nEND:VEVENT\r\n",
+    );
+    let mut series = EventResource::parse(&raw).unwrap();
+    series
+        .try_apply(&Edit::SetPartstat {
+            attendee: "mailto:me@example.com".into(),
+            partstat: "ACCEPTED".into(),
+            recurrence_id: "20270112T090000".into(),
+        })
+        .unwrap();
+    let text = String::from_utf8(series.to_bytes()).unwrap();
+    assert_eq!(text.matches("BEGIN:VEVENT").count(), 2, "no new Override");
+    assert_eq!(text.matches("PARTSTAT=ACCEPTED").count(), 1);
+    assert_eq!(text.matches("PARTSTAT=NEEDS-ACTION").count(), 1);
+}
+
+#[test]
+fn a_timed_event_without_an_end_ends_when_it_starts() {
+    let raw = calendar(
+        "BEGIN:VEVENT\r\nUID:open@tca\r\nDTSTAMP:20270101T000000Z\r\n\
+         DTSTART:20270105T090000Z\r\nSUMMARY:Open\r\nEND:VEVENT\r\n",
+    );
+    let event = EventResource::parse(&raw).unwrap();
+    let start: jiff::Timestamp = "2027-01-05T09:00:00Z".parse().unwrap();
+    assert_eq!(event.times(), Some((start.as_second(), start.as_second())));
+}
+
+#[test]
+fn schedule_agent_is_read_from_a_party_line() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+        BEGIN:VEVENT\r\nUID:agent@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+        DTSTART:20261214T090000Z\r\nORGANIZER:mailto:chair@example.org\r\n\
+        ATTENDEE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=CLIENT:mailto:me@example.org\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let event = EventResource::parse(raw).unwrap();
+    assert_eq!(
+        event.people("").attendees[0].schedule_agent.as_deref(),
+        Some("CLIENT")
+    );
+}
+
 // Placement (issue #34, ADR 0007): what addresses an Occurrence across the
 // core ↔ UI seam and which clock its times were written on.
 

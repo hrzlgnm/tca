@@ -37,6 +37,8 @@
     onCoreEvent,
     refreshTimeEntries,
     removeCalendar,
+    replyEvent,
+    retryReply,
     setAutostart,
     setCalendarHidden,
     syncNow,
@@ -52,6 +54,7 @@
     type OccurrenceDetail,
     type OccurrenceId,
     type OccurrenceView,
+    type Partstat,
     type Scope,
     type SyncOutcome,
     type SyncStatusChanged,
@@ -1356,6 +1359,11 @@
   // Each opening (and close) is a new generation: a detail request
   // answering an older one, even of the same Event, is dropped.
   let opening = 0
+  /** Bumped by every detail read, and the token of the newest one actually
+   * applied: a slow read overtaken by a newer *applied* one is dropped, but
+   * a newer read that failed does not throw away an older success. */
+  let detailReads = 0
+  let detailReadApplied = 0
   /** Bumped by every open request, so a pending lookup that a newer
    * open has overtaken stops instead of replacing it. */
   let openRequests = 0
@@ -1378,9 +1386,13 @@
     }
     anchorOf = cardElement(occurrence)
     editing = { occurrence, detail: null, draft }
+    // The initial read takes a token too: a refresh that landed meanwhile is
+    // newer, and this slower answer must not put the old detail back.
+    const read = ++detailReads
     try {
       const detail = await getOccurrence(occurrence.id)
-      if (mine !== opening) return
+      if (read <= detailReadApplied || mine !== opening) return
+      detailReadApplied = read
       // A reload while this was pending may have refreshed the Occurrence
       // (its read-only state): keep that one, not the copy opened with.
       editing = {
@@ -1395,8 +1407,10 @@
         },
       }
     } catch (err) {
-      // An older request failing must not close a newer popover.
-      if (mine !== opening) return
+      // An older request failing must not close a newer popover, nor one a
+      // newer read already filled or is still about to: only the latest read
+      // may report its failure.
+      if (mine !== opening || read !== detailReads || read <= detailReadApplied) return
       editing = null
       fail(err)
     }
@@ -1519,6 +1533,83 @@
         ? saved.fields.start
         : saved.fields.start?.local.slice(0, 16),
     )
+  }
+
+  /** Re-reads the open popover's detail after a Reply changed its state. */
+  async function refreshDetail() {
+    const current = editing
+    if (!current?.occurrence) return
+    const mine = opening
+    const wanted = key(current.occurrence)
+    const read = ++detailReads
+    try {
+      const detail = await getOccurrence(current.occurrence.id)
+      if (
+        read <= detailReadApplied ||
+        mine !== opening ||
+        !editing?.occurrence ||
+        key(editing.occurrence) !== wanted
+      )
+        return
+      detailReadApplied = read
+      // A refresh can beat the initial read: fill the draft it would have
+      // seeded, but never overwrite a draft the user has worked on.
+      editing =
+        editing.detail === null
+          ? {
+              ...editing,
+              detail,
+              draft: {
+                ...editing.draft,
+                location: detail.location ?? '',
+                description: detail.description ?? '',
+                reminders: detail.reminders,
+              },
+            }
+          : { ...editing, detail }
+    } catch (err) {
+      // Only the latest read reports: an older failure says nothing about
+      // what a newer one may still fill.
+      if (read !== detailReads || mine !== opening) return
+      // A deleted Invitation takes its Reply with it; with no detail at all
+      // the popover would be empty, so a failure there closes and reports
+      // too. A transient error keeps the detail already shown.
+      if (apiError(err).kind === 'notFound') {
+        closePopover()
+      } else if (editing?.detail === null) {
+        closePopover()
+        fail(err)
+      }
+    }
+  }
+
+  /** Replies and retries go out in the order they were asked: the backend's
+   * mutex serializes acquisition, not the user's clicks. */
+  let replying: Promise<unknown> = Promise.resolve()
+  function inReplyOrder<T>(work: () => Promise<T>): Promise<T> {
+    const run = replying.then(work)
+    replying = run.catch(() => {})
+    return run
+  }
+
+  /** Answers an Invitation, at one Occurrence or the whole Series. */
+  async function reply(occurrence: OccurrenceView, partstat: Partstat, scope: Scope) {
+    const label =
+      partstat === 'accepted' ? 'Accepted' : partstat === 'tentative' ? 'Maybe' : 'Declined'
+    const result = await inReplyOrder(() =>
+      change(`${label} “${occurrence.title}”`, () =>
+        replyEvent(occurrence.id, partstat, scope, zone),
+      ),
+    )
+    if (result) await refreshDetail()
+  }
+
+  /** Re-sends a failed Reply exactly as it was queued. */
+  async function retry(occurrence: OccurrenceView) {
+    const result = await inReplyOrder(() =>
+      change(`Retried the Reply to “${occurrence.title}”`, () => retryReply(occurrence.id, zone)),
+    )
+    if (result) await refreshDetail()
   }
 
   // Scope asked at a card before a Series is deleted.
@@ -2826,7 +2917,13 @@
     const stopCopy = onCoreEvent<string>(CoreEvent.copyMeeting, (url) => {
       void navigator.clipboard?.writeText(url)
     })
-    const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, () => load())
+    // The range reload keeps an open popover's occurrence but not its
+    // detail: a Reply settled in the background must refresh it too, or it
+    // would stay "pending" (and hide Retry) until reopened.
+    const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, async () => {
+      await load()
+      await refreshDetail()
+    })
     const stopEntries = onCoreEvent(CoreEvent.timeEntriesChanged, () => load())
     const stopTracker = onCoreEvent(CoreEvent.clockodoChanged, async () => {
       // Another login (or none): the old account's choices never show.
@@ -3163,13 +3260,14 @@
         <article
           class="ad"
           class:ghost={ghostBar}
+          class:declined={bar.occurrence.declined}
           class:selected={key(bar.occurrence) === selectedKey}
           data-key={key(bar.occurrence)}
           aria-label="{bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter
             ? ' ›'
             : ''}, all day{bar.occurrence.categories.length
             ? `, ${bar.occurrence.categories.join(', ')}`
-            : ''}"
+            : ''}{bar.occurrence.declined ? ', declined' : ''}"
           aria-current={key(bar.occurrence) === selectedKey || undefined}
           onclick={() => ghostBar || openPopover(bar.occurrence)}
           style="left:calc({first.left}% + 3px); width:calc({last.left +
@@ -3234,6 +3332,7 @@
                 <article
                   class="ev"
                   class:ghost={ghostly}
+                  class:declined={card.occurrence.declined}
                   class:selected={key(card.occurrence) === selectedKey}
                   class:movable={movable(card.occurrence)}
                   data-key={ghostly ? 'ghost' : key(card.occurrence)}
@@ -3244,7 +3343,7 @@
                   class:conflict={card.occurrence.conflict}
                   aria-label="{card.occurrence.title}, {from}–{to}{card.occurrence.categories.length
                     ? `, ${card.occurrence.categories.join(', ')}`
-                    : ''}"
+                    : ''}{card.occurrence.declined ? ', declined' : ''}"
                   title={card.occurrence.conflict
                     ? 'Not synced: a Conflict waits for you'
                     : card.occurrence.pending
@@ -3537,6 +3636,12 @@
         onclose={closePopover}
         ontrack={editing.occurrence && trackable(editing.occurrence)
           ? () => editing?.occurrence && track(editing.occurrence)
+          : undefined}
+        onreply={editing.occurrence?.isInvitation
+          ? (partstat, scope) => editing?.occurrence && reply(editing.occurrence, partstat, scope)
+          : undefined}
+        onretry={editing.occurrence?.isInvitation
+          ? () => editing?.occurrence && retry(editing.occurrence)
           : undefined}
       />
     {/key}
@@ -4044,6 +4149,15 @@
   .ev:hover {
     transform: translateY(-1px);
     box-shadow: 0 6px 16px rgb(0 0 0 / 0.12);
+  }
+  /* A declined Invitation stays visible, muted: still there to re-answer.
+   * Its colours are mixed down instead of the whole element's opacity, so
+   * the title and time keep their contrast in both themes. */
+  .ev.declined,
+  .ad.declined {
+    background: color-mix(in srgb, var(--c) 5%, var(--surface));
+    border-color: color-mix(in srgb, var(--c) 14%, transparent);
+    color: var(--muted);
   }
   .ev.movable {
     cursor: grab;

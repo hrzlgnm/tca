@@ -176,6 +176,7 @@ function serve(served: Served) {
             organizer: null,
             attendees: [],
             replyState: null,
+            replySupported: false,
           }
         }
         case 'get_tracking_suggestion':
