@@ -1582,6 +1582,82 @@ fn a_display_name_is_allowed_on_disabled_and_read_only_but_not_gone() {
 }
 
 #[test]
+fn setting_a_default_calendar_reports_it_on_exactly_one_and_replaces_it() {
+    let f = fixture();
+    let other_account = f
+        .store
+        .add_account(&NewAccount {
+            base_url: "https://dav.example.org/".into(),
+            username: "you@example.org".into(),
+            email_address: "Home".into(),
+        })
+        .unwrap();
+    let home = f
+        .store
+        .add_calendar(other_account, "/dav/calendars/you/home/", "Home")
+        .unwrap();
+    let defaults = |store: &Store| {
+        contract::list_calendars(store)
+            .unwrap()
+            .into_iter()
+            .filter(|calendar| calendar.is_default)
+            .map(|calendar| calendar.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(defaults(&f.store), Vec::<i64>::new());
+
+    contract::set_calendar_default(&f.store, f.cal.raw()).unwrap();
+    assert_eq!(defaults(&f.store), vec![f.cal.raw()]);
+
+    // One default for the whole app: another Account's Calendar replaces it.
+    contract::set_calendar_default(&f.store, home.raw()).unwrap();
+    assert_eq!(defaults(&f.store), vec![home.raw()]);
+
+    // A Calendar added later is not default.
+    let later = f
+        .store
+        .add_calendar(other_account, "/dav/calendars/you/later/", "Later")
+        .unwrap();
+    assert_eq!(defaults(&f.store), vec![home.raw()]);
+    assert_ne!(later.raw(), home.raw());
+}
+
+#[test]
+fn a_gone_calendar_cannot_become_the_default() {
+    let mut f = fixture();
+    f.store.mark_calendar_gone(f.cal).unwrap();
+    let err = contract::set_calendar_default(&f.store, f.cal.raw()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+    let err = contract::set_calendar_default(&f.store, 9999).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+    assert!(
+        contract::list_calendars(&f.store)
+            .unwrap()
+            .iter()
+            .all(|c| !c.is_default)
+    );
+}
+
+#[test]
+fn removing_the_default_calendar_clears_it() {
+    let mut f = fixture();
+    contract::set_calendar_default(&f.store, f.cal.raw()).unwrap();
+    // A gone Calendar keeps its row (and the default) until it is removed.
+    f.store.mark_calendar_gone(f.cal).unwrap();
+    assert!(contract::list_calendars(&f.store).unwrap()[0].is_default);
+
+    contract::remove_calendar(&mut f.store, f.cal.raw()).unwrap();
+    let later = f
+        .store
+        .add_calendar(f.account, "/dav/calendars/me/later/", "Later")
+        .unwrap();
+    let calendars = contract::list_calendars(&f.store).unwrap();
+    assert_eq!(calendars.len(), 1);
+    assert_eq!(calendars[0].id, later.raw());
+    assert!(!calendars[0].is_default);
+}
+
+#[test]
 fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
     let mut f = fixture();
     let occ = id(f.cal, "standup@tca", None);

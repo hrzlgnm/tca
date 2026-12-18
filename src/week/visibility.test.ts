@@ -24,6 +24,7 @@ const calendar = (id: number, name: string, more: Partial<CalendarView> = {}): C
   readOnly: false,
   color: '#6e56cf',
   hidden: false,
+  isDefault: false,
   ...more,
 })
 

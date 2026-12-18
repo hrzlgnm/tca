@@ -1511,6 +1511,7 @@ test('two Calendars with the same name still open the palette', async () => {
     readOnly: false,
     color: '#6e56cf',
     hidden: false,
+    isDefault: false,
   })
   serve(() => [], { list_calendars: () => [scratchy(1, 1), scratchy(2, 2)] })
   render(WeekView, { zone: 'UTC' })

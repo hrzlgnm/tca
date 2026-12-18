@@ -458,6 +458,8 @@ export interface CalendarView {
   color: string
   /** Hidden from the week view; a display preference only. */
   hidden: boolean
+  /** The one default Calendar for new Events, across Accounts. */
+  isDefault: boolean
 }
 
 export interface PendingChangeView {
@@ -550,6 +552,9 @@ export const setCalendarColor = (calendarId: number, color: string) =>
   invoke<null>('set_calendar_color', { calendarId, color })
 export const setCalendarHidden = (calendarId: number, hidden: boolean) =>
   invoke<null>('set_calendar_hidden', { calendarId, hidden })
+/** Marks one Calendar as the default for new Events, replacing any previous one. */
+export const setCalendarDefault = (calendarId: number) =>
+  invoke<null>('set_calendar_default', { calendarId })
 export const setCalendarDisabled = (calendarId: number, disabled: boolean) =>
   invoke<null>('set_calendar_disabled', { calendarId, disabled })
 export const setCalendarDisplayName = (calendarId: number, displayName: string) =>
