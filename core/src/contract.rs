@@ -3334,11 +3334,31 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
         declined: facts.invitation && declined(local, one, &facts.me),
         pending: local.pending,
         conflict: local.conflict,
-        tracked_entry_id: facts
-            .tracked
-            .get(one.recurrence_id.as_deref().unwrap_or_default())
-            .copied(),
+        tracked_entry_id: tracked_entry(&local.event, &facts.tracked, one.recurrence_id.as_deref()),
     }
+}
+
+/// The Time entry tracked into `event`'s Occurrence `recurrence_id`, from
+/// the Event's tracked keys (`''` for a one-off). The Primary keeps its
+/// entry when a rule is added or removed (#312): its key turns from `''`
+/// into its DTSTART identity, or back, so for the Primary either form
+/// counts. Other Occurrences match their own key only.
+pub(crate) fn tracked_entry(
+    event: &EventResource,
+    tracked: &HashMap<String, i64>,
+    recurrence_id: Option<&str>,
+) -> Option<i64> {
+    if let Some(&entry) = tracked.get(recurrence_id.unwrap_or_default()) {
+        return Some(entry);
+    }
+    let names_primary = |key: Option<&str>| key.is_none() || event.is_first_occurrence(key);
+    if tracked.is_empty() || !names_primary(recurrence_id) {
+        return None;
+    }
+    tracked
+        .iter()
+        .find(|(key, _)| names_primary((!key.is_empty()).then_some(key.as_str())))
+        .map(|(_, &entry)| entry)
 }
 
 /// Whether an Occurrence was written on a clock other than the Display

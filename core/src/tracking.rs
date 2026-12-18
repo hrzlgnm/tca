@@ -7,7 +7,10 @@
 //! Tracking mappings and the Occurrence → Time entry links live in the
 //! local store only.
 
-use std::sync::{Mutex, MutexGuard};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, MutexGuard},
+};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -469,10 +472,16 @@ pub fn book(
             };
             let store = lock(store);
             let local = contract::find_event(&store, id)?;
-            if store
+            let tracked: HashMap<String, i64> = store
                 .tracked_occurrences()?
-                .iter()
-                .any(|(tracked, _)| *tracked == occurrence)
+                .into_iter()
+                .filter(|(tracked, _)| {
+                    tracked.calendar == occurrence.calendar && tracked.uid == occurrence.uid
+                })
+                .map(|(tracked, entry)| (tracked.recurrence_id, entry))
+                .collect();
+            if contract::tracked_entry(&local.event, &tracked, id.recurrence_id.as_deref())
+                .is_some()
             {
                 return Err(ApiError::new(
                     ErrorKind::DoubleBooking,
