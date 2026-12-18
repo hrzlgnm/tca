@@ -1158,6 +1158,147 @@ fn a_tracked_occurrence_is_not_booked_twice() {
     );
 }
 
+/// The Standup as a daily Series of two: the same Primary, now repeating.
+const STANDUP_DAILY: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:standup@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART;TZID=Europe/Berlin:20261214T090000\r\nDTEND;TZID=Europe/Berlin:20261214T091500\r\n\
+RRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// The weekly Series with its rule removed: a one-off on Dec 15.
+const SERIES_UNREPEATED: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:weekly@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+SUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// Replaces an Event's server copy, as a sync bringing someone's edit would.
+fn replace_event(f: &Fixture, href: &str, raw: &str) {
+    f.store
+        .lock()
+        .unwrap()
+        .record_server_copy(f.cal, href, Some("\"2\""), raw.as_bytes())
+        .unwrap();
+}
+
+/// The id of `query`'s Occurrence titled `title` on `date`.
+fn occurrence_id_in(f: &Fixture, query: &RangeQuery, title: &str, date: &str) -> OccurrenceId {
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), query).unwrap());
+    serde_json::from_value(occurrence(&range, title, date)["id"].clone()).unwrap()
+}
+
+/// The id of the week's Occurrence titled `title` on `date`.
+fn occurrence_id(f: &Fixture, title: &str, date: &str) -> OccurrenceId {
+    occurrence_id_in(f, &week(f.cal), title, date)
+}
+
+/// Booking `occurrence` at `start`–`end` (UTC) as the Standup's choice.
+fn booking_of(occurrence: OccurrenceId, start: &str, end: &str) -> Booking {
+    let calendar = CalendarId::from_raw(occurrence.calendar_id);
+    Booking {
+        occurrence_id: Some(occurrence),
+        start: start.into(),
+        end: end.into(),
+        ..standup_booking(calendar)
+    }
+}
+
+#[test]
+fn a_tracked_one_off_that_gains_a_recurrence_rule_keeps_its_time_entry_on_the_primary_only() {
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED)],
+            PICKERS.to_vec(),
+            vec![("200 OK", r#"{"entry":{"id":901,"billable":1}}"#)],
+        ]
+        .concat(),
+    );
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+
+    replace_event(&f, "/dav/calendars/me/work/standup.ics", STANDUP_DAILY);
+
+    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), json!(900));
+    assert_eq!(tracked_entry(&f, "Standup", "2026-12-15"), Value::Null);
+    let primary = occurrence_id(&f, "Standup", "2026-12-14");
+    assert!(primary.recurrence_id.is_some());
+    let err = tracking::book(
+        &f.tracker,
+        &f.store,
+        &booking_of(primary, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z"),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::DoubleBooking);
+    // The next day is its own Occurrence, still free to book.
+    let next = occurrence_id(&f, "Standup", "2026-12-15");
+    tracking::book(
+        &f.tracker,
+        &f.store,
+        &booking_of(next, "2026-12-15T08:00:00Z", "2026-12-15T08:15:00Z"),
+    )
+    .unwrap();
+    assert_eq!(tracked_entry(&f, "Standup", "2026-12-15"), json!(901));
+    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), json!(900));
+}
+
+#[test]
+fn a_tracked_primary_that_loses_its_recurrence_rule_keeps_its_time_entry() {
+    let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
+    let primary = occurrence_id(&f, "Weekly", "2026-12-15");
+    tracking::book(
+        &f.tracker,
+        &f.store,
+        &booking_of(primary, "2026-12-15T10:00:00Z", "2026-12-15T11:00:00Z"),
+    )
+    .unwrap();
+
+    replace_event(&f, "/dav/calendars/me/work/weekly.ics", SERIES_UNREPEATED);
+
+    assert_eq!(tracked_entry(&f, "Weekly", "2026-12-15"), json!(900));
+    let one_off = occurrence_id(&f, "Weekly", "2026-12-15");
+    assert_eq!(one_off.recurrence_id, None);
+    let err = tracking::book(
+        &f.tracker,
+        &f.store,
+        &booking_of(one_off, "2026-12-15T10:00:00Z", "2026-12-15T11:00:00Z"),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::DoubleBooking);
+}
+
+#[test]
+fn a_later_occurrences_time_entry_does_not_move_to_the_primary_when_the_recurrence_rule_goes() {
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED)],
+            PICKERS.to_vec(),
+            vec![("200 OK", r#"{"entry":{"id":901,"billable":1}}"#)],
+        ]
+        .concat(),
+    );
+    let mut later_week = week(f.cal);
+    later_week.from_date = "2026-12-21".into();
+    later_week.to_date = "2026-12-27".into();
+    let later = occurrence_id_in(&f, &later_week, "Weekly", "2026-12-22");
+    tracking::book(
+        &f.tracker,
+        &f.store,
+        &booking_of(later, "2026-12-22T10:00:00Z", "2026-12-22T11:00:00Z"),
+    )
+    .unwrap();
+
+    replace_event(&f, "/dav/calendars/me/work/weekly.ics", SERIES_UNREPEATED);
+
+    assert_eq!(tracked_entry(&f, "Weekly", "2026-12-15"), Value::Null);
+    let one_off = occurrence_id(&f, "Weekly", "2026-12-15");
+    tracking::book(
+        &f.tracker,
+        &f.store,
+        &booking_of(one_off, "2026-12-15T10:00:00Z", "2026-12-15T11:00:00Z"),
+    )
+    .unwrap();
+    assert_eq!(tracked_entry(&f, "Weekly", "2026-12-15"), json!(901));
+}
+
 #[test]
 fn a_booking_becomes_the_mapping_suggested_by_series_first_then_by_title() {
     let weekly_created: &str = r#"{"entry":{"id":901,"billable":1}}"#;
