@@ -98,14 +98,6 @@
     typeOpen = false
     typeTrigger?.focus()
   }
-  /** Escape closes an open menu, not the whole form around it. */
-  function onMenuKey(event: KeyboardEvent, close: () => void, trigger?: HTMLElement) {
-    if (event.key !== 'Escape') return
-    event.preventDefault()
-    event.stopPropagation()
-    close()
-    trigger?.focus()
-  }
   function pickSickNote(value: boolean) {
     sickNote = value
     sickNoteOpen = false
@@ -220,8 +212,21 @@
     }
   }
 
+  /** Escape closes an open menu first - wherever its focus is, on the
+   * options or back on the trigger - and the form only when none is open. */
   function onkeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape' && !busy && !typeOpen && !sickNoteOpen) onclose()
+    if (event.key !== 'Escape') return
+    if (typeOpen) {
+      event.preventDefault()
+      typeOpen = false
+      typeTrigger?.focus()
+    } else if (sickNoteOpen) {
+      event.preventDefault()
+      sickNoteOpen = false
+      sickNoteTrigger?.focus()
+    } else if (!busy) {
+      onclose()
+    }
   }
 </script>
 
@@ -257,7 +262,6 @@
           width={260}
           initialFocus
           onclose={() => (typeOpen = false)}
-          onkeydown={(event) => onMenuKey(event, () => (typeOpen = false), typeTrigger)}
         >
           <div class="menu">
             {#each ABSENCE_TYPES as one (one.type)}
@@ -320,7 +324,6 @@
             width={220}
             initialFocus
             onclose={() => (sickNoteOpen = false)}
-            onkeydown={(event) => onMenuKey(event, () => (sickNoteOpen = false), sickNoteTrigger)}
           >
             <div class="menu">
               {#each SICK_NOTE_OPTIONS as option (option.label)}

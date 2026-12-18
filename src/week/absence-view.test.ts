@@ -353,6 +353,21 @@ test('Escape closes the type menu, not the form', async () => {
   expect(screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeTruthy()
 })
 
+test('Escape closes an open menu from its trigger too', async () => {
+  await openAbsenceForm()
+  await pickType('Sick day')
+  const trigger = screen.getByRole('button', { name: /^Sick note/ })
+  await fireEvent.click(trigger)
+  await screen.findByRole('dialog', { name: 'Sick note' })
+
+  // Shift+Tab from the first option lands back on the trigger, outside the menu.
+  trigger.focus()
+  await fireEvent.keyDown(trigger, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Sick note' })).toBeNull())
+  expect(screen.getByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeTruthy()
+  expect(document.activeElement).toBe(trigger)
+})
+
 test('Escape still closes the form after switching away from a sick-day type', async () => {
   await openAbsenceForm()
   await pickType('Sick day')
