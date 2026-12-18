@@ -76,6 +76,7 @@
     calendars,
     categorySuggestions = [],
     categoryColors = new Map(),
+    saveError = '',
     deletable,
     onsave,
     ondelete,
@@ -95,6 +96,8 @@
     categorySuggestions?: string[]
     /** Configured Category colours, keyed by lowercase name. */
     categoryColors?: Map<string, string>
+    /** The core's refusal of the last save, shown in this popover. */
+    saveError?: string
     /** Whether the Occurrence may be deleted: its owner knows the Calendar. */
     deletable: boolean
     onsave: (saved: Saved) => void
@@ -241,7 +244,9 @@
    * new Event, a one-off or the first Occurrence; a later Occurrence's
    * "all" scope starts earlier than it, so the core has the last word. */
   const repeatFrom = $derived(
-    occurrence === null || !occurrence.isSeries || occurrence.isFirst ? seriesStartDate : null,
+    occurrence === null || !occurrence.isSeries || occurrence.isFirst
+      ? day || draft.start.slice(0, 10)
+      : null,
   )
 
   const shownWeekdays = $derived(repeatWeekdaysTouched ? repeatWeekdays : [startWeekday])
@@ -1426,7 +1431,7 @@
         }))}
         bind:value={calendarId}
       />
-      {#if error}<p class="error" role="alert">{error}</p>{/if}
+      {#if error || saveError}<p class="error" role="alert">{error || saveError}</p>{/if}
       <div class="actions">
         {#if !isNew}
           <button type="button" class="delete" onclick={ondelete}>Delete</button>

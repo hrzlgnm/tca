@@ -12,7 +12,10 @@
 use std::{fs, path::PathBuf};
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use tca_core::ical::{Changes, Edit, EditError, EventResource, Occurrence, Reminder, When};
+use tca_core::ical::{
+    Changes, Edit, EditError, EventResource, Occurrence, Recurrence, RecurrenceChange,
+    RecurrenceEnd, RecurrenceFrequency, Reminder, When,
+};
 use tca_core::intent::Intent;
 
 fn corpus_dirs() -> [PathBuf; 2] {
@@ -2543,4 +2546,47 @@ fn an_all_week_shift_rejects_an_ordinal_byday_rule() {
         }))
         .unwrap_err();
     assert_eq!(err, EditError::UnsupportedRuleShift);
+}
+
+fn resource(body: &str) -> EventResource {
+    EventResource::parse(
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n").as_bytes(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn composing_an_all_day_event_reports_a_bad_rule() {
+    let changes = Changes {
+        recurrence: Some(RecurrenceChange::Set {
+            rule: Recurrence {
+                freq: RecurrenceFrequency::Daily,
+                interval: 1,
+                weekdays: None,
+                end: RecurrenceEnd::Count { count: 0 },
+            },
+        }),
+        ..Changes::default()
+    };
+    let err = EventResource::compose_all_day("u@tca", 0, &changes, "2026-12-14", "2026-12-15")
+        .unwrap_err();
+    assert!(err.to_string().contains("repeat rule"), "{err}");
+}
+
+#[test]
+fn an_until_the_date_editor_cannot_reproduce_keeps_its_rule_custom() {
+    let with_until = |until: &str| {
+        resource(&format!(
+            "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\n\
+             RRULE:FREQ=DAILY;UNTIL={until}\r\nSUMMARY:Daily\r\nEND:VEVENT\r\n"
+        ))
+    };
+    // DTSTART's own time: the editor can write it back exactly.
+    let exact = with_until("20261220T090000Z");
+    assert!(exact.recurrence_view().editable.is_some());
+    // One minute earlier: the editor would move the bound to 09:00 and
+    // include the last Occurrence, so the rule must stay custom.
+    let lossy = with_until("20261220T085900Z");
+    assert!(lossy.recurrence_view().editable.is_none());
 }

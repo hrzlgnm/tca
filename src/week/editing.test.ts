@@ -203,7 +203,7 @@ test('a click opens the popover, Enter saves what changed, and the toast reports
   expect(within(toast).queryByRole('button', { name: /Undo|Redo/ })).toBeNull()
 })
 
-test('a failed save is an assertive, dismissible error toast', async () => {
+test('a failed save keeps the popover open and shows the reason', async () => {
   const sent = serve([standup()], {
     get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
     update_event: () => {
@@ -218,33 +218,30 @@ test('a failed save is an assertive, dismissible error toast', async () => {
   await fireEvent.keyDown(title, { key: 'Enter' })
 
   await waitFor(() => expect(sent.map(([cmd]) => cmd)).toEqual(['update_event']))
-  const toast = await screen.findByRole('alert')
-  expect(toast.textContent).toContain('offline')
-  expect(within(toast).getByText('Error')).toBeTruthy()
-  expect(within(toast).getByRole('button', { name: 'Dismiss' })).toBeTruthy()
-  expect(within(toast).queryByRole('button', { name: /Undo/ })).toBeNull()
-  await fireEvent.click(within(toast).getByRole('button', { name: 'Dismiss' }))
+  // The core refused: the popover (and the draft) stay, and the reason is
+  // shown in it instead of a toast the user cannot tie back to the form.
+  const alert = await within(popover).findByRole('alert')
+  expect(alert.textContent).toContain('offline')
   expect(screen.queryByTestId('toast')).toBeNull()
+  const kept = within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement
+  expect(kept.value).toBe('Daily')
 })
 
 test('an error toast pauses its timeout while focused and resumes on blur', async () => {
   const sent = serve([standup()], {
-    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
     update_event: () => {
       throw { kind: 'network', message: 'offline' }
     },
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
-  const popover = await openFirst('Standup')
-  const title = within(popover).getByRole('textbox', { name: 'Title' })
-  await fireEvent.input(title, { target: { value: 'Daily' } })
+  await fireEvent.keyDown(window, { key: 'Tab' })
 
   vi.useFakeTimers({
     toFake: ['Date', 'setTimeout', 'clearTimeout'],
     now: new Date('2026-12-16T10:30:00Z'),
   })
-  await fireEvent.keyDown(title, { key: 'Enter' })
+  await fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
   await vi.waitFor(() => expect(sent).toHaveLength(1))
 
   const toast = screen.getByRole('alert')

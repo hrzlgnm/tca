@@ -830,7 +830,8 @@ impl EventResource {
         }
         let editable = match (&rules[..], clock.as_ref()) {
             ([(raw, Some(rule))], Some(clock)) if rdates == 0 && exdates == 0 => {
-                editable_rule(rule, clock, until_is_utc(raw))
+                civil_of(primary, "DTSTART")
+                    .and_then(|start| editable_rule(rule, start, clock, until_is_utc(raw)))
             }
             _ => None,
         };
@@ -1182,7 +1183,7 @@ impl EventResource {
                 times: None,
                 ..changes.clone()
             }))
-            .expect("text fields always apply");
+            .map_err(|err| ParseError(err.to_string()))?;
         Ok(event.to_bytes())
     }
 
@@ -1359,6 +1360,12 @@ impl EventResource {
     /// Primary RDATEs one there (a period with an explicit end, the end
     /// given as a duration, or a lone date whose span is the Primary's).
     fn rdate_period_end(&self, want: IcalRecurDateTime, clock: &Clock) -> Option<i64> {
+        self.rdate_period(want, clock, true)
+    }
+
+    /// [`Self::rdate_period_end`], with `plain` deciding whether a lone RDATE
+    /// date (no period written) falls back to the Primary's span.
+    fn rdate_period(&self, want: IcalRecurDateTime, clock: &Clock, plain: bool) -> Option<i64> {
         let primary = self.primary()?;
         for item in &primary.items {
             let IcalItem::Prop(line) = item else { continue };
@@ -1408,6 +1415,9 @@ impl EventResource {
                         }
                     }
                     None => {
+                        if !plain {
+                            return None;
+                        }
                         let (_, primary_end) = self.times()?;
                         Some(start_instant + (primary_end - self.times()?.0))
                     }
@@ -1427,6 +1437,9 @@ impl EventResource {
         };
         let mut stripped = self.clone();
         drop_overrides(&mut stripped.cst, &clock, |_| false);
+        // Generation ignores exclusion: an EXDATE'd identity is generated,
+        // just excluded, and the Override beside it is what shows.
+        remove_prop(stripped.primary_mut(), "EXDATE");
         stripped.walk_to(identity).is_ok_and(|walk| walk.cut_is)
     }
 
@@ -1642,7 +1655,13 @@ impl EventResource {
         if cut_start >= tail_start {
             return Ok(());
         }
-        let duration = tail_end - tail_start;
+        // The selected Occurrence's own span: an RDATE period carries its
+        // end, which the tail (starting at the next rule Occurrence) would
+        // otherwise lose; a plain RDATE keeps the tail's duration.
+        let duration = self
+            .rdate_period(cut, &clock, false)
+            .map(|end| end - cut_start)
+            .unwrap_or(tail_end - tail_start);
         let (start, end) = {
             let primary = tail.primary().ok_or(EditError::NotTimed)?;
             times_text_on(&clock, primary, cut_start, cut_start + duration)?
@@ -2099,7 +2118,21 @@ impl EventResource {
     /// extra date and exclusion with the one written rule (Overrides are
     /// separate components and stay), a remove drops them all.
     fn apply_recurrence(&mut self, change: &RecurrenceChange) -> Result<(), EditError> {
-        let clock = self.clock_through(None).map_err(|_| EditError::NotTimed)?;
+        // A far UNTIL is resolved on the Series' clock: load the zone's
+        // transitions through that year, not just past DTSTART's.
+        let until_year = match change {
+            RecurrenceChange::Set {
+                rule:
+                    Recurrence {
+                        end: RecurrenceEnd::Until { date },
+                        ..
+                    },
+            } => date.get(..4).and_then(|year| year.parse::<i32>().ok()),
+            _ => None,
+        };
+        let clock = self
+            .clock_through(until_year)
+            .map_err(|_| EditError::NotTimed)?;
         let start = self
             .primary()
             .and_then(|primary| civil_of(primary, "DTSTART"))
@@ -2259,6 +2292,11 @@ impl EventResource {
         let (Some((delta_start, _)), Some(clock)) = (shift, &clock) else {
             return Ok(());
         };
+        // A repeat change replaces every rule, RDATE and EXDATE below:
+        // shifting or rejecting the old rule first would only get in its way.
+        if changes.recurrence.is_some() {
+            return Ok(());
+        }
         let primary = self.primary_mut();
         // Snapshot the datelist/RRULE lines first: values that must
         // drop their TZID (their shifted instant only reads in UTC)
@@ -3809,7 +3847,12 @@ fn iso_of(weekday: IcalRecurWeekday) -> u8 {
 /// The simple rule a parsed `RRULE` spells, when the editor can represent
 /// it exactly: the four frequencies, an interval, plain weekly weekdays and
 /// one end.
-fn editable_rule(rule: &IcalRecurRule, clock: &Clock, until_utc: bool) -> Option<Recurrence> {
+fn editable_rule(
+    rule: &IcalRecurRule,
+    start: IcalRecurDateTime,
+    clock: &Clock,
+    until_utc: bool,
+) -> Option<Recurrence> {
     let freq = match rule.freq {
         IcalRecurFreq::Daily => RecurrenceFrequency::Daily,
         IcalRecurFreq::Weekly => RecurrenceFrequency::Weekly,
@@ -3852,9 +3895,37 @@ fn editable_rule(rule: &IcalRecurRule, clock: &Clock, until_utc: bool) -> Option
     };
     let end = match (rule.count, rule.until) {
         (Some(count), _) => RecurrenceEnd::Count { count },
-        (None, Some(until)) => RecurrenceEnd::Until {
-            date: until_date(until, clock, until_utc),
-        },
+        (None, Some(until)) => {
+            let date = until_date(until, clock, until_utc);
+            // The date editor writes DTSTART's wall time on the chosen day.
+            // An imported cutoff anywhere else would move when the rule is
+            // re-saved (adding or dropping the last Occurrence), so such a
+            // rule stays custom rather than round-tripping wrongly.
+            let shown = date.parse::<Date>().ok()?;
+            let mut bound = start;
+            bound.year = shown.year() as i32;
+            bound.month = shown.month() as u8;
+            bound.day = shown.day() as u8;
+            let same = if clock.date {
+                (until.year, until.month, until.day) == (bound.year, bound.month, bound.day)
+            } else {
+                let instant = |at: IcalRecurDateTime| match &clock.zone {
+                    Some(zone) => zone.resolve(at).literal_instant(at),
+                    None => at.seconds(),
+                };
+                let imported = if until_utc {
+                    // A `Z` value is UTC already, whatever DTSTART's zone.
+                    until.seconds()
+                } else {
+                    instant(until)
+                };
+                instant(bound) == imported
+            };
+            if !same {
+                return None;
+            }
+            RecurrenceEnd::Until { date }
+        }
         (None, None) => RecurrenceEnd::Never,
     };
     Some(Recurrence {
@@ -4969,5 +5040,24 @@ END:VCALENDAR\r\n";
         assert!(!is_task_only(
             b"free text mentioning BEGIN:VTODO, not iCalendar"
         ));
+    }
+
+    #[test]
+    fn an_exdated_identity_is_still_generated_by_the_rule() {
+        // Generation ignores exclusion: another client's EXDATE must not
+        // make the Override beside it look ungenerated.
+        let event = event(
+            "BEGIN:VEVENT\r\n\
+UID:s@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\n\
+DTEND:20261215T110000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=4\r\n\
+EXDATE:20261222T100000Z\r\n\
+END:VEVENT\r\n",
+        );
+        assert!(
+            event.generated_by_rules(super::IcalRecurDateTime::parse("20261222T100000").unwrap())
+        );
     }
 }

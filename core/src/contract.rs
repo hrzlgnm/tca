@@ -1805,7 +1805,10 @@ pub fn update_event(
                 if changes != Changes::default() {
                     let mut tail = crate::ical::EventResource::parse(&tail)
                         .map_err(|err| ApiError::validation(err.to_string()))?;
-                    tail.try_apply(&Edit::Update(changes.clone()))
+                    // The same tail edit queueing makes, so an extra-date cut
+                    // is reanchored here exactly as it will be there.
+                    probe
+                        .retime_tail(&mut tail, &recurrence_id, &changes)
                         .map_err(|err| ApiError::validation(err.to_string()))?;
                 }
             }

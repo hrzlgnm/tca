@@ -4559,7 +4559,7 @@ DTEND:20261222T120000Z\r\nSUMMARY:Mixed (moved)\r\nEND:VEVENT\r\nEND:VCALENDAR\r
     assert!(raw.contains("RECURRENCE-ID:20261222T100000Z"), "{raw}");
     let query = RangeQuery {
         from_date: "2026-12-14".into(),
-        to_date: "2026-12-20".into(),
+        to_date: "2026-12-22".into(),
         calendar_ids: vec![f.cal.raw()],
         display_zone: "UTC".into(),
         include_time_entries: false,
@@ -4678,13 +4678,16 @@ fn a_rule_is_validated_before_anything_is_queued() {
     let occurrence = id(f.cal, "standup@tca", None);
     let daily =
         |interval, weekdays, end| repeat(RecurrenceFrequency::Daily, interval, weekdays, end);
+    let weekly =
+        |interval, weekdays, end| repeat(RecurrenceFrequency::Weekly, interval, weekdays, end);
     let rules = [
         daily(0, None, RecurrenceEnd::Never),
         daily(100, None, RecurrenceEnd::Never),
         daily(1, None, RecurrenceEnd::Count { count: 0 }),
         daily(1, None, RecurrenceEnd::Count { count: 1000 }),
-        daily(1, Some(vec![0]), RecurrenceEnd::Never),
-        daily(1, Some(vec![8]), RecurrenceEnd::Never),
+        weekly(1, Some(vec![0]), RecurrenceEnd::Never),
+        weekly(1, Some(vec![8]), RecurrenceEnd::Never),
+        weekly(1, Some(vec![]), RecurrenceEnd::Never),
         daily(1, Some(vec![1]), RecurrenceEnd::Never),
         daily(
             1,
@@ -4844,5 +4847,126 @@ SUMMARY:Extra\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
             "2026-12-17T10:00:00",
             "2026-12-18T10:00:00",
         ]
+    );
+}
+
+fn extra_date_fixture() -> Fixture {
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:extra@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=4\r\nRDATE:20261216T100000Z\r\n\
+SUMMARY:Extra\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/extra.ics",
+            Some("\"1\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    f
+}
+
+#[test]
+fn a_repeat_ending_at_an_extra_rdate_passes_preflight() {
+    let mut f = extra_date_fixture();
+    // Dec 16 is an RDATE between the rule's Dec 14 and Dec 21 Occurrences:
+    // the preflight must reanchor the tail to it exactly as queueing does,
+    // or the valid "ends on Dec 16" rule is refused before it is queued.
+    let occurrence = id(f.cal, "extra@tca", Some("20261216T100000Z"));
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &repeat_fields(repeat(
+            RecurrenceFrequency::Daily,
+            1,
+            None,
+            RecurrenceEnd::Until {
+                date: "2026-12-16".into(),
+            },
+        )),
+        Scope::ThisAndFollowing,
+        "UTC",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_repeat_change_with_a_move_does_not_shift_the_replaced_rule() {
+    let mut f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:monthly@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\n\
+RRULE:FREQ=MONTHLY;BYDAY=2MO;COUNT=3\r\nSUMMARY:Monthly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/monthly.ics",
+            Some("\"1\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let occurrence = id(f.cal, "monthly@tca", None);
+    let mut changes = fields(None, None, Some(("2026-12-15T11:00", "2026-12-15T12:00")));
+    changes.recurrence = Some(RecurrenceChange::Set {
+        rule: repeat(RecurrenceFrequency::Daily, 1, None, RecurrenceEnd::Never),
+    });
+    // Moving Monday to Tuesday cannot translate the ordinal BYDAY=2MO, but
+    // the rule is replaced anyway: the old rule must not reject the save.
+    contract::update_event(&mut f.store, &occurrence, &changes, Scope::All, "UTC").unwrap();
+    let raw = raw_of(&f, "monthly@tca");
+    assert!(raw.contains("RRULE:FREQ=DAILY\r\n"), "{raw}");
+}
+
+#[test]
+fn a_repeat_change_at_a_period_rdate_keeps_its_duration() {
+    let mut f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:period@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=4\r\nRDATE;VALUE=PERIOD:20261216T100000Z/20261216T130000Z\r\n\
+SUMMARY:Period\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/period.ics",
+            Some("\"1\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let occurrence = id(f.cal, "period@tca", Some("20261216T100000Z"));
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &repeat_fields(repeat(
+            RecurrenceFrequency::Daily,
+            1,
+            None,
+            RecurrenceEnd::Never,
+        )),
+        Scope::ThisAndFollowing,
+        "UTC",
+    )
+    .unwrap();
+    let tail = f
+        .store
+        .local_events()
+        .unwrap()
+        .into_iter()
+        .find(|local| {
+            local.event.uid() != "period@tca"
+                && String::from_utf8_lossy(&local.event.to_bytes()).contains("FREQ=DAILY")
+        })
+        .expect("the tail is its own Series");
+    let tail_raw = String::from_utf8(tail.event.to_bytes()).unwrap();
+    // The selected RDATE period ran three hours, not the Primary's one.
+    assert!(
+        tail_raw.contains("DTSTART:20261216T100000Z\r\n"),
+        "{tail_raw}"
+    );
+    assert!(
+        tail_raw.contains("DTEND:20261216T130000Z\r\n"),
+        "{tail_raw}"
     );
 }

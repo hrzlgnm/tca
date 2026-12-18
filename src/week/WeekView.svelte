@@ -1483,6 +1483,8 @@
     draft: Draft
   } | null>(null)
   let anchorOf = $state<Element | null>(null)
+  // A core refusal of the last save, shown in the popover it kept open.
+  let saveError = $state<string | null>(null)
   const cardElement = (occurrence: OccurrenceView | null) =>
     document.querySelector(`[data-key="${CSS.escape(occurrence ? key(occurrence) : 'ghost')}"]`)
 
@@ -1564,6 +1566,7 @@
     }
     ghost = { title, start, end }
     opening++
+    saveError = null
     select(null)
     editing = {
       occurrence: null,
@@ -1588,6 +1591,7 @@
     opening++
     editing = null
     ghost = null
+    saveError = null
   }
 
   async function saveEdit(saved: Saved) {
@@ -1600,9 +1604,9 @@
       unmove(staged.occurrence)
       staged = null
     }
-    closePopover()
     if (!current) return
     if (!current.occurrence) {
+      closePopover()
       const {
         title = '',
         location,
@@ -1663,13 +1667,29 @@
     }
     const id = current.occurrence.id
     const title = saved.fields.title ?? current.occurrence.title
-    await change(
-      `Saved “${title}”`,
-      () => updateEvent(id, saved.fields, saved.scope, zone),
-      typeof saved.fields.start === 'string'
-        ? saved.fields.start
-        : saved.fields.start?.local.slice(0, 16),
-    )
+    // The popover stays open until the core answers: a refusal (an end date
+    // before the Series start, say) keeps the rule and the other draft
+    // edits, and shows the reason there. A popover opened meanwhile is
+    // newer and is left alone.
+    const mine = opening
+    try {
+      const result = await updateEvent(id, saved.fields, saved.scope, zone)
+      absorb(
+        result,
+        typeof saved.fields.start === 'string'
+          ? saved.fields.start
+          : saved.fields.start?.local.slice(0, 16),
+      )
+      say(`Saved “${title}”`)
+      if (mine === opening) closePopover()
+    } catch (err) {
+      if (mine === opening) {
+        saveError = apiError(err).message
+      } else {
+        fail(err)
+      }
+      reload()
+    }
   }
 
   /** Re-reads the open popover's detail after a Reply changed its state. */
@@ -3796,6 +3816,7 @@
         calendars={writableCalendars}
         {categorySuggestions}
         categoryColors={categoryColorOf}
+        saveError={saveError ?? ''}
         deletable={editing.occurrence ? deletable(editing.occurrence) : false}
         onsave={saveEdit}
         ondelete={() => editing?.occurrence && remove(editing.occurrence)}
