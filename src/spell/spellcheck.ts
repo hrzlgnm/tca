@@ -14,6 +14,7 @@ import {
   checkText,
   codePointLength,
   dedupeSuggestions,
+  matchCase,
   replaceCodePoints,
   sliceCodePoints,
   spanIsSkipped,
@@ -71,7 +72,9 @@ function toFlags(text: string, suggestions: SpellingSuggestion[]): Flag[] {
       start: suggestion.start,
       end: suggestion.end,
       word: sliceCodePoints(text, suggestion.start, suggestion.end),
-      suggestions: [suggestion.replacement],
+      suggestions: [
+        matchCase(suggestion.replacement, sliceCodePoints(text, suggestion.start, suggestion.end)),
+      ],
     }))
 }
 
@@ -427,10 +430,12 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
       if (opened) {
         if (stillOpen) {
           // The answer may change the options under the open menu, but not
-          // the row the user already picked.
-          const chosen = active
+          // the suggestion the user already picked: keep it by its text.
+          const chosen = menu.querySelector('[aria-selected="true"]')?.textContent
           open(stillOpen)
-          setActive(Math.min(chosen, (stillOpen.suggestions ?? []).length))
+          const rows = [...menu.querySelectorAll<HTMLElement>('[role="option"]')]
+          const kept = rows.findIndex((row) => row.textContent === chosen)
+          setActive(kept >= 0 ? kept : Math.min(active, rows.length - 1))
         } else {
           close()
         }

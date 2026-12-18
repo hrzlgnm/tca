@@ -263,8 +263,18 @@ test('a model answer does not change the option already selected', async () => {
   await vi.advanceTimersByTimeAsync(400)
   open(input)
   input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
-  const chosen = input.getAttribute('aria-activedescendant')
+  const chosen = menu(input).querySelector('[aria-selected="true"]')?.textContent
   resolveModel?.([{ start: 0, end: 7, replacement: 'receive' }])
   await vi.advanceTimersByTimeAsync(0)
-  expect(input.getAttribute('aria-activedescendant')).toBe(chosen)
+  // The same suggestion, even if the answer moved its row.
+  expect(menu(input).querySelector('[aria-selected="true"]')?.textContent).toBe(chosen)
+})
+
+test('a model replacement is cased like the typed word', async () => {
+  vi.useFakeTimers()
+  mockIPC(() => [{ start: 0, end: 7, replacement: 'receive' }])
+  const { input } = field('RECIEVE')
+  await vi.advanceTimersByTimeAsync(400)
+  open(input)
+  expect(options(input)[0]).toBe('RECEIVE')
 })

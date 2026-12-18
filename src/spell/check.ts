@@ -207,7 +207,7 @@ export function dedupeSuggestions(suggestions: string[]): string[] {
 }
 
 /** A correction in the casing the user typed: ALL CAPS, Capitalised or plain. */
-function matchCase(suggestion: string, word: string): string {
+export function matchCase(suggestion: string, word: string): string {
   if (!suggestion) return suggestion
   if (word === word.toLocaleUpperCase() && word !== word.toLocaleLowerCase()) {
     return suggestion.toLocaleUpperCase()
