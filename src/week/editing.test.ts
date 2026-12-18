@@ -3372,6 +3372,27 @@ test('the Category field suggests known Categories in the app listbox', async ()
   expect(chips.textContent).toContain('Personal')
 })
 
+test('removing a Category chip resets the suggestion highlight', async () => {
+  serve([standup({ categories: ['Work'] })], {
+    get_category_colors: () => [
+      { name: 'Alpha', color: '#0b8fd6' },
+      { name: 'Zebra', color: '#12a37f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const input = within(popover).getByRole('combobox', { name: 'Category' })
+  await fireEvent.focus(input)
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  expect(input.getAttribute('aria-activedescendant')).not.toBeNull()
+  await fireEvent.keyDown(input, { key: 'Backspace' })
+  // The removed Category re-entered the list and shifted its rows: no
+  // stale highlight may point at a different one.
+  expect(input.getAttribute('aria-activedescendant')).toBeNull()
+})
+
 test('a read-only Event shows its Categories but offers no Category field', async () => {
   serve([standup({ categories: ['Work'], readOnly: true })])
   render(WeekView, { zone: 'UTC' })

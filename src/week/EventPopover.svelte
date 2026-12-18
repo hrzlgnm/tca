@@ -419,6 +419,9 @@
     } else if (key === 'Backspace' && categoryInput === '' && categories.length) {
       event.preventDefault()
       categories = categories.slice(0, -1)
+      // The removed Category re-enters the suggestions: an old index would
+      // now highlight a different row.
+      categoryActive = -1
     }
   }
   const categoryChoices = $derived(
@@ -1174,6 +1177,7 @@
     list-style: none;
   }
   .suggestions .chip {
+    min-height: 24px;
     cursor: pointer;
   }
   .suggestions .chip.active {
