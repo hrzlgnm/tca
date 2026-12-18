@@ -64,6 +64,7 @@
     type Booked,
     type Choice,
     type EntryEdit,
+    type EventClass,
   } from '../api'
   import {
     absencesInWeek,
@@ -123,7 +124,7 @@
   import Palette, { type Command } from './Palette.svelte'
   import Popover from './Popover.svelte'
   import { parseQuick } from './quick'
-  import { classMark } from './event-class'
+  import { CLASS_LABEL, CLASS_SYMBOL, classMark } from './event-class'
   import ScopePrompt from './ScopePrompt.svelte'
   import {
     bookedText,
@@ -3181,8 +3182,14 @@
 
 <svelte:window {onkeydown} {onclick} />
 
-{#snippet classLock(label: string | null)}
-  {#if label}<span class="lock" aria-hidden="true" title={label}>🔒</span>{/if}
+{#snippet classBadge(eventClass: EventClass)}
+  {#if CLASS_SYMBOL[eventClass]}<span
+      class="lock"
+      aria-hidden="true"
+      title={CLASS_LABEL[eventClass]}
+    >
+      {CLASS_SYMBOL[eventClass]}
+    </span>{/if}
 {/snippet}
 
 {#snippet categoryDots(categories: string[])}
@@ -3265,7 +3272,10 @@
               aria-pressed={!calendar.hidden}
               onclick={() => toggleHidden(calendar)}
             >
-              {calendar.readOnly ? '🔒 ' : ''}{calendar.name}
+              {#if calendar.readOnly}<span aria-hidden="true" title="Read-only Calendar">
+                  👁️
+                </span>{' '}
+                <span class="sronly">read-only </span>{/if}{calendar.name}
             </button>{/if}
         </li>
       {/each}
@@ -3407,7 +3417,7 @@
             : colorOf.get(bar.occurrence.id.calendarId)}"
         >
           {@render categoryDots(bar.occurrence.categories)}
-          {@render classLock(classOf)}{bar.continuesBefore ? '‹' : ''}{bar.occurrence
+          {@render classBadge(bar.occurrence.class)}{bar.continuesBefore ? '‹' : ''}{bar.occurrence
             .title}{bar.continuesAfter ? ' ›' : ''}
         </article>
       {/each}
@@ -3503,7 +3513,7 @@
                 >
                   <div class="t">
                     {@render categoryDots(card.occurrence.categories)}
-                    {@render classLock(classOf)}
+                    {@render classBadge(card.occurrence.class)}
                     {#if card.occurrence.trackedEntryId !== null}<span
                         class="check"
                         title="Tracked in Clockodo"
