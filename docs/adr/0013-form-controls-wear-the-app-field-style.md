@@ -1,15 +1,15 @@
 # Form controls wear the app's field style, not the platform's
 
-Every control the user types or picks into is styled as one of tca's fields, from the tokens in `src/tokens.css`, rather than left as the platform's bare widget. A native element is still preferred where it carries the semantics, keyboard handling and menu the platform does well (`<select>`, `<input type="date">`, `<textarea>`), but it is dressed to match: the frame of the Calendar picker, a `--line2` border at the app's radius, the app's font and size, a `▾` chevron where it opens a menu, an accent-tinted hover border and focus ring, and option rows on `--surface`/`--fg` so a dark theme reads.
+Every control the user types or picks into is styled as one of tca's fields, from the tokens in `src/tokens.css`, rather than left as the platform's bare widget. A choice that opens a menu is the app's own listbox (`src/week/ListPicker.svelte`), never a native `<select>`, so its rows, active treatment and colours are the app's. Native elements remain for what the platform does well and cannot be restyled away: `<input>` and `<textarea>` text entry, and date and time fields. Those are dressed to match: a `--line2` border at the app's radius, the app's font and size, an accent-tinted hover border and focus ring.
 
-The Event form's Class choice made the case: a bare `<select>` beside its label looked like a control from another application next to Location, Description and the Calendar picker. The fix kept the native select and gave it the app's frame and chevron.
+The Event form's Class choice made the case twice: a bare `<select>` looked like a control from another application next to Location, Description and the Calendar picker, and a restyled select still opened a native menu. The Class field now uses the same in-app listbox as the Calendar.
 
 ## The rule
 
-- A new form control reuses the field language already in the app before inventing one; the Calendar picker's frame is the reference for a picker, the Reminder and Reply buttons for a small choice.
-- Reach for the in-app listbox (as `CalendarPicker` does) when a native menu cannot carry what the choice needs, such as the Calendar colours.
+- A new form control reuses the field language already in the app before inventing one; `ListPicker` is the reference for a choice, the Reminder and Reply buttons for a small inline choice.
+- A choice that opens a menu is `ListPicker`, never a native `<select>`: that is what keeps the rows, the active treatment and the Calendar colours in the app's hands.
 - The style lives beside the component that uses it. A style both need moves into a shared component or module, never copied.
-- Native semantics stay: a styled select is still a select to a screen reader and to the keyboard.
+- Native semantics stay: `ListPicker` is a select-only combobox to a screen reader, and text, date and time fields stay native inputs.
 
 ## Consequences
 

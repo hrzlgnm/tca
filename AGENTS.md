@@ -60,11 +60,12 @@ instead of basing a PR on another branch by hand.
 
 Every form control wears the app's field style, never the platform's bare
 widget (ADR 0013, `docs/adr/0013-form-controls-wear-the-app-field-style.md`):
-the tokens in `src/tokens.css`, the Calendar picker's frame and `▾` chevron,
-an accent-tinted hover and focus ring, and themed option rows. Keep the
-native element for semantics, keyboard and menus; dress it. Reuse the
-existing field language before inventing one, and put a style both
-components need in one shared module, never in two copies.
+the tokens in `src/tokens.css`, accent-tinted hover and focus rings, and the
+app's own rows. A choice that opens a menu uses the in-app listbox
+(`src/week/ListPicker.svelte`), never a native `<select>`; text, date and
+time fields stay native, dressed. Reuse the existing field language before
+inventing one, and put a style both components need in one shared module,
+never in two copies.
 
 ## Formatting and linting
 
