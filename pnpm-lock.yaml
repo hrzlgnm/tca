@@ -208,7 +208,7 @@ importers:
         specifier: 5.4.2
         version: 5.4.2(svelte@5.61.1)(vite@8.4.4(@types/node@26.6.12))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.3.0)(vite@8.4.4(@types/node@26.6.12)))
       '@types/nspell':
-        specifier: ^2.1.6
+        specifier: 2.1.6
         version: 2.1.6
       jsdom:
         specifier: 31.3.0
