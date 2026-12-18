@@ -1785,6 +1785,36 @@ fn a_booking_on_a_sick_day_outside_the_shown_week_is_refused_after_a_fresh_read(
 }
 
 #[test]
+fn the_absence_read_follows_the_display_zone_at_a_year_boundary() {
+    const NEW_YEAR_SICK: &str = r#"{"data":[{"id":79,"users_id":42,"date_since":"2027-01-01","date_until":"2027-01-01","type":4,"status":1,"is_half_day":false,"count_days":1,"count_hours":null,"sick_note":null,"note":null,"public_note":null}]}"#;
+    let f = fixture_scripted(
+        [
+            PICKERS[..4].to_vec(),
+            vec![("200 OK", NO_ABSENCES), ("200 OK", NEW_YEAR_SICK)],
+        ]
+        .concat(),
+    );
+    // 09:00 on Jan 1 in Auckland, still Dec 31 in UTC: the Absence's year
+    // is the Display zone's, not UTC's.
+    let mut booking = standup_booking(f.cal);
+    booking.start = "2026-12-31T20:00:00Z".into();
+    booking.end = "2026-12-31T20:30:00Z".into();
+    booking.zone = "Pacific/Auckland".into();
+
+    let err = tracking::book(&f.tracker, &f.store, &booking).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(err.message.contains("Sick day"), "{}", err.message);
+    let requests = drained(&f);
+    let read: Vec<&String> = requests
+        .iter()
+        .filter(|request| request.starts_with("GET /api/v4/absences"))
+        .collect();
+    assert_eq!(read.len(), 2, "{requests:?}");
+    assert!(read[0].contains("filter%5Byear%5D=2026"), "{}", read[0]);
+    assert!(read[1].contains("filter%5Byear%5D=2027"), "{}", read[1]);
+}
+
+#[test]
 fn home_office_and_work_out_of_office_stay_bookable() {
     for working_absence in [
         r#"{"data":[{"id":71,"users_id":42,"date_since":"2026-12-14","date_until":"2026-12-14","type":8,"status":1,"is_half_day":false,"count_days":1,"count_hours":null,"sick_note":null,"note":null,"public_note":null}]}"#,

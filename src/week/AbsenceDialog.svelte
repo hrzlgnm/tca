@@ -134,6 +134,7 @@
         // The lane's own range query over a refreshed span: Clockodo is
         // the authority on what sits on these dates.
         await refreshTimeEntries(from, to, readZone)
+        if (cancelled) return
         const range = await getRange({
           fromDate: from,
           toDate: to,

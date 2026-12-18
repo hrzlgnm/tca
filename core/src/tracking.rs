@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     clockodo::{
         ABSENCE_TYPES, NewAbsence, NewEntry, Pickers, TimeTracker, TrackerError,
-        absence_blocks_work, absence_type_label, absence_years, allows_sick_note, is_hour_based,
+        absence_blocks_work, absence_type_label, allows_sick_note, is_hour_based,
     },
     contract::{
         self, AbsenceView, ApiError, ErrorKind, OccurrenceId, TimeEntrySnapshot, TimeEntryView,
@@ -631,6 +631,37 @@ fn span_of(start: &str, end: &str) -> Result<(Timestamp, Timestamp), ApiError> {
     Ok((since, until))
 }
 
+/// The years an Absence read for `since..until` must ask for, by the span's
+/// days in `zone`: an Absence is a local calendar date, and the Display
+/// zone's year can differ from UTC's at a boundary (#268).
+fn absence_years_in(zone: &str, since: Timestamp, until: Timestamp) -> Vec<i64> {
+    let tz = jiff::tz::TimeZone::get(zone).unwrap_or(jiff::tz::TimeZone::UTC);
+    let year = |at: Timestamp| i64::from(at.to_zoned_datetime(tz.clone()).date().year());
+    (year(since).saturating_sub(1)..=year(until)).collect()
+}
+
+/// Adds every blocking Absence whose plain dates overlap `from..=to`: the
+/// conservative answer when a zoned conversion fails, so an unreadable day
+/// never lets a booking through.
+fn keep_overlapping<'a>(
+    found: &mut Vec<&'a StoredAbsence>,
+    absences: &'a [StoredAbsence],
+    from: &str,
+    to: &str,
+) {
+    for absence in absences
+        .iter()
+        .filter(|absence| absence_blocks_work(absence))
+    {
+        if absence.since.as_str() <= to
+            && absence.until.as_str() >= from
+            && !found.iter().any(|one| one.id == absence.id)
+        {
+            found.push(absence);
+        }
+    }
+}
+
 /// The Absences blocking a work span `since..until` in `zone` (#268): the
 /// core policy is [`absence_blocks_work`], and a half day covers only its
 /// morning, ending at wall noon. Every blocker is returned, by id, so the
@@ -653,17 +684,25 @@ fn blocking_absences<'a>(
         return Vec::new();
     };
     let mut found: Vec<&StoredAbsence> = Vec::new();
+    let last_label = last.strftime("%Y-%m-%d").to_string();
     let mut day = first;
     while day <= last {
         let label = day.strftime("%Y-%m-%d").to_string();
-        let (Ok(day_start), Ok(next)) = (day.to_zoned_datetime(tz.clone()), day.tomorrow()) else {
+        let Ok(day_start) = day.to_zoned_datetime(tz.clone()) else {
+            keep_overlapping(&mut found, absences, &label, &last_label);
+            break;
+        };
+        let Ok(next) = day.tomorrow() else {
+            keep_overlapping(&mut found, absences, &label, &last_label);
             break;
         };
         let (day_start, next) = (day_start.timestamp(), next);
         let Ok(day_end) = next.to_zoned_datetime(tz.clone()) else {
+            keep_overlapping(&mut found, absences, &label, &last_label);
             break;
         };
         let Ok(noon) = day.at(12, 0, 0, 0).to_zoned_datetime(tz.clone()) else {
+            keep_overlapping(&mut found, absences, &label, &last_label);
             break;
         };
         for absence in absences
@@ -740,7 +779,7 @@ fn guard_absence(
     zone: &str,
     current: Option<&StoredTimeEntry>,
 ) -> Result<(), ApiError> {
-    let years = absence_years(since, until);
+    let years = absence_years_in(zone, since, until);
     let absences = tracker.fresh_absences(store, &years)?;
     let blockers = blocking_absences(&absences, since, until, zone);
     let Some(first) = blockers.first() else {
