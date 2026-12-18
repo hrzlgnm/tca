@@ -18,6 +18,11 @@ test('a word either bundled dictionary knows is not flagged', () => {
   expect(flagged('The house is schön')).toEqual([])
 })
 
+test('a decomposed word is looked up composed', () => {
+  // `schön` written as scho + combining diaeresis + n must not be flagged.
+  expect(flagged('scho\u0308n')).toEqual([])
+})
+
 test('a word in neither dictionary is flagged, and suggests only when asked', () => {
   const [first] = checkText('recieve')
   expect(first.word).toBe('recieve')

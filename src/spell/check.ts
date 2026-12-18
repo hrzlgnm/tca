@@ -86,24 +86,28 @@ export function checkText(text: string): Misspelling[] {
   return found
 }
 
-/** Whether either dictionary knows the word, remembered per word. */
+/** Whether either dictionary knows the word, remembered per word.
+ * The dictionaries store composed text, so a decomposed token (`scho` plus
+ * U+0308 plus `n`) must be normalized before the lookup. */
 function isCorrect(word: string): boolean {
-  const cached = known.get(word)
+  const key = word.normalize('NFC')
+  const cached = known.get(key)
   if (cached !== undefined) return cached
   const { de, en } = bundled()
-  const correct = de.correct(word) || en.correct(word)
-  known.set(word, correct)
+  const correct = de.correct(key) || en.correct(key)
+  known.set(key, correct)
   return correct
 }
 
 /** The suggestions for one word, computed only when asked for (opening a
  * flagged word), never on every keystroke, and remembered per word. */
 export function suggestFor(word: string): string[] {
-  const cached = suggested.get(word)
+  const key = word.normalize('NFC')
+  const cached = suggested.get(key)
   if (cached) return cached
   const { de, en } = bundled()
-  const merged = mergeSuggestions(de.suggest(word), en.suggest(word), word)
-  suggested.set(word, merged)
+  const merged = mergeSuggestions(de.suggest(key), en.suggest(key), key)
+  suggested.set(key, merged)
   return merged
 }
 

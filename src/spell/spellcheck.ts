@@ -47,7 +47,7 @@ function ensureStyles(): void {
 }
 .spell-mirror .spell-flag { text-decoration: underline wavy var(--danger); text-underline-offset: 2px; }
 .spell-menu {
-  position: absolute; z-index: 2; margin: 4px 0 0; padding: 4px; list-style: none;
+  position: absolute; z-index: 2; margin: 0; padding: 4px; list-style: none;
   min-width: 120px; max-width: 280px; overflow: auto; max-height: 180px;
   background: var(--surface); color: var(--fg);
   border: 1px solid var(--line2); border-radius: 8px;
@@ -56,7 +56,7 @@ function ensureStyles(): void {
 .spell-menu [role='option'] {
   padding: 4px 8px; border-radius: 6px; font-size: 13px; cursor: pointer;
 }
-.spell-menu [role='option'][aria-selected='true'] { background: var(--line); }
+.spell-menu [role='option'][aria-selected='true'] { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .spell-menu .spell-ignore { color: var(--muted); }
 `
   document.head.append(style)
@@ -90,8 +90,12 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   const menu = document.createElement('ul')
   menu.className = 'spell-menu'
   menu.setAttribute('role', 'listbox')
+  menu.setAttribute('aria-label', 'Spelling suggestions')
   menu.id = `spell-menu-${++optionIds}`
   menu.hidden = true
+  input.setAttribute('aria-haspopup', 'listbox')
+  input.setAttribute('aria-autocomplete', 'list')
+  input.setAttribute('aria-expanded', 'false')
 
   // Re-parenting drops focus: remember it first, then restore it (and the
   // selection) for the attachments and bindings that focused the field
@@ -138,6 +142,12 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
       input instanceof HTMLTextAreaElement ? style.whiteSpace || 'pre-wrap' : 'pre'
     mirror.style.overflowWrap = style.overflowWrap
     mirror.style.wordBreak = style.wordBreak
+    // A scrollbar takes width from the field's text but none from the
+    // mirror, which would then wrap lines at a different place: reserve it.
+    const borders =
+      (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0)
+    const scrollbar = Math.max(0, input.offsetWidth - input.clientWidth - borders)
+    mirror.style.paddingRight = `${(parseFloat(style.paddingRight) || 0) + scrollbar}px`
   }
 
   // A bound value can be written without an input event (a late detail
@@ -163,6 +173,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
         close()
         fromModel = null
         render()
+        if (!destroyed) scheduleModel()
       },
     })
   }
@@ -190,9 +201,18 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     active = 0
     menu.hidden = true
     menu.replaceChildren()
-    input.removeAttribute('aria-expanded')
+    input.setAttribute('aria-expanded', 'false')
     input.removeAttribute('aria-activedescendant')
     input.removeAttribute('aria-controls')
+  }
+
+  /** Moves the highlight without rebuilding the menu under the pointer. */
+  function setActive(index: number): void {
+    active = index
+    menu.querySelectorAll<HTMLElement>('[role="option"]').forEach((item, at) => {
+      item.setAttribute('aria-selected', String(at === index))
+    })
+    if (opened) input.setAttribute('aria-activedescendant', `${menu.id}-${index}`)
   }
 
   function renderMenu(): void {
@@ -215,6 +235,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
         item.textContent = option.label
         // Keep focus in the input while clicking the menu.
         item.addEventListener('mousedown', (event) => event.preventDefault())
+        item.addEventListener('mouseenter', () => setActive(index))
         item.addEventListener('click', () => choose(index))
         return item
       }),
@@ -233,8 +254,24 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     // A textarea's flag sits on its own wrapped line; an input has one line.
     const line = input instanceof HTMLTextAreaElement ? (span?.offsetHeight ?? 0) : 0
     const top = span && line ? span.offsetTop - input.scrollTop + line : input.offsetHeight
+
+    // Room decides the side, like the List picker: never taller than what
+    // the window has, and above the field when below is cramped.
+    const gap = 4
+    const margin = 12
+    const box = input.getBoundingClientRect()
+    const roomBelow = innerHeight - box.bottom - gap - margin
+    const roomAbove = box.top - gap - margin
+    const below = !(roomBelow < 120 && roomAbove > roomBelow)
+    menu.style.maxHeight = `${Math.max(0, Math.min(180, below ? roomBelow : roomAbove))}px`
     menu.style.left = `${left}px`
-    menu.style.top = `${input.offsetTop + top}px`
+    if (below) {
+      menu.style.top = `${input.offsetTop + top + gap}px`
+      menu.style.bottom = ''
+    } else {
+      menu.style.top = ''
+      menu.style.bottom = `${field.offsetHeight - input.offsetTop + gap}px`
+    }
   }
 
   function open(flag: Flag): void {
@@ -316,8 +353,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       const count = (opened.suggestions ?? []).length + 1
-      active = (active + (event.key === 'ArrowDown' ? 1 : count - 1)) % count
-      renderMenu()
+      setActive((active + (event.key === 'ArrowDown' ? 1 : count - 1)) % count)
     } else if (event.key === 'Enter') {
       event.preventDefault()
       event.stopPropagation()
@@ -393,6 +429,9 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     window.removeEventListener('resize', onResize)
     close()
     Reflect.deleteProperty(input, 'value')
+    for (const name of ['aria-haspopup', 'aria-autocomplete', 'aria-expanded']) {
+      input.removeAttribute(name)
+    }
     field.replaceWith(input)
   }
 }

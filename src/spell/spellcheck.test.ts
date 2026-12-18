@@ -84,6 +84,28 @@ test('a textarea is checked and accepts suggestions too', () => {
   expect(input.value).toBe(`Das ${replacement} Haus`)
 })
 
+test('the field exposes combobox semantics with the menu', () => {
+  const { input } = field('recieve')
+  // It stays a textbox: a combobox role here would fight the field's own.
+  expect(input.getAttribute('role')).toBeNull()
+  expect(input.getAttribute('aria-haspopup')).toBe('listbox')
+  expect(input.getAttribute('aria-expanded')).toBe('false')
+  open(input)
+  expect(input.getAttribute('aria-expanded')).toBe('true')
+  expect(input.getAttribute('aria-controls')).toBe(menu(input).id)
+  expect(menu(input).getAttribute('aria-label')).toBe('Spelling suggestions')
+})
+
+test('pointing at an option makes it active without rebuilding', () => {
+  const { input } = field('recieve')
+  open(input)
+  const [first, second] = [...menu(input).querySelectorAll('[role="option"]')] as HTMLElement[]
+  second.dispatchEvent(new MouseEvent('mouseenter'))
+  expect(second.getAttribute('aria-selected')).toBe('true')
+  expect(first.getAttribute('aria-selected')).toBe('false')
+  expect(input.getAttribute('aria-activedescendant')).toBe(second.id)
+})
+
 test('a value written by a binding is underlined without an input event', () => {
   const { input } = field('')
   input.value = 'recieve'
@@ -121,6 +143,22 @@ test('Enter during IME composition does not accept a suggestion', () => {
     new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }),
   )
   expect(input.value).toBe('recieve')
+})
+
+test('a programmatic write schedules a model check too', async () => {
+  vi.useFakeTimers()
+  let calls = 0
+  mockIPC(() => {
+    calls++
+    return null
+  })
+  const { input } = field('recieve')
+  await vi.advanceTimersByTimeAsync(400)
+  expect(calls).toBe(1)
+
+  input.value = 'recieve x'
+  await vi.advanceTimersByTimeAsync(400)
+  expect(calls).toBe(2)
 })
 
 test('closing the field stops a queued model check', async () => {
