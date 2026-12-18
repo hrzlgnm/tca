@@ -1772,6 +1772,12 @@ pub fn update_event(
             Write::Fields
         },
     )?;
+    // A Calendar move is whole-Event: its scope is never narrowed.
+    let scope = if moving_to.is_none() {
+        card_scope(&local, id, scope, context.is_invitation(&local))
+    } else {
+        scope
+    };
     let was_all_day = local.event.is_all_day();
     let all_day = fields.all_day.unwrap_or(was_all_day);
     let switching = all_day != was_all_day;
@@ -2348,6 +2354,9 @@ pub fn delete_event(
             "an Invitation is deleted whole, not by Occurrence",
         ));
     }
+    // A retained Override is deleted as its own component, never as the
+    // former Primary beside it.
+    let scope = card_scope(&local, id, scope, invitation);
     let around = find_placed(&local, id, &display)
         .and_then(|placed| match placed.occurrence.when {
             When::Timed { start, .. } => Some(start.as_second()),
@@ -3046,7 +3055,14 @@ fn editable(
             ));
         }
     }
-    if scope != Scope::All && (id.recurrence_id.is_none() || !local.event.is_series()) {
+    if scope != Scope::All && id.recurrence_id.is_none() {
+        return Err(ApiError::validation(
+            "that scope applies to one Occurrence of a Series",
+        ));
+    }
+    // A resource that no longer repeats has no following Occurrences to
+    // split at, though a retained Override is still "this one".
+    if scope == Scope::ThisAndFollowing && !local.event.is_series() {
         return Err(ApiError::validation(
             "that scope applies to one Occurrence of a Series",
         ));
@@ -3085,6 +3101,18 @@ fn writable(calendar: &StoredCalendar) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+/// The scope a card really reaches: a retained Override (a card of a
+/// resource that no longer repeats) is its own component, so the "all" a
+/// non-Series UI sends means "this one" for it, never the former Primary.
+/// An Invitation is the organizer's and stays whole.
+fn card_scope(local: &LocalEvent, id: &OccurrenceId, scope: Scope, invitation: bool) -> Scope {
+    if !invitation && id.recurrence_id.is_some() && !local.event.is_series() {
+        Scope::ThisOne
+    } else {
+        scope
+    }
 }
 
 fn whole(local: &LocalEvent) -> Target {

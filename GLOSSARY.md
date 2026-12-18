@@ -69,7 +69,7 @@ One concrete instance of an Event in time; a one-off Event has exactly one.
 _Avoid_: Instance, slot
 
 **Override**:
-An Occurrence of a Series whose details were changed individually.
+An Occurrence of a Series whose details were changed individually. When the Series' rule is removed, its Overrides stay in the resource as Events of their own.
 _Avoid_: Exception, detached instance
 
 **Display zone**:

@@ -405,13 +405,21 @@ impl Intent {
                     && (changes.times.is_none() || !event.has_dangling_identities())
             }
             Self::Exclude { recurrence_id } => {
-                // Excluded and Override gone: an EXDATE beside a live
-                // Override does not settle the delete (the Override
-                // would still show).
                 let mut probe = event.clone();
-                probe.drop_override(recurrence_id).is_ok()
-                    && event.excludes_occurrence(recurrence_id)
-                    && probe.to_bytes() == event.to_bytes()
+                if probe.drop_override(recurrence_id).is_err() {
+                    return false;
+                }
+                let dropped = probe.to_bytes() != event.to_bytes();
+                if event.is_series() {
+                    // Excluded and Override gone: an EXDATE beside a live
+                    // Override does not settle the delete (the Override
+                    // would still show).
+                    event.excludes_occurrence(recurrence_id) && !dropped
+                } else {
+                    // No rule to exclude from: the component's absence is
+                    // the whole delete, whether just dropped or already gone.
+                    !dropped
+                }
             }
             // A resend asks for delivery, which a read-back cannot show:
             // the stored answer proves nothing about it.

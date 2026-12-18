@@ -1940,8 +1940,11 @@
     }
     closePopover()
     // An Invitation is the organizer's Series: the whole resource goes,
-    // never a scope that would rewrite their Event.
-    if (occurrence.isInvitation || !occurrence.isSeries) return run('all')
+    // never a scope that would rewrite their Event. A retained Override
+    // (a card of its own in a resource that no longer repeats) goes alone;
+    // the former Primary stays.
+    if (occurrence.isInvitation) return run('all')
+    if (!occurrence.isSeries) return run(occurrence.isOverride ? 'thisOne' : 'all')
     anchorOf = cardElement(occurrence)
     asking = {
       occurrence,

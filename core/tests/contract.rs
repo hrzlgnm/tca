@@ -62,6 +62,28 @@ SUMMARY:Weekly (moved)\r\n\
 END:VEVENT\r\n\
 END:VCALENDAR\r\n";
 
+/// A resource that no longer repeats: a Primary plus the Override its
+/// former rule left behind, both showing as cards of their own.
+const RETAINED: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\n\
+UID:retained@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\n\
+DTEND:20261215T110000Z\r\n\
+SUMMARY:Former series\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:retained@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261222T100000Z\r\n\
+DTSTART:20261222T113000Z\r\n\
+DTEND:20261222T123000Z\r\n\
+SUMMARY:Retained override\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
 /// An Invitation from someone else to `me@example.org`, still unanswered,
 /// in New York time.
 const INVITE: &str = "BEGIN:VCALENDAR\r\n\
@@ -4200,6 +4222,63 @@ fn this_one_delete_excludes_the_occurrence_and_drops_its_override() {
     let detail = contract::get_occurrence(&f.store, &occurrence, "UTC").unwrap_err();
     assert_eq!(detail.kind, ErrorKind::NotFound);
     assert_eq!(weekly_titles(&f, f.cal).len(), 3);
+}
+
+#[test]
+fn a_retained_override_is_edited_and_deleted_as_its_own_component() {
+    let mut f = fixture();
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/retained.ics",
+            Some("\"1\""),
+            RETAINED.as_bytes(),
+        )
+        .unwrap();
+    let read = |f: &Fixture, recurrence: Option<&str>| {
+        json_of(
+            contract::get_occurrence(&f.store, &id(f.cal, "retained@tca", recurrence), "UTC")
+                .unwrap(),
+        )["occurrence"]
+            .clone()
+    };
+    let primary = read(&f, None);
+    let one = read(&f, Some("20261222T100000Z"));
+    assert_eq!(primary["title"], "Former series");
+    assert_eq!(one["title"], "Retained override");
+    // Both are single cards of a resource that no longer repeats.
+    assert_eq!(primary["isSeries"], false);
+    assert_eq!(one["isSeries"], false);
+    assert_eq!(one["isOverride"], true);
+
+    // The card's own edit (the UI sends "all" for a non-Series) writes
+    // only its VEVENT.
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "retained@tca", Some("20261222T100000Z")),
+        &fields(Some("Renamed"), None, None),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(read(&f, Some("20261222T100000Z"))["title"], "Renamed");
+    assert_eq!(read(&f, None)["title"], "Former series");
+
+    // And deleting it takes only that component, never the former Primary.
+    contract::delete_event(
+        &mut f.store,
+        &id(f.cal, "retained@tca", Some("20261222T100000Z")),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let gone = contract::get_occurrence(
+        &f.store,
+        &id(f.cal, "retained@tca", Some("20261222T100000Z")),
+        "UTC",
+    );
+    assert_eq!(gone.unwrap_err().kind, ErrorKind::NotFound);
+    assert_eq!(read(&f, None)["title"], "Former series");
 }
 
 #[test]
