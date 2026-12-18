@@ -270,7 +270,7 @@ fn plan(
             unsettled: None,
         };
     };
-    let Ok(reminders) = source.due_in(from, to) else {
+    let Ok(reminders) = source.due_in_ending_by(from, to, to.min(Timestamp::now())) else {
         return Tick {
             next: None,
             unsettled: None,
