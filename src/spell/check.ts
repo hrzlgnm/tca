@@ -206,14 +206,17 @@ export function dedupeSuggestions(suggestions: string[]): string[] {
   return kept
 }
 
-/** A correction in the casing the user typed: ALL CAPS, Capitalised or plain. */
+/** A correction in the casing the user typed: ALL CAPS, Capitalised or plain.
+ * Only letters count: punctuation around a word is not a capital. */
 export function matchCase(suggestion: string, word: string): string {
   if (!suggestion) return suggestion
-  if (word === word.toLocaleUpperCase() && word !== word.toLocaleLowerCase()) {
-    return suggestion.toLocaleUpperCase()
-  }
-  const rest = word.slice(1)
-  if (word[0] === word[0].toLocaleUpperCase() && rest === rest.toLocaleLowerCase() && rest !== '') {
+  const letters = [...word].filter((character) => /\p{L}/u.test(character))
+  if (!letters.length) return suggestion
+  const upper = (character: string) =>
+    character === character.toLocaleUpperCase() && character !== character.toLocaleLowerCase()
+  const lower = (character: string) => character === character.toLocaleLowerCase()
+  if (letters.every(upper)) return suggestion.toLocaleUpperCase()
+  if (upper(letters[0]) && letters.slice(1).every(lower)) {
     return suggestion[0].toLocaleUpperCase() + suggestion.slice(1)
   }
   return suggestion

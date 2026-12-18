@@ -260,7 +260,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
         item.setAttribute('aria-selected', String(index === active))
         if (option.ignore) item.className = 'spell-ignore'
         // A stable identity: a suggestion may literally read "Ignore".
-        item.dataset.choice = option.ignore ? '\u0000ignore' : option.label
+        item.dataset.choice = option.ignore ? '\u0000ignore' : option.label.toLocaleLowerCase()
         item.textContent = option.label
         // Keep focus in the input while clicking the menu.
         item.addEventListener('mousedown', (event) => event.preventDefault())

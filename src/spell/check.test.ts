@@ -88,6 +88,11 @@ test('German suggestions come first, de-duplicated case-insensitively, then Engl
   ])
 })
 
+test('punctuation around a word does not make it capitalised', () => {
+  expect(mergeSuggestions([], ['receive'], "'qwertz")).toEqual(['receive'])
+  expect(mergeSuggestions([], ['receive'], "'RECIEVE")).toEqual(['RECEIVE'])
+})
+
 test('suggestions are capped and cased like the typed word', () => {
   const many = ['one', 'two', 'three', 'four', 'five', 'six', 'seven']
   expect(mergeSuggestions(many, [], 'qwertz')).toHaveLength(6)
