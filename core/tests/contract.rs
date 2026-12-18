@@ -490,6 +490,81 @@ fn look_ahead_reports_the_earliest_of_several_reminders() {
 }
 
 #[test]
+fn look_ahead_still_wakes_for_a_trigger_whose_event_ends_soon_after_it() {
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\n\
+    VERSION:2.0\r\n\
+    PRODID:-//tca//tests//EN\r\n\
+    BEGIN:VEVENT\r\n\
+    UID:short@tca\r\n\
+    DTSTAMP:20261201T000000Z\r\n\
+    DTSTART:20261214T100000Z\r\n\
+    DTEND:20261214T100005Z\r\n\
+    SUMMARY:Short\r\n\
+    BEGIN:VALARM\r\n\
+    ACTION:DISPLAY\r\n\
+    DESCRIPTION:Reminder\r\n\
+    TRIGGER:PT0S\r\n\
+    END:VALARM\r\n\
+    END:VEVENT\r\n\
+    END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/short.ics",
+            Some("\"2\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    // The Event ends 5 s after its trigger, inside the look-ahead: the
+    // trigger is still upcoming, because it would be delivered at 10:00:00.
+    assert_eq!(
+        upcoming(&f, "2026-12-14T09:59:59Z", "2026-12-14T10:00:15Z"),
+        Some("2026-12-14T10:00:00Z".into())
+    );
+}
+
+#[test]
+fn a_snooze_deadline_at_the_window_end_suppresses_the_original_firing() {
+    let f = reminder_fixture();
+    // Snooze the 09:50 Reminder to 09:50:01, exactly the end of the window
+    // that still contains its original trigger.
+    contract::snooze_reminder(
+        &f.store,
+        f.cal.raw(),
+        "reminder@tca",
+        None,
+        "2026-12-14T09:50:00Z",
+        "2026-12-14T09:50:01Z",
+    )
+    .unwrap();
+    let from: jiff::Timestamp = "2026-12-14T09:49:59Z".parse().unwrap();
+    let to: jiff::Timestamp = "2026-12-14T09:50:01Z".parse().unwrap();
+    let source = contract::ReminderSource::read(
+        &f.store,
+        "2026-12-14T09:49:59Z",
+        "2026-12-14T09:50:01Z",
+        "UTC",
+    )
+    .unwrap();
+    // Neither the original firing (before its Snooze deadline)...
+    assert!(source.due_in(from, to).unwrap().is_empty());
+    // ...nor lost: the Snooze is delivered once the window reaches it.
+    let from: jiff::Timestamp = "2026-12-14T09:50:01Z".parse().unwrap();
+    let to: jiff::Timestamp = "2026-12-14T09:50:02Z".parse().unwrap();
+    let source = contract::ReminderSource::read(
+        &f.store,
+        "2026-12-14T09:50:00Z",
+        "2026-12-14T09:50:02Z",
+        "UTC",
+    )
+    .unwrap();
+    let planned = source.due_in(from, to).unwrap();
+    assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0].trigger_at, "2026-12-14T09:50:00Z");
+}
+
+#[test]
 fn reminder_only_edits_are_refused_on_a_read_only_calendar() {
     let mut f = fixture();
     f.store.set_calendar_read_only(f.cal, true).unwrap();

@@ -780,6 +780,20 @@ impl ReminderSource {
     /// once for the look-ahead that decides when to wake next. The range
     /// must lie within the one the source was read for.
     pub fn due_in(&self, from: Timestamp, to: Timestamp) -> Result<Vec<ReminderView>, ApiError> {
+        self.plan_in(from, to, to)
+    }
+
+    /// `due_in` with a separate Event expiry: `[from, to)` selects the
+    /// Reminders, while `expires_at` decides which Events count as over. The
+    /// delivery pass expires at its window end; the look-ahead passes its
+    /// start, so an Event ending within the look-ahead does not hide a
+    /// trigger that would still be delivered at its own second.
+    fn plan_in(
+        &self,
+        from: Timestamp,
+        to: Timestamp,
+        expires_at: Timestamp,
+    ) -> Result<Vec<ReminderView>, ApiError> {
         let display = self.display.clone();
 
         let mut addresses = HashMap::new();
@@ -837,7 +851,7 @@ impl ReminderSource {
             }
             let span = reminder_span(local, recurrence_id, &display, from, to);
             if let Some((_, end)) = span {
-                if end <= to {
+                if end <= expires_at {
                     continue;
                 }
             } else if local
@@ -917,14 +931,17 @@ impl ReminderSource {
                         "snooze"
                             if action
                                 .snooze_until
-                                .is_some_and(|until| until > to.as_second()) =>
+                                .is_some_and(|until| until >= to.as_second()) =>
                         {
                             continue;
                         }
                         _ => {}
                     }
                 }
-                if firing.end_at.is_some_and(|end| end <= to.as_second()) {
+                if firing
+                    .end_at
+                    .is_some_and(|end| end <= expires_at.as_second())
+                {
                     continue;
                 }
                 let key = (
@@ -998,7 +1015,7 @@ impl ReminderSource {
                             "snooze"
                                 if action
                                     .snooze_until
-                                    .is_some_and(|until| until > to.as_second()) =>
+                                    .is_some_and(|until| until >= to.as_second()) =>
                             {
                                 continue;
                             }
@@ -1010,7 +1027,7 @@ impl ReminderSource {
                     // keeps a long plan from expanding the same Event five times.
                     let span = reminder_span(local, recurrence_id, &display, from, to);
                     if let Some((_, end)) = span
-                        && end <= to
+                        && end <= expires_at
                     {
                         continue;
                     }
@@ -1049,7 +1066,7 @@ impl ReminderSource {
     /// this, capped at its refresh interval.
     pub fn upcoming(&self, from: Timestamp, to: Timestamp) -> Result<Option<Timestamp>, ApiError> {
         let mut earliest: Option<Timestamp> = None;
-        for reminder in self.due_in(from, to)? {
+        for reminder in self.plan_in(from, to, from)? {
             let at = match self.delivered_snooze(&reminder) {
                 Some(until) => Timestamp::from_second(until).ok(),
                 None => reminder.trigger_at.parse::<Timestamp>().ok(),
