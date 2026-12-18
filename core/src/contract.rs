@@ -984,7 +984,7 @@ pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiErro
     // whole Series: spread them over the available cores. The final sort
     // keeps the answer in time order whatever the chunking.
     let events: Vec<LocalEvent> = store
-        .local_events()?
+        .local_events_in(window.clone())?
         .into_iter()
         .filter(|local| query.calendar_ids.contains(&local.calendar.raw()))
         .collect();
