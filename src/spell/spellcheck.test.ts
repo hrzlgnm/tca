@@ -270,6 +270,21 @@ test('a model answer does not change the option already selected', async () => {
   expect(menu(input).querySelector('[aria-selected="true"]')?.textContent).toBe(chosen)
 })
 
+test('the Ignore row stays selected when the answer arrives', async () => {
+  vi.useFakeTimers()
+  let resolveModel: ((answer: unknown) => void) | undefined
+  mockIPC(() => new Promise((resolve) => (resolveModel = resolve)))
+  const { input } = field('recieve')
+  await vi.advanceTimersByTimeAsync(400)
+  open(input)
+  // Up from the first suggestion wraps to the trailing Ignore row.
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+  expect(menu(input).querySelector('[aria-selected="true"]')?.textContent).toBe('Ignore')
+  resolveModel?.([{ start: 0, end: 7, replacement: 'receive' }])
+  await vi.advanceTimersByTimeAsync(0)
+  expect(menu(input).querySelector('[aria-selected="true"]')?.textContent).toBe('Ignore')
+})
+
 test('a model replacement is cased like the typed word', async () => {
   vi.useFakeTimers()
   mockIPC(() => [{ start: 0, end: 7, replacement: 'receive' }])

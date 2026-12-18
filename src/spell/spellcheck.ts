@@ -259,6 +259,8 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
         item.setAttribute('role', 'option')
         item.setAttribute('aria-selected', String(index === active))
         if (option.ignore) item.className = 'spell-ignore'
+        // A stable identity: a suggestion may literally read "Ignore".
+        item.dataset.choice = option.ignore ? '\u0000ignore' : option.label
         item.textContent = option.label
         // Keep focus in the input while clicking the menu.
         item.addEventListener('mousedown', (event) => event.preventDefault())
@@ -430,12 +432,14 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
       if (opened) {
         if (stillOpen) {
           // The answer may change the options under the open menu, but not
-          // the suggestion the user already picked: keep it by its text.
-          const chosen = menu.querySelector('[aria-selected="true"]')?.textContent
+          // the suggestion the user already picked: keep it by its identity,
+          // or its old index clamped when it is gone.
+          const chosen = menu.querySelector<HTMLElement>('[aria-selected="true"]')?.dataset.choice
+          const chosenIndex = active
           open(stillOpen)
           const rows = [...menu.querySelectorAll<HTMLElement>('[role="option"]')]
-          const kept = rows.findIndex((row) => row.textContent === chosen)
-          setActive(kept >= 0 ? kept : Math.min(active, rows.length - 1))
+          const kept = rows.findIndex((row) => row.dataset.choice === chosen)
+          setActive(kept >= 0 ? kept : Math.min(chosenIndex, rows.length - 1))
         } else {
           close()
         }
