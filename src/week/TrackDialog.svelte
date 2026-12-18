@@ -1002,6 +1002,7 @@
       return
     }
     const previous = showHiddenCustomers
+    const hadFocus = document.activeElement === input
     hiddenLoading = true
     showHiddenError = null
     // Show the user's ask at once: the box stays as they set it while the
@@ -1034,6 +1035,12 @@
       hiddenLoading = false
       // A failed read leaves the list as it was: the box must say so too.
       input.checked = showHiddenCustomers
+      // Disabling the focused box dropped focus to the page: give it back
+      // once the read settles, unless the user moved focus deliberately.
+      if (hadFocus)
+        void tick().then(() => {
+          if (document.activeElement === document.body) input.focus()
+        })
     }
   }
 
@@ -1291,7 +1298,7 @@
           {#each options as option, i (option.id ?? 'none')}
             <li>
               <button type="button" class:first={i === 0} onclick={() => pick(option.id)}>
-                {option.name}{#if option.hidden}<span class="muted"> · hidden</span>{/if}
+                {option.name}{#if option.hidden}<span> · hidden</span>{/if}
               </button>
             </li>
           {:else}

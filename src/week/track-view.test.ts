@@ -678,6 +678,7 @@ test('the reveal option waits for its list read (#254)', async () => {
   let release!: () => void
   served.pickersGate = new Promise<void>((resolve) => (release = resolve))
   try {
+    ;(toggle as HTMLElement).focus()
     await fireEvent.click(toggle)
     await waitFor(() => expect((toggle as HTMLInputElement).disabled).toBe(true))
     // Still checked while loading: the box shows what the user asked for.
@@ -686,6 +687,8 @@ test('the reveal option waits for its list read (#254)', async () => {
     release()
   }
   await waitFor(() => expect((toggle as HTMLInputElement).disabled).toBe(false))
+  // The disabled box lost focus; it comes back once the read settles.
+  await waitFor(() => expect(document.activeElement).toBe(toggle))
   expect(await screen.findByRole('button', { name: /Acme.*hidden/ })).toBeTruthy()
 })
 
