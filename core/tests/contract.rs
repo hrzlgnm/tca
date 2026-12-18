@@ -4224,12 +4224,8 @@ fn a_retained_override_is_edited_and_deleted_as_its_own_component() {
         .unwrap();
     let read = |f: &Fixture, recurrence: Option<&str>| {
         json_of(
-            contract::get_occurrence(
-                &f.store,
-                &id(f.cal, "retained@tca", recurrence),
-                "UTC",
-            )
-            .unwrap(),
+            contract::get_occurrence(&f.store, &id(f.cal, "retained@tca", recurrence), "UTC")
+                .unwrap(),
         )["occurrence"]
             .clone()
     };

@@ -2654,7 +2654,9 @@ impl EventResource {
     /// "This one" (decision #8): the fields land on the Occurrence's
     /// Override, created from the Primary when it has none yet. A new
     /// Override starts at the Occurrence's own times, so a title-only
-    /// edit does not move it to the Series' first Occurrence.
+    /// edit does not move it to the Series' first Occurrence. A resource
+    /// that no longer repeats keeps its Overrides as Events of their own:
+    /// an existing one is edited, but none is made from the Primary.
     pub fn apply_override(
         &mut self,
         recurrence_id: &str,
@@ -2856,18 +2858,18 @@ impl EventResource {
         })
     }
 
-    /// "This one" deleted (decision #8): any Override for the Occurrence
-    /// goes and the Primary excludes it. Excluding twice adds one EXDATE.
+    /// "This one" deleted (decision #8): on a Series any Override for the
+    /// Occurrence goes and the Primary excludes it; excluding twice adds one
+    /// EXDATE. A resource that no longer repeats has no rule to exclude from:
+    /// only the Override component goes, leaving the former Primary, and
+    /// repeating the delete changes nothing more.
     pub fn exclude_occurrence(&mut self, recurrence_id: &str) -> Result<(), EditError> {
         if !self.is_series() {
             // A resource that no longer repeats keeps its Overrides as Events
             // of their own: deleting one card removes that component only,
-            // leaving the former Primary. There is no rule to exclude it from.
+            // leaving the former Primary.
             let mut probe = self.clone();
             probe.drop_override(recurrence_id)?;
-            if probe.to_bytes() == self.to_bytes() {
-                return Err(EditError::OccurrenceGone);
-            }
             *self = probe;
             return Ok(());
         }

@@ -2075,6 +2075,29 @@ DTEND:20261216T110000Z\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 }
 
 #[test]
+fn a_retained_overrides_delete_holds_only_once_its_component_is_gone() {
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:kept@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\nSUMMARY:Kept\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:kept@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T113000Z\r\n\
+DTEND:20261222T123000Z\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let intent = Intent::Exclude {
+        recurrence_id: "20261222T100000Z".into(),
+    };
+    let mut event = EventResource::parse(raw).unwrap();
+    // Still there: the delete has not happened.
+    assert!(!intent.holds_in(&event));
+    event.exclude_occurrence("20261222T100000Z").unwrap();
+    // The Override is gone and the Primary stays: the delete holds, and
+    // repeating it changes nothing more.
+    assert_eq!(event.summary().as_deref(), Some("Kept"));
+    assert!(intent.holds_in(&event));
+    event.exclude_occurrence("20261222T100000Z").unwrap();
+    assert!(intent.holds_in(&event));
+}
+
+#[test]
 fn a_this_one_edit_creates_an_override_at_the_occurrences_own_times() {
     let mut event = fixture("weekly-timed-series.ics");
     event
