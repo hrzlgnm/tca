@@ -236,16 +236,30 @@
   // refreshed list lands, so a second pick can't be compared against the
   // stale colour and silently discarded.
   let colorPending = $state<ReadonlySet<number>>(new Set())
-  const pickColor = (calendar: CalendarView, color: string) => {
-    if (color === calendar.color || colorPending.has(calendar.id)) return
+  // A colour is one opaque hex value: the presets are only swatches for it.
+  // Compared case-insensitively because the core stores lowercase, so an
+  // older uppercase value still marks its preset.
+  const sameColor = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase()
+  const isPreset = (color: string | undefined) =>
+    CALENDAR_COLORS.some((swatch) => sameColor(color, swatch.hex))
+  const pickColor = (calendar: CalendarView, color: string, input?: HTMLInputElement) => {
+    if (sameColor(calendar.color, color) || colorPending.has(calendar.id)) {
+      // A native picker keeps the value it was given: put the stored one back.
+      if (input) input.value = calendar.color
+      return
+    }
     colorPending = new Set(colorPending).add(calendar.id)
+    // Optimistic: the pick shows at once. The refresh below has the last
+    // word, and a failed save puts the stored colour back.
+    const previous = calendar.color
+    calendars = calendars.map((c) => (c.id === calendar.id ? { ...c, color } : c))
     return run(async () => {
       try {
         await setCalendarColor(calendar.id, color)
-        // Show the saved colour at once: the refresh below can be
-        // superseded or fail, and a stale colour would make the next
-        // pick of the displayed one a silent no-op.
-        calendars = calendars.map((c) => (c.id === calendar.id ? { ...c, color } : c))
+      } catch (err) {
+        calendars = calendars.map((c) => (c.id === calendar.id ? { ...c, color: previous } : c))
+        if (input) input.value = previous
+        throw err
       } finally {
         await refresh()
         const pending = new Set(colorPending)
@@ -269,24 +283,45 @@
     new Map(categoryColors.map((one) => [one.name.toLowerCase(), one.color])),
   )
   let categoryPending = $state<ReadonlySet<string>>(new Set())
-  const pickCategoryColor = (category: string, color: string | null) => {
+  // A Category without a colour still needs a value for the native picker.
+  const NEUTRAL_COLOR = '#808080'
+  const pickCategoryColor = (category: string, color: string | null, input?: HTMLInputElement) => {
     const key = category.toLowerCase()
-    if (categoryPending.has(key)) return
-    if ((categoryColorOf.get(key) ?? null) === color) return
+    const had = categoryColorOf.has(key)
+    const stored = categoryColorOf.get(key) ?? null
+    // A native picker keeps the value it was given: put the stored one back.
+    const reset = () => {
+      if (input) input.value = stored ?? NEUTRAL_COLOR
+    }
+    if (categoryPending.has(key)) {
+      reset()
+      return
+    }
+    if (sameColor(stored ?? undefined, color ?? '') || (color === null && stored === null)) {
+      reset()
+      return
+    }
     categoryPending = new Set(categoryPending).add(key)
+    // Optimistic: the pick shows at once, and a failed save puts the
+    // stored colour back (the refresh below has the last word either way).
+    const show = (value: string | null) => {
+      categoryColors =
+        value === null
+          ? categoryColors.filter((one) => one.name.toLowerCase() !== key)
+          : had
+            ? categoryColors.map((one) =>
+                one.name.toLowerCase() === key ? { ...one, color: value } : one,
+              )
+            : [...categoryColors, { name: category, color: value }]
+    }
+    show(color)
     return run(async () => {
       try {
         await setCategoryColor(category, color)
-        // As with Calendar colours, show the pick at once; the refresh has
-        // the last word.
-        categoryColors =
-          color === null
-            ? categoryColors.filter((one) => one.name.toLowerCase() !== key)
-            : categoryColorOf.has(key)
-              ? categoryColors.map((one) =>
-                  one.name.toLowerCase() === key ? { ...one, color } : one,
-                )
-              : [...categoryColors, { name: category, color }]
+      } catch (err) {
+        show(stored)
+        reset()
+        throw err
       } finally {
         await refresh()
         const pending = new Set(categoryPending)
@@ -360,11 +395,23 @@
                         style="--swatch:{swatch.hex}"
                         aria-label={`Use colour ${swatch.name} for ${calendar.name}`}
                         title={swatch.name}
-                        aria-pressed={calendar.color === swatch.hex}
+                        aria-pressed={sameColor(calendar.color, swatch.hex)}
                         aria-disabled={colorPending.has(calendar.id)}
                         onclick={() => pickColor(calendar, swatch.hex)}
                       ></button>
                     {/each}
+                    <input
+                      type="color"
+                      class="custom"
+                      class:active={!isPreset(calendar.color)}
+                      aria-label={`Custom colour for ${calendar.name}`}
+                      title="Custom colour"
+                      value={calendar.color}
+                      aria-current={!isPreset(calendar.color) ? 'true' : undefined}
+                      aria-disabled={colorPending.has(calendar.id)}
+                      onchange={(event) =>
+                        pickColor(calendar, event.currentTarget.value, event.currentTarget)}
+                    />
                   </div>
                 {/if}
               </li>
@@ -414,11 +461,25 @@
                   style="--swatch:{swatch.hex}"
                   aria-label={`Use colour ${swatch.name} for ${category}`}
                   title={swatch.name}
-                  aria-pressed={categoryColorOf.get(key) === swatch.hex}
+                  aria-pressed={sameColor(categoryColorOf.get(key), swatch.hex)}
                   aria-disabled={categoryPending.has(key)}
                   onclick={() => pickCategoryColor(category, swatch.hex)}
                 ></button>
               {/each}
+              <input
+                type="color"
+                class="custom"
+                class:active={categoryColorOf.has(key) && !isPreset(categoryColorOf.get(key))}
+                aria-label={`Custom colour for ${category}`}
+                title="Custom colour"
+                value={categoryColorOf.get(key) ?? NEUTRAL_COLOR}
+                aria-current={categoryColorOf.has(key) && !isPreset(categoryColorOf.get(key))
+                  ? 'true'
+                  : undefined}
+                aria-disabled={categoryPending.has(key)}
+                onchange={(event) =>
+                  pickCategoryColor(category, event.currentTarget.value, event.currentTarget)}
+              />
               <button
                 type="button"
                 class="none"
@@ -627,6 +688,38 @@
   .swatches button.none[aria-pressed='true'] {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+  /* The custom picker: a native colour well sized like the preset dots. */
+  .swatches input[type='color'] {
+    flex: 0 0 24px;
+    width: 24px;
+    height: 24px;
+    box-sizing: border-box;
+    padding: 0;
+    border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+    border-radius: 50%;
+    background: transparent;
+    cursor: pointer;
+  }
+  .swatches input[type='color']::-webkit-color-swatch-wrapper {
+    padding: 0;
+  }
+  .swatches input[type='color']::-webkit-color-swatch {
+    border: 0;
+    border-radius: 50%;
+  }
+  .swatches input[type='color']::-moz-color-swatch {
+    border: 0;
+    border-radius: 50%;
+  }
+  .swatches input[type='color'].active,
+  .swatches input[type='color']:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .swatches input[type='color'][aria-disabled='true'] {
+    opacity: 0.5;
+    cursor: default;
   }
   .categories {
     margin-top: 1.5rem;

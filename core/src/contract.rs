@@ -23,9 +23,9 @@ use crate::{
     ical::{Changes, Edit, EditError, EventResource, Kind, Placed, When},
     pending::{self, PendingError},
     store::{
-        CALENDAR_COLORS, CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError,
-        StoredAbsence, StoredAccount, StoredCalendar, StoredReminderAction,
-        StoredTimeCustomerColor, StoredTimeEntry, Target,
+        CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError, StoredAbsence,
+        StoredAccount, StoredCalendar, StoredReminderAction, StoredTimeCustomerColor,
+        StoredTimeEntry, Target,
     },
 };
 
@@ -2372,17 +2372,29 @@ pub fn get_sync_status(store: &Store) -> Result<SyncStatus, ApiError> {
     Ok(status)
 }
 
+/// The one colour validator for Calendar and Category colours: an opaque
+/// `#rrggbb` hex value, case-insensitive, normalized to lowercase before it
+/// is stored. The preset palette is only a UI convenience, not a limit.
+fn normalized_color(color: &str) -> Option<String> {
+    let hex = color.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("#{}", hex.to_ascii_lowercase()))
+}
+
+/// The validation error both colour commands share.
+fn invalid_color() -> ApiError {
+    ApiError::validation("a colour is one opaque hex value like #6e56cf")
+}
+
 /// Sets a Calendar's stored colour (the user picked it in the legend).
 /// Colour is a local display preference: a read-only Calendar may be
 /// recoloured, but a gone Calendar's colour can't change.
 pub fn set_calendar_color(store: &Store, calendar_id: i64, color: &str) -> Result<(), ApiError> {
-    if !CALENDAR_COLORS.contains(&color) {
-        return Err(ApiError::validation(
-            "that colour is not one of the Calendar colours",
-        ));
-    }
+    let color = normalized_color(color).ok_or_else(invalid_color)?;
     let calendar = live_calendar(store, calendar_id)?;
-    store.set_calendar_color(calendar, color)?;
+    store.set_calendar_color(calendar, &color)?;
     Ok(())
 }
 
@@ -2413,11 +2425,7 @@ pub fn set_category_color(
     }
     match color {
         Some(color) => {
-            if !CALENDAR_COLORS.contains(&color.as_str()) {
-                return Err(ApiError::validation(
-                    "that colour is not one of the Calendar colours",
-                ));
-            }
+            let color = normalized_color(&color).ok_or_else(invalid_color)?;
             store.set_category_color(name, &color)?;
         }
         None => {

@@ -37,7 +37,7 @@ A free-text label an Event carries, as the iCalendar CATEGORIES property stores 
 _Avoid_: Tag, label
 
 **Category colour**:
-A local display preference mapping a Category to one of the Calendar colour swatches. Never written to the server, and global across Accounts and Calendars, so the same Category looks the same everywhere.
+A local display preference mapping a Category to a colour: one of the Calendar colour swatches, or any custom opaque hex value picked in Accounts. Never written to the server, and global across Accounts and Calendars, so the same Category looks the same everywhere.
 _Avoid_: Tag colour, label colour
 
 **Series**:

@@ -656,6 +656,16 @@ test('Read-only and Disabled Calendars keep colour choices, gone Calendars have 
   await vi.waitFor(() =>
     expect(calls).toContainEqual(['set_calendar_color', { calendarId: 2, color: '#d98a0b' }]),
   )
+  // The custom picker is a local display preference too: read-only is fine.
+  await fireEvent.change(
+    within(screen.getByRole('group', { name: 'Colour of Shared' })).getByLabelText(
+      'Custom colour for Shared',
+    ),
+    { target: { value: '#123456' } },
+  )
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(['set_calendar_color', { calendarId: 1, color: '#123456' }]),
+  )
 })
 
 test('a Calendar keeps its swatches disabled while its colour save is in flight', async () => {
@@ -695,7 +705,13 @@ test('a Calendar keeps its swatches disabled while its colour save is in flight'
         .getAttribute('aria-pressed'),
     ).toBe('true'),
   )
-  expect((await swatch('Use colour Violet for Work')).getAttribute('aria-disabled')).toBe('false')
+  await vi.waitFor(() =>
+    expect(
+      within(screen.getByRole('group', { name: 'Colour of Work' }))
+        .getByRole('button', { name: 'Use colour Violet for Work' })
+        .getAttribute('aria-disabled'),
+    ).toBe('false'),
+  )
 })
 
 test('a saved colour stays shown when the refreshed list fails', async () => {
@@ -745,6 +761,91 @@ test('a failed colour save is reported and the stored colour stays selected', as
       })
       .getAttribute('aria-pressed'),
   ).toBe('true')
+})
+
+test('a custom Calendar colour is active when it is not a preset, and saves on commit', async () => {
+  let calendars = [calendarRow({ color: '#123456' })]
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => calendars,
+    set_calendar_color: (args) => {
+      const { calendarId, color } = args as Args
+      calendars = calendars.map((c) => (c.id === calendarId ? { ...c, color: color as string } : c))
+      return null
+    },
+  })
+  render(Accounts)
+
+  const work = await screen.findByRole('group', { name: 'Colour of Work' })
+  const custom = () => within(work).getByLabelText('Custom colour for Work') as HTMLInputElement
+  expect(custom().value).toBe('#123456')
+  // A stored colour that is no preset belongs to the custom picker.
+  expect(custom().classList.contains('active')).toBe(true)
+  expect(custom().getAttribute('aria-current')).toBe('true')
+  expect(
+    within(work)
+      .getByRole('button', { name: 'Use colour Violet for Work' })
+      .getAttribute('aria-pressed'),
+  ).toBe('false')
+
+  await fireEvent.change(custom(), { target: { value: '#d63f8c' } })
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(['set_calendar_color', { calendarId: 1, color: '#d63f8c' }]),
+  )
+  await vi.waitFor(() =>
+    expect(
+      within(screen.getByRole('group', { name: 'Colour of Work' }))
+        .getByRole('button', { name: 'Use colour Pink for Work' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true'),
+  )
+  expect(custom().classList.contains('active')).toBe(false)
+  expect(custom().getAttribute('aria-current')).toBeNull()
+})
+
+test('a custom colour picker waits while its save is in flight', async () => {
+  let settle: ((value: unknown) => void) | undefined
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [calendarRow({ color: '#6e56cf' })],
+    set_calendar_color: () => new Promise((resolve) => (settle = resolve)),
+  })
+  render(Accounts)
+
+  await screen.findByRole('group', { name: 'Colour of Work' })
+  const custom = () =>
+    within(screen.getByRole('group', { name: 'Colour of Work' })).getByLabelText(
+      'Custom colour for Work',
+    ) as HTMLInputElement
+  await fireEvent.change(custom(), { target: { value: '#123456' } })
+  expect(custom().getAttribute('aria-disabled')).toBe('true')
+  // A second pick while the first is in flight would race and lose one.
+  await fireEvent.change(custom(), { target: { value: '#654321' } })
+  expect(calls.filter(([cmd]) => cmd === 'set_calendar_color')).toHaveLength(1)
+
+  settle?.(null)
+  await vi.waitFor(() => expect(custom().getAttribute('aria-disabled')).toBe('false'))
+})
+
+test('a failed custom colour save falls back to the stored colour', async () => {
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [calendarRow({ color: '#6e56cf' })],
+    set_calendar_color: () => {
+      throw { kind: 'internal', message: 'colour boom' }
+    },
+  })
+  render(Accounts)
+
+  await screen.findByRole('group', { name: 'Colour of Work' })
+  const custom = () =>
+    within(screen.getByRole('group', { name: 'Colour of Work' })).getByLabelText(
+      'Custom colour for Work',
+    ) as HTMLInputElement
+  await fireEvent.change(custom(), { target: { value: '#123456' } })
+
+  expect((await screen.findByRole('alert')).textContent?.trim()).toBe('colour boom')
+  await vi.waitFor(() => expect(custom().value).toBe('#6e56cf'))
 })
 
 test('toggling Advanced after a server was found forgets it and the password', async () => {
@@ -828,6 +929,72 @@ test('a Category swatch saves at once, and None clears it', async () => {
   await vi.waitFor(() =>
     expect(calls).toContainEqual(['set_category_color', { name: 'Work', color: null }]),
   )
+})
+
+test('a custom Category colour saves on commit, releases None, and None clears it', async () => {
+  let colors: { name: string; color: string }[] = []
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    get_category_colors: () => colors,
+    list_known_categories: () => ['Work'],
+    set_category_color: (args) => {
+      const { name, color } = args as { name: string; color: string | null }
+      colors = color === null ? [] : [{ name, color }]
+      return null
+    },
+  })
+  render(Accounts)
+
+  const group = await screen.findByRole('group', { name: 'Colour of Work' })
+  const custom = () =>
+    within(screen.getByRole('group', { name: 'Colour of Work' })).getByLabelText(
+      'Custom colour for Work',
+    ) as HTMLInputElement
+  const none = () =>
+    within(screen.getByRole('group', { name: 'Colour of Work' })).getByRole('button', {
+      name: 'No colour for Work',
+    })
+
+  // No colour yet: None stays pressed and the picker shows a neutral value.
+  expect(none().getAttribute('aria-pressed')).toBe('true')
+  expect(custom().value).toBe('#808080')
+  expect(within(group).getAllByRole('button', { name: /Use colour .* for Work/ })).toHaveLength(7)
+
+  await fireEvent.change(custom(), { target: { value: '#123456' } })
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(['set_category_color', { name: 'Work', color: '#123456' }]),
+  )
+  await vi.waitFor(() => expect(none().getAttribute('aria-pressed')).toBe('false'))
+  expect(custom().classList.contains('active')).toBe(true)
+
+  await vi.waitFor(() => expect(none().getAttribute('aria-disabled')).toBe('false'))
+  await fireEvent.click(none())
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(['set_category_color', { name: 'Work', color: null }]),
+  )
+  await vi.waitFor(() => expect(custom().value).toBe('#808080'))
+})
+
+test('a failed custom Category colour falls back to the stored colour', async () => {
+  serve({
+    list_accounts: () => [oneAccount],
+    get_category_colors: () => [{ name: 'Work', color: '#6e56cf' }],
+    list_known_categories: () => ['Work'],
+    set_category_color: () => {
+      throw { kind: 'internal', message: 'category colour boom' }
+    },
+  })
+  render(Accounts)
+
+  await screen.findByRole('group', { name: 'Colour of Work' })
+  const custom = () =>
+    within(screen.getByRole('group', { name: 'Colour of Work' })).getByLabelText(
+      'Custom colour for Work',
+    ) as HTMLInputElement
+  await fireEvent.change(custom(), { target: { value: '#123456' } })
+
+  expect((await screen.findByRole('alert')).textContent?.trim()).toBe('category colour boom')
+  await vi.waitFor(() => expect(custom().value).toBe('#6e56cf'))
 })
 
 test('the Categories section hints when there is nothing to colour', async () => {

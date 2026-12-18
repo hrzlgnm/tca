@@ -694,9 +694,9 @@ impl CalendarId {
     }
 }
 
-/// The Calendar colours a user may pick from (issue #144), in assignment
-/// order. Mirrored by the frontend swatch list, which ADR 0007's
-/// hand-mirrored contract sanctions; keep the two in sync.
+/// The Calendar colour presets (issue #144), in assignment order. The
+/// frontend mirrors them for its swatches; any opaque `#rrggbb` hex is a
+/// valid stored colour (#279). Keep the two lists in sync.
 pub const CALENDAR_COLORS: [&str; 7] = [
     "#6e56cf", "#0b8fd6", "#12a37f", "#d98a0b", "#d9473f", "#d63f8c", "#5a7d8f",
 ];
@@ -721,7 +721,8 @@ pub struct StoredCalendar {
     pub gone: bool,
     /// The server grants the user no write to it (a Read-only Calendar).
     pub read_only: bool,
-    /// The Calendar's stored colour, one of [`CALENDAR_COLORS`].
+    /// The Calendar's stored colour: an opaque `#rrggbb` hex value, one of
+    /// [`CALENDAR_COLORS`] unless the user picked a custom one.
     pub color: String,
     /// The user hid it from the week view; a display preference only.
     pub hidden: bool,
