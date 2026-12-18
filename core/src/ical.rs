@@ -3749,8 +3749,10 @@ fn describe_rule(rule: &IcalRecurRule, clock: Option<&Clock>, until_utc: bool) -
     if rule.week_start != IcalRecurWeekday::Monday {
         text.push_str(&format!(", weeks start {}", weekday_name(rule.week_start)));
     }
-    if rule.skip != IcalRecurSkip::Omit {
-        text.push_str(", skipping to the nearest valid date");
+    match rule.skip {
+        IcalRecurSkip::Omit => {}
+        IcalRecurSkip::Backward => text.push_str(", moving an invalid date back"),
+        IcalRecurSkip::Forward => text.push_str(", moving an invalid date forward"),
     }
     if let Some(count) = rule.count {
         text.push_str(&format!(", {count} times"));
