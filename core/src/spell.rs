@@ -1,16 +1,7 @@
-// Copyright 2026 hrzlgnm
-// SPDX-License-Identifier: MIT
-
-//! The optional local-model spelling upgrade (ADR 0009): one field-agnostic
-//! check against a llama.cpp server the user hosts themselves. Dictionary
-//! checking stays in the UI; this only adds context-aware suggestions when a
-//! model answers, and every failure (unconfigured, unreachable, slow,
-//! erroring, unparsable) is simply no answer.
-
-use std::time::Duration;
+use std::{sync::mpsc, thread, time::Duration};
 
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::contract::SpellingSuggestion;
 
@@ -42,15 +33,30 @@ const MAX_SUGGESTIONS: usize = 50;
 /// Asks the configured model to check `text`.
 ///
 /// `None` means the model gave no usable answer (not configured, unreachable,
-/// slow, erroring, or unparsable); `Some` carries its validated suggestions,
-/// which may be empty. Suggestions are structural only: spans inside the
-/// text, non-overlapping, and never identical to what they replace.
+/// slow, erroring, redirecting, or unparsable); `Some` carries its validated
+/// suggestions, which may be empty. Suggestions are structural only: spans
+/// inside the text, non-overlapping, and never identical to what they replace.
 pub fn check(config: &Config, text: &str) -> Option<Vec<SpellingSuggestion>> {
     if text.trim().is_empty() {
         return Some(Vec::new());
     }
+    // One deadline covers the whole exchange, headers and body alike; a late
+    // answer is simply dropped with the worker that produced it.
+    let (send, receive) = mpsc::channel();
+    let config = config.clone();
+    let text = text.to_owned();
+    thread::spawn(move || {
+        let _ = send.send(ask(&config, &text));
+    });
+    receive.recv_timeout(TIMEOUT).ok().flatten()
+}
+
+/// The HTTP exchange itself, run off the caller's thread.
+fn ask(config: &Config, text: &str) -> Option<Vec<SpellingSuggestion>> {
     let client = reqwest::blocking::Client::builder()
         .timeout(TIMEOUT)
+        // The configured server must not forward the field's text elsewhere.
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok()?;
     let url = format!("{}/completion", config.endpoint.trim_end_matches('/'));
@@ -69,14 +75,14 @@ pub fn check(config: &Config, text: &str) -> Option<Vec<SpellingSuggestion>> {
         return None;
     }
     let completion: Completion = response.json().ok()?;
-    Some(parse(&completion.content, text))
+    answer(&completion.content?, text)
 }
 
 /// llama.cpp's completion answer; other fields are not ours to rely on.
 #[derive(Deserialize)]
 struct Completion {
-    #[serde(default)]
-    content: String,
+    /// Missing means a malformed answer, not an empty one.
+    content: Option<String>,
 }
 
 /// The model is a completion model, so the prompt is a text to continue:
@@ -101,37 +107,46 @@ struct Raw {
     replacement: String,
 }
 
-/// What the model wrote: a JSON array, one object, or object lines.
-fn claims(answer: &str) -> Vec<Raw> {
-    let trimmed = answer.trim();
-    let whole = serde_json::from_str::<serde_json::Value>(trimmed).ok();
-    match whole {
-        Some(serde_json::Value::Array(values)) => values
-            .into_iter()
-            .filter_map(|value| serde_json::from_value(value).ok())
-            .collect(),
-        Some(value @ serde_json::Value::Object(_)) => {
-            serde_json::from_value(value).ok().into_iter().collect()
-        }
-        _ => answer
-            .lines()
-            .map(|line| {
-                line.trim()
-                    .trim_start_matches("```json")
-                    .trim_end_matches("```")
-            })
-            .filter(|line| line.starts_with('{'))
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .collect(),
+/// Reads the model's content: a JSON value, or one JSON object per line.
+/// `None` means nothing usable was written, so the dictionary's stay.
+fn answer(content: &str, text: &str) -> Option<Vec<SpellingSuggestion>> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Some(Vec::new());
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        return Some(validate(flatten(value), text));
+    }
+    let values: Vec<Value> = trimmed
+        .lines()
+        .map(|line| {
+            line.trim()
+                .trim_start_matches("```json")
+                .trim_end_matches("```")
+        })
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    if values.is_empty() {
+        return None;
+    }
+    Some(validate(values, text))
+}
+
+/// A JSON answer is a list of claims, or a single one.
+fn flatten(value: Value) -> Vec<Value> {
+    match value {
+        Value::Array(values) => values,
+        other => vec![other],
     }
 }
 
 /// Keeps only claims that are structurally valid suggestions for `text`.
-fn parse(answer: &str, text: &str) -> Vec<SpellingSuggestion> {
+fn validate(values: Vec<Value>, text: &str) -> Vec<SpellingSuggestion> {
     let characters: Vec<char> = text.chars().collect();
     let span = |start: usize, end: usize| characters[start..end].iter().collect::<String>();
-    let mut found: Vec<SpellingSuggestion> = claims(answer)
+    let mut found: Vec<SpellingSuggestion> = values
         .into_iter()
+        .filter_map(|value| serde_json::from_value::<Raw>(value).ok())
         .filter(|raw| raw.start < raw.end && raw.end <= characters.len())
         .filter(|raw| !raw.replacement.trim().is_empty())
         .filter(|raw| raw.replacement.chars().count() <= 100)

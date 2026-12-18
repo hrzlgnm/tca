@@ -54,18 +54,32 @@ export function preloadDictionaries(): void {
 /** Checks the text against both dictionaries; spans are character indices. */
 export function checkText(text: string): Misspelling[] {
   const found: Misspelling[] = []
+  // One forward pass over the text converts UTF-16 offsets to character
+  // (code point) indices, so a check stays linear however many words miss.
+  let countedUnit = 0
+  let countedPoint = 0
+  const pointAt = (unit: number): number => {
+    while (countedUnit < unit) {
+      countedUnit += (text.codePointAt(countedUnit) ?? 0) > 0xffff ? 2 : 1
+      countedPoint++
+    }
+    return countedPoint
+  }
   for (const chunk of chunks(text)) {
     // Identifiers, URLs, addresses, times, dates and numbers: not prose,
     // never flagged (both paths share this skip list).
     if (skippable(chunk.text)) continue
     for (const part of hyphenParts(chunk.text)) {
-      for (const token of part.text.matchAll(/[\p{L}][\p{L}\p{M}'’]*/gu)) {
+      // An apostrophe belongs to the word only between letters: `don't`
+      // is one word, but the `'` after `house` in `'house'` is a quote.
+      for (const token of part.text.matchAll(/[\p{L}](?:[\p{L}\p{M}]|['’](?=[\p{L}]))*/gu)) {
         const word = token[0]
         if (isCorrect(word)) continue
         // The contract counts characters (code points), as Rust does, not
         // UTF-16 code units, so astral characters before a word don't shift it.
-        const start = codePointLength(text.slice(0, chunk.start + part.start + (token.index ?? 0)))
-        found.push({ start, end: start + codePointLength(word), word })
+        const unit = chunk.start + part.start + (token.index ?? 0)
+        const start = pointAt(unit)
+        found.push({ start, end: pointAt(unit + word.length), word })
       }
     }
   }
@@ -128,17 +142,23 @@ function looksLikeDomain(chunk: string): boolean {
 
 /** Whether this chunk of non-space text is prose to check at all. */
 function skippable(chunk: string): boolean {
-  return /[\d@_/]|:\/\//.test(chunk) || looksLikeDomain(chunk)
+  // Sentence punctuation around a domain is not part of it.
+  const bare = chunk.replace(/^[^\p{L}\d]+|[^\p{L}\d]+$/gu, '')
+  return /[\d@_/]|:\/\//.test(chunk) || looksLikeDomain(bare)
 }
 
 /** Whether the chunk containing a span is one to leave alone (model path). */
 export function spanIsSkipped(text: string, start: number, end: number): boolean {
   const characters = [...text]
-  let from = start
-  while (from > 0 && !/\s/.test(characters[from - 1])) from--
-  let to = end
-  while (to < characters.length && !/\s/.test(characters[to])) to++
-  return skippable(characters.slice(from, to).join(''))
+  const from = characters.slice(0, start).join('').length
+  const to = characters.slice(0, end).join('').length
+  // Every token the span touches must be prose: a span covering a domain and
+  // an adjacent word is not saved by the word.
+  for (const chunk of chunks(text)) {
+    const chunkEnd = chunk.start + chunk.text.length
+    if (chunk.start < to && from < chunkEnd && skippable(chunk.text)) return true
+  }
+  return false
 }
 
 /** Splits a chunk on hyphens, keeping each part's offset in the chunk. */

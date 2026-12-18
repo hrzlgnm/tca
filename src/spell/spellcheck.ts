@@ -40,7 +40,7 @@ function ensureStyles(): void {
   style.dataset.spellcheck = ''
   style.textContent = `
 .spell-field { position: relative; display: block; width: 100%; }
-.spell-field > :is(input, textarea) { position: relative; z-index: 1; }
+.spell-field > :is(input, textarea) { position: relative; z-index: 1; width: 100%; }
 .spell-mirror {
   position: absolute; inset: 0; z-index: 0; overflow: hidden;
   pointer-events: none; white-space: pre; color: transparent;
@@ -115,6 +115,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   let sequence = 0
   let inFlight = false
   let queued = false
+  let destroyed = false
 
   const flags = (): Flag[] => {
     const source = fromModel ?? checkText(input.value)
@@ -137,6 +138,27 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
       input instanceof HTMLTextAreaElement ? style.whiteSpace || 'pre-wrap' : 'pre'
     mirror.style.overflowWrap = style.overflowWrap
     mirror.style.wordBreak = style.wordBreak
+  }
+
+  // A bound value can be written without an input event (a late detail
+  // filling the draft): mirror those writes too. The browser's own editing
+  // does not go through this setter, so `input` still drives typing.
+  const valuePrototype =
+    input instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype
+  const valueDescriptor = Object.getOwnPropertyDescriptor(valuePrototype, 'value')
+  if (valueDescriptor?.get && valueDescriptor?.set) {
+    Object.defineProperty(input, 'value', {
+      configurable: true,
+      get() {
+        return valueDescriptor.get!.call(this)
+      },
+      set(value: string) {
+        valueDescriptor.set!.call(this, value)
+        render()
+      },
+    })
   }
 
   function render(): void {
@@ -249,6 +271,10 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   }
 
   function onInput(): void {
+    if (destroyed) return
+    // The suggestions were for the old text: an open menu must not accept
+    // its stored span into the new one.
+    close()
     // The model's answer was for older text: back to the dictionary until
     // the debounced check answers for this one.
     fromModel = null
@@ -270,6 +296,8 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
 
   function onKeydown(event: Event): void {
     if (!(event instanceof KeyboardEvent)) return
+    // An IME's Enter confirms the composition, never a suggestion.
+    if (event.isComposing || event.keyCode === 229) return
     if (event.ctrlKey && event.key === '.') {
       event.preventDefault()
       const flag = nextFlag()
@@ -319,6 +347,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
       // An unreachable core is the no-model case: the dictionary's stay.
     }
     inFlight = false
+    if (destroyed) return
     // Discard answers for text that is no longer current.
     if (current === sequence && input.value === text) {
       fromModel = answer === null ? null : toFlags(text, answer)
@@ -347,6 +376,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   window.addEventListener('resize', onResize)
 
   return () => {
+    destroyed = true
     clearTimeout(debounce)
     sequence++
     input.removeEventListener('input', onInput)
@@ -356,6 +386,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     input.removeEventListener('blur', onBlur)
     window.removeEventListener('resize', onResize)
     close()
+    Reflect.deleteProperty(input, 'value')
     field.replaceWith(input)
   }
 }

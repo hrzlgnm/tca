@@ -41,6 +41,21 @@ test('a model span over an identifier is skipped like a dictionary token', () =>
   expect(spanIsSkipped('Das Huas', 4, 8)).toBe(false)
 })
 
+test('a model span touching a skipped token is skipped, even beside a word', () => {
+  expect(spanIsSkipped('example.com qwertzuiop', 0, 18)).toBe(true)
+  expect(spanIsSkipped('qwertzuiop example.com', 0, 11)).toBe(false)
+})
+
+test('an apostrophe is part of a word only between letters', () => {
+  expect(flagged("'house'")).toEqual([])
+  expect(flagged("don't")).toEqual([])
+  expect(flagged("qwertzuiop'")).toEqual(['qwertzuiop'])
+})
+
+test('sentence punctuation does not hide a domain', () => {
+  expect(flagged('qwertzuiop.invalid, (qwertzuiop.invalid).')).toEqual([])
+})
+
 test('spans are character indices, so astral characters do not shift them', () => {
   const [first] = checkText('😀 Qwertzuiop')
   // The emoji is one character (two UTF-16 units) plus the space.

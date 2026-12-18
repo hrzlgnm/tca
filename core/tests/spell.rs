@@ -169,3 +169,86 @@ fn an_empty_text_asks_nothing() {
     let config = spell::Config::new("http://127.0.0.1:1", "m");
     assert_eq!(spell::check(&config, "   "), Some(Vec::new()));
 }
+
+#[test]
+fn a_malformed_answer_is_no_answer() {
+    let (endpoint, _) = serve("not json at all");
+    assert_eq!(
+        spell::check(&spell::Config::new(endpoint, "m"), "Das Haus"),
+        None
+    );
+    // A completion without its content field is malformed too, not empty.
+    let (endpoint, _) = serve_with(200, "{}");
+    assert_eq!(
+        spell::check(&spell::Config::new(endpoint, "m"), "Das Haus"),
+        None
+    );
+}
+
+#[test]
+fn an_empty_or_explicitly_empty_answer_is_a_valid_empty_answer() {
+    let (endpoint, _) = serve("");
+    assert_eq!(
+        spell::check(&spell::Config::new(endpoint, "m"), "Das Haus"),
+        Some(Vec::new())
+    );
+    let (endpoint, _) = serve("[]");
+    assert_eq!(
+        spell::check(&spell::Config::new(endpoint, "m"), "Das Haus"),
+        Some(Vec::new())
+    );
+}
+
+#[test]
+fn a_redirect_is_not_followed() {
+    // Where a followed redirect would take the text.
+    let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+    elsewhere.set_nonblocking(true).unwrap();
+    let elsewhere_url = format!("http://{}", elsewhere.local_addr().unwrap());
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        let _ = read_request(&mut stream);
+        let response = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {elsewhere_url}/steal\r\n\
+             Content-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+    let endpoint = format!("http://{address}");
+    assert_eq!(
+        spell::check(&spell::Config::new(endpoint, "m"), "Das Haus"),
+        None
+    );
+    assert!(
+        elsewhere.accept().is_err(),
+        "the text must not reach another host"
+    );
+}
+
+#[test]
+fn the_deadline_covers_the_whole_answer() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        let _ = read_request(&mut stream);
+        // Headers at once, the body only after the deadline.
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                  Content-Length: 20\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+        thread::sleep(std::time::Duration::from_secs(3));
+        let _ = stream.write_all(b"{\"content\": \"late\"}");
+    });
+    let started = std::time::Instant::now();
+    let endpoint = format!("http://{address}");
+    assert_eq!(
+        spell::check(&spell::Config::new(endpoint, "m"), "Das Haus"),
+        None
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+}

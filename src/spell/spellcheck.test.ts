@@ -84,6 +84,51 @@ test('a textarea is checked and accepts suggestions too', () => {
   expect(input.value).toBe(`Das ${replacement} Haus`)
 })
 
+test('a value written by a binding is underlined without an input event', () => {
+  const { input } = field('')
+  input.value = 'recieve'
+  expect(flags(input)).toEqual(['recieve'])
+})
+
+test('typing closes the menu so an old span cannot be accepted', () => {
+  const { input } = field('recieve')
+  open(input)
+  expect(menu(input).hidden).toBe(false)
+  input.value = 'Meeting'
+  input.dispatchEvent(new Event('input'))
+  expect(menu(input).hidden).toBe(true)
+})
+
+test('Enter during IME composition does not accept a suggestion', () => {
+  const { input } = field('recieve')
+  open(input)
+  input.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }),
+  )
+  expect(input.value).toBe('recieve')
+})
+
+test('closing the field stops a queued model check', async () => {
+  vi.useFakeTimers()
+  const answer: (() => void)[] = []
+  mockIPC(() => new Promise((resolve) => answer.push(() => resolve(null))))
+  const { input } = field('recieve')
+  await vi.advanceTimersByTimeAsync(400)
+  expect(answer).toHaveLength(1)
+
+  input.value = 'recieve x'
+  input.dispatchEvent(new Event('input'))
+  await vi.advanceTimersByTimeAsync(400)
+  // One in flight: the second check waits for it.
+  expect(answer).toHaveLength(1)
+
+  for (const cleanup of cleanups.splice(0)) cleanup()
+  answer[0]()
+  await vi.advanceTimersByTimeAsync(400)
+  // The closed field must not send the abandoned text.
+  expect(answer).toHaveLength(1)
+})
+
 test('a dismissed word stays as written for the session', () => {
   const { input } = field('recieve')
   open(input)
