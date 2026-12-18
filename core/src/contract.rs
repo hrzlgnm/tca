@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     account::account_addresses,
-    ical::{Changes, Edit, EditError, EventResource, Kind, Placed, When},
+    ical::{Changes, Edit, EditError, EventClass, EventResource, Kind, Placed, When},
     pending::{self, PendingError},
     store::{
         CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError, StoredAbsence,
@@ -204,6 +204,8 @@ pub struct OccurrenceView {
     /// The Occurrence's Categories, in written order: the week card shows
     /// them as dots and the popover as chips.
     pub categories: Vec<String>,
+    /// Its effective CLASS: its own, else the Series', else Public.
+    pub class: EventClass,
     pub all_day: bool,
     pub start: Moment,
     pub end: Moment,
@@ -1245,6 +1247,8 @@ pub struct EventFields {
     pub description: Option<String>,
     /// The Event's Categories; empty removes the CATEGORIES property.
     pub categories: Option<Vec<String>>,
+    /// The Event's CLASS; `null` leaves it as it is.
+    pub class: Option<EventClass>,
     pub start: Option<TimeEdit>,
     pub end: Option<TimeEdit>,
     #[serde(default)]
@@ -1268,6 +1272,9 @@ pub struct NewEvent {
     pub description: Option<String>,
     #[serde(default)]
     pub categories: Option<Vec<String>>,
+    /// The Event's CLASS; absent writes none (it reads as Public).
+    #[serde(default)]
+    pub class: Option<EventClass>,
     #[serde(default)]
     pub all_day: bool,
     /// Wall clock `YYYY-MM-DDTHH:MM`, or DATE `YYYY-MM-DD` when all_day.
@@ -1325,6 +1332,7 @@ pub fn create_event(
                 .as_deref()
                 .map(|description| description.trim().to_owned()),
             categories: categories_of(new.categories.as_deref())?,
+            class: new.class,
             times: None,
             reminders: new.reminders.clone(),
             ..Changes::default()
@@ -1337,6 +1345,7 @@ pub fn create_event(
                 location: new.location.clone(),
                 description: new.description.clone(),
                 categories: new.categories.clone(),
+                class: new.class,
                 start: Some(new.start.clone()),
                 end: Some(new.end.clone()),
                 reminders: new.reminders.clone(),
@@ -1407,6 +1416,7 @@ pub fn update_event(
         && fields.location.is_none()
         && fields.description.is_none()
         && fields.categories.is_none()
+        && fields.class.is_none()
         && fields.start.is_none()
         && fields.end.is_none()
         && fields.reminders.is_none()
@@ -1419,6 +1429,7 @@ pub fn update_event(
         && fields.location.is_none()
         && fields.description.is_none()
         && fields.categories.is_none()
+        && fields.class.is_none()
         && fields.start.is_none()
         && fields.end.is_none()
         && fields.calendar_id.is_none()
@@ -1957,6 +1968,7 @@ fn changes_of(fields: &EventFields, clock: &TimeZone, all_day: bool) -> Result<C
             .as_deref()
             .map(|description| description.trim().to_owned()),
         categories: categories_of(fields.categories.as_deref())?,
+        class: fields.class,
         times,
         reminders: fields.reminders.clone(),
         all_day: all_day && times.is_some(),
@@ -2878,6 +2890,7 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
             .description(&written)
             .filter(|description| !description.is_empty()),
         categories: local.event.categories(&written),
+        class: local.event.class(&written),
         all_day,
         start,
         end,

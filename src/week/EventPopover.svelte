@@ -9,6 +9,7 @@
 <script lang="ts" module>
   import type {
     CalendarView,
+    EventClass,
     EventFields,
     OccurrenceDetail,
     OccurrenceView,
@@ -26,6 +27,8 @@
     location: string
     description: string
     categories: string[]
+    /** The Event's class as it now is. */
+    class: EventClass
     reminders?: number[]
     calendarId: number
     /** How long it really lasts, in minutes: across a fall-back the
@@ -116,6 +119,7 @@
   let categories = $state<string[]>([])
   let categoryInput = $state('')
   let categoryInputElement = $state<HTMLInputElement | null>(null)
+  let eventClass = $state<EventClass>('public')
   let day = $state('')
   let endDay = $state('')
   let toDay = $state('')
@@ -175,6 +179,7 @@
       if (!filled || categories.join('\u0000') === (filled.categories ?? []).join('\u0000')) {
         categories = next.categories
       }
+      if (!filled || eventClass === filled.class) eventClass = next.class
       day = keep(day, filled ? splitWall(filled.start).day : undefined, splitWall(next.start).day)
       alignedDay = keep(
         alignedDay,
@@ -220,6 +225,8 @@
 
   const isNew = $derived(occurrence === null)
   const readOnly = $derived(occurrence?.readOnly ?? false)
+  /** The class as it now is, for the read-only details. */
+  const shownClass = $derived(detail?.occurrence.class ?? occurrence?.class ?? 'public')
   const choices = $derived(
     calendars.filter((calendar) => !calendar.gone && !calendar.readOnly && !calendar.disabled),
   )
@@ -480,6 +487,7 @@
     ) {
       changed.categories = categories
     }
+    if (isNew ? eventClass !== 'public' : eventClass !== draft.class) changed.class = eventClass
     if (!allDay && (isNew || timesTouched || switchingKind)) {
       changed.start = endpoint(
         start,
@@ -613,6 +621,11 @@
     delegated: 'delegated',
     unknown: '',
   }
+  const CLASS_LABEL: Record<EventClass, string> = {
+    public: 'Public',
+    private: 'Private',
+    confidential: 'Confidential',
+  }
 </script>
 
 {#snippet trackButton(run: () => void)}
@@ -670,6 +683,9 @@
         </ul>
       {/if}
       {#if detail?.description}<p class="description">{detail.description}</p>{/if}
+      {#if shownClass !== 'public'}
+        <p class="muted"><span aria-hidden="true">🔒</span> {CLASS_LABEL[shownClass]}</p>
+      {/if}
       <p class="muted">{calendarName}</p>
       {#if detail?.organizer}
         <p class="muted">Organized by {detail.organizer.name ?? detail.organizer.email}</p>
@@ -903,6 +919,14 @@
           {/each}
         </datalist>
       </div>
+      <label class="class-field">
+        Class
+        <select aria-label="Class" bind:value={eventClass}>
+          <option value="public">Public</option>
+          <option value="private">Private</option>
+          <option value="confidential">Confidential</option>
+        </select>
+      </label>
       {#if detail?.meetingUrl}
         <div class="actions">
           <button
@@ -1044,6 +1068,15 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+  .class-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .class-field select {
+    width: auto;
   }
   .catlist {
     display: flex;

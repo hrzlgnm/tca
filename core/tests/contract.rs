@@ -7,6 +7,7 @@
 use serde_json::{Value, json};
 use tca_core::{
     contract::{self, ErrorKind, EventFields, NewEvent, OccurrenceId, RangeQuery, Scope},
+    ical::EventClass,
     pending,
     store::{CalendarId, NewAccount, Store, Target},
 };
@@ -373,6 +374,7 @@ fn get_range_joins_a_week_in_time_order_with_zoned_times() {
             "title": "Standup",
             "description": null,
             "categories": [],
+            "class": "public",
             "allDay": false,
             "start": {
                 "local": "2026-12-14T09:00:00",
@@ -1335,6 +1337,7 @@ fn create_event_refuses_a_gone_calendar() {
         &mut f.store,
         &NewEvent {
             categories: None,
+            class: None,
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
@@ -1484,6 +1487,7 @@ fn a_disabled_calendar_refuses_edits_and_reports_its_events_read_only() {
         &mut f.store,
         &NewEvent {
             categories: None,
+            class: None,
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
@@ -1515,6 +1519,7 @@ fn held_changes_on_a_disabled_calendar_leave_status_but_not_the_removal_count() 
         &mut f.store,
         &NewEvent {
             categories: None,
+            class: None,
             calendar_id: f.cal.raw(),
             title: "Held".into(),
             location: None,
@@ -1896,6 +1901,7 @@ fn fields(title: Option<&str>, location: Option<&str>, times: Option<(&str, &str
         location: location.map(Into::into),
         description: None,
         categories: None,
+        class: None,
         start: times.map(|(start, _)| start.into()),
         end: times.map(|(_, end)| end.into()),
         reminders: None,
@@ -2389,6 +2395,7 @@ fn create_event_queues_a_new_event_that_shows_at_once() {
     let mut f = fixture();
     let new = NewEvent {
         categories: None,
+        class: None,
         calendar_id: f.cal.raw(),
         title: "Lunch, with Ana".into(),
         location: Some("Café Lotte".into()),
@@ -2418,6 +2425,7 @@ fn create_event_validates_before_queueing_anything() {
     let mut f = fixture();
     let new = |title: &str, start: &str, end: &str, calendar_id: i64| NewEvent {
         categories: None,
+        class: None,
         calendar_id,
         title: title.into(),
         location: None,
@@ -2527,6 +2535,7 @@ fn create_event_writes_a_description_and_skips_an_empty_one() {
     let mut f = fixture();
     let new = NewEvent {
         categories: None,
+        class: None,
         calendar_id: f.cal.raw(),
         title: "Kickoff".into(),
         location: None,
@@ -2556,6 +2565,7 @@ fn create_event_writes_a_description_and_skips_an_empty_one() {
     // The All-day branch trims exactly like the timed one.
     let all_day = NewEvent {
         categories: None,
+        class: None,
         calendar_id: f.cal.raw(),
         title: "Trip".into(),
         location: None,
@@ -2911,6 +2921,203 @@ CATEGORIES:Work,Private\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 }
 
 #[test]
+fn occurrence_class_reads_case_aside_and_marks_unknown_values() {
+    let f = fixture();
+    let event = |uid: &str, extra: &str| {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             BEGIN:VEVENT\r\nUID:{uid}@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+             DTSTART:20261214T100000Z\r\nDTEND:20261214T110000Z\r\nSUMMARY:{uid}\r\n\
+             {extra}END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+    };
+    for (name, extra) in [
+        ("plain", ""),
+        ("upper", "CLASS:PRIVATE\r\n"),
+        ("lower", "class:private\r\n"),
+        ("known", "CLASS:CONFIDENTIAL\r\n"),
+        ("unknown", "CLASS:SECRET\r\n"),
+    ] {
+        f.store
+            .record_server_copy(
+                f.cal,
+                &format!("/dav/calendars/me/work/{name}.ics"),
+                None,
+                event(name, extra).as_bytes(),
+            )
+            .unwrap();
+    }
+    let range = json_of(contract::get_range(&f.store, &week(f.cal, "UTC")).unwrap());
+    let class_of = |uid: &str| {
+        range["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|one| one["id"]["uid"] == json!(format!("{uid}@tca")))
+            .unwrap_or_else(|| panic!("{uid} in {range}"))["class"]
+            .clone()
+    };
+    // An absent CLASS is public; the property's spelling never matters.
+    assert_eq!(class_of("plain"), json!("public"));
+    assert_eq!(class_of("upper"), json!("private"));
+    assert_eq!(class_of("lower"), json!("private"));
+    assert_eq!(class_of("known"), json!("confidential"));
+    // An unrecognised value is not known to be public.
+    assert_eq!(class_of("unknown"), json!("confidential"));
+}
+
+#[test]
+fn an_occurrence_inherits_the_series_class_unless_its_override_writes_one() {
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+               BEGIN:VEVENT\r\nUID:private@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+               DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+               RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Secret\r\nCLASS:CONFIDENTIAL\r\n\
+               END:VEVENT\r\n\
+               BEGIN:VEVENT\r\nUID:private@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+               RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T100000Z\r\n\
+               DTEND:20261222T110000Z\r\nSUMMARY:Secret\r\nCLASS:PUBLIC\r\n\
+               END:VEVENT\r\n\
+               END:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/private.ics",
+            None,
+            raw.as_bytes(),
+        )
+        .unwrap();
+    let class_of = |recurrence_id: Option<&str>| {
+        let detail = json_of(
+            contract::get_occurrence(&f.store, &id(f.cal, "private@tca", recurrence_id), "UTC")
+                .unwrap(),
+        );
+        detail["occurrence"]["class"].clone()
+    };
+    // The Override writes PUBLIC, so it is public; its sibling inherits.
+    assert_eq!(class_of(Some("20261222T100000Z")), json!("public"));
+    assert_eq!(class_of(Some("20261215T100000Z")), json!("confidential"));
+}
+
+#[test]
+fn update_event_round_trips_the_class_at_every_scope() {
+    let mut f = fixture();
+    let read = |f: &Fixture, uid: &str, recurrence: Option<&str>| {
+        let occurrence = id(f.cal, uid, recurrence);
+        let detail = contract::get_occurrence(&f.store, &occurrence, "UTC")
+            .unwrap_or_else(|err| panic!("{recurrence:?}: {err:?}"));
+        json_of(detail)["occurrence"]["class"].clone()
+    };
+    let edit = |f: &mut Fixture, uid: &str, recurrence: Option<&str>, scope: Scope, class| {
+        contract::update_event(
+            &mut f.store,
+            &id(f.cal, uid, recurrence),
+            &EventFields {
+                class: Some(class),
+                ..EventFields::default()
+            },
+            scope,
+            "UTC",
+        )
+    };
+    let standup = "standup@tca";
+    assert_eq!(read(&f, standup, None), json!("public"));
+    edit(&mut f, standup, None, Scope::All, EventClass::Private).unwrap();
+    assert_eq!(read(&f, standup, None), json!("private"));
+    // Clearing writes PUBLIC explicitly.
+    edit(&mut f, standup, None, Scope::All, EventClass::Public).unwrap();
+    assert_eq!(read(&f, standup, None), json!("public"));
+
+    let weekly = "weekly@tca";
+    let overridden = Some("20261222T100000Z");
+    // A class-only edit is a normal field edit: accepted, not "nothing".
+    edit(
+        &mut f,
+        weekly,
+        overridden,
+        Scope::ThisOne,
+        EventClass::Private,
+    )
+    .unwrap();
+    assert_eq!(read(&f, weekly, overridden), json!("private"));
+    assert_eq!(read(&f, weekly, Some("20261215T100000Z")), json!("public"));
+    // The Series turns confidential; the Override that wrote PRIVATE keeps it.
+    edit(&mut f, weekly, None, Scope::All, EventClass::Confidential).unwrap();
+    assert_eq!(read(&f, weekly, overridden), json!("private"));
+    assert_eq!(
+        read(&f, weekly, Some("20261215T100000Z")),
+        json!("confidential")
+    );
+    // An Override that mirrors the Series follows it, and clearing back to
+    // public on one Occurrence stops its inheritance.
+    edit(
+        &mut f,
+        weekly,
+        overridden,
+        Scope::ThisOne,
+        EventClass::Public,
+    )
+    .unwrap();
+    assert_eq!(read(&f, weekly, overridden), json!("public"));
+    edit(&mut f, weekly, None, Scope::All, EventClass::Private).unwrap();
+    assert_eq!(read(&f, weekly, overridden), json!("public"));
+    assert_eq!(read(&f, weekly, Some("20261215T100000Z")), json!("private"));
+
+    let err = contract::update_event(
+        &mut f.store,
+        &id(f.cal, weekly, None),
+        &EventFields::default(),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap_err();
+    assert_eq!(err.message, "the edit changes nothing");
+}
+
+#[test]
+fn create_event_writes_a_given_class_and_none_by_default() {
+    let mut f = fixture();
+    let base = NewEvent {
+        categories: None,
+        class: None,
+        calendar_id: f.cal.raw(),
+        title: "Plain".into(),
+        location: None,
+        description: None,
+        all_day: false,
+        start: "2026-12-18T13:00".into(),
+        end: "2026-12-18T14:00".into(),
+        reminders: None,
+    };
+    fn class_of(f: &Fixture, id: &OccurrenceId) -> Value {
+        json_of(contract::get_occurrence(&f.store, id, "UTC").unwrap())["occurrence"]["class"]
+            .clone()
+    }
+    let created = contract::create_event(&mut f.store, &base, "UTC").unwrap();
+    assert_eq!(class_of(&f, &created.upserted[0].id), json!("public"));
+
+    let private = NewEvent {
+        title: "Secret".into(),
+        class: Some(EventClass::Private),
+        ..base.clone()
+    };
+    let created = contract::create_event(&mut f.store, &private, "UTC").unwrap();
+    assert_eq!(class_of(&f, &created.upserted[0].id), json!("private"));
+
+    // The All-day branch carries it too.
+    let all_day = NewEvent {
+        title: "Trip".into(),
+        class: Some(EventClass::Confidential),
+        all_day: true,
+        start: "2026-12-20".into(),
+        end: "2026-12-21".into(),
+        ..base
+    };
+    let created = contract::create_event(&mut f.store, &all_day, "UTC").unwrap();
+    assert_eq!(class_of(&f, &created.upserted[0].id), json!("confidential"));
+}
+
+#[test]
 fn categories_are_trimmed_deduplicated_and_refused_with_control_characters() {
     let mut f = fixture();
     let standup = id(f.cal, "standup@tca", None);
@@ -3216,6 +3423,7 @@ fn writes_to_a_read_only_calendar_are_refused_and_queue_nothing() {
         &mut f.store,
         &NewEvent {
             categories: None,
+            class: None,
             calendar_id: f.cal.raw(),
             title: "Not sent".into(),
             location: None,
@@ -3548,6 +3756,7 @@ fn moving_a_not_yet_synced_event_can_be_discarded() {
         &mut f.store,
         &NewEvent {
             categories: None,
+            class: None,
             calendar_id: f.cal.raw(),
             title: "Draft".into(),
             location: None,

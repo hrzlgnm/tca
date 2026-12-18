@@ -9,7 +9,7 @@
 
 use serde_json::{Value, json};
 
-use crate::ical::{Changes, Edit, EditError, EventResource, Kind, SplitError};
+use crate::ical::{Changes, Edit, EditError, EventClass, EventResource, Kind, SplitError};
 
 /// Why an intent could not be replayed over a copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,9 +131,9 @@ impl Intent {
     /// never apply, so it becomes the user's to discard.
     pub fn from_stored(kind: &str, intent: &Value) -> Option<Self> {
         let version = intent.get("v").and_then(Value::as_i64);
-        // v2 to v4 only ever mark Changes (see `with_changes`).
+        // v2 to v5 only ever mark Changes (see `with_changes`).
         if version != Some(1)
-            && !(matches!(version, Some(2) | Some(3) | Some(4))
+            && !(matches!(version, Some(2) | Some(3) | Some(4) | Some(5))
                 && matches!(kind, "edit" | "override" | "move" | "split"))
         {
             return None;
@@ -454,6 +454,10 @@ fn changes_in(intent: &Value) -> Changes {
                     .filter_map(|value| value.as_str().map(str::to_owned))
                     .collect()
             }),
+        class: intent
+            .get("class")
+            .and_then(Value::as_str)
+            .map(EventClass::parse),
         times: instant("start").zip(instant("end")),
         reminders: intent
             .get("reminders")
@@ -477,7 +481,8 @@ fn changes_in(intent: &Value) -> Changes {
 /// Changes an older reader would misapply: All-day endpoints given as
 /// instants, or a switch of kind. Version 3 adds a description, which a
 /// v2 reader accepts but silently drops. Version 4 adds Categories, which
-/// a v3 reader would silently drop too.
+/// a v3 reader would silently drop too. Version 5 adds the Event class,
+/// which a v4 reader would drop the same way.
 fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
     let mut version = 1;
     if let Some(changes) = changes {
@@ -494,6 +499,10 @@ fn with_changes(mut payload: Value, changes: Option<&Changes>) -> Value {
         if let Some(categories) = &changes.categories {
             payload["categories"] = json!(categories);
             version = 4;
+        }
+        if let Some(class) = changes.class {
+            payload["class"] = json!(class);
+            version = 5;
         }
         if let Some((start, end)) = changes.times {
             payload["start"] = json!(start);

@@ -40,6 +40,7 @@ use jiff::{
     civil::{Date, DateTime},
     tz::TimeZone,
 };
+use serde::{Deserialize, Serialize};
 
 /// How far a wall clock may read from UTC, and then some: the crate walks
 /// Floating and All-day times as if on UTC, so its window is widened by this
@@ -241,6 +242,43 @@ pub enum Edit {
     },
 }
 
+/// An Event's visibility class, as the iCalendar `CLASS` property states
+/// it. An absent property is `Public`; a value tca does not know is
+/// `Confidential`, the non-public catch-all, rather than being assumed
+/// public.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventClass {
+    #[default]
+    Public,
+    Private,
+    Confidential,
+}
+
+impl EventClass {
+    /// Reads a written `CLASS` value, case aside. Anything unrecognised
+    /// is `Confidential`: it is not known to be public.
+    pub fn parse(value: &str) -> Self {
+        let value = value.trim();
+        if value.eq_ignore_ascii_case("PUBLIC") {
+            Self::Public
+        } else if value.eq_ignore_ascii_case("PRIVATE") {
+            Self::Private
+        } else {
+            Self::Confidential
+        }
+    }
+
+    /// The iCalendar value written for it.
+    pub fn as_ical(self) -> &'static str {
+        match self {
+            Self::Public => "PUBLIC",
+            Self::Private => "PRIVATE",
+            Self::Confidential => "CONFIDENTIAL",
+        }
+    }
+}
+
 /// Fields an [`Edit::Update`] replaces; `None` leaves one as written.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
@@ -252,6 +290,9 @@ pub struct Changes {
     /// The Event's CATEGORIES: `Some(list)` replaces every CATEGORIES line
     /// with one canonical line, or removes them all when the list is empty.
     pub categories: Option<Vec<String>>,
+    /// The Event's CLASS, written explicitly (a `Public` clears a
+    /// non-public value by writing `CLASS:PUBLIC`).
+    pub class: Option<EventClass>,
     /// Start and end as instants (Unix seconds), written back on each
     /// line's own clock.
     pub times: Option<(i64, i64)>,
@@ -271,6 +312,17 @@ pub enum Kind {
     AllDay,
     /// Date-times on this IANA zone, with a VTIMEZONE defining it.
     Timed(String),
+}
+
+/// The Primary's fields before an "all" edit, so the change can reach the
+/// Overrides that still mirror them.
+struct WasFields {
+    summary: Option<String>,
+    location: Option<String>,
+    description: Option<String>,
+    categories: Vec<String>,
+    class: Option<EventClass>,
+    times: Option<(i64, i64)>,
 }
 
 /// Why an [`Edit`] could not be applied. The bytes are then left alone: a
@@ -1456,20 +1508,23 @@ impl EventResource {
             return Err(EditError::NotTimed);
         }
         let was_series = self.is_series();
-        let was_summary = self
-            .primary()
-            .and_then(|primary| prop_line(primary, "SUMMARY"))
-            .map(|line| line.raw_value_str().into_owned());
-        let was_location = self
-            .primary()
-            .and_then(|primary| prop_line(primary, "LOCATION"))
-            .map(|line| line.raw_value_str().into_owned());
-        let was_description = self
-            .primary()
-            .and_then(|primary| primary.prop::<DESCRIPTION>())
-            .map(|description| description.0.into_owned());
-        let was_categories = self.primary().map(categories_in).unwrap_or_default();
-        let was_times = if was_series { self.times() } else { None };
+        let was = WasFields {
+            summary: self
+                .primary()
+                .and_then(|primary| prop_line(primary, "SUMMARY"))
+                .map(|line| line.raw_value_str().into_owned()),
+            location: self
+                .primary()
+                .and_then(|primary| prop_line(primary, "LOCATION"))
+                .map(|line| line.raw_value_str().into_owned()),
+            description: self
+                .primary()
+                .and_then(|primary| primary.prop::<DESCRIPTION>())
+                .map(|description| description.0.into_owned()),
+            categories: self.primary().map(categories_in).unwrap_or_default(),
+            class: self.primary().and_then(class_in),
+            times: if was_series { self.times() } else { None },
+        };
         let times = match changes.times {
             Some((start, end)) => Some(self.times_text(start, end)?),
             None => None,
@@ -1510,6 +1565,9 @@ impl EventResource {
         if let Some(categories) = &changes.categories {
             set_categories(primary, categories);
         }
+        if let Some(class) = changes.class {
+            set_class(primary, class);
+        }
         if let Some(reminders) = changes.reminders.as_deref() {
             set_reminders(primary, reminders);
         }
@@ -1532,14 +1590,7 @@ impl EventResource {
             }
         }
         if was_series {
-            self.reach_overrides(
-                changes,
-                &was_summary,
-                &was_location,
-                &was_description,
-                &was_categories,
-                was_times,
-            )?;
+            self.reach_overrides(changes, &was)?;
         }
         Ok(())
     }
@@ -1550,16 +1601,8 @@ impl EventResource {
     /// EXDATEs and RECURRENCE-IDs by the Primary's shift. An Override
     /// whose own start differs from its RECURRENCE-ID keeps its times;
     /// one that merely mirrors the Occurrence's times moves with them.
-    fn reach_overrides(
-        &mut self,
-        changes: &Changes,
-        was_summary: &Option<String>,
-        was_location: &Option<String>,
-        was_description: &Option<String>,
-        was_categories: &[String],
-        was_times: Option<(i64, i64)>,
-    ) -> Result<(), EditError> {
-        let shift = match (changes.times, was_times) {
+    fn reach_overrides(&mut self, changes: &Changes, was: &WasFields) -> Result<(), EditError> {
+        let shift = match (changes.times, was.times) {
             (Some((start, end)), Some((was_start, was_end))) => {
                 Some((start - was_start, end - start - (was_end - was_start)))
             }
@@ -1585,7 +1628,7 @@ impl EventResource {
         // arithmetic would land an hour off.
         let (mut civil_delta, mut civil_dur_delta, mut was_civil_duration) = (0i64, 0i64, 0i64);
         if let (Some(clock), Some((new_start, new_end)), Some((was_start, was_end))) =
-            (&clock, changes.times, was_times)
+            (&clock, changes.times, was.times)
         {
             let civil = |instant: i64| match &clock.zone {
                 Some(zone) => zone.local(instant).seconds(),
@@ -1597,19 +1640,19 @@ impl EventResource {
         }
         for component in self.overrides_mut() {
             if let Some(summary) = &changes.summary
-                && was_summary.is_some()
+                && was.summary.is_some()
                 && prop_line(component, "SUMMARY").is_some_and(|line| {
-                    line.raw_value_str().as_ref() == was_summary.as_deref().unwrap_or_default()
+                    line.raw_value_str().as_ref() == was.summary.as_deref().unwrap_or_default()
                 })
             {
                 set_summary(component, summary);
             }
             match changes.location.as_deref() {
                 Some(location)
-                    if was_location.is_some()
+                    if was.location.is_some()
                         && prop_line(component, "LOCATION").is_some_and(|line| {
                             line.raw_value_str().as_ref()
-                                == was_location.as_deref().unwrap_or_default()
+                                == was.location.as_deref().unwrap_or_default()
                         }) =>
                 {
                     if location.is_empty() {
@@ -1622,9 +1665,9 @@ impl EventResource {
             }
             match changes.description.as_deref() {
                 Some(description)
-                    if was_description.is_some()
+                    if was.description.is_some()
                         && component.prop::<DESCRIPTION>().is_some_and(|line| {
-                            line.0 == was_description.as_deref().unwrap_or_default()
+                            line.0 == was.description.as_deref().unwrap_or_default()
                         }) =>
                 {
                     if description.is_empty() {
@@ -1637,14 +1680,26 @@ impl EventResource {
             }
             if let Some(categories) = &changes.categories
                 && prop_line(component, "CATEGORIES").is_some()
-                && same_categories(&categories_in(component), was_categories)
+                && same_categories(&categories_in(component), &was.categories)
             {
                 set_categories(component, categories);
+            }
+            // An Override that never writes its own CLASS inherits the
+            // Series' through the read rule; one that writes the Primary's
+            // old value follows the change, and one with another value
+            // keeps its own choice.
+            if let Some(class) = changes.class
+                && let Some(old_class) = was.class
+                && prop_line(component, "CLASS")
+                    .is_some_and(|line| EventClass::parse(&line.raw_value_str()) == old_class)
+            {
+                set_class(component, class);
             }
             let (Some((_, delta_dur)), Some(clock)) = (shift, &clock) else {
                 continue;
             };
-            let was_duration = was_times
+            let was_duration = was
+                .times
                 .map(|(start, end)| end - start)
                 .unwrap_or_default();
             Self::shift_override(
@@ -1698,7 +1753,7 @@ impl EventResource {
                 // it (DTSTART moved weekdays too), or the rule and the
                 // shifted identities describe different schedules.
                 // Ordinal selectors (1MO) cannot be translated safely.
-                let day_shift = match (changes.times, was_times) {
+                let day_shift = match (changes.times, was.times) {
                     (Some((new_start, _)), Some((was_start, _))) => {
                         let ordinal = |instant: i64| {
                             let civil = match &clock.zone {
@@ -1982,6 +2037,9 @@ impl EventResource {
             if categories.is_empty() {
                 component.push_line(IcalLine::text("CATEGORIES", ""));
             }
+        }
+        if let Some(class) = changes.class {
+            set_class(component, class);
         }
         if let Some(reminders) = changes.reminders.as_deref() {
             set_reminders(component, reminders);
@@ -2370,6 +2428,29 @@ impl EventResource {
             }
             Some(_) => self.primary().map(categories_in).unwrap_or_default(),
             None => self.edited().map(categories_in).unwrap_or_default(),
+        }
+    }
+
+    /// The effective CLASS of the Occurrence `recurrence_id` names: its
+    /// Override's own CLASS when that writes one, else the Primary's, else
+    /// Public. A value tca does not know reads as Confidential.
+    pub fn class(&self, recurrence_id: &str) -> EventClass {
+        let component = if recurrence_id.is_empty() {
+            None
+        } else {
+            self.vevents().find(|event| {
+                prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
+                    line.raw_value_str()
+                        .trim()
+                        .eq_ignore_ascii_case(recurrence_id.trim())
+                })
+            })
+        };
+        match component {
+            Some(component) => class_in(component)
+                .or_else(|| self.primary().and_then(class_in))
+                .unwrap_or_default(),
+            None => self.edited().and_then(class_in).unwrap_or_default(),
         }
     }
 
@@ -3104,6 +3185,20 @@ fn same_categories(left: &[String], right: &[String]) -> bool {
             .iter()
             .zip(right)
             .all(|(left, right)| left.eq_ignore_ascii_case(right))
+}
+
+/// A component's CLASS, when it writes one: the first CLASS line's value.
+fn class_in(component: &IcalCst<'_>) -> Option<EventClass> {
+    prop_line(component, "CLASS").map(|line| EventClass::parse(&line.raw_value_str()))
+}
+
+/// Sets a component's CLASS, adding the line when it has none.
+fn set_class(component: &mut IcalCst<'_>, class: EventClass) {
+    if prop_line(component, "CLASS").is_none() {
+        component.push_line(IcalLine::text("CLASS", class.as_ical()));
+        return;
+    }
+    set_prop(component, "CLASS", class.as_ical());
 }
 
 /// Replaces a component's CATEGORIES with one canonical line, or removes

@@ -269,6 +269,10 @@ export interface ZonedTime {
 /** Timed, or a `YYYY-MM-DD` date for an All-day Event (end exclusive). */
 export type Moment = ZonedTime | string
 
+/** An Event's visibility class: `public` unless the Event says otherwise.
+ * An unknown server value reads as `confidential`. */
+export type EventClass = 'public' | 'private' | 'confidential'
+
 export interface OccurrenceView {
   id: OccurrenceId
   title: string
@@ -276,6 +280,8 @@ export interface OccurrenceView {
   description: string | null
   /** Its Categories, in written order: the week card shows them as dots. */
   categories: string[]
+  /** Its effective class: its own, else the Series', else public. */
+  class: EventClass
   allDay: boolean
   start: Moment
   end: Moment
@@ -536,6 +542,8 @@ export interface EventFields {
   description?: string
   /** The Event's Categories; an empty list removes the property. */
   categories?: string[]
+  /** The Event's class; left out keeps it as it is. */
+  class?: EventClass
   /** A wall-clock edit, or an exact zoned endpoint for repeated-hour times. */
   start?: WallTime | ZonedTime
   end?: WallTime | ZonedTime
@@ -551,6 +559,8 @@ export interface NewEvent {
   location?: string
   description?: string
   categories?: string[]
+  /** Its class; left out writes none (it reads as public). */
+  class?: EventClass
   allDay?: boolean
   start: WallTime | ZonedTime
   end: WallTime | ZonedTime

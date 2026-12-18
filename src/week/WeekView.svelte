@@ -367,6 +367,9 @@
     new Map(categoryColors.map((category) => [category.name.toLowerCase(), category.color])),
   )
   const categoryColor = (name: string) => categoryColorOf.get(name.toLowerCase())
+  /** The word a non-public Event's class shows; null for a public one. */
+  const classWord = (eventClass: OccurrenceView['class']) =>
+    eventClass === 'private' ? 'Private' : eventClass === 'confidential' ? 'Confidential' : null
   /** Suggestions for the popover's Category field: configured ones plus the
    * distinct Categories already on the loaded Occurrences, case aside. */
   const categorySuggestions = $derived.by(() => {
@@ -954,6 +957,7 @@
       title: '',
       description: null,
       categories: [],
+      class: 'public',
       allDay: false,
       start: at(start),
       end: at(end),
@@ -1495,6 +1499,7 @@
       location: '',
       description: occurrence.description ?? '',
       categories: occurrence.categories,
+      class: occurrence.class,
       calendarId: occurrence.id.calendarId,
       ...times,
     }
@@ -1517,6 +1522,7 @@
           location: detail.location ?? '',
           description: detail.description ?? '',
           categories: detail.occurrence.categories,
+          class: detail.occurrence.class,
           reminders: detail.reminders,
         },
       }
@@ -1555,6 +1561,7 @@
         location: '',
         description: '',
         categories: [],
+        class: 'public',
         start,
         end,
         calendarId: chosen ? calendarId! : defaultCalendars[0].id,
@@ -1589,6 +1596,7 @@
         location,
         description,
         categories,
+        class: eventClass,
         start = '',
         end = '',
         reminders,
@@ -1603,6 +1611,7 @@
         ...(location ? { location } : {}),
         ...(description ? { description } : {}),
         ...(categories?.length ? { categories } : {}),
+        ...(eventClass && eventClass !== 'public' ? { class: eventClass } : {}),
       }
       // The card is there the moment Create is pressed: a preview of its
       // own, held until the core answers, then the real Occurrence replaces
@@ -3373,6 +3382,7 @@
         {@const first = cols[bar.first]}
         {@const last = cols[bar.first + bar.span - 1]}
         {@const ghostBar = isGhost(bar.occurrence)}
+        {@const classOf = classWord(bar.occurrence.class)}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
         <article
           class="ad"
@@ -3384,7 +3394,7 @@
             ? ' ›'
             : ''}, all day{bar.occurrence.categories.length
             ? `, ${bar.occurrence.categories.join(', ')}`
-            : ''}{bar.occurrence.declined ? ', declined' : ''}"
+            : ''}{classOf ? `, ${classOf}` : ''}{bar.occurrence.declined ? ', declined' : ''}"
           aria-current={key(bar.occurrence) === selectedKey || undefined}
           onclick={() => ghostBar || openPopover(bar.occurrence)}
           style="left:calc({first.left}% + 3px); width:calc({last.left +
@@ -3394,7 +3404,11 @@
             : colorOf.get(bar.occurrence.id.calendarId)}"
         >
           {@render categoryDots(bar.occurrence.categories)}
-          {bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter ? ' ›' : ''}
+          {#if classOf}<span class="lock" aria-hidden="true" title={classOf}>
+              🔒
+            </span>{/if}{bar.continuesBefore ? '‹' : ''}{bar.occurrence.title}{bar.continuesAfter
+            ? ' ›'
+            : ''}
         </article>
       {/each}
     </div>
@@ -3446,6 +3460,7 @@
                 {@const from = clockText(card.start)}
                 {@const to = clockText(card.endLabel)}
                 {@const ghostly = isGhost(card.occurrence)}
+                {@const classOf = classWord(card.occurrence.class)}
                 <article
                   class="ev"
                   class:ghost={ghostly}
@@ -3460,7 +3475,9 @@
                   class:conflict={card.occurrence.conflict}
                   aria-label="{card.occurrence.title}, {from}–{to}{card.occurrence.categories.length
                     ? `, ${card.occurrence.categories.join(', ')}`
-                    : ''}{card.occurrence.declined ? ', declined' : ''}"
+                    : ''}{classOf ? `, ${classOf}` : ''}{card.occurrence.declined
+                    ? ', declined'
+                    : ''}"
                   title={card.occurrence.conflict
                     ? 'Not synced: a Conflict waits for you'
                     : card.occurrence.pending
@@ -3486,6 +3503,9 @@
                 >
                   <div class="t">
                     {@render categoryDots(card.occurrence.categories)}
+                    {#if classOf}<span class="lock" aria-hidden="true" title={classOf}>
+                        🔒
+                      </span>{/if}
                     {#if card.occurrence.trackedEntryId !== null}<span
                         class="check"
                         title="Tracked in Clockodo"
@@ -4132,6 +4152,12 @@
     height: 6px;
     border-radius: 50%;
     background: var(--cat);
+  }
+  /* The class mark: one lock for any non-public Event; the card's
+   * aria-label and the mark's title say which class. */
+  .lock {
+    margin-right: 3px;
+    vertical-align: middle;
   }
   /* A preview stands in for an Event the core is still creating (#241
    * review): drawn, never clicked. */

@@ -28,6 +28,10 @@ _Avoid_: Locked calendar, shared calendar, subscription
 A single scheduled thing as stored on the server: either one-off or a Series.
 _Avoid_: Appointment, entry, item
 
+**Event class**:
+An Event's iCalendar `CLASS`: public, private or confidential. Shown as a lock on a non-public Event's card and named in its popover, and set there like any other field. An absent `CLASS` is public, and a value tca does not know reads as confidential. An indication only: tca never hides a private Event's title or details.
+_Avoid_: Visibility, privacy flag, ACL
+
 **Description**:
 An Event's free text: its iCalendar DESCRIPTION property, shown on its card and in its popover and edited beside title and location. Not a Time entry's text, which is a separate field of the Time tracker.
 _Avoid_: Notes, details, body

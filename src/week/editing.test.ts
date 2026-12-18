@@ -31,6 +31,7 @@ function timed(
     title,
     description: null,
     categories: [],
+    class: 'public',
     allDay: false,
     start: at(startUtc),
     end: at(endUtc),
@@ -817,7 +818,7 @@ test('an existing Event offers only its own Account’s Calendars in the picker'
   const picker = within(popover).getByRole('combobox', { name: 'Calendar' })
   await fireEvent.click(picker)
   expect(
-    within(popover)
+    within(within(popover).getByRole('listbox', { name: 'Calendar' }))
       .getAllByRole('option')
       .map((option) => option.textContent?.trim()),
   ).toEqual(['Work', 'Home'])
@@ -2082,7 +2083,11 @@ test('a new Event moves off a Calendar that turns read-only, and keeps its draft
   listed = listed.map((calendar) => ({ ...calendar, readOnly: true }))
   await emit('calendarChanged', { calendarIds: [2] })
   await fireEvent.click(picker)
-  await waitFor(() => expect(within(popover).queryAllByRole('option')).toHaveLength(0))
+  await waitFor(() =>
+    expect(
+      within(within(popover).getByRole('listbox', { name: 'Calendar' })).queryAllByRole('option'),
+    ).toHaveLength(0),
+  )
   await fireEvent.keyDown(picker, { key: 'Escape' })
   await fireEvent.keyDown(title, { key: 'Enter' })
   expect((await within(popover).findByRole('alert')).textContent).toContain('No writable Calendar')
@@ -3258,6 +3263,57 @@ test('a card shows Category dots in their colours and names them for a screen re
   expect(dots).toHaveLength(3)
   await waitFor(() => expect(dots[0].style.getPropertyValue('--cat')).toBe('#6e56cf'))
   expect(dots[1].style.getPropertyValue('--cat')).toContain('var(--muted)')
+})
+
+test('a non-public Event is marked on its card and named for a screen reader', async () => {
+  serve([
+    standup({ class: 'private' }),
+    timed('Lunch', '2026-12-16T12:00:00Z', '2026-12-16T13:00:00Z'),
+  ])
+  render(WeekView, { zone: 'UTC' })
+  const secret = await screen.findByRole('article', { name: /Standup/ })
+  // One lock for every class; the accessible name says which one.
+  expect(secret.getAttribute('aria-label')).toContain('Private')
+  expect(secret.querySelector('.lock')?.getAttribute('title')).toBe('Private')
+  const plain = screen.getByRole('article', { name: /Lunch/ })
+  expect(plain.getAttribute('aria-label')).not.toContain('Private')
+  expect(plain.querySelector('.lock')).toBeNull()
+})
+
+test('the popover shows a class and saves only a changed one', async () => {
+  const sent = serve([standup({ class: 'private' })])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const select = within(popover).getByRole('combobox', { name: 'Class' })
+  expect((select as HTMLSelectElement).value).toBe('private')
+  // Saving the class it already has is no edit at all.
+  await fireEvent.click(within(popover).getByRole('button', { name: /Save/ }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(sent).toEqual([])
+})
+
+test('choosing another class saves it like any other field', async () => {
+  const sent = serve([standup({ class: 'private' })])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  await fireEvent.change(within(popover).getByRole('combobox', { name: 'Class' }), {
+    target: { value: 'confidential' },
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: /Save/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0][0]).toBe('update_event')
+  expect((sent[0][1].fields as EventFields).class).toBe('confidential')
+})
+
+test('a read-only Invitation shows its class but offers no Class control', async () => {
+  serve([standup({ class: 'confidential', readOnly: true, isInvitation: true })])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  expect(within(popover).getByText('Confidential')).toBeTruthy()
+  expect(within(popover).queryByRole('combobox', { name: 'Class' })).toBeNull()
 })
 
 test('the popover adds and removes Category chips, and Enter adds instead of saving', async () => {
