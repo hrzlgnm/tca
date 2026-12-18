@@ -311,7 +311,7 @@ test('saved booking preferences show before the Clockodo pickers arrive', async 
     { shouldMockEvents: true },
   )
 
-  render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
+  render(TimeCustomerSettings, { ...colorProps, customerColors: [acmeColor] })
   await waitFor(() =>
     expect(calls).toEqual(['get_customer_booking_preferences', 'get_clockodo_pickers']),
   )
@@ -331,7 +331,7 @@ test('saved booking preferences show before the Clockodo pickers arrive', async 
   ])
 
   expect(await screen.findByText('Acme')).toBeTruthy()
-  expect(screen.getByText('Loading current Clockodo choices…')).toBeTruthy()
+  expect(await screen.findByText('Loading current Clockodo choices…')).toBeTruthy()
   const project = screen.getByRole('combobox', {
     name: 'Default Project for Acme',
   }) as HTMLSelectElement
@@ -339,6 +339,13 @@ test('saved booking preferences show before the Clockodo pickers arrive', async 
   expect(screen.getByRole('option', { name: 'Saved: Website' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Clear Project default for Acme' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Clear Service default for Acme' })).toBeNull()
+  expect(
+    (screen.getByRole('button', { name: 'Magenta for Acme' }) as HTMLButtonElement).disabled,
+  ).toBe(true)
+  expect(
+    (screen.getByRole('checkbox', { name: 'Hide Acme from booking picker' }) as HTMLInputElement)
+      .disabled,
+  ).toBe(true)
 
   resolvePickers({
     customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
@@ -352,6 +359,17 @@ test('saved booking preferences show before the Clockodo pickers arrive', async 
   await waitFor(() => expect(project.disabled).toBe(false))
   expect(screen.queryByText('Loading current Clockodo choices…')).toBeNull()
   expect(screen.getByRole('option', { name: 'Website' })).toBeTruthy()
+  await waitFor(() =>
+    expect(
+      (screen.getByRole('button', { name: 'Magenta for Acme' }) as HTMLButtonElement).disabled,
+    ).toBe(false),
+  )
+  await waitFor(() =>
+    expect(
+      (screen.getByRole('checkbox', { name: 'Hide Acme from booking picker' }) as HTMLInputElement)
+        .disabled,
+    ).toBe(false),
+  )
 })
 
 test('the pending picker status does not stack on another loading status', async () => {

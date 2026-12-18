@@ -307,6 +307,7 @@
               checked={row.hiddenFromPicker}
               disabled={!preferencesLoaded ||
                 (!row.available && !row.configured) ||
+                row.awaitingPickers ||
                 savingCustomer !== null ||
                 preferencesLoading}
               onchange={(event) => {
@@ -354,7 +355,10 @@
                       aria-label="{color.name} for {row.customer}"
                       aria-pressed={row.color.overrideColor === color.code}
                       title={color.name}
-                      disabled={colorBusy || colorsLoading || !!colorStatusError}
+                      disabled={colorBusy ||
+                        colorsLoading ||
+                        !!colorStatusError ||
+                        row.awaitingPickers}
                       onclick={() => void onChooseCustomerColor(row.customerId, color.code)}
                     ></button>
                   {/each}
@@ -363,7 +367,10 @@
                     aria-label="Custom color for {row.customer}"
                     title="Custom color"
                     value={timeCustomerColorHex(row.color.colorCode) ?? '#808080'}
-                    disabled={colorBusy || colorsLoading || !!colorStatusError}
+                    disabled={colorBusy ||
+                      colorsLoading ||
+                      !!colorStatusError ||
+                      row.awaitingPickers}
                     onchange={(event) =>
                       void onChooseCustomerColor(
                         row.customerId,
@@ -377,6 +384,7 @@
                     disabled={colorBusy ||
                       colorsLoading ||
                       !!colorStatusError ||
+                      row.awaitingPickers ||
                       row.color.overrideColor === null}
                     onclick={() => void onChooseCustomerColor(row.customerId, null)}
                   >
