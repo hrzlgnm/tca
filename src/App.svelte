@@ -58,6 +58,19 @@
   const STOPS =
     'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'
 
+  /** The platform's settings chord (Ctrl+, / Cmd+,) opens Accounts: never
+   * closes it, and never stacks it on a dialog that already has the keyboard
+   * (the palette, an editor, a Track dialog), as Ctrl+K waits there too. */
+  function openAccountsOnSettingsChord(event: KeyboardEvent) {
+    if (event.key !== ',' || event.altKey || !(event.ctrlKey || event.metaKey)) return
+    if (screen !== 'week' || accountsOpen) return
+    if (document.querySelector('[role="dialog"]')) return
+    event.preventDefault()
+    // The same spot the palette's Accounts command points at.
+    accountsAnchor = calendar?.querySelector('.cmd') ?? null
+    accountsOpen = true
+  }
+
   /** Escape closes; Tab wraps around inside the dialog. */
   function dialogKeys(event: KeyboardEvent) {
     if (event.key === 'Escape') {
@@ -79,7 +92,7 @@
   }
 </script>
 
-<svelte:window onfocus={checkZone} />
+<svelte:window onfocus={checkZone} onkeydown={openAccountsOnSettingsChord} />
 
 <main>
   {#if screen === 'loading'}
