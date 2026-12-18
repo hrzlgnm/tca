@@ -32,7 +32,7 @@ pub struct ReminderRuntime {
     identities: Mutex<HashMap<i32, Identity>>,
     summaries: Mutex<HashSet<i32>>,
     previous: Mutex<Timestamp>,
-    retried: Mutex<HashSet<Timestamp>>,
+    retried: Mutex<HashSet<FailedReminder>>,
 }
 
 impl ReminderRuntime {
@@ -85,24 +85,25 @@ impl ReminderRuntime {
         window
     }
 
-    /// Pulls the next window back to each newly failed trigger, once: a
-    /// recorded trigger is not retried again, so the window cannot grow while
+    /// Pulls the next window back to each newly failed Reminder, once: a
+    /// recorded failure is not retried again, so the window cannot grow while
     /// the notification server is down, but a later failure still gets its
     /// own retry. Records older than the next window start are dropped, and a
     /// tick that shows everything clears the record.
-    fn retry_once(&self, unsettled: Vec<Timestamp>) {
+    fn retry_once(&self, unsettled: Vec<FailedReminder>) {
         let mut retried = lock(&self.retried);
         if unsettled.is_empty() {
             retried.clear();
             return;
         }
         let mut previous = lock(&self.previous);
-        for trigger in unsettled {
-            if retried.insert(trigger) {
+        for failure in unsettled {
+            let trigger = failure.trigger;
+            if retried.insert(failure) {
                 *previous = (*previous).min(trigger);
             }
         }
-        retried.retain(|trigger| *trigger >= *previous);
+        retried.retain(|failure| failure.trigger >= *previous);
     }
 }
 
@@ -199,11 +200,30 @@ fn relative_start(start: Timestamp, now: Timestamp) -> String {
     }
 }
 
+/// What makes a failed Reminder distinct: a trigger time alone is not an
+/// identity, since different Reminders can share one.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FailedReminder {
+    calendar_id: i64,
+    uid: String,
+    recurrence_id: Option<String>,
+    trigger: Timestamp,
+}
+
+fn failed(reminder: &ReminderView) -> Option<FailedReminder> {
+    Some(FailedReminder {
+        calendar_id: reminder.calendar_id,
+        uid: reminder.uid.clone(),
+        recurrence_id: reminder.recurrence_id.clone(),
+        trigger: trigger(&reminder.trigger_at)?,
+    })
+}
+
 /// What one plan leaves for the next tick: the upcoming trigger to sleep
 /// until, and the Reminders that could not be shown and are retried once.
 struct Tick {
     next: Option<Timestamp>,
-    unsettled: Vec<Timestamp>,
+    unsettled: Vec<FailedReminder>,
 }
 
 fn plan(
@@ -285,10 +305,7 @@ fn plan(
             unsettled: if shown {
                 Vec::new()
             } else {
-                reminders
-                    .iter()
-                    .filter_map(|reminder| trigger(&reminder.trigger_at))
-                    .collect()
+                reminders.iter().filter_map(failed).collect()
             },
         };
     }
@@ -314,7 +331,7 @@ fn plan(
         }
         let body = parts.join(" · ");
         let Ok(store) = accounts.store.as_ref() else {
-            unsettled.extend(trigger(&reminder.trigger_at));
+            unsettled.extend(failed(reminder));
             break;
         };
         // Held across the check, the dispatch and the settle: a Calendar
@@ -357,7 +374,7 @@ fn plan(
         if builder.show().is_ok() {
             settle(&store, reminder);
         } else {
-            unsettled.extend(trigger(&reminder.trigger_at));
+            unsettled.extend(failed(reminder));
         }
     }
     Tick {
@@ -612,27 +629,53 @@ mod tests {
         );
     }
 
+    fn failed_at(uid: &str, trigger: &str) -> FailedReminder {
+        FailedReminder {
+            calendar_id: 1,
+            uid: uid.into(),
+            recurrence_id: None,
+            trigger: trigger.parse().unwrap(),
+        }
+    }
+
     #[test]
     fn a_failed_trigger_is_retried_once_even_after_a_late_wake() {
         let at = |text: &str| text.parse::<Timestamp>().unwrap();
         let runtime = ReminderRuntime::new();
-        let a = at("2026-12-16T18:00:00Z");
-        let b = at("2026-12-16T18:00:03Z");
+        let a = failed_at("a@tca", "2026-12-16T18:00:00Z");
+        let b = failed_at("b@tca", "2026-12-16T18:00:03Z");
         // A late wake stored a next start after A...
         *lock(&runtime.previous) = at("2026-12-16T18:00:04Z");
-        runtime.retry_once(vec![a]);
+        runtime.retry_once(vec![a.clone()]);
         // ...so it is pulled back to A for one retry.
-        assert_eq!(*lock(&runtime.previous), a);
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:00Z"));
         // A fails again together with a new B: A is not retried twice, but B
         // still gets its retry.
         *lock(&runtime.previous) = at("2026-12-16T18:00:14Z");
-        runtime.retry_once(vec![a, b]);
-        assert_eq!(*lock(&runtime.previous), b);
+        runtime.retry_once(vec![a.clone(), b.clone()]);
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:03Z"));
         // A tick that shows everything clears the record for the next failure.
         runtime.retry_once(Vec::new());
-        *lock(&runtime.previous) = at("2026-12-16T18:00:29Z");
+        *lock(&runtime.previous) = at("2026-12-16T18:00:44Z");
         runtime.retry_once(vec![b]);
-        assert_eq!(*lock(&runtime.previous), b);
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:03Z"));
+    }
+
+    #[test]
+    fn a_reminder_sharing_a_trigger_with_an_earlier_failure_still_gets_its_retry() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        let runtime = ReminderRuntime::new();
+        let a = failed_at("a@tca", "2026-12-16T18:00:00Z");
+        // A new Reminder with A's trigger appears in a later snapshot.
+        let b = failed_at("b@tca", "2026-12-16T18:00:00Z");
+        *lock(&runtime.previous) = at("2026-12-16T18:00:04Z");
+        runtime.retry_once(vec![a.clone()]);
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:00Z"));
+        // B fails on A's retry tick after a late wake: the trigger alone is
+        // already recorded, but B has not been retried.
+        *lock(&runtime.previous) = at("2026-12-16T18:00:14Z");
+        runtime.retry_once(vec![a, b]);
+        assert_eq!(*lock(&runtime.previous), at("2026-12-16T18:00:00Z"));
     }
 
     #[test]
