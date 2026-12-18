@@ -141,13 +141,14 @@ fn plan(
             return;
         };
         let store = lock(store);
-        contract::ReminderSource::read(&store)
+        let from = format_instant(from);
+        let to = format_instant(to);
+        contract::ReminderSource::read(&store, &from, &to, &display_zone())
     };
     let Ok(source) = source else {
         return;
     };
-    let Ok(reminders) = source.due(&format_instant(from), &format_instant(to), &display_zone())
-    else {
+    let Ok(reminders) = source.due() else {
         return;
     };
 
