@@ -55,6 +55,7 @@
     type OccurrenceId,
     type OccurrenceView,
     type Partstat,
+    type RangeView,
     type Scope,
     type SyncOutcome,
     type SyncStatusChanged,
@@ -404,7 +405,7 @@
     const failure = results.find((result) => result.status === 'rejected')
     if (!failure) return
     fail(failure.reason)
-    void load()
+    void reload()
   }
   const toggleHidden = (calendar: CalendarView) => setHidden([calendar.id], !calendar.hidden)
   const showAll = () =>
@@ -430,10 +431,84 @@
   const calendarReady = new Promise<void>((resolve) => {
     resolveCalendarReady = resolve
   })
-  async function load() {
+
+  /** A month's range answer, preloaded for the weeks around it (#278): one
+   * slot, replaced wholesale, dropped whenever the data may have changed. */
+  interface PreloadedMonth {
+    from: IsoDate
+    to: IsoDate
+    zone: string
+    range: RangeView
+  }
+  let preloadedMonth: PreloadedMonth | null = null
+  /** Bumped by every invalidation and every preload: an answer from an
+   * older one is discarded. */
+  let preloadGeneration = 0
+  function invalidatePreload() {
+    preloadedMonth = null
+    preloadGeneration += 1
+  }
+  /** The last day of `day`'s month. */
+  function lastDayOfMonth(day: IsoDate): IsoDate {
+    const [year, month] = day.split('-').map(Number)
+    return new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10)
+  }
+  /** The displayed weeks overlapping `day`'s month, as one date span: a
+   * week straddling a month boundary is still covered whole. */
+  function monthSpan(day: IsoDate): { from: IsoDate; to: IsoDate } {
+    const first = `${day.slice(0, 7)}-01`
+    return {
+      from: weekDays(first, weekRule)[0],
+      to: weekDays(lastDayOfMonth(first), weekRule)[6],
+    }
+  }
+  /** Reads a month into the cache, after the shown week has settled. It only
+   * fills the cache, never the shown week, and its failure stays silent. */
+  async function preloadMonth(day: IsoDate) {
+    if (!calendarsLoaded) return
+    const generation = ++preloadGeneration
+    const span = monthSpan(day)
+    const epoch = loginEpoch
+    // The zone the answer is read in, kept with it: a zone change while
+    // the read is in flight must not relabel old-zone data.
+    const readZone = zone
+    try {
+      const range = await getRange({
+        fromDate: span.from,
+        toDate: span.to,
+        calendarIds: calendars.map((calendar) => calendar.id),
+        displayZone: readZone,
+        includeTimeEntries: true,
+      })
+      if (generation !== preloadGeneration || epoch !== loginEpoch) return
+      preloadedMonth = { ...span, zone: readZone, range }
+    } catch {
+      // An optimisation's failure stays silent: the week is unaffected.
+    }
+  }
+
+  /** Paints a week's data: the core's answer, live or preloaded. */
+  function paint(range: RangeView) {
+    occurrences = range.occurrences
+    timeEntries = range.timeEntries ?? []
+    absences = range.absences ?? []
+    refreshOpen(range.occurrences)
+    error = null
+  }
+
+  async function load(explicit = false) {
+    // An explicit reload (a mutation, a failed write, a core announcement)
+    // is authoritative: the preload is dropped before reading again.
+    if (explicit) invalidatePreload()
     const current = ++loads
     const epoch = loginEpoch
     const week = days
+    // A week the preload fully covers paints at once, with no round trip.
+    const cached = preloadedMonth
+    if (cached && cached.from <= week[0] && cached.to >= week[6]) {
+      paint(cached.range)
+      return
+    }
     try {
       const colors = getCategoryColors().catch(() => null)
       const listed = await listCalendars()
@@ -447,17 +522,16 @@
       if (current !== loads || epoch !== loginEpoch) return
       calendars = listed
       calendarsLoaded = true
-      occurrences = range.occurrences
-      timeEntries = range.timeEntries ?? []
-      absences = range.absences ?? []
-      refreshOpen(range.occurrences)
-      error = null
+      paint(range)
+      void preloadMonth(anchor)
       const read = await colors
       if (current === loads && Array.isArray(read)) categoryColors = read
     } catch (err) {
       if (current === loads) error = apiError(err).message
     }
   }
+  /** An authoritative reload: drops the preload, then reads the week. */
+  const reload = () => load(true)
 
   // The Time tracker: read on mount and on clockodoChanged. Its entries
   // are refreshed from Clockodo for the shown week on open, on a new week,
@@ -499,7 +573,7 @@
   async function resync() {
     void readTracker()
     await refreshTimeEntries(visibleDays[0], visibleDays.at(-1)!, zone).catch(() => {})
-    await load()
+    await reload()
   }
   const calendarOnly = $derived(view === 'calendar')
   $effect(() => {
@@ -576,6 +650,17 @@
       if (tracked?.calendarDisabled) tracking = null
     }
   }
+
+  // A new Display zone makes every preloaded time and day boundary stale.
+  let lastZone = untrack(() => zone)
+  $effect(() => {
+    const current = zone
+    untrack(() => {
+      if (current === lastZone) return
+      lastZone = current
+      invalidatePreload()
+    })
+  })
 
   $effect(() => {
     void days
@@ -1032,7 +1117,7 @@
           : undefined)
       if (moved) selectedKey = key(moved)
     }
-    load()
+    reload()
   }
 
   /** Applies a core mutation and reports its result. */
@@ -1044,7 +1129,7 @@
       return result
     } catch (err) {
       fail(err)
-      load()
+      reload()
       return null
     }
   }
@@ -1164,7 +1249,7 @@
       absences = [...absences.filter((one) => one.id !== absence.id), absence]
       say(bookedAbsenceText(absence))
     }
-    load()
+    reload()
   }
 
   /** Whether an Occurrence's span overlaps a non-working Absence (#128):
@@ -1241,7 +1326,7 @@
     say(bookedText(result.entry))
     // The reload below is newer than any pull begun before this answer, so
     // it reconciles from Clockodo instead of undoing it.
-    load()
+    reload()
   }
 
   /** Why a lane entry is read-only here, if it is (#126): shown in the
@@ -1300,7 +1385,7 @@
     tracking = null
     choiceCache.invalidate()
     say(bookedText(result.entry, 'Updated'))
-    load()
+    reload()
   }
 
   /** Hides an entry at once while Clockodo deletes it (#221). */
@@ -1318,7 +1403,7 @@
     choiceCache.invalidate()
     say('Deleted the Time entry')
     // The reload below is newer than any pull begun before this answer.
-    load()
+    reload()
   }
 
   /** A Time-entry write failed: never keep claiming it, and reconcile from
@@ -2256,7 +2341,7 @@
     choiceCache.invalidate()
     // Awaited: a queued second drop re-reads the entry as this one
     // left it, never the stale pre-move fields (#126 review).
-    await load()
+    await reload()
   }
 
   function onGridMove(event: PointerEvent) {
@@ -2921,10 +3006,10 @@
     // detail: a Reply settled in the background must refresh it too, or it
     // would stay "pending" (and hide Retry) until reopened.
     const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, async () => {
-      await load()
+      await reload()
       await refreshDetail()
     })
-    const stopEntries = onCoreEvent(CoreEvent.timeEntriesChanged, () => load())
+    const stopEntries = onCoreEvent(CoreEvent.timeEntriesChanged, () => reload())
     const stopTracker = onCoreEvent(CoreEvent.clockodoChanged, async () => {
       // Another login (or none): the old account's choices never show.
       choiceCache.invalidate()
@@ -2932,12 +3017,15 @@
       // any answer started under it (a reconnect is not always to a new
       // login, but the reload restores a kept cache either way).
       loginEpoch += 1
+      // At once, not when the reload below runs: a week switch in between
+      // must not resurface the previous login's data.
+      invalidatePreload()
       absences = []
       tracking = null
       bookingAbsence = null
       absenceOpen = null
       await readTracker()
-      void load()
+      void reload()
     })
     // Listen first, then read the tracker, which starts the first refresh:
     // Tauri drops an event no listener hears yet.
@@ -3612,7 +3700,7 @@
       onbooked={(absence) => absenceBooked(absence, opening)}
       onremoved={(entryId) => {
         timeEntries = timeEntries.filter((entry) => entry.id !== entryId)
-        load()
+        reload()
       }}
       onfailed={() => void resync()}
       onclose={() => (bookingAbsence = null)}

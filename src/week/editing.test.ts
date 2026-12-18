@@ -965,7 +965,9 @@ test('a created Event is drawn at once and settles from the core, and a stale pu
       // The pull begun before the create answers stale; the one after it
       // answers from the core, which already holds the Event.
       if (reads === 1) return { occurrences: [] }
-      if (reads === 2) return rangeGate.then(() => ({ occurrences: [] }))
+      // The month preload is a read of its own, not the stale pull.
+      if (reads === 2) return { occurrences: [] }
+      if (reads === 3) return rangeGate.then(() => ({ occurrences: [] }))
       return { occurrences: [created] }
     },
     create_event: () => createGate.then(() => ({ upserted: [created], removed: [] })),
@@ -980,7 +982,7 @@ test('a created Event is drawn at once and settles from the core, and a stale pu
   await fireEvent.input(title, { target: { value: 'Focus' } })
   // A pull that began before the create: its stale answer must not undo it.
   await emit('calendarChanged', { calendarIds: [1] })
-  await waitFor(() => expect(reads).toBe(2))
+  await waitFor(() => expect(reads).toBe(3))
   await fireEvent.keyDown(title, { key: 'Enter' })
 
   // There already, before the core has answered: the preview stands in,
@@ -2112,7 +2114,9 @@ test('a deleted Event leaves at once, and a stale range read does not resurrect 
       // The pull begun before the delete answers stale; the one after it
       // answers from the core, which no longer holds the Event.
       if (reads === 1) return { occurrences: [standup()] }
-      if (reads === 2) return rangeGate.then(() => ({ occurrences: [standup()] }))
+      // The month preload is a read of its own, not the stale pull.
+      if (reads === 2) return { occurrences: [standup()] }
+      if (reads === 3) return rangeGate.then(() => ({ occurrences: [standup()] }))
       return { occurrences: [] }
     },
     delete_event: () => deleteGate.then(() => ({ upserted: [], removed: [standup().id] })),
@@ -2121,7 +2125,7 @@ test('a deleted Event leaves at once, and a stale range read does not resurrect 
   await screen.findByRole('article', { name: /Standup/ })
   // A pull that began before the delete: its stale answer must not bring it back.
   await emit('calendarChanged', { calendarIds: [1] })
-  await waitFor(() => expect(reads).toBe(2))
+  await waitFor(() => expect(reads).toBe(3))
 
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Delete' })
