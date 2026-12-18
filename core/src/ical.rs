@@ -596,7 +596,12 @@ impl EventResource {
                 // A whole local date, read as midnight: a day wide plus the
                 // margin covers any time and zone it is written in.
                 for value in line.raw_value_str().split(',') {
-                    let Some(date) = value.trim().get(..8) else {
+                    let value = value.trim();
+                    let (start, period) = match value.split_once('/') {
+                        Some((start, period)) => (start, Some(period)),
+                        None => (value, None),
+                    };
+                    let Some(date) = start.get(..8) else {
                         return SearchSpan::UNBOUNDED;
                     };
                     let Ok(date) = IcalRecurDateTime::parse(date) else {
@@ -604,13 +609,32 @@ impl EventResource {
                     };
                     let at = date.seconds();
                     first = first.min(at.saturating_sub(MARGIN));
-                    last = last.map(|seen| {
-                        seen.max(
-                            at.saturating_add(86_400)
-                                .saturating_add(length)
-                                .saturating_add(MARGIN),
-                        )
-                    });
+                    // A period names its own end, which can be far past the
+                    // Primary's length; only a bare date is a day wide.
+                    let end = match period {
+                        Some(period) if period.starts_with(['P', 'p']) => {
+                            let Ok(span) = period.parse::<jiff::Span>() else {
+                                return SearchSpan::UNBOUNDED;
+                            };
+                            // Months and years need a date to resolve; no
+                            // bound is claimed rather than guessing short.
+                            if span.get_months() != 0 || span.get_years() != 0 {
+                                return SearchSpan::UNBOUNDED;
+                            }
+                            at.saturating_add(span_total_seconds(&span))
+                        }
+                        Some(period) => {
+                            let Some(end) = period.get(..8) else {
+                                return SearchSpan::UNBOUNDED;
+                            };
+                            let Ok(end) = IcalRecurDateTime::parse(end) else {
+                                return SearchSpan::UNBOUNDED;
+                            };
+                            end.seconds().saturating_add(86_400)
+                        }
+                        None => at.saturating_add(86_400).saturating_add(length),
+                    };
+                    last = last.map(|seen| seen.max(end.saturating_add(MARGIN)));
                 }
             } else if name.eq_ignore_ascii_case("RRULE") {
                 match rrule_until(&line.raw_value_str()) {
@@ -4081,6 +4105,33 @@ DTSTART:{start}\r\nDTEND:{end}\r\nEND:VEVENT\r\n"
                 .search_span()
                 .overlaps(&week())
         );
+    }
+
+    #[test]
+    fn an_rdate_period_extends_the_span_to_its_end() {
+        let january = "2027-01-10T00:00:00Z".parse::<Timestamp>().unwrap()
+            .."2027-01-20T00:00:00Z".parse::<Timestamp>().unwrap();
+        let period = event(
+            "BEGIN:VEVENT\r\n\
+UID:period@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261218T090000Z\r\n\
+DTEND:20261218T100000Z\r\n\
+RDATE:20261218T090000Z/20270118T090000Z\r\n\
+END:VEVENT\r\n",
+        );
+        assert!(period.search_span().overlaps(&january));
+
+        let duration = event(
+            "BEGIN:VEVENT\r\n\
+UID:duration@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261218T090000Z\r\n\
+DTEND:20261218T100000Z\r\n\
+RDATE:20261218T090000Z/P30D\r\n\
+END:VEVENT\r\n",
+        );
+        assert!(duration.search_span().overlaps(&january));
     }
 
     #[test]
