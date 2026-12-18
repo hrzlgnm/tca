@@ -524,6 +524,9 @@ pub fn book(
     // The Absence guard reads its span fresh too (#268): the week on
     // screen is no proof of what covers the submitted day.
     guard_absence(tracker, store, since, until, &booking.zone, None)?;
+    // The guard's own read can take a while: a login replaced meanwhile
+    // must not post the old mapping under the new one.
+    ensure_same_tracker(&lock(store), &picker_tracker)?;
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (time_since, time_until) = (utc(since), utc(until));
     let text = Some(booking.text.trim()).filter(|text| !text.is_empty());

@@ -419,7 +419,7 @@
       <span class="hint">Visible to co-workers</span>
     </label>
     {#if spanRead === 'reading'}
-      <p class="hint" role="status">Reading tracked time on these dates…</p>
+      <p class="loading" role="status">Reading tracked time on these dates…</p>
     {:else if spanError}
       <p class="error" role="alert">
         Could not read the tracked time on these dates: {spanError}
@@ -573,12 +573,25 @@
     font-size: 0.92em;
     color: var(--muted);
   }
+  /* The span read's status: full foreground, since the muted hint falls
+   * below 4.5:1 at this size on the dark surface. */
+  .absence .loading {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--fg);
+  }
   /* Plain amber text on the surface, as the booking dialog's warning:
    * a tint behind 13px text drops below 4.5:1 in the light theme. */
   .absence .warn {
     margin: 0;
     color: var(--warn);
     font-size: 12.5px;
+  }
+  /* Focused by the form after a removal, so the key user sees where it
+   * landed: the week view's accent outline. */
+  .absence .warn:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .absence .warn p {
     margin: 0;
