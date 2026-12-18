@@ -480,10 +480,10 @@ export function apiError(err: unknown): ApiError {
 export const displayZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 
 /**
- * The Calendar colours a user may pick from (#144), in assignment order,
- * named for people who can't tell the swatches apart by sight alone. The
- * hex values mirror the core's `CALENDAR_COLORS` and its backfill
- * migration; keep in sync.
+ * The Calendar colour presets (#144), in assignment order, named for people
+ * who can't tell the swatches apart by sight alone. Any opaque `#rrggbb` hex
+ * is a valid stored colour (#279); the hex values mirror the core's
+ * `CALENDAR_COLORS` and its backfill migration; keep in sync.
  */
 export const CALENDAR_COLORS = [
   { name: 'Violet', hex: '#6e56cf' },

@@ -15,6 +15,17 @@ const STANDUP_HREF: &str = "/dav/calendars/me/work/standup.ics";
 const SERIES_HREF: &str = "/dav/calendars/me/work/weekly.ics";
 const INVITE_HREF: &str = "/dav/calendars/me/work/invite.ics";
 
+/// Values the one colour validator refuses: no opaque `#rrggbb` hex.
+const INVALID_COLORS: [&str; 7] = [
+    "",
+    "a1b2c3",
+    "#12345",
+    "#1234567",
+    "#gggggg",
+    "#12345z",
+    "#a1b2c3d4",
+];
+
 /// A one-off Event in Berlin time: Dec 14, 09:00–09:15 CET.
 const STANDUP: &str = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
@@ -1340,14 +1351,25 @@ fn create_event_refuses_a_gone_calendar() {
 }
 
 #[test]
-fn set_calendar_color_updates_the_listed_colour_and_refuses_bad_input() {
+fn set_calendar_color_accepts_presets_and_any_opaque_hex() {
     let f = fixture();
-    let err = contract::set_calendar_color(&f.store, f.cal.raw(), "#000000").unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Validation);
+    // The presets stay valid, whatever their case.
+    for preset in [
+        "#6e56cf", "#0B8FD6", "#12A37F", "#d98a0b", "#d9473f", "#d63f8c", "#5a7d8f",
+    ] {
+        contract::set_calendar_color(&f.store, f.cal.raw(), preset).unwrap();
+    }
 
-    contract::set_calendar_color(&f.store, f.cal.raw(), "#d63f8c").unwrap();
+    // A custom colour is accepted and stored lowercase.
+    contract::set_calendar_color(&f.store, f.cal.raw(), "#A1B2C3").unwrap();
     let calendars = json_of(contract::list_calendars(&f.store).unwrap());
-    assert_eq!(calendars[0]["color"], "#d63f8c");
+    assert_eq!(calendars[0]["color"], "#a1b2c3");
+
+    // Anything but one opaque #rrggbb hex value is refused.
+    for bad in INVALID_COLORS {
+        let err = contract::set_calendar_color(&f.store, f.cal.raw(), bad).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation, "{bad:?} was accepted");
+    }
 
     let err = contract::set_calendar_color(&f.store, 9999, "#d63f8c").unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
@@ -2932,20 +2954,27 @@ fn categories_are_trimmed_deduplicated_and_refused_with_control_characters() {
 fn category_colours_set_collapse_case_and_clear() {
     let f = fixture();
     assert_eq!(contract::get_category_colors(&f.store).unwrap(), vec![]);
-    contract::set_category_color(&f.store, "Work", Some("#6e56cf".into())).unwrap();
+    contract::set_category_color(&f.store, "Work", Some("#6E56CF".into())).unwrap();
     // The key is case-insensitive: the first spelling stays, the colour changes.
     contract::set_category_color(&f.store, "work", Some("#0b8fd6".into())).unwrap();
     let colors = contract::get_category_colors(&f.store).unwrap();
     assert_eq!(colors.len(), 1);
     assert_eq!(colors[0].name, "Work");
     assert_eq!(colors[0].color, "#0b8fd6");
-    // A colour that is not a Calendar swatch is refused.
-    assert_eq!(
-        contract::set_category_color(&f.store, "Work", Some("#123456".into()))
-            .unwrap_err()
-            .kind,
-        ErrorKind::Validation
-    );
+    // A custom colour is accepted too, normalized to lowercase.
+    contract::set_category_color(&f.store, "Work", Some("#A1B2C3".into())).unwrap();
+    let colors = contract::get_category_colors(&f.store).unwrap();
+    assert_eq!(colors[0].color, "#a1b2c3");
+    // Anything but one opaque #rrggbb hex value is refused, as for Calendars.
+    for bad in INVALID_COLORS {
+        assert_eq!(
+            contract::set_category_color(&f.store, "Work", Some(bad.into()))
+                .unwrap_err()
+                .kind,
+            ErrorKind::Validation,
+            "{bad:?} was accepted"
+        );
+    }
     contract::set_category_color(&f.store, "Work", None).unwrap();
     assert_eq!(contract::get_category_colors(&f.store).unwrap(), vec![]);
 
