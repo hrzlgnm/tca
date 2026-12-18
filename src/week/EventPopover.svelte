@@ -47,7 +47,7 @@
 
 <script lang="ts">
   import { untrack } from 'svelte'
-  import CalendarPicker from './CalendarPicker.svelte'
+  import ListPicker from './ListPicker.svelte'
   import {
     addDays,
     dayShift,
@@ -120,6 +120,13 @@
   let categories = $state<string[]>([])
   let categoryInput = $state('')
   let categoryInputElement = $state<HTMLInputElement | null>(null)
+  // The suggestion list under the Category input: open while it is
+  // focused, with -1 meaning no row is highlighted yet (Enter then
+  // commits the typed text, so a new Category is never lost).
+  let categoryOpen = $state(false)
+  let categoryActive = $state(-1)
+  const categoryListId = 'category-suggestions'
+  const categoryOptionId = (index: number) => `${categoryListId}-${index}`
   let eventClass = $state<EventClass>('public')
   let day = $state('')
   let endDay = $state('')
@@ -367,9 +374,13 @@
       categories = [...categories, name]
     }
     categoryInput = ''
+    categoryActive = -1
   }
   const removeCategory = (name: string) => {
     categories = categories.filter((one) => one !== name)
+    // The removed Category re-enters the suggestions: an old index would
+    // now highlight a different row (as in the Backspace path).
+    categoryActive = -1
     // The remove button unmounts with its chip: keep focus in the field.
     categoryInputElement?.focus()
   }
@@ -377,24 +388,78 @@
    * not drop it. */
   function commitCategory() {
     if (categoryInput.trim()) addCategory(categoryInput)
+    categoryOpen = false
+    categoryActive = -1
   }
-  /** Enter and comma commit the typed Category; Backspace on an empty input
+  /** Enter and comma commit the typed Category (or the highlighted
+   * suggestion); arrows walk the suggestions; Backspace on an empty input
    * removes the last chip. Never the form's Enter, which would save. */
   function onCategoryKey(event: KeyboardEvent) {
-    if (event.key === 'Enter' || event.key === ',') {
+    // IME candidate navigation and confirmation are not Category commands:
+    // leave their default alone, but keep Enter from reaching the form's
+    // save handler.
+    if (event.isComposing || event.keyCode === 229) {
+      // Enter must not implicitly submit the form while a candidate is
+      // confirmed; other composing keys keep their IME default.
+      if (event.key === 'Enter') event.preventDefault()
+      event.stopPropagation()
+      return
+    }
+    const { key } = event
+    if (key === 'ArrowDown' && categoryChoices.length) {
       event.preventDefault()
       event.stopPropagation()
-      addCategory(categoryInput)
-    } else if (event.key === 'Backspace' && categoryInput === '' && categories.length) {
+      categoryOpen = true
+      categoryActive = (categoryActive + 1) % categoryChoices.length
+    } else if (key === 'ArrowUp' && categoryChoices.length) {
+      event.preventDefault()
+      event.stopPropagation()
+      categoryOpen = true
+      categoryActive =
+        categoryActive < 0
+          ? categoryChoices.length - 1
+          : (categoryActive - 1 + categoryChoices.length) % categoryChoices.length
+    } else if (key === 'Escape' && categoryOpen && categoryChoices.length) {
+      // Closes the suggestions only, not the popover.
+      event.preventDefault()
+      event.stopPropagation()
+      categoryOpen = false
+      categoryActive = -1
+    } else if (key === 'Enter' || key === ',') {
+      event.preventDefault()
+      event.stopPropagation()
+      addCategory(categoryChoices[categoryActive] ?? categoryInput)
+    } else if (key === 'Backspace' && categoryInput === '' && categories.length) {
       event.preventDefault()
       categories = categories.slice(0, -1)
+      // The removed Category re-enters the suggestions: an old index would
+      // now highlight a different row.
+      categoryActive = -1
     }
   }
   const categoryChoices = $derived(
-    categorySuggestions.filter(
-      (one) => !categories.some((mine) => mine.toLowerCase() === one.toLowerCase()),
-    ),
+    categorySuggestions
+      .filter((one) => !categories.some((mine) => mine.toLowerCase() === one.toLowerCase()))
+      // Typing narrows the list, as the datalist did; an empty input keeps
+      // every unchosen Category.
+      .filter((one) => {
+        const typed = categoryInput.trim().toLowerCase()
+        return !typed || one.toLowerCase().includes(typed)
+      }),
   )
+  $effect(() => {
+    if (categoryActive >= categoryChoices.length) {
+      categoryActive = categoryChoices.length ? categoryChoices.length - 1 : -1
+    }
+  })
+  // The highlighted suggestion stays in the list's view, whether the
+  // arrows or the pointer moved it; runs after the row exists.
+  $effect(() => {
+    if (categoryActive < 0) return
+    document
+      .getElementById(categoryOptionId(categoryActive))
+      ?.scrollIntoView?.({ block: 'nearest' })
+  })
 
   function addCustomReminder() {
     if (customReminder === '') return
@@ -903,26 +968,60 @@
         <input
           aria-label="Category"
           placeholder="Category"
-          list="category-suggestions"
+          role="combobox"
+          autocomplete="off"
+          aria-autocomplete="list"
+          aria-expanded={categoryOpen && categoryChoices.length > 0}
+          aria-controls={categoryOpen && categoryChoices.length ? categoryListId : undefined}
+          aria-activedescendant={categoryActive >= 0 ? categoryOptionId(categoryActive) : undefined}
           bind:value={categoryInput}
           bind:this={categoryInputElement}
+          oninput={() => {
+            categoryOpen = true
+            categoryActive = -1
+          }}
+          onfocus={() => (categoryOpen = true)}
           onkeydown={onCategoryKey}
           onblur={commitCategory}
         />
-        <datalist id="category-suggestions">
-          {#each categoryChoices as category (category)}
-            <option value={category}></option>
-          {/each}
-        </datalist>
+        {#if categoryOpen && categoryChoices.length}
+          <ul
+            id={categoryListId}
+            class="suggestions"
+            role="listbox"
+            aria-label="Category suggestions"
+          >
+            {#each categoryChoices as category, index (category)}
+              <li
+                id={categoryOptionId(index)}
+                role="option"
+                aria-selected={index === categoryActive}
+                class="chip"
+                class:active={index === categoryActive}
+                onmouseenter={() => (categoryActive = index)}
+                onmousedown={(event) => event.preventDefault()}
+                onclick={() => addCategory(category)}
+                onkeydown={() => {}}
+              >
+                <span
+                  class="dot"
+                  style="--cat:{categoryColor(category) ?? 'var(--muted)'}"
+                  aria-hidden="true"
+                ></span>
+                {category}
+              </li>
+            {/each}
+          </ul>
+        {/if}
       </div>
-      <label class="class-field">
-        Class
-        <select aria-label="Class" bind:value={eventClass}>
-          {#each EVENT_CLASSES as value (value)}
-            <option {value}>{CLASS_LABEL[value]}</option>
-          {/each}
-        </select>
-      </label>
+      <div class="class-field">
+        <span>Class</span>
+        <ListPicker
+          label="Class"
+          choices={EVENT_CLASSES.map((value) => ({ value, label: CLASS_LABEL[value] }))}
+          bind:value={eventClass}
+        />
+      </div>
       {#if detail?.meetingUrl}
         <div class="actions">
           <button
@@ -966,11 +1065,11 @@
         {/if}
         <button type="button" onclick={addCustomReminder}>Add custom</button>
       </div>
-      <CalendarPicker
+      <ListPicker
         label="Calendar"
         choices={(isNew ? choices : moveChoices).map((calendar) => ({
-          id: calendar.id,
-          name: calendar.name,
+          value: calendar.id,
+          label: calendar.name,
           color: calendar.color,
         }))}
         bind:value={calendarId}
@@ -1071,8 +1170,8 @@
     gap: 8px;
     font-size: 13px;
   }
-  .class-field select {
-    width: auto;
+  .class-field :global(.picker) {
+    flex: 1;
   }
   .catlist {
     display: flex;
@@ -1093,6 +1192,26 @@
     border-radius: 999px;
     padding: 2px 7px;
     font-size: 12px;
+  }
+  /* Known Categories offered under the input, in the chips' own language;
+   * the arrow-highlighted one takes the accent. */
+  .suggestions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    max-height: 120px;
+    overflow-y: auto;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .suggestions .chip {
+    min-height: 24px;
+    cursor: pointer;
+  }
+  .suggestions .chip.active {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
   .dot {
     flex: 0 0 7px;

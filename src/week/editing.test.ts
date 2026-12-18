@@ -3285,8 +3285,8 @@ test('the popover shows a class and saves only a changed one', async () => {
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
   const popover = await openFirst('Standup')
-  const select = within(popover).getByRole('combobox', { name: 'Class' })
-  expect((select as HTMLSelectElement).value).toBe('private')
+  const picker = within(popover).getByRole('combobox', { name: 'Class' })
+  expect(picker.textContent).toContain('Private')
   // Saving the class it already has is no edit at all.
   await fireEvent.click(within(popover).getByRole('button', { name: /Save/ }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -3298,9 +3298,12 @@ test('choosing another class saves it like any other field', async () => {
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
   const popover = await openFirst('Standup')
-  await fireEvent.change(within(popover).getByRole('combobox', { name: 'Class' }), {
-    target: { value: 'confidential' },
-  })
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Class' }))
+  await fireEvent.click(
+    within(within(popover).getByRole('listbox', { name: 'Class' })).getByRole('option', {
+      name: 'Confidential',
+    }),
+  )
   await fireEvent.click(within(popover).getByRole('button', { name: /Save/ }))
   await waitFor(() => expect(sent).toHaveLength(1))
   expect(sent[0][0]).toBe('update_event')
@@ -3338,6 +3341,122 @@ test('the popover adds and removes Category chips, and Enter adds instead of sav
   await waitFor(() => expect(sent).toHaveLength(1))
   expect(sent[0][0]).toBe('update_event')
   expect((sent[0][1].fields as EventFields).categories).toEqual(['Private'])
+})
+
+test('the Category field suggests known Categories in the app listbox', async () => {
+  serve([standup({ categories: ['Work'] })], {
+    get_category_colors: () => [
+      { name: 'Personal', color: '#0b8fd6' },
+      { name: 'Errands', color: '#12a37f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const input = within(popover).getByRole('combobox', { name: 'Category' })
+  await fireEvent.focus(input)
+  let list = within(popover).getByRole('listbox', { name: 'Category suggestions' })
+  expect(
+    within(list)
+      .getAllByRole('option')
+      .map((one) => one.textContent?.trim()),
+  ).toEqual(['Errands', 'Personal'])
+  // Typing narrows the suggestions; clearing brings the rest back.
+  await fireEvent.input(input, { target: { value: 'per' } })
+  list = within(popover).getByRole('listbox', { name: 'Category suggestions' })
+  expect(
+    within(list)
+      .getAllByRole('option')
+      .map((one) => one.textContent?.trim()),
+  ).toEqual(['Personal'])
+  await fireEvent.input(input, { target: { value: '' } })
+  list = within(popover).getByRole('listbox', { name: 'Category suggestions' })
+  // Hovering a row moves the highlight with it.
+  const personal = within(list).getByRole('option', { name: 'Personal' })
+  await fireEvent.mouseEnter(personal)
+  expect(personal.getAttribute('aria-selected')).toBe('true')
+  // Arrows highlight, Enter takes the highlighted Category.
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  const chips = within(popover).getByRole('list', { name: 'Categories' })
+  expect(chips.textContent).toContain('Errands')
+  expect((input as HTMLInputElement).value).toBe('')
+  // A click takes another.
+  await fireEvent.click(within(popover).getByRole('option', { name: 'Personal' }))
+  expect(chips.textContent).toContain('Personal')
+})
+
+test('removing a Category chip resets the suggestion highlight', async () => {
+  serve([standup({ categories: ['Work'] })], {
+    get_category_colors: () => [
+      { name: 'Alpha', color: '#0b8fd6' },
+      { name: 'Zebra', color: '#12a37f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const input = within(popover).getByRole('combobox', { name: 'Category' })
+  await fireEvent.focus(input)
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  expect(input.getAttribute('aria-activedescendant')).not.toBeNull()
+  await fireEvent.keyDown(input, { key: 'Backspace' })
+  // The removed Category re-entered the list and shifted its rows: no
+  // stale highlight may point at a different one.
+  expect(input.getAttribute('aria-activedescendant')).toBeNull()
+})
+
+test('Escape with no suggestions closes the popover', async () => {
+  serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const input = within(popover).getByRole('combobox', { name: 'Category' })
+  await fireEvent.focus(input)
+  // Nothing is suggested, so no listbox is drawn and Escape is the popover's.
+  expect(within(popover).queryByRole('listbox', { name: 'Category suggestions' })).toBeNull()
+  await fireEvent.keyDown(input, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
+test('removing a Category chip with its button resets the suggestion highlight', async () => {
+  serve([standup({ categories: ['Work'] })], {
+    get_category_colors: () => [
+      { name: 'Alpha', color: '#0b8fd6' },
+      { name: 'Zebra', color: '#12a37f' },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const input = within(popover).getByRole('combobox', { name: 'Category' })
+  await fireEvent.focus(input)
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  expect(input.getAttribute('aria-activedescendant')).not.toBeNull()
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Remove Category Work' }))
+  // Work re-entered the list and shifted its rows: no stale highlight.
+  expect(input.getAttribute('aria-activedescendant')).toBeNull()
+})
+
+test('IME composition keys are left to the input method', async () => {
+  const sent = serve([standup()], {
+    get_category_colors: () => [{ name: 'Alpha', color: '#0b8fd6' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const input = within(popover).getByRole('combobox', { name: 'Category' })
+  await fireEvent.focus(input)
+  await fireEvent.input(input, { target: { value: 'Al' } })
+  // A composing arrow is the IME's candidate navigation, not ours.
+  await fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true })
+  expect(input.getAttribute('aria-activedescendant')).toBeNull()
+  // A composing Enter confirms a candidate: it adds no chip and saves nothing.
+  await fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+  expect(within(popover).queryByRole('list', { name: 'Categories' })).toBeNull()
+  expect(sent).toEqual([])
 })
 
 test('a read-only Event shows its Categories but offers no Category field', async () => {
