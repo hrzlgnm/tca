@@ -3741,7 +3741,6 @@
     <AbsenceDialog
       anchor={opening.anchor}
       start={opening.start}
-      entries={advisoryEntries}
       login={tracker?.email ?? null}
       {zone}
       onbooked={(absence) => absenceBooked(absence, opening)}
