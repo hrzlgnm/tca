@@ -2448,6 +2448,7 @@ impl Store {
                 };
                 let key = one
                     .recurrence_id
+                    .as_deref()
                     .unwrap_or_default()
                     .trim_end_matches('Z')
                     .to_owned();
@@ -2461,6 +2462,43 @@ impl Store {
                 }
                 spans.insert(key, span);
             }
+            // A trigger can precede its Occurrence by more than the span
+            // expansion reaches. The identity itself names the date, so one
+            // narrow expansion around it finds the Occurrence.
+            let span_for = |identity: &str| -> Option<(i64, i64)> {
+                if let Some(span) = spans.get(identity) {
+                    return Some(*span);
+                }
+                let date = identity.get(..8)?;
+                let year = date.get(0..4)?.parse().ok()?;
+                let month = date.get(4..6)?.parse().ok()?;
+                let day = date.get(6..8)?.parse().ok()?;
+                let at = jiff::civil::Date::new(year, month, day)
+                    .ok()?
+                    .to_zoned_datetime(TimeZone::UTC)
+                    .ok()?
+                    .timestamp()
+                    .as_second();
+                let from = Timestamp::from_second(at.saturating_sub(3 * 86_400)).ok()?;
+                let to = Timestamp::from_second(at.saturating_add(3 * 86_400)).ok()?;
+                local
+                    .event
+                    .placed(from..to, display)
+                    .into_iter()
+                    .find_map(|one| {
+                        let key = one
+                            .recurrence_id
+                            .as_deref()
+                            .unwrap_or_default()
+                            .trim_end_matches('Z')
+                            .to_owned();
+                        let matches = key == identity
+                            || (identity.len() == 8
+                                && key.starts_with(identity)
+                                && key.get(9..).is_some_and(|time| time.starts_with("000000")));
+                        matches.then(|| placed_span(&one, display)).flatten()
+                    })
+            };
             for reminder in local.event.reminders(from..to, display) {
                 let recurrence_id = reminder.recurrence_id.clone().unwrap_or_default();
                 let written = recurrence_id.trim_end_matches('Z');
@@ -2478,7 +2516,7 @@ impl Store {
                 } else {
                     written
                 };
-                let span = spans.get(identity).copied().or_else(|| {
+                let span = span_for(identity).or_else(|| {
                     if !recurrence_id.is_empty() {
                         return None;
                     }

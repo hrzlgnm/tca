@@ -753,17 +753,7 @@ impl EventResource {
     /// (its Override's lines when it has one), or of the whole Event when
     /// it is empty.
     pub fn people(&self, recurrence_id: &str) -> People {
-        let component = if recurrence_id.is_empty() {
-            None
-        } else {
-            self.vevents().find(|event| {
-                prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
-                    line.raw_value_str()
-                        .trim()
-                        .eq_ignore_ascii_case(recurrence_id.trim())
-                })
-            })
-        };
+        let component = self.occurrence(recurrence_id);
         // A resource holding only Overrides (an Invitation to one
         // Occurrence) has no Primary: its first Override stands in.
         component
@@ -2607,11 +2597,21 @@ impl EventResource {
         if recurrence_id.is_empty() {
             return None;
         }
+        let wanted = recurrence_id.trim();
         self.vevents().find(|event| {
             prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
-                line.raw_value_str()
-                    .trim()
-                    .eq_ignore_ascii_case(recurrence_id.trim())
+                let value = line.raw_value_str();
+                let written = value.trim();
+                written.eq_ignore_ascii_case(wanted)
+                    // A midnight timed Occurrence is addressed by its bare
+                    // date from Reminder expansion; the Override keeps the
+                    // full date-time.
+                    || (wanted.len() == 8
+                        && written.len() > 8
+                        && written.starts_with(wanted)
+                        && written
+                            .get(9..)
+                            .is_some_and(|time| time.starts_with("000000")))
             })
         })
     }
@@ -4164,6 +4164,34 @@ RDATE:20261218T090000Z/P30D\r\n\
 END:VEVENT\r\n",
         );
         assert!(duration.search_span().overlaps(&january));
+    }
+
+    #[test]
+    fn a_midnight_override_answers_for_its_date() {
+        let event = event(
+            "BEGIN:VEVENT\r\n\
+UID:midnight@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261201T000000Z\r\n\
+DTEND:20261201T010000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=4\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:midnight@tca\r\n\
+DTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261215T000000Z\r\n\
+DTSTART:20261215T000000Z\r\n\
+DTEND:20261215T010000Z\r\n\
+ATTENDEE;PARTSTAT=DECLINED:mailto:me@example.org\r\n\
+END:VEVENT\r\n",
+        );
+        let people = event.people("20261215");
+        assert!(
+            people
+                .attendees
+                .iter()
+                .any(|attendee| attendee.partstat.as_deref() == Some("DECLINED"))
+        );
     }
 
     #[test]
