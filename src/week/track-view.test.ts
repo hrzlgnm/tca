@@ -379,6 +379,12 @@ test('c on a selected Event books it through the stepper and reports what Clocko
 
   await screen.findByRole('article', { name: /Planning/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
+  // The palette names the key, and the key runs the row.
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(
+    screen.getByRole('option', { name: /Track “Planning”/ }).querySelector('kbd')?.textContent,
+  ).toBe('c')
+  await fireEvent.keyDown(window, { key: 'Escape' })
   await fireEvent.keyDown(window, { key: 'c' })
   // Customer, project (none), then confirm: with one service in the lists
   // the service step collapses (#127) and Meetings is preselected, shown.
@@ -928,6 +934,11 @@ test('b books a Time entry without an Event, pre-filled from the last-used choic
   // No Event is needed — or selected. The shortcut books today (Wednesday
   // December 16th, 10:30) for one hour, seeded by the last-used choice.
   await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(
+    screen.getByRole('option', { name: /New Time entry/ }).querySelector('kbd')?.textContent,
+  ).toBe('b')
+  await fireEvent.keyDown(window, { key: 'Escape' })
   await fireEvent.keyDown(window, { key: 'b' })
   const description = await screen.findByRole('textbox', { name: 'Description' })
   expect(document.activeElement).toBe(description)

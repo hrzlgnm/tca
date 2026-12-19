@@ -609,6 +609,12 @@ test('w cycles Calendar, combined and entries, and the choice is remembered', as
 
   // Default (no stored view): Calendar + Time entries, as the lane was.
   expect(pressed('Calendar + Time entries')).toBe('true')
+  // The palette names the cycle's key.
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(screen.getByRole('option', { name: /Next view/ }).querySelector('kbd')?.textContent).toBe(
+    'w',
+  )
+  await fireEvent.keyDown(window, { key: 'Escape' })
   await fireEvent.keyDown(window, { key: 'w' })
   await waitFor(() => expect(pressed('Time entries')).toBe('true'))
   expect(screen.queryByText('Workshop')).toBeNull()

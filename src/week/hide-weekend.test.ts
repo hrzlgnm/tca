@@ -135,6 +135,9 @@ test('the palette names the action the weekend toggle will take', async () => {
     target: { value: 'weekend' },
   })
   expect(screen.getByRole('option', { name: /Hide weekend/ })).toBeTruthy()
+  expect(
+    screen.getByRole('option', { name: /Hide weekend/ }).querySelector('kbd')?.textContent,
+  ).toBe('W')
   await fireEvent.keyDown(screen.getByRole('combobox', { name: 'Command' }), { key: 'Enter' })
   await waitFor(() => expect(screen.getAllByRole('columnheader')).toHaveLength(5))
 
@@ -143,6 +146,9 @@ test('the palette names the action the weekend toggle will take', async () => {
     target: { value: 'weekend' },
   })
   expect(screen.getByRole('option', { name: /Show weekend/ })).toBeTruthy()
+  expect(
+    screen.getByRole('option', { name: /Show weekend/ }).querySelector('kbd')?.textContent,
+  ).toBe('W')
 })
 
 test('Tab skips Occurrences that only fall on hidden days', async () => {

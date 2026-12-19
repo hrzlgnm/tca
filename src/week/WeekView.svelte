@@ -140,6 +140,7 @@
   } from './track'
   import TrackDialog from './TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
+  import { keyPress, settingsChord } from '../keys'
 
   let {
     zone,
@@ -2976,16 +2977,16 @@
               selected.trackedEntryId !== null
                 ? `Show the Time entry of “${selected.title}”`
                 : `Track “${selected.title}” in Clockodo`,
-            key: 'c',
+            shortcut: keyPress('c'),
             run: () => selected && track(selected),
           },
         ]
       : []),
-    { label: 'New Event', key: 'n', run: openPalette },
-    { label: 'Go to today', key: 't', run: goToday },
-    { label: 'Next week', key: 'l', run: () => go(1) },
-    { label: 'Previous week', key: 'h', run: () => go(-1) },
-    { label: 'Pick a week…', key: 'm', run: togglePicker },
+    { label: 'New Event', shortcut: keyPress('n'), run: openPalette },
+    { label: 'Go to today', shortcut: keyPress('t'), run: goToday },
+    { label: 'Next week', shortcut: keyPress('l'), run: () => go(1) },
+    { label: 'Previous week', shortcut: keyPress('h'), run: () => go(-1) },
+    { label: 'Pick a week…', shortcut: keyPress('m'), run: togglePicker },
     {
       label: 'Week starts on…',
       // Opens the second list in the same palette; no single-key shortcut.
@@ -2997,6 +2998,8 @@
     },
     ...(tracker
       ? [
+          // The cycle owns `w`; the View commands jump directly.
+          { label: 'Next view', shortcut: keyPress('w'), run: cycleView },
           // Still listed with no Calendar, so the switcher stays
           // predictable, but it would open an empty grid (#280).
           { label: 'View: Calendar', disabled: noCalendars, run: () => setView('calendar') },
@@ -3005,14 +3008,14 @@
         ]
       : []),
     ...(tracker && !tracker.needsLogin
-      ? [{ label: 'New Time entry', key: 'b', run: bookManualNow }]
+      ? [{ label: 'New Time entry', shortcut: keyPress('b'), run: bookManualNow }]
       : []),
     ...(tracker && !tracker.needsLogin && view !== 'calendar'
-      ? [{ label: 'Book an Absence in Clockodo', key: 'a', run: bookAbsenceNow }]
+      ? [{ label: 'Book an Absence in Clockodo', shortcut: keyPress('a'), run: bookAbsenceNow }]
       : []),
     {
       label: weekendDrawn ? 'Hide weekend' : 'Show weekend',
-      key: 'W',
+      shortcut: keyPress('W'),
       run: () => setWeekend(!weekendDrawn),
     },
     // The legend's toggles, for the keyboard: Tab walks the grid, not the header.
@@ -3027,7 +3030,11 @@
       : []),
     // From the first run, Tab and Shift+Tab move between runs.
     ...(runs.length ? [{ label: 'Go to Time entries', run: focusRuns }] : []),
-    { label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, key: 'd', run: switchTheme },
+    {
+      label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`,
+      shortcut: keyPress('d'),
+      run: switchTheme,
+    },
     ...(autostartLoaded
       ? [
           {
@@ -3048,7 +3055,13 @@
           },
         ]),
     ...(onaccounts
-      ? [{ label: 'Accounts…', run: () => onaccounts?.(commandsButton ?? null) }]
+      ? [
+          {
+            label: 'Accounts…',
+            shortcut: settingsChord,
+            run: () => onaccounts?.(commandsButton ?? null),
+          },
+        ]
       : []),
     ...calendars
       .filter((calendar) => calendar.gone)
@@ -3214,17 +3227,17 @@
       return
     }
     if (event.ctrlKey || event.metaKey || event.altKey) return
-    // `w` steps through the three views (#134); the palette jumps to one.
-    if (event.key === 'w' && tracker) {
+    if (event.key === '/') {
       event.preventDefault()
-      cycleView()
+      openPalette()
       return
     }
-    const run =
-      event.key === '/' ? openPalette : commands.find((command) => command.key === event.key)?.run
-    if (!run) return
+    // One dispatch path: a command's shortcut is the badge the palette
+    // shows, so a key that runs something is always the one named there.
+    const command = commands.find((command) => command.shortcut?.match(event))
+    if (!command) return
     event.preventDefault()
-    run()
+    command.run()
   }
 
   onDestroy(() => {

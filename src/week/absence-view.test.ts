@@ -221,6 +221,13 @@ test('the palette shortcut opens the form on today, books, and offers no Undo', 
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: 'Absence starting Monday' })
 
+  // The palette names the key the shortcut presses.
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(
+    screen.getByRole('option', { name: /Book an Absence/ }).querySelector('kbd')?.textContent,
+  ).toBe('a')
+  await fireEvent.keyDown(window, { key: 'Escape' })
+
   await fireEvent.keyDown(window, { key: 'a' })
   const dialog = await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
   const start = screen.getByLabelText(/Start date/)
