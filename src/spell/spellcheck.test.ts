@@ -420,6 +420,22 @@ test('a model flag is re-checked when its word becomes Known', async () => {
   expect(flags(input)).toEqual(['recieve'])
 })
 
+test('ignoring a model compound stores the parts checking compares', async () => {
+  serve({ answer: () => [{ start: 0, end: 15, replacement: 'Quartz-known' }] })
+  const input = field('Qwertzuiop-known')
+  const button = await aiReady(input)
+  button.click()
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  open(input)
+  const ignore = [...menu(input).querySelectorAll('[role="option"]')].at(-1) as HTMLElement
+  expect(ignore.textContent).toBe('Ignore')
+  ignore.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  // The parts, not the compound, must be stored: a fresh field checks parts.
+  forgetKnownWords()
+  const fresh = field('Qwertzuiop-known')
+  expect(flags(fresh)).toEqual([])
+})
+
 test('accepting an AI suggestion replaces exactly its span and fires input', async () => {
   serve({ answer: () => [{ start: 4, end: 11, replacement: 'receive' }] })
   const input = field('Das recieve Haus')

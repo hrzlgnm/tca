@@ -401,10 +401,12 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   }
 
   /** The menu's Ignore: a decision about the word, so it joins the one Known
-   * words set and stays ignored in every field and after a restart. */
+   * words set and stays ignored in every field and after a restart. Checking
+   * compares hyphen-separated parts, so a model span covering a compound
+   * stores the parts it will be compared against. */
   function ignore(flag: Flag): void {
     dismissed.add(flag.word.toLocaleLowerCase())
-    rememberKnownWord(flag.word)
+    for (const part of flag.word.split('-')) rememberKnownWord(part)
     close()
     render()
   }
