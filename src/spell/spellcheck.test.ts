@@ -446,6 +446,10 @@ test('an answer does not change the option already selected', async () => {
   input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
   const chosen = menu(input).querySelector('[aria-selected="true"]')?.textContent
 
+  // The press keeps focus in the field, so the open menu survives it.
+  const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+  button.dispatchEvent(down)
+  expect(down.defaultPrevented).toBe(true)
   button.click()
   await vi.waitFor(() => expect(answers).toHaveLength(1))
   answers[0]([{ start: 0, end: 7, replacement: 'receive' }])
@@ -488,4 +492,25 @@ test('model availability is asked once for every field', async () => {
   await aiReady(first)
   await aiReady(second)
   expect(asks()).toBe(1)
+})
+
+test('a failed availability ask is not remembered', async () => {
+  let asks = 0
+  mockIPC((cmd) => {
+    if (cmd === 'spell_model_enabled') {
+      asks++
+      if (asks === 1) throw new Error('ipc down')
+      return true
+    }
+    throw new Error(`unexpected command ${cmd}`)
+  })
+  const first = field('recieve')
+  await vi.waitFor(() => expect(asks).toBe(1))
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(ai(first)).toBeNull()
+
+  // The failure was not an answer: the next field asks again.
+  const second = field('helo')
+  expect(await aiReady(second)).toBeTruthy()
+  expect(asks).toBe(2)
 })

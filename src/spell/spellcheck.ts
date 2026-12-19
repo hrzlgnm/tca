@@ -39,7 +39,12 @@ let availability: Promise<boolean> | undefined
 function spellModelAvailable(): Promise<boolean> {
   availability ??= Promise.resolve()
     .then(spellModelEnabled)
-    .catch(() => false)
+    .catch(() => {
+      // A failed ask is not an answer: forget it so a later field retries,
+      // instead of hiding every AI button for the rest of the app's run.
+      availability = undefined
+      return false
+    })
   return availability
 }
 
@@ -511,6 +516,9 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     sparkle.setAttribute('aria-hidden', 'true')
     sparkle.textContent = '✨'
     button.append(sparkle)
+    // Like the menu options: keep focus in the field, so an open menu is
+    // still there (and its selection kept) when the answer arrives.
+    button.addEventListener('mousedown', (event) => event.preventDefault())
     button.addEventListener('click', () => void runModel(button))
     return button
   }
