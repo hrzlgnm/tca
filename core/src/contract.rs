@@ -1836,7 +1836,8 @@ pub fn import_ics(
         imported: Vec::new(),
         skipped: import.skipped.into_iter().map(skipped_view).collect(),
     };
-    for event in import.events {
+    let mut remaining = import.events.into_iter();
+    while let Some(event) = remaining.next() {
         let uid = event.uid().to_owned();
         let summary = event.summary().unwrap_or_default();
         let queued = (|| -> Result<Option<String>, ApiError> {
@@ -1855,12 +1856,19 @@ pub fn import_ics(
                 reason: "already in this Calendar".into(),
             }),
             Err(err) => {
-                // What was queued stays queued and syncs; the report says
-                // what landed and why the rest did not.
+                // What was queued stays queued and syncs. Nothing more is
+                // written, and every Event left out is named, not dropped.
+                let reason = format!("the import stopped: {}", err.message);
                 report.skipped.push(ImportSkipped {
                     summary: Some(summary),
-                    reason: format!("the import stopped: {}", err.message),
+                    reason: reason.clone(),
                 });
+                report
+                    .skipped
+                    .extend(remaining.by_ref().map(|event| ImportSkipped {
+                        summary: Some(event.summary().unwrap_or_default()),
+                        reason: reason.clone(),
+                    }));
                 break;
             }
         }

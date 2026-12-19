@@ -91,13 +91,15 @@ fn is_ics_file(path: &Path) -> bool {
 
 /// The files among a launch's arguments: existing iCalendar files, relative
 /// paths resolved against `cwd`. The first argument is the executable's own
-/// path, and flags (`--hidden`) are never files.
+/// path, and flags (`--hidden`) are never files. Paths are canonicalized, so
+/// the same file spelled `sub/../event.ics` or `event.ics` dedupes as one.
 pub fn ics_paths(args: impl IntoIterator<Item = String>, cwd: &Path) -> Vec<PathBuf> {
     let mut args = args.into_iter();
     args.next();
     args.filter(|arg| !arg.starts_with('-'))
         .map(|arg| cwd.join(arg))
         .filter(|path| is_ics_file(path))
+        .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
         .collect()
 }
 
@@ -243,6 +245,11 @@ mod tests {
         fs::write(&exe, "binary").unwrap();
         let found = ics_paths(args(&[exe.to_str().unwrap()]), root);
         assert!(found.is_empty());
+
+        // The same file spelled through `..` is the same waiting file.
+        fs::create_dir(root.join("sub")).unwrap();
+        let found = ics_paths(args(&["/usr/bin/tca", "sub/../event.ics"]), root);
+        assert_eq!(found, [fs::canonicalize(root.join("event.ics")).unwrap()]);
 
         // Absolute paths ignore the working directory.
         let found = ics_paths(

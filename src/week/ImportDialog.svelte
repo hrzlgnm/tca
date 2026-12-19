@@ -47,6 +47,13 @@
     })),
   )
   let calendarId = $state(untrack(() => defaultCalendarId ?? calendars[0]?.id ?? 0))
+  // The list can change while the dialog is open (a Calendar turns writable):
+  // the choice must stay one the picker offers, never the 0 sentinel.
+  $effect(() => {
+    if (choices.length && !choices.some((choice) => choice.value === calendarId)) {
+      calendarId = choices[0].value
+    }
+  })
   let preview = $state<ImportPreview | null>(null)
   let previewError = $state('')
   let report = $state<ImportReport | null>(null)
@@ -111,6 +118,7 @@
   const shown = (text: string) => text.replace('T', ' ')
 </script>
 
+<div class="scrim" onclick={close} role="presentation"></div>
 <Popover
   anchor={beside}
   label="Import {file.name}"
@@ -125,7 +133,7 @@
   <h2>Import “{file.name}”</h2>
 
   {#if file.problem}
-    <p class="problem">{file.problem}</p>
+    <p class="problem" role="alert">{file.problem}</p>
     <div class="actions">
       <button onclick={close}>Close</button>
     </div>
@@ -139,7 +147,7 @@
           {/each}
         </ul>
       {:else}
-        <p class="quiet">Nothing was imported.</p>
+        <p>Nothing was imported.</p>
       {/if}
     </section>
     {#if report.skipped.length}
@@ -159,7 +167,7 @@
       <button onclick={close}>Close</button>
     </div>
   {:else if previewError}
-    <p class="problem">{previewError}</p>
+    <p class="problem" role="alert">{previewError}</p>
     <div class="actions">
       <button onclick={close}>Close</button>
     </div>
@@ -207,10 +215,10 @@
       {#if choices.length}
         <ListPicker {choices} bind:value={calendarId} label="Calendar" />
       {:else}
-        <p class="quiet">There is no Calendar to import into.</p>
+        <p>There is no Calendar to import into.</p>
       {/if}
     </div>
-    {#if importError}<p class="problem">{importError}</p>{/if}
+    {#if importError}<p class="problem" role="alert">{importError}</p>{/if}
     <div class="actions">
       <button onclick={close} disabled={importing}>Cancel</button>
       <button class="primary" onclick={runImport} disabled={importing || choices.length === 0}>
@@ -219,7 +227,7 @@
       </button>
     </div>
   {:else}
-    <p class="quiet"><Spinner /> Reading the file…</p>
+    <p><Spinner /> Reading the file…</p>
     <div class="actions">
       <button onclick={close}>Cancel</button>
     </div>
@@ -229,6 +237,14 @@
 <style>
   :global(.pop.import) {
     padding: 18px 20px 16px;
+  }
+  /* Under the popover (z-index 90), over the week: a modal's pointer block. */
+  .scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 89;
+    background: rgb(0 0 0 / 0.25);
+    backdrop-filter: blur(2px);
   }
   h2 {
     margin: 0 0 12px;
