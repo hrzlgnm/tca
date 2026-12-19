@@ -6,10 +6,13 @@
      Text that reads as a new Event (decision #12) offers to create it
      first. -->
 <script lang="ts" module>
+  import type { Shortcut } from '../keys'
+
   export interface Command {
     label: string
-    /** The single-key shortcut that runs it outside the palette, if any. */
-    key?: string
+    /** The shortcut that runs it outside the palette, if any: the badge and
+     *  the handler read this one declaration. */
+    shortcut?: Shortcut
     /** Runs without closing, so the palette can swap in a second list. */
     stayOpen?: boolean
     /** Listed but not runnable: the action exists but has nothing to act on. */
@@ -135,7 +138,7 @@
         onkeydown={() => {}}
       >
         <span class="label">{command.label}</span>
-        {#if command.key}<kbd>{command.key}</kbd>{/if}
+        {#if command.shortcut}<kbd>{command.shortcut.label}</kbd>{/if}
       </li>
     {:else}
       <li class="empty">No matching command</li>
@@ -212,6 +215,8 @@
     cursor: default;
   }
   kbd {
+    /* The shortcut never shrinks away while a long label truncates. */
+    flex: none;
     font:
       500 10.5px var(--font),
       ui-monospace,

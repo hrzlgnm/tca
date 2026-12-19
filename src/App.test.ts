@@ -405,7 +405,13 @@ test('with Accounts, the week view shows; Accounts open from the palette', async
 
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
-  await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+  // The row prints the chord the App handles...
+  expect(screen.getByRole('option', { name: /Accounts/ }).querySelector('kbd')?.textContent).toBe(
+    'Ctrl ,',
+  )
+  // ...and, with the palette closed, that chord opens Accounts.
+  await fireEvent.keyDown(window, { key: 'Escape' })
+  await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
   const configDialog = screen.getByRole('dialog', { name: 'Accounts' })
   expect(configDialog.querySelector('[aria-labelledby=\"tracker-title\"]')).toBeTruthy()
@@ -455,8 +461,14 @@ test.each([
   render(App)
   await screen.findByRole('button', { name: /Commands/ })
 
-  // A plain comma is no chord.
+  // A plain comma is no chord...
   await fireEvent.keyDown(window, { key: ',' })
+  expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
+  // ...Alt alone is no chord...
+  await fireEvent.keyDown(window, { key: ',', altKey: true })
+  expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
+  // ...and neither is the chord with Alt on top.
+  await fireEvent.keyDown(window, { key: ',', altKey: true, ...chord })
   expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
 
   await fireEvent.keyDown(window, { key: ',', ...chord })

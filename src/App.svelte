@@ -13,6 +13,7 @@
   } from './api'
   import Popover from './week/Popover.svelte'
   import WeekView from './week/WeekView.svelte'
+  import { settingsChord } from './keys'
 
   // Setup is the first screen until there is something to show: an Account
   // or a connected Time tracker. Then the week view owns the window, and
@@ -129,7 +130,7 @@
    * closes it, and never stacks it on a dialog that already has the keyboard
    * (the palette, an editor, a Track dialog), as Ctrl+K waits there too. */
   function openAccountsOnSettingsChord(event: KeyboardEvent) {
-    if (event.key !== ',' || event.altKey || !(event.ctrlKey || event.metaKey)) return
+    if (!settingsChord.match(event)) return
     if (screen !== 'week' || accountsOpen) return
     if (document.querySelector('[role="dialog"]')) return
     event.preventDefault()

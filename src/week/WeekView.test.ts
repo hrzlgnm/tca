@@ -84,6 +84,11 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-16T10:30:00Z') })
 })
 
+/** The shortcut badge a palette row prints, if any. */
+function paletteBadge(name: RegExp): string | null {
+  return screen.getByRole('option', { name }).querySelector('kbd')?.textContent ?? null
+}
+
 afterEach(async () => {
   // Unmount first, and let the view stop listening through the mocked IPC.
   cleanup()
@@ -756,6 +761,110 @@ test('the command palette filters as you type and runs the chosen command', asyn
   expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
 })
 
+test('the palette shows the navigation and creation keys, and each runs its row', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(paletteBadge(/New Event/)).toBe('n')
+  expect(paletteBadge(/Go to today/)).toBe('t')
+  expect(paletteBadge(/Next week/)).toBe('l')
+  expect(paletteBadge(/Previous week/)).toBe('h')
+  expect(paletteBadge(/Pick a week/)).toBe('m')
+  await fireEvent.keyDown(window, { key: 'Escape' })
+
+  // h and l step the week; t returns to today's.
+  await fireEvent.keyDown(window, { key: 'l' })
+  expect(await screen.findByRole('button', { name: /W52/ })).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'h' })
+  expect(await screen.findByRole('button', { name: /W51/ })).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'l' })
+  await screen.findByRole('button', { name: /W52/ })
+  await fireEvent.keyDown(window, { key: 't' })
+  expect(await screen.findByRole('button', { name: /W51/ })).toBeTruthy()
+
+  // m opens the mini-month.
+  await fireEvent.keyDown(window, { key: 'm' })
+  expect(screen.getByRole('dialog', { name: 'Pick a week' })).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'Escape' })
+
+  // n is the New Event command: it opens the palette's quick create.
+  await fireEvent.keyDown(window, { key: 'n' })
+  expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
+})
+
+test('only commands with a shortcut carry a badge', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  // Sync now has no shortcut.
+  expect(screen.getByRole('option', { name: /Sync now/ }).querySelector('kbd')).toBeNull()
+  // No Time tracker: no view commands, and no Next view row to name `w`.
+  expect(screen.queryByRole('option', { name: /Next view/ })).toBeNull()
+  expect(
+    screen
+      .queryAllByRole('option')
+      .some((option) => option.querySelector('kbd')?.textContent === 'w'),
+  ).toBe(false)
+
+  // Text that reads as an Event offers a Create row, which has no shortcut.
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'Standup mon 09-10' } })
+  const create = screen.getAllByRole('option')[0]
+  expect(create.textContent?.trim()).toMatch(/^Create “Standup”/)
+  expect(create.querySelector('kbd')).toBeNull()
+})
+
+test('the palette names w for Next view, and w and W stay distinct', async () => {
+  serve(() => [], { get_clockodo_status: () => ada })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: 'Time entries' })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(paletteBadge(/Next view/)).toBe('w')
+  expect(paletteBadge(/Hide weekend/)).toBe('W')
+  await fireEvent.keyDown(window, { key: 'Escape' })
+
+  const pressed = (name: string) =>
+    screen.getByRole('button', { name }).getAttribute('aria-pressed')
+  const columns = () => screen.getAllByRole('columnheader').length
+  expect(pressed('Calendar + Time entries')).toBe('true')
+  expect(columns()).toBe(7)
+
+  // Shift+W toggles the weekend, leaving the view alone.
+  await fireEvent.keyDown(window, { key: 'W', shiftKey: true })
+  await vi.waitFor(() => expect(columns()).toBe(5))
+  expect(pressed('Calendar + Time entries')).toBe('true')
+
+  // w cycles the view, leaving the weekend alone.
+  await fireEvent.keyDown(window, { key: 'w' })
+  await vi.waitFor(() => expect(pressed('Time entries')).toBe('true'))
+  expect(columns()).toBe(5)
+})
+
+test('week shortcuts do not run while the palette is open', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const columns = () => screen.getAllByRole('columnheader').length
+  const before = columns()
+
+  // W would hide the weekend and l would step the week: the palette keeps both.
+  await fireEvent.keyDown(screen.getByRole('combobox', { name: 'Command' }), {
+    key: 'W',
+    shiftKey: true,
+  })
+  await fireEvent.keyDown(window, { key: 'l' })
+  expect(columns()).toBe(before)
+  expect(screen.getByRole('button', { name: /W51/ })).toBeTruthy()
+  expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
+})
+
 test('the palette example reads as a description, not an “Event:” prefix to type', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })
@@ -869,6 +978,8 @@ test('“Week starts on…” in the palette applies a choice at once, keeping t
   const options = screen.getAllByRole('option')
   const labels = options.map((option) => option.textContent?.trim() ?? '')
   expect(labels).toHaveLength(4)
+  // The choices have no keys, so no row carries a badge.
+  expect(options.every((option) => option.querySelector('kbd') === null)).toBe(true)
   expect(labels[0]).toMatch(/Automatic \(.+, from your locale\)$/)
   expect(labels[0].startsWith('✓')).toBe(true)
   expect(labels.slice(1).map((label) => label.replace(/^✓ /, ''))).toEqual([
