@@ -2342,7 +2342,6 @@ impl Store {
         &self,
         from: Timestamp,
         to: Timestamp,
-        _zone_name: &str,
         display: &TimeZone,
     ) -> Result<Option<Vec<StoredReminderFiring>>, StoreError> {
         let now = Timestamp::now().as_second();
@@ -2351,9 +2350,12 @@ impl Store {
         {
             return Ok(None);
         }
-        // The projection reaches `REMINDER_HORIZON` ahead of when it was
-        // built; a query past that would read short rows, so fall back.
-        let built_at: Option<i64> = self
+        // Every row is materialised over one shared window, `built_at`'s.
+        // A query past its future edge cannot be answered from the rows, so
+        // move the window forward and rebuild the Events that can fire: no
+        // answer goes out until every one of them is rebuilt, and an idle
+        // store recovers instead of degrading to expansion forever.
+        let mut built_at: Option<i64> = self
             .conn
             .query_row(
                 "SELECT built_at FROM reminder_projection_state WHERE singleton = 1",
@@ -2361,9 +2363,25 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        if built_at.is_some_and(|built| to.as_second() > built.saturating_add(REMINDER_HORIZON)) {
-            return Ok(None);
+        if built_at.is_none_or(|built| to.as_second() > built.saturating_add(REMINDER_HORIZON)) {
+            built_at = Some(now);
+            self.conn.execute(
+                "INSERT INTO reminder_projection_state (singleton, built_at) VALUES (1, ?1)
+                 ON CONFLICT (singleton) DO UPDATE SET built_at = excluded.built_at",
+                [now],
+            )?;
+            self.conn.execute(
+                "UPDATE resources SET reminder_known = 0
+                  WHERE deleted_at IS NULL AND reminder_has_alarms = 1 AND reminder_known = 1",
+                [],
+            )?;
         }
+        let window_from =
+            Timestamp::from_second(built_at.unwrap_or(now).saturating_sub(REMINDER_RETENTION))
+                .unwrap_or(Timestamp::MIN);
+        let window_to =
+            Timestamp::from_second(built_at.unwrap_or(now).saturating_add(REMINDER_HORIZON))
+                .unwrap_or(Timestamp::MAX);
 
         // Pending changes are not a reason to give up: each resource's stamp
         // records the changes its firings were built from, so only the ones
@@ -2386,12 +2404,6 @@ impl Store {
             }
         }
         if !locals.is_empty() || !unreadable.is_empty() {
-            // Stamp the whole horizon, not just this query: the next tick's
-            // window is a little later and must not rebuild everything.
-            let window_from = Timestamp::from_second(now.saturating_sub(REMINDER_RETENTION))
-                .unwrap_or(Timestamp::MIN);
-            let window_to = Timestamp::from_second(now.saturating_add(REMINDER_HORIZON))
-                .unwrap_or(Timestamp::MAX);
             let tx = self.conn.unchecked_transaction()?;
             for (calendar, href) in unreadable {
                 tx.execute(
@@ -2401,15 +2413,9 @@ impl Store {
                 tx.execute(
                     "UPDATE resources
                         SET reminder_known = 1, reminder_has_alarms = 0,
-                            reminder_pending = ?3, reminder_from = ?4, reminder_to = ?5
+                            reminder_pending = ?3
                       WHERE calendar_id = ?1 AND href = ?2 AND deleted_at IS NULL",
-                    params![
-                        calendar.0,
-                        href,
-                        stamps.get(&(calendar.0, href.clone())),
-                        window_from.as_second(),
-                        window_to.as_second()
-                    ],
+                    params![calendar.0, href, stamps.get(&(calendar.0, href.clone())),],
                 )?;
             }
             for local in &locals {
@@ -2424,14 +2430,6 @@ impl Store {
                     display,
                 )?;
             }
-            // The rows now reach a horizon from `now`: remember it, so a
-            // query past it falls back instead of answering short.
-            tx.execute(
-                "INSERT INTO reminder_projection_state (singleton, built_at) VALUES (1, ?1)
-                 ON CONFLICT (singleton)
-                 DO UPDATE SET built_at = max(built_at, excluded.built_at)",
-                [now],
-            )?;
             tx.commit()?;
         }
         // A resource that could not be read or rebuilt leaves the answer
@@ -2646,8 +2644,18 @@ impl Store {
                         matches.then(|| occurrence_info(&one, display)).flatten()
                     })
             };
-            for clocked in local.event.reminders_clocked(from..to, display) {
+            // Wall firings are kept widened by the most a zone can move a
+            // clock: one outside this window here may be inside it in the
+            // zone a later query resolves them in. Fixed instants are kept
+            // only inside the window.
+            let slack = jiff::SignedDuration::from_secs(REMINDER_CLOCK_SLACK);
+            let wide_from = from.saturating_sub(slack).unwrap_or(Timestamp::MIN);
+            let wide_to = to.saturating_add(slack).unwrap_or(Timestamp::MAX);
+            for clocked in local.event.reminders_clocked(wide_from..wide_to, display) {
                 let ClockedReminder { reminder, wall } = clocked;
+                if wall.is_none() && (reminder.at < from || reminder.at >= to) {
+                    continue;
+                }
                 let recurrence_id = reminder.recurrence_id.clone().unwrap_or_default();
                 let written = recurrence_id.trim_end_matches('Z');
                 // A midnight timed Occurrence is spelled date-only by
@@ -2696,17 +2704,9 @@ impl Store {
         }
         tx.execute(
             "UPDATE resources
-                SET reminder_known = 1, reminder_has_alarms = ?3,
-                    reminder_pending = ?4, reminder_from = ?5, reminder_to = ?6
+                SET reminder_known = 1, reminder_has_alarms = ?3, reminder_pending = ?4
               WHERE calendar_id = ?1 AND href = ?2",
-            params![
-                local.calendar.0,
-                local.href,
-                i64::from(alarms),
-                pending,
-                from.as_second(),
-                to.as_second(),
-            ],
+            params![local.calendar.0, local.href, i64::from(alarms), pending,],
         )?;
         Ok(())
     }
@@ -4169,10 +4169,19 @@ fn pending_stamps(changes: &[PendingChange]) -> HashMap<(i64, String), String> {
         };
         for (calendar, href) in affected_rows(change) {
             let stamp = stamps.entry((calendar.0, href.to_owned())).or_default();
+            let intent = change.intent.to_string();
+            // Lengths separate the parts, so no crafted intent can forge
+            // another change's fingerprint.
             let _ = write!(
                 stamp,
-                "{}:{}:{}:{}:{};",
-                change.id.0, change.revision, state, change.kind, change.intent
+                "{}:{}:{}:{}:{}:{}:{};",
+                change.id.0,
+                change.revision,
+                state,
+                change.kind.len(),
+                change.kind,
+                intent.len(),
+                intent
             );
         }
     }
@@ -5039,7 +5048,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             .unwrap();
         let zone = TimeZone::UTC;
         let rows = store
-            .reminder_projection(from, to, "UTC", &zone)
+            .reminder_projection(from, to, &zone)
             .unwrap()
             .expect("the projection answers");
         assert_eq!(rows.len(), 1);
@@ -5055,7 +5064,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             .record_server_copy(cal, "/cal/alarm.ics", None, without_alarm.as_bytes())
             .unwrap();
         let rows = store
-            .reminder_projection(from, to, "UTC", &zone)
+            .reminder_projection(from, to, &zone)
             .unwrap()
             .expect("the projection answers");
         assert!(rows.is_empty());
@@ -5063,7 +5072,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         // A tombstoned resource's rows are not the week's, even if kept.
         store.tombstone(cal, "/cal/alarm.ics").unwrap();
         let rows = store
-            .reminder_projection(from, to, "UTC", &zone)
+            .reminder_projection(from, to, &zone)
             .unwrap()
             .expect("the projection answers");
         assert!(rows.is_empty());
@@ -5098,7 +5107,6 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
                     .unwrap(),
                 now.saturating_add(jiff::SignedDuration::from_secs(60))
                     .unwrap(),
-                "UTC",
                 &TimeZone::UTC,
             )
             .unwrap()
@@ -5148,7 +5156,6 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
                 midnight
                     .saturating_add(jiff::SignedDuration::from_secs(300))
                     .unwrap(),
-                "UTC",
                 &TimeZone::UTC,
             )
             .unwrap()
@@ -5201,13 +5208,13 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         // One read rebuilds only its budget, so it cannot answer yet.
         assert!(
             store
-                .reminder_projection(from, to, "UTC", &TimeZone::UTC)
+                .reminder_projection(from, to, &TimeZone::UTC)
                 .unwrap()
                 .is_none()
         );
         // The next continues from what the first stamped.
         let rows = store
-            .reminder_projection(from, to, "UTC", &TimeZone::UTC)
+            .reminder_projection(from, to, &TimeZone::UTC)
             .unwrap()
             .expect("the projection answers");
         assert_eq!(rows.len(), 33);
@@ -5326,7 +5333,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             .saturating_add(jiff::SignedDuration::from_secs(70 * 60))
             .unwrap();
         store
-            .reminder_projection(from, to, "UTC", &TimeZone::UTC)
+            .reminder_projection(from, to, &TimeZone::UTC)
             .unwrap()
             .map(|rows| rows.into_iter().map(|row| (row.uid, row.title)).collect())
     }
@@ -5465,6 +5472,16 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         let after = window(&store);
         assert_eq!(before, after);
         // A second read rebuilds nothing and answers the same.
+        assert_eq!(window(&store), after);
+        // Dropping the projection forces a real rebuild: still the same.
+        store
+            .conn
+            .execute("DELETE FROM reminder_firings", [])
+            .unwrap();
+        store
+            .conn
+            .execute("UPDATE resources SET reminder_known = 0", [])
+            .unwrap();
         assert_eq!(window(&store), after);
         assert_eq!(store.pending_changes().unwrap().len(), 1);
         assert_eq!(store.reminder_actions().unwrap().len(), 1);

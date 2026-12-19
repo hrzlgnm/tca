@@ -1011,24 +1011,9 @@ impl EventResource {
     /// A Display zone without an IANA name (a bare offset) cannot be handed
     /// to the crate, so such Occurrences then count as if on UTC.
     pub fn reminders(&self, window: Range<Timestamp>, display: &TimeZone) -> Vec<Reminder> {
-        let cal = self.cst.decode();
-        let through = through_year(&window);
-        let zones = tzdb::zones(&cal.components, through);
-        let timeline = IcalRecurTimeline::of_uid(&cal.components, &self.uid, &zones);
-        let summaries = Summaries::of(&cal.components, &timeline, &zones);
-        let floating = display
-            .iana_name()
-            .and_then(|name| tzdb::zone(name, through));
-
-        let moz_ack = moz_lastack(&self.to_bytes());
-        IcalAlarms::of_uid(&cal.components, &self.uid, &zones)
-            .firings(
-                window.start.as_second(),
-                window.end.as_second(),
-                floating.as_ref(),
-            )
+        self.reminders_inner(window, display, false)
             .into_iter()
-            .filter_map(|firing| reminder_of(&firing, &summaries, moz_ack))
+            .map(|clocked| clocked.reminder)
             .collect()
     }
 
@@ -1041,6 +1026,15 @@ impl EventResource {
         &self,
         window: Range<Timestamp>,
         display: &TimeZone,
+    ) -> Vec<ClockedReminder> {
+        self.reminders_inner(window, display, true)
+    }
+
+    fn reminders_inner(
+        &self,
+        window: Range<Timestamp>,
+        display: &TimeZone,
+        clocks: bool,
     ) -> Vec<ClockedReminder> {
         let cal = self.cst.decode();
         let through = through_year(&window);
@@ -1055,17 +1049,20 @@ impl EventResource {
         // as if on UTC, where the crate leaves a Floating or All-day time at
         // its written wall clock. The second gives the wall value of any
         // firing the first dates, even in a DST gap where converting back
-        // from the instant would not round-trip.
+        // from the instant would not round-trip. Only a caller storing wall
+        // values pays for it.
         let slack = CLOCK_SLACK.as_secs();
         let wide_from = window.start.as_second().saturating_sub(2 * slack);
         let wide_to = window.end.as_second().saturating_add(2 * slack);
         let alarms = IcalAlarms::of_uid(&cal.components, &self.uid, &zones);
         let real = alarms.firings(wide_from, wide_to, floating.as_ref());
-        let walled: HashMap<FiringKey, i64> = alarms
-            .firings(wide_from, wide_to, None)
-            .into_iter()
-            .map(|firing| (FiringKey::of(&firing), firing.instant))
-            .collect();
+        let walled: Option<HashMap<FiringKey, i64>> = clocks.then(|| {
+            alarms
+                .firings(wide_from, wide_to, None)
+                .into_iter()
+                .map(|firing| (FiringKey::of(&firing), firing.instant))
+                .collect()
+        });
 
         let moz_ack = moz_lastack(&self.to_bytes());
         real.into_iter()
@@ -1074,10 +1071,18 @@ impl EventResource {
             })
             .filter_map(|firing| {
                 let reminder = reminder_of(&firing, &summaries, moz_ack)?;
-                let wall = self
-                    .occurrence_is_wall(firing.over)
-                    .then(|| walled.get(&FiringKey::of(&firing)).copied())
-                    .flatten();
+                let wall = walled.as_ref().and_then(|walled| {
+                    self.occurrence_is_wall(firing.over).then(|| {
+                        walled
+                            .get(&FiringKey::of(&firing))
+                            .copied()
+                            // The UTC reading is searched wider, so this is
+                            // only a last resort: keep the Display civil
+                            // reading rather than bake the zone into an
+                            // instant that a zone change would never revise.
+                            .unwrap_or_else(|| wall_of(display, reminder.at))
+                    })
+                });
                 Some(ClockedReminder { reminder, wall })
             })
             .collect()
@@ -1094,15 +1099,38 @@ impl EventResource {
             )
         });
         let component = self.vevents().find(|event| {
-            let written = prop_line(event, "RECURRENCE-ID")
-                .map(|line| line.raw_value_str().trim_end_matches('Z').to_owned());
-            written == identity
+            let written = prop_line(event, "RECURRENCE-ID").map(|line| line.raw_value_str());
+            same_recurrence(written.as_deref(), identity.as_deref())
         });
         let Some(start) = component.and_then(|event| prop_line(event, "DTSTART")) else {
             return false;
         };
         !start.raw_value_str().ends_with('Z') && start.param::<TZID>().is_none()
     }
+}
+
+/// Whether a written RECURRENCE-ID names the identity an Occurrence was
+/// expanded under. An All-day identity is a bare date, so a date-time
+/// reading of the same day matches it.
+fn same_recurrence(written: Option<&str>, identity: Option<&str>) -> bool {
+    match (written, identity) {
+        (None, None) => true,
+        (Some(written), Some(identity)) => {
+            let written = written.trim_end_matches('Z');
+            let identity = identity.trim_end_matches('Z');
+            written == identity || (written.len() == 8 && identity.starts_with(written))
+        }
+        _ => false,
+    }
+}
+
+/// The wall clock `display` shows at an instant, in seconds as if on UTC.
+fn wall_of(display: &TimeZone, at: Timestamp) -> i64 {
+    display
+        .to_datetime(at)
+        .to_zoned_datetime(TimeZone::UTC)
+        .map(|zoned| zoned.timestamp().as_second())
+        .unwrap_or_else(|_| at.as_second())
 }
 
 /// One firing of a Reminder with the wall clock it follows, if any.

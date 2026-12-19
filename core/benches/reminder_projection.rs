@@ -30,51 +30,64 @@ use tca_core::{
 
 fn main() {
     let dir = tempfile::tempdir().expect("a scratch directory");
-    let mut warm = Vec::new();
+    let now = Timestamp::now();
+    let windows = [
+        (
+            "tick",
+            (
+                now,
+                now.checked_add(jiff::SignedDuration::from_secs(15))
+                    .unwrap(),
+            ),
+        ),
+        (
+            "catch-up",
+            (
+                now.checked_sub(jiff::SignedDuration::from_secs(365 * 86_400))
+                    .unwrap(),
+                now,
+            ),
+        ),
+    ];
     println!(
         "{:>8} {:>10} {:>12} {:>12}",
         "events", "window", "cold", "warm"
     );
     for plain in [1_000usize, 10_000] {
-        let path = dir.path().join(format!("store-{plain}.db"));
-        let store = synthetic_store(&path, plain);
-        let now = Timestamp::now();
-        let tick = (
-            now,
-            now.checked_add(jiff::SignedDuration::from_secs(15))
-                .unwrap(),
-        );
-        let catch_up = (
-            now.checked_sub(jiff::SignedDuration::from_secs(365 * 86_400))
-                .unwrap(),
-            now,
-        );
-
-        let cold = build(&store, tick);
-        println!(
-            "{plain:>8} {:>10} {:>12} {:>12}",
-            "tick",
-            show(cold),
-            show(resolve(&store, tick))
-        );
-        let catch_up_time = resolve(&store, catch_up);
-        println!(
-            "{:>8} {:>10} {:>12} {:>12}",
-            "",
-            "catch-up",
-            "-",
-            show(catch_up_time)
-        );
-        warm.push((plain, resolve(&store, tick)));
+        for (name, window) in windows {
+            // A fresh store per row: the projection is shared by both
+            // windows, so a warm one would hide the catch-up's first build.
+            let path = dir.path().join(format!("store-{plain}-{name}.db"));
+            let store = synthetic_store(&path, plain);
+            println!(
+                "{plain:>8} {name:>10} {:>12} {:>12}",
+                show(build(&store, window)),
+                show(resolve(&store, window))
+            );
+        }
     }
-    let (_, small) = warm[0];
-    let (_, large) = warm[1];
-    let ratio = large.as_secs_f64() / small.as_secs_f64().max(f64::MIN_POSITIVE);
-    println!("\nwarm tick scaling, 10x Events: {ratio:.2}x (flat is ~1x)");
-    assert!(
-        ratio < 5.0,
-        "resolution grew with non-Reminder Events: {ratio:.2}x"
-    );
+    for (name, window) in windows {
+        let small = warm_at(dir.path(), 1_000, name, window);
+        let large = warm_at(dir.path(), 10_000, name, window);
+        let ratio = large.as_secs_f64() / small.as_secs_f64().max(f64::MIN_POSITIVE);
+        println!("warm {name} scaling, 10x Events: {ratio:.2}x (flat is ~1x)");
+        assert!(
+            ratio < 5.0,
+            "{name} resolution grew with non-Reminder Events: {ratio:.2}x"
+        );
+    }
+}
+
+/// The warm resolution of a store built for `plain` Events, reopening the one
+/// the table above already built.
+fn warm_at(
+    dir: &std::path::Path,
+    plain: usize,
+    name: &str,
+    window: (Timestamp, Timestamp),
+) -> Duration {
+    let store = Store::open(&dir.join(format!("store-{plain}-{name}.db"))).expect("the store");
+    resolve(&store, window)
 }
 
 fn show(at: Duration) -> String {
@@ -86,7 +99,7 @@ fn build(store: &Store, window: (Timestamp, Timestamp)) -> Duration {
     let started = Instant::now();
     loop {
         match store
-            .reminder_projection(window.0, window.1, "UTC", &TimeZone::UTC)
+            .reminder_projection(window.0, window.1, &TimeZone::UTC)
             .expect("the store answers")
         {
             Some(_) => break,

@@ -6027,3 +6027,146 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
     assert_eq!(uids(around(&f, at(3), "UTC")), ["split@tca"]);
     assert!(!uids(around(&f, at(5), "UTC")).contains(&"split@tca".to_owned()));
 }
+
+#[test]
+fn a_pending_edit_can_add_a_reminder_to_an_event_with_none() {
+    let mut f = fixture();
+    let start = from_now(120);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:added@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nSUMMARY:No alarm yet\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 60)),
+    );
+    record(&f, "/dav/calendars/me/work/added.ics", &raw);
+    assert!(around(&f, minutes(start, -15), "UTC").is_empty());
+
+    // The resource is clean and has no alarm: only the newly queued change
+    // makes it stale, through the stamp rather than the dirty index.
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "added@tca", None),
+        &EventFields {
+            reminders: Some(vec![15]),
+            ..Default::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(around(&f, minutes(start, -15), "UTC").len(), 1);
+}
+
+#[test]
+fn a_cancelled_override_produces_no_reminder() {
+    let f = fixture();
+    let start = from_now(120);
+    let second = minutes(start, 24 * 60);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:cancelled-override@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Daily\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:cancelled-override@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:{}\r\nDTSTART:{}\r\nDTEND:{}\r\nSTATUS:CANCELLED\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 60)),
+        ical_instant(second),
+        ical_instant(second),
+        ical_instant(minutes(second, 60)),
+    );
+    record(&f, "/dav/calendars/me/work/cancelled-override.ics", &raw);
+    assert_eq!(around(&f, minutes(start, -10), "UTC").len(), 1);
+    assert!(around(&f, minutes(second, -10), "UTC").is_empty());
+}
+
+#[test]
+fn a_series_ended_by_until_invents_no_firings() {
+    let f = fixture();
+    let start = from_now(-5 * 24 * 60);
+    let until = minutes(start, 2 * 24 * 60);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:until@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=DAILY;UNTIL={}\r\nSUMMARY:Until\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 30)),
+        ical_instant(until),
+    );
+    record(&f, "/dav/calendars/me/work/until.ics", &raw);
+    // The last Occurrence fires...
+    assert_eq!(around(&f, minutes(until, -10), "UTC").len(), 1);
+    // ...and the next would be a phantom.
+    assert!(around(&f, minutes(start, 3 * 24 * 60 - 10), "UTC").is_empty());
+}
+
+#[test]
+fn a_fired_reminder_is_not_delivered_again() {
+    let f = fixture();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/fired.ics",
+        &alarm_event("fired@tca", start, 10, ""),
+    );
+    let trigger = minutes(start, -10);
+    assert_eq!(around(&f, trigger, "UTC").len(), 1);
+    contract::mark_reminder_fired(
+        &f.store,
+        f.cal.raw(),
+        "fired@tca",
+        None,
+        &due_instant(trigger),
+        None,
+    )
+    .unwrap();
+    assert!(around(&f, trigger, "UTC").is_empty());
+}
+
+#[test]
+fn a_split_takes_the_old_series_later_firings_with_it() {
+    let mut f = fixture();
+    let start = from_now(60);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:split-series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=DAILY;COUNT=6\r\nSUMMARY:Series\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 30)),
+    );
+    record(&f, "/dav/calendars/me/work/split-series.ics", &raw);
+    let at = |day: i64| minutes(start, day * 24 * 60 - 10);
+    let identity = |day: i64| {
+        Some(
+            minutes(start, day * 24 * 60)
+                .strftime("%Y%m%dT%H%M%SZ")
+                .to_string(),
+        )
+    };
+    let uids = |views: Vec<contract::ReminderView>| -> Vec<String> {
+        views.into_iter().map(|view| view.uid).collect()
+    };
+
+    // An edit from one Occurrence on splits the Series in two.
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "split-series@tca", identity(3).as_deref()),
+        &EventFields {
+            title: Some("Renamed".into()),
+            ..Default::default()
+        },
+        Scope::ThisAndFollowing,
+        "UTC",
+    )
+    .unwrap();
+    assert!(uids(around(&f, at(1), "UTC")).contains(&"split-series@tca".to_owned()));
+    // From the split on, the old Series owns nothing.
+    assert!(!uids(around(&f, at(4), "UTC")).contains(&"split-series@tca".to_owned()));
+}

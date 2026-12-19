@@ -722,7 +722,7 @@ impl ReminderSource {
         // The projection is a cache: if indexing it fails, the canonical
         // expansion below is still a correct answer and must run.
         let projected = store
-            .reminder_projection(from, to, zone_name, &display)
+            .reminder_projection(from, to, &display)
             .unwrap_or(None);
         let events = match &projected {
             Some(firings) => {
