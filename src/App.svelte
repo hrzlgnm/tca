@@ -45,8 +45,14 @@
   }
   decide()
 
-  /** Setup is an option, not a gate: the week view opens regardless. */
-  const openWeek = () => (screen = 'week')
+  /** Setup is an option, not a gate: the week view opens regardless, and
+   * the keyboard lands on its Commands button, which stays (the setup
+   * button that was pressed is gone). */
+  async function openWeek() {
+    screen = 'week'
+    await tick()
+    calendar?.querySelector<HTMLElement>('.cmd')?.focus()
+  }
 
   let calendar = $state<HTMLElement>()
 

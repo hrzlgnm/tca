@@ -23,6 +23,8 @@ const tracker = {
   editLock: null,
 }
 
+const calendar = { id: 1, accountId: 1, name: 'Work', gone: false, color: '#6e56cf' }
+
 function serve(accounts: unknown[], more: Record<string, () => unknown> = {}) {
   const calls: [string, unknown][] = []
   mockIPC(
@@ -34,9 +36,7 @@ function serve(accounts: unknown[], more: Record<string, () => unknown> = {}) {
           return accounts
         case 'list_calendars':
           // Calendars belong to an Account: the fake matches the world.
-          return accounts.length
-            ? [{ id: 1, accountId: 1, name: 'Work', gone: false, color: '#6e56cf' }]
-            : []
+          return accounts.length ? [calendar] : []
         case 'get_range':
           return { occurrences: [] }
         case 'get_autostart':
@@ -133,6 +133,7 @@ test('removing the last Account leaves the week view open, not setup', async () 
   let accounts = [account]
   serve([account], {
     list_accounts: () => accounts,
+    list_calendars: () => (accounts.length ? [calendar] : []),
     remove_account: () => ((accounts = []), null),
   })
   render(App)
@@ -183,7 +184,9 @@ test('with nothing connected, Open the week view still opens it', async () => {
   serve([])
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Open the week view' }))
-  expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
+  const commands = await screen.findByRole('button', { name: /Commands/ })
+  // The pressed button is gone: the keyboard lands on a control that stays.
+  await vi.waitFor(() => expect(document.activeElement).toBe(commands))
   // With no Calendar, the week says so instead of looking broken.
   expect(await screen.findByText(/No Calendars/)).toBeTruthy()
 })

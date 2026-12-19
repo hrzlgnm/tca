@@ -4933,6 +4933,12 @@
   .viewswitch button:hover {
     color: var(--fg);
   }
+  .viewswitch button:disabled,
+  .viewswitch button:disabled:hover {
+    color: var(--muted);
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
   .viewswitch button[aria-pressed='true'] {
     color: var(--accent);
     background: color-mix(in srgb, var(--accent) 14%, transparent);
