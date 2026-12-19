@@ -12,15 +12,18 @@
     previewIcsImport,
     type CalendarView,
     type ImportPreview,
+    type ImportPreviewEvent,
     type ImportReport,
     type OpenedIcs,
   } from '../api'
   import Spinner from '../Spinner.svelte'
   import ListPicker from './ListPicker.svelte'
+  import { addDays } from './layout'
   import Popover from './Popover.svelte'
   import type { Choice } from './choice'
   let {
     beside,
+    busy = $bindable(false),
     file,
     calendars,
     defaultCalendarId,
@@ -29,6 +32,9 @@
   }: {
     /** What the dialog is anchored beside, as Accounts is anchored. */
     beside: Element | null
+    /** An import is running: closing would hide its report. Bound so the
+     * week view's own Escape waits for it too. */
+    busy?: boolean
     /** The opened file: its name, bytes, or why they could not be read. */
     file: OpenedIcs
     /** The Calendars an import may write to. */
@@ -58,7 +64,6 @@
   let previewError = $state('')
   let report = $state<ImportReport | null>(null)
   let importError = $state('')
-  let importing = $state(false)
 
   $effect(() => {
     let current = true
@@ -73,21 +78,21 @@
   })
 
   async function runImport() {
-    if (!file.bytes || importing) return
-    importing = true
+    if (!file.bytes || busy) return
+    busy = true
     importError = ''
     try {
       report = await importIcs(calendarId, file.bytes, zone)
     } catch (cause) {
       importError = apiError(cause).message
     } finally {
-      importing = false
+      busy = false
     }
   }
 
   /** Cancel, Escape and the scrim: nothing is written. */
   function close() {
-    if (importing) return
+    if (busy) return
     onclose()
   }
 
@@ -116,6 +121,13 @@
 
   /** `2026-12-18T13:00` as `2026-12-18 13:00`, a date alone unchanged. */
   const shown = (text: string) => text.replace('T', ' ')
+  /** A row's time: an All-day Event's exclusive end as the last day it
+   * covers, shown as a range only when it spans more than one day. */
+  function timeText(event: ImportPreviewEvent): string {
+    if (!event.allDay) return `${shown(event.start)} – ${shown(event.end)}`
+    const last = addDays(event.end, -1)
+    return last > event.start ? `${event.start} – ${last}` : event.start
+  }
 </script>
 
 <div class="scrim" onclick={close} role="presentation"></div>
@@ -193,7 +205,7 @@
           <span class="summary">{event.summary || 'Untitled Event'}</span>
           {#if event.allDay}<span class="badge">All day</span>{/if}
           {#if event.series}<span class="badge">Series</span>{/if}
-          <span class="time">{shown(event.start)} – {shown(event.end)}</span>
+          <span class="time">{timeText(event)}</span>
         </li>
       {/each}
     </ul>
@@ -220,9 +232,9 @@
     </div>
     {#if importError}<p class="problem" role="alert">{importError}</p>{/if}
     <div class="actions">
-      <button onclick={close} disabled={importing}>Cancel</button>
-      <button class="primary" onclick={runImport} disabled={importing || choices.length === 0}>
-        {#if importing}<Spinner />{/if}
+      <button onclick={close} disabled={busy}>Cancel</button>
+      <button class="primary" onclick={runImport} disabled={busy || choices.length === 0}>
+        {#if busy}<Spinner />{/if}
         Import
       </button>
     </div>

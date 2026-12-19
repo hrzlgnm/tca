@@ -91,6 +91,8 @@ test('the preview lists each Event, its skips, and preselects the default Calend
   expect(screen.getByText('Untitled Event')).toBeTruthy()
   expect(screen.getByText('All day')).toBeTruthy()
   expect(screen.getByText('Series')).toBeTruthy()
+  // A one-day All-day Event shows its day once, not its exclusive end.
+  expect(screen.getByText('2026-12-19')).toBeTruthy()
   expect(screen.getByText('A task')).toBeTruthy()
   expect(screen.getByText("a task can't be imported")).toBeTruthy()
   expect(calls[0]).toEqual(['preview_ics_import', { content: [66, 69], displayZone: 'UTC' }])

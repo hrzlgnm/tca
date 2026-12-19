@@ -1851,3 +1851,39 @@ test('the palette opens a file chooser whose file feeds the import dialog', asyn
   await fireEvent.change(input!, { target: { files: [file] } })
   expect(await screen.findByRole('dialog', { name: 'Import picked.ics' })).toBeTruthy()
 })
+
+test('Escape does not close the import dialog while an import runs', async () => {
+  let settle: (report: unknown) => void = () => {}
+  let waiting: { name: string; bytes: number[] | null; problem: string | null }[] = [
+    { name: 'one.ics', bytes: [66], problem: null },
+  ]
+  serve(() => [], {
+    take_opened_ics: () => {
+      const now = waiting
+      waiting = []
+      return now
+    },
+    preview_ics_import: () => ({
+      events: [
+        {
+          uid: 'u@example.org',
+          summary: 'Lunch',
+          allDay: false,
+          series: false,
+          start: '2026-12-18T13:00',
+          end: '2026-12-18T14:00',
+        },
+      ],
+      skipped: [],
+    }),
+    import_ics: () => new Promise((resolve) => (settle = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('dialog', { name: 'Import one.ics' })
+  await fireEvent.click(screen.getByRole('button', { name: 'Import' }))
+  // The window-level Escape must wait for the running import.
+  await fireEvent.keyDown(window, { key: 'Escape' })
+  expect(screen.getByRole('dialog', { name: 'Import one.ics' })).toBeTruthy()
+  settle({ imported: [], skipped: [] })
+  expect(await screen.findByText('Imported')).toBeTruthy()
+})

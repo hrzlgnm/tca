@@ -308,7 +308,10 @@
   $effect(() => {
     if (calendarsLoaded && calendars.length) void drainOpenedIcs()
   })
+  /** An import is running in the dialog: closing now would hide its report. */
+  let importBusy = $state(false)
   function closeImport() {
+    importBusy = false
     importQueue = importQueue.slice(1)
   }
   function pickIcs() {
@@ -3161,8 +3164,9 @@
       return
     }
     if (importFile) {
-      // The dialog takes its own keys; Escape there cancels the import.
-      if (event.key === 'Escape') closeImport()
+      // The dialog takes its own keys; Escape there cancels the import, but
+      // never one still running (its report would be lost).
+      if (event.key === 'Escape' && !importBusy) closeImport()
       return
     }
     // A focused run or bookable "not tracked" span keeps a button's own
@@ -4235,6 +4239,7 @@
     {#key importFile}
       <ImportDialog
         beside={commandsButton ?? null}
+        bind:busy={importBusy}
         file={importFile}
         calendars={writableCalendars}
         defaultCalendarId={defaultCalendars[0]?.id ?? null}
