@@ -116,6 +116,29 @@ fn an_include_is_refused_and_never_followed() {
 }
 
 #[test]
+fn every_include_directive_form_is_refused() {
+    for document in [
+        r#"include "a.conf""#,
+        r#"include file("a.conf")"#,
+        r#"include required(file("a.conf"))"#,
+        r#"include url("http://example.org/a.conf")"#,
+    ] {
+        assert_eq!(
+            import(document, "w"),
+            Err(ImportError::IncludeNotFollowed),
+            "{document}"
+        );
+    }
+}
+
+#[test]
+fn the_word_include_is_not_a_directive() {
+    let document = "mode = include\nw = [ \"Ada\" ]";
+    assert_eq!(import(document, "w").unwrap(), vec!["Ada"]);
+    assert_eq!(import("w = [ include ]", "w").unwrap(), vec!["include"]);
+}
+
+#[test]
 fn an_oversized_document_is_refused() {
     let document = format!("{}\nw = [ \"Ada\" ]", "#".repeat(1 << 20));
     assert_eq!(import(&document, "w"), Err(ImportError::OversizedDocument));

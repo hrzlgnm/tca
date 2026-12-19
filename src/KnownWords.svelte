@@ -11,6 +11,7 @@
     clearKnownWords,
     knownWords,
     lastKnownImport,
+    MAX_IMPORT_BYTES,
     mergeKnownWords,
     type KnownImport,
   } from './spell/known'
@@ -28,6 +29,12 @@
   async function pick(event: Event): Promise<void> {
     const file = (event.currentTarget as HTMLInputElement).files?.[0]
     if (!file) return
+    if (file.size > MAX_IMPORT_BYTES) {
+      contents = ''
+      fileName = ''
+      error = 'The file is too large to import.'
+      return
+    }
     error = ''
     try {
       contents = await file.text()
@@ -41,13 +48,16 @@
 
   async function runImport(): Promise<void> {
     if (!contents || importing) return
+    // Snapshot what this import is from: the fields stay editable while it
+    // runs, and the provenance must name the file and key that were sent.
+    const source = { file: fileName, key: key.trim() }
     importing = true
     error = ''
     try {
       const imported = await importKnownWords(contents, key)
       // Merged only after core accepted the document: a failed import
       // leaves the set exactly as it was.
-      last = mergeKnownWords(imported, { file: fileName, key: key.trim() })
+      last = mergeKnownWords(imported, source)
       words = knownWords()
     } catch (err) {
       error = failure(err).message
@@ -57,6 +67,8 @@
   }
 
   function clear(): void {
+    // Clear is the deliberate reset, never an undo of an import in flight.
+    if (importing) return
     clearKnownWords()
     words = knownWords()
     last = null
@@ -106,7 +118,7 @@
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 
-  <button type="button" onclick={clear} disabled={!words.length && !last}>
+  <button type="button" onclick={clear} disabled={importing || (!words.length && !last)}>
     Clear Known words
   </button>
 </section>
@@ -169,6 +181,7 @@
   }
   .summary {
     margin: 0.75rem 0 0.5rem;
+    overflow-wrap: anywhere;
   }
   .error {
     color: var(--accent);

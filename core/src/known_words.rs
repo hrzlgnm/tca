@@ -77,13 +77,9 @@ pub fn import(document: &str, key: &str) -> Result<Vec<String>, ImportError> {
         return Err(ImportError::EmptyPath);
     }
     let path = segments.join(".");
-    // Includes are never followed (importing may read only the picked file):
-    // any `include` directive refuses the document before the parser sees it.
-    let tokens = tokenize(document).map_err(|_| ImportError::Malformed)?;
-    if tokens
-        .iter()
-        .any(|token| token.kind == TokenKind::Unquoted && token.value == "include")
-    {
+    // Includes are never followed (importing may read only the picked file),
+    // so a document carrying an include directive is refused.
+    if includes_another_file(document)? {
         return Err(ImportError::IncludeNotFollowed);
     }
     // Phase 1 only: substitutions stay placeholders, and an empty environment
@@ -118,4 +114,35 @@ pub fn import(document: &str, key: &str) -> Result<Vec<String>, ImportError> {
         words.push(word.to_owned());
     }
     Ok(words)
+}
+
+/// Whether the document carries an `include` directive (any form: a quoted
+/// path, `file(...)`, `url(...)`, `classpath(...)`, or wrapped in
+/// `required(...)`). A directive starts a member and is followed by its path,
+/// so the word `include` as a key or value (`include = 1`, `mode = include`,
+/// `[ include ]`) is not one.
+fn includes_another_file(document: &str) -> Result<bool, ImportError> {
+    let tokens = tokenize(document).map_err(|_| ImportError::Malformed)?;
+    Ok(tokens.iter().enumerate().any(|(index, token)| {
+        if token.kind != TokenKind::Unquoted || token.value != "include" {
+            return false;
+        }
+        let member_start = match index.checked_sub(1).map(|previous| &tokens[previous]) {
+            None => true,
+            Some(previous) => matches!(
+                previous.kind,
+                TokenKind::Newline | TokenKind::LBrace | TokenKind::Comma
+            ),
+        };
+        let path_follows = tokens[index + 1..]
+            .iter()
+            .find(|next| next.kind != TokenKind::Newline)
+            .is_some_and(|next| {
+                matches!(
+                    next.kind,
+                    TokenKind::QuotedString | TokenKind::TripleQuotedString | TokenKind::Unquoted
+                )
+            });
+        member_start && path_follows
+    }))
 }

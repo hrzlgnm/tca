@@ -370,7 +370,7 @@ test('a model answer merges into the dictionary suggestions, model first', async
 
 test('a model suggestion spanning exactly a Known word is suppressed', async () => {
   rememberKnownWord('Qwertzuiop')
-  serve({ answer: () => [{ start: 0, end: 11, replacement: 'Quartz' }] })
+  serve({ answer: () => [{ start: 0, end: 10, replacement: 'Quartz' }] })
   const input = field('Qwertzuiop recieve')
   const button = await aiReady(input)
   button.click()
@@ -383,15 +383,15 @@ test('other model suggestions still merge while a Known one is dropped', async (
   rememberKnownWord('Qwertzuiop')
   serve({
     answer: () => [
-      { start: 0, end: 11, replacement: 'Quartz' },
-      { start: 12, end: 19, replacement: 'receive' },
+      { start: 0, end: 10, replacement: 'Quartz' },
+      { start: 11, end: 18, replacement: 'receive' },
     ],
   })
   const input = field('Qwertzuiop recieve')
   const button = await aiReady(input)
   button.click()
   await vi.waitFor(() => expect(busy(button)).toBe(false))
-  input.setSelectionRange(12, 12)
+  input.setSelectionRange(11, 11)
   input.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   expect(options(input)[0]).toBe('receive')
 })

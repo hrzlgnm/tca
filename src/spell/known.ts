@@ -24,6 +24,10 @@ interface Stored {
 
 const KEY = 'tca.spell.knownWords'
 
+/** Mirrors the core's parse-safety guard (`core/src/known_words.rs`): a
+ * larger picked file is refused before it is read into the webview. */
+export const MAX_IMPORT_BYTES = 1 << 20
+
 let stored: Stored | undefined
 
 /** The folded set of the stored words, rebuilt only when the set changes. */

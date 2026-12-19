@@ -80,6 +80,36 @@ test('Clear empties the set and the provenance', async () => {
   expect(screen.queryByText(/Last import/)).toBeNull()
 })
 
+test('Clear cannot undo an import that is still running', async () => {
+  rememberKnownWord('Ada')
+  let answer: ((words: string[]) => void) | undefined
+  serve({
+    import_known_words: () => new Promise<string[]>((resolve) => (answer = resolve)),
+  })
+  render(KnownWords)
+  await pick(CONFIG)
+  await importWith('spell.knownWords')
+  const clearButton = screen.getByRole('button', {
+    name: /clear known words/i,
+  }) as HTMLButtonElement
+  expect(clearButton.disabled).toBe(true)
+  answer?.(['Grace'])
+  expect(await screen.findByText(/2 Known words/)).toBeTruthy()
+})
+
+test('an oversized file is refused before it is read', async () => {
+  serve({})
+  render(KnownWords)
+  await pick('x'.repeat((1 << 20) + 1))
+  expect(screen.getByRole('alert')).toHaveProperty(
+    'textContent',
+    'The file is too large to import.',
+  )
+  expect((screen.getByRole('button', { name: /^import/i }) as HTMLButtonElement).disabled).toBe(
+    true,
+  )
+})
+
 test('nothing is imported before a file is picked', async () => {
   serve({})
   render(KnownWords)
