@@ -23,7 +23,10 @@ use tca_core::{
     },
 };
 
-use crate::accounts::{Accounts, Failure};
+use crate::{
+    accounts::{Accounts, Failure},
+    sync::SharedSync,
+};
 
 /// The connected Time tracker as the UI sees it; never its API key.
 #[derive(Serialize)]
@@ -185,15 +188,22 @@ pub async fn disconnect_clockodo(app: AppHandle, accounts: Shared<'_>) -> Result
 pub async fn refresh_time_entries(
     app: AppHandle,
     accounts: Shared<'_>,
+    sync: SharedSync<'_>,
     from_date: String,
     to_date: String,
     display_zone: String,
 ) -> Result<(), Failure> {
+    // Only the range read counts as Time tracker activity: the picker
+    // prefetch below is best effort and must not light the indicator.
+    let sync = Arc::clone(sync.inner());
     let refreshed = blocking(&accounts, move |a| {
         let window = contract::range_window(&from_date, &to_date, &display_zone)
             .map_err(|err| Failure::new("validation", err.message))?;
         let store = a.store()?;
-        let mut refreshed = a.tracker.refresh(store, window.start, window.end)?;
+        let mut refreshed = {
+            let _refreshing = sync.track_time_refresh();
+            a.tracker.refresh(store, window.start, window.end)?
+        };
         // The week view loading populates the picker cache (#127), so the
         // booking dialog preselects from it without fetching. Best effort:
         // a picker failure must not fail a refresh that already succeeded —

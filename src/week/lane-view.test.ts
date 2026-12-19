@@ -103,7 +103,13 @@ function serve(served: Served) {
             absences: served.absences ?? [],
           }
         case 'sync_activity':
-          return false
+          return {
+            active: false,
+            calendarIds: [],
+            timeTracking: false,
+            planned: null,
+            completed: 0,
+          }
         case 'get_autostart':
           return false
         case 'get_category_colors':
@@ -710,7 +716,8 @@ test('timeEntriesChanged re-pulls the week, and clockodoChanged re-reads the tra
     (cmd) => {
       if (cmd === 'list_calendars') return calendars
       if (cmd === 'get_range') return { occurrences: [], timeEntries: entries }
-      if (cmd === 'sync_activity') return false
+      if (cmd === 'sync_activity')
+        return { active: false, calendarIds: [], timeTracking: false, planned: null, completed: 0 }
       if (cmd === 'get_autostart') return false
       if (cmd === 'get_category_colors') return []
       if (cmd === 'sync_outcomes') return []

@@ -65,7 +65,8 @@ function serve(
         const query = (args as { query: RangeQuery }).query
         return { occurrences: occurrences(query) }
       }
-      if (cmd === 'sync_activity') return false
+      if (cmd === 'sync_activity')
+        return { active: false, calendarIds: [], timeTracking: false, planned: null, completed: 0 }
       if (cmd === 'get_autostart') return false
       if (cmd === 'get_category_colors') return []
       if (cmd === 'sync_outcomes') return []

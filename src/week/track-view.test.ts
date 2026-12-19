@@ -165,7 +165,13 @@ function serve(served: Served) {
               }))
             : { occurrences: served.occurrences ?? [], timeEntries: live }
         case 'sync_activity':
-          return false
+          return {
+            active: false,
+            calendarIds: [],
+            timeTracking: false,
+            planned: null,
+            completed: 0,
+          }
         case 'get_autostart':
           return false
         case 'spell_model_enabled':

@@ -12,6 +12,10 @@ _Avoid_: Server, connection, profile
 A named, colored collection of Events living under one Account.
 _Avoid_: Collection, list
 
+**Active Calendar**:
+A **Calendar** with **Sync activity** right now. A hidden Calendar can be active; a Disabled or gone one never is.
+_Avoid_: Syncing calendar, busy calendar
+
 **Display name**:
 The name tca shows for a **Calendar**. Set locally per Calendar, it overrides the name the server gives it; unset, the server name shows. Purely local — never written to the server.
 _Avoid_: Custom name, alias
@@ -91,6 +95,14 @@ _Avoid_: Full-day, date event
 **Pending change**:
 A change the user made that isn't on the server yet.
 _Avoid_: Outbox item, unsynced edit, dirty
+
+**Sync activity**:
+Work in flight for one **Calendar** or for the **Time tracker**'s Time entries, shown in the week view as a small indicator and, for Calendars, as an approximate count. It is live state only: not a **Pending change**, which waits for the server, and not a sync outcome.
+_Avoid_: Sync status, loading, sync edge
+
+**Estimated progress**:
+The approximate share of the active sync work finished, counted in **Calendar** units: completed eligible Calendars out of the known planned ones. Equal-weight and approximate, never an ETA; a Calendar in progress is not counted as complete.
+_Avoid_: Percentage, ETA, time remaining
 
 **Spelling suggestion**:
 A proposed replacement for a flagged span in an editable **Event** or **Time entry** field, applied only when the user accepts it.

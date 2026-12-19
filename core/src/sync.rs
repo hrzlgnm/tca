@@ -55,6 +55,40 @@ pub struct Credentials {
     pub password: String,
 }
 
+/// Watches one Account run's Calendar work, so the app can report Sync
+/// activity (issue #185) without inferring it from outcomes.
+pub trait SyncActivityObserver {
+    /// The eligible Calendars this run is working through. Called when the
+    /// run's plan first becomes known and again when discovery changes it.
+    fn plan(&self, calendars: &[CalendarId]);
+    /// Per-Calendar work is about to start.
+    fn calendar_started(&self, calendar: CalendarId);
+    /// Per-Calendar work ended, however it ended.
+    fn calendar_finished(&self, calendar: CalendarId);
+}
+
+/// Observes nothing, for callers that only want the reports.
+struct NoActivity;
+
+impl SyncActivityObserver for NoActivity {
+    fn plan(&self, _calendars: &[CalendarId]) {}
+    fn calendar_started(&self, _calendar: CalendarId) {}
+    fn calendar_finished(&self, _calendar: CalendarId) {}
+}
+
+/// Reports one Calendar's work as active for as long as it lives, then
+/// clears it however the work ended (success, failure, skip or panic).
+struct CalendarActivity<'a> {
+    observer: &'a dyn SyncActivityObserver,
+    calendar: CalendarId,
+}
+
+impl Drop for CalendarActivity<'_> {
+    fn drop(&mut self) {
+        self.observer.calendar_finished(self.calendar);
+    }
+}
+
 /// What one push of the Account's Pending changes did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PushReport {
@@ -308,6 +342,18 @@ impl Sync {
         now: Timestamp,
         force_reconcile: bool,
     ) -> (Vec<SyncReport>, Option<SyncError>) {
+        self.sync_account_detailed_observed(store, creds, now, force_reconcile, &NoActivity)
+    }
+
+    /// [`Sync::sync_account_detailed`] reporting per-Calendar work to `observer`.
+    pub fn sync_account_detailed_observed(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        now: Timestamp,
+        force_reconcile: bool,
+        observer: &dyn SyncActivityObserver,
+    ) -> (Vec<SyncReport>, Option<SyncError>) {
         let base = match checked_url(&creds.base_url) {
             Ok(base) => base,
             Err(err) => return (Vec::new(), Some(SyncError::Setup(err.to_string()))),
@@ -319,6 +365,7 @@ impl Sync {
             Ok(calendars) => calendars,
             Err(err) => return (Vec::new(), Some(err.into())),
         };
+        observer.plan(&eligible_calendars(&calendars));
         let mut reports = Vec::with_capacity(calendars.len());
         let started = std::time::Instant::now();
         let mut refresh_checked = false;
@@ -330,72 +377,79 @@ impl Sync {
             // Push first, then pull (issue #7): the pull's fresh copies are
             // what a replay that lost its race lands on, and a landed push
             // leaves nothing for the pull to fetch back.
-            let report = exclusive(store, calendar.id, elapsed_since(now, started), |now| {
-                // The Account (or this Calendar) may have been removed
-                // after the snapshot above, while an earlier Calendar was
-                // syncing: nothing may be pushed or pulled for it now.
-                if !calendar_exists(store, creds.account, calendar.id)? {
-                    return Ok(SyncReport {
-                        calendar: calendar.id,
-                        failed: None,
-                        lifecycle: Vec::new(),
-                        fetched: 0,
-                        removed: 0,
-                        reconciled: false,
-                    });
-                }
-                if lock(store)
-                    .calendar(calendar.id)?
-                    .is_none_or(|current| current.gone || current.disabled)
-                {
-                    return Ok(SyncReport {
-                        calendar: calendar.id,
-                        failed: None,
-                        lifecycle: Vec::new(),
-                        fetched: 0,
-                        removed: 0,
-                        reconciled: false,
-                    });
-                }
-                let url = calendar_url(&base, &calendar.href)?;
-                let probed = std::time::Instant::now();
-                let probe = dav::calendar_probe(&self.client, &url, &login(creds))?;
-                // Disabled during the probe: this run must not push or pull
-                // for a Calendar that is now dormant.
-                if lock(store)
-                    .calendar(calendar.id)?
-                    .is_some_and(|current| current.disabled)
-                {
-                    return Ok(SyncReport {
-                        calendar: calendar.id,
-                        failed: None,
-                        lifecycle: Vec::new(),
-                        fetched: 0,
-                        removed: 0,
-                        reconciled: false,
-                    });
-                }
-                // Account for probe time when calculating retry eligibility.
-                let now = elapsed_since(now, probed);
-                // Only the privilege set decides the flag (a 403 can also
-                // be a trashed href). A Read-only Calendar's changes revert
-                // here rather than after a write the server would refuse.
-                lock(store).set_calendar_read_only(calendar.id, probe.read_only)?;
-                let mut ctag = probe.ctag;
-                if probe.read_only {
-                    revert_calendar(store, calendar.id)?;
-                } else {
-                    let pushed = self.push_calendar(store, creds, calendar, now)?;
-                    // A write that landed (or may have: deferred includes an
-                    // uncertain attempt) moved the ctag. The stored one must
-                    // include this run's own writes, or the next sync
-                    // reconciles for nothing.
-                    if pushed.pushed > 0 || pushed.deferred > 0 {
-                        ctag = dav::calendar_probe(&self.client, &url, &login(creds))?.ctag;
+            let report = {
+                let _activity = CalendarActivity {
+                    observer,
+                    calendar: calendar.id,
+                };
+                observer.calendar_started(calendar.id);
+                exclusive(store, calendar.id, elapsed_since(now, started), |now| {
+                    // The Account (or this Calendar) may have been removed
+                    // after the snapshot above, while an earlier Calendar was
+                    // syncing: nothing may be pushed or pulled for it now.
+                    if !calendar_exists(store, creds.account, calendar.id)? {
+                        return Ok(SyncReport {
+                            calendar: calendar.id,
+                            failed: None,
+                            lifecycle: Vec::new(),
+                            fetched: 0,
+                            removed: 0,
+                            reconciled: false,
+                        });
                     }
-                }
-                self.sync_calendar(store, creds, &url, calendar, ctag, now, force_reconcile)
-            });
+                    if lock(store)
+                        .calendar(calendar.id)?
+                        .is_none_or(|current| current.gone || current.disabled)
+                    {
+                        return Ok(SyncReport {
+                            calendar: calendar.id,
+                            failed: None,
+                            lifecycle: Vec::new(),
+                            fetched: 0,
+                            removed: 0,
+                            reconciled: false,
+                        });
+                    }
+                    let url = calendar_url(&base, &calendar.href)?;
+                    let probed = std::time::Instant::now();
+                    let probe = dav::calendar_probe(&self.client, &url, &login(creds))?;
+                    // Disabled during the probe: this run must not push or pull
+                    // for a Calendar that is now dormant.
+                    if lock(store)
+                        .calendar(calendar.id)?
+                        .is_some_and(|current| current.disabled)
+                    {
+                        return Ok(SyncReport {
+                            calendar: calendar.id,
+                            failed: None,
+                            lifecycle: Vec::new(),
+                            fetched: 0,
+                            removed: 0,
+                            reconciled: false,
+                        });
+                    }
+                    // Account for probe time when calculating retry eligibility.
+                    let now = elapsed_since(now, probed);
+                    // Only the privilege set decides the flag (a 403 can also
+                    // be a trashed href). A Read-only Calendar's changes revert
+                    // here rather than after a write the server would refuse.
+                    lock(store).set_calendar_read_only(calendar.id, probe.read_only)?;
+                    let mut ctag = probe.ctag;
+                    if probe.read_only {
+                        revert_calendar(store, calendar.id)?;
+                    } else {
+                        let pushed = self.push_calendar(store, creds, calendar, now)?;
+                        // A write that landed (or may have: deferred includes an
+                        // uncertain attempt) moved the ctag. The stored one must
+                        // include this run's own writes, or the next sync
+                        // reconciles for nothing.
+                        if pushed.pushed > 0 || pushed.deferred > 0 {
+                            ctag = dav::calendar_probe(&self.client, &url, &login(creds))?.ctag;
+                        }
+                    }
+                    self.sync_calendar(store, creds, &url, calendar, ctag, now, force_reconcile)
+                })
+            };
             match report {
                 Ok(report) => reports.push(report),
                 Err(SyncError::NotFound) if !refresh_checked => {
@@ -405,9 +459,15 @@ impl Sync {
                     match self.refresh_account(store, creds) {
                         Ok(report) => {
                             let still_listed = match lock(store).calendars(creds.account) {
-                                Ok(calendars) => calendars
-                                    .iter()
-                                    .any(|current| current.id == calendar.id && !current.gone),
+                                Ok(calendars) => {
+                                    // The re-list may have changed the plan:
+                                    // report it before the remaining
+                                    // Calendars run.
+                                    observer.plan(&eligible_calendars(&calendars));
+                                    calendars
+                                        .iter()
+                                        .any(|current| current.id == calendar.id && !current.gone)
+                                }
                                 Err(err) => return (reports, Some(err.into())),
                             };
                             reports.push(SyncReport {
@@ -621,6 +681,24 @@ impl Sync {
         force_reconcile: bool,
     ) -> (Vec<SyncReport>, Option<SyncError>) {
         self.sync_account_detailed(store, creds, Timestamp::now(), force_reconcile)
+    }
+
+    /// [`Sync::sync_account_now_detailed`] reporting per-Calendar work to
+    /// `observer`.
+    pub fn sync_account_now_detailed_observed(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        force_reconcile: bool,
+        observer: &dyn SyncActivityObserver,
+    ) -> (Vec<SyncReport>, Option<SyncError>) {
+        self.sync_account_detailed_observed(
+            store,
+            creds,
+            Timestamp::now(),
+            force_reconcile,
+            observer,
+        )
     }
 
     /// Pushes every Pending change of the Account, in the order they were
@@ -2976,6 +3054,15 @@ fn elapsed_since(now: Timestamp, started: std::time::Instant) -> Timestamp {
     let elapsed =
         jiff::SignedDuration::try_from(started.elapsed()).unwrap_or(jiff::SignedDuration::MAX);
     now.checked_add(elapsed).unwrap_or(Timestamp::MAX)
+}
+
+/// The Calendars a sync run works: everything not dormant.
+fn eligible_calendars(calendars: &[StoredCalendar]) -> Vec<CalendarId> {
+    calendars
+        .iter()
+        .filter(|calendar| !calendar.gone && !calendar.disabled)
+        .map(|calendar| calendar.id)
+        .collect()
 }
 
 fn exclusive<T>(

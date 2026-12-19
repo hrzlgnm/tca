@@ -95,7 +95,13 @@ function serve(served: Served) {
           return null
         }
         case 'sync_activity':
-          return false
+          return {
+            active: false,
+            calendarIds: [],
+            timeTracking: false,
+            planned: null,
+            completed: 0,
+          }
         case 'get_autostart':
           return false
         case 'get_category_colors':

@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use jiff::Timestamp;
 use tca_core::store::{AccountId, CalendarId, NewAccount, Store, SyncState, Target};
-use tca_core::sync::{Credentials, Sync, SyncError};
+use tca_core::sync::{Credentials, Sync, SyncActivityObserver, SyncError};
 
 fn rig_url() -> String {
     std::env::var("TCA_TEST_RADICALE_URL").unwrap_or_else(|_| "http://127.0.0.1:5233".into())
@@ -184,6 +184,76 @@ fn a_second_sync_with_nothing_new_fetches_nothing_and_skips_the_reconcile() {
     assert!(
         !second.reconciled,
         "nothing changed and the reconcile is fresh"
+    );
+}
+
+#[derive(Debug, PartialEq)]
+enum Recorded {
+    Plan(Vec<CalendarId>),
+    Started(CalendarId),
+    Finished(CalendarId),
+}
+
+#[derive(Default)]
+struct Observed(Mutex<Vec<Recorded>>);
+
+impl SyncActivityObserver for Observed {
+    fn plan(&self, calendars: &[CalendarId]) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(Recorded::Plan(calendars.to_vec()));
+    }
+
+    fn calendar_started(&self, calendar: CalendarId) {
+        self.0.lock().unwrap().push(Recorded::Started(calendar));
+    }
+
+    fn calendar_finished(&self, calendar: CalendarId) {
+        self.0.lock().unwrap().push(Recorded::Finished(calendar));
+    }
+}
+
+#[test]
+fn a_run_reports_its_plan_and_brackets_each_calendars_work() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    lock(&store)
+        .add_calendar(id, "/sync/seed/", "Seed")
+        .unwrap();
+    let scratch = scratch(&store, id, "observed");
+    let observed = Observed::default();
+
+    let (reports, error) =
+        Sync::new().sync_account_detailed_observed(&store, &creds(id), now(), false, &observed);
+    assert!(error.is_none());
+
+    let events = observed.0.lock().unwrap();
+    let Recorded::Plan(planned) = &events[0] else {
+        panic!("the plan comes before any Calendar work");
+    };
+    assert!(planned.contains(&scratch.cal));
+    assert_eq!(
+        reports.len(),
+        planned.len(),
+        "every planned Calendar reported"
+    );
+    for calendar in planned {
+        let started = events
+            .iter()
+            .position(|event| event == &Recorded::Started(*calendar))
+            .unwrap();
+        let finished = events
+            .iter()
+            .position(|event| event == &Recorded::Finished(*calendar))
+            .unwrap();
+        assert!(started < finished, "work is bracketed, not just started");
+    }
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, Recorded::Started(c) if !planned.contains(c))),
+        "nothing outside the plan is reported"
     );
 }
 

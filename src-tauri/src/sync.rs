@@ -24,9 +24,12 @@ use std::{
 
 use tauri::{AppHandle, Emitter, Manager, State, async_runtime::spawn_blocking};
 use tca_core::{
-    contract::{SyncOutcome, SyncStatusChanged, events},
+    contract::{SyncActivity, SyncOutcome, events},
     store::{AccountId, CalendarId, Store},
-    sync::{AccountSyncReport, CalendarChange, CalendarChangeView, Credentials, Sync, SyncError},
+    sync::{
+        AccountSyncReport, CalendarChange, CalendarChangeView, Credentials, Sync,
+        SyncActivityObserver, SyncError,
+    },
 };
 
 use crate::{
@@ -90,28 +93,147 @@ impl Schedule {
     }
 }
 
-/// How many Account workers are running, so the UI hears only the edges:
-/// the first worker starting and the last one stopping.
+/// Live Sync activity (issue #185): Account workers, the Calendars with work
+/// in flight, Time tracker refreshes, and each run's Calendar work plan.
+/// Counters rather than booleans, so overlapping work cannot clear an
+/// indicator early.
 #[derive(Default)]
 struct Activity {
     workers: usize,
+    calendars: HashMap<i64, usize>,
+    time_tracking: usize,
+    runs: HashMap<AccountId, RunPlan>,
+}
+
+/// One Account run's Calendar work plan: what it intends to sync and what
+/// has finished.
+#[derive(Default)]
+struct RunPlan {
+    planned: HashSet<i64>,
+    completed: HashSet<i64>,
+    plan_known: bool,
 }
 
 impl Activity {
-    /// Counts a worker in; `true` when it is the first (syncing switched on).
-    fn begin(&mut self) -> bool {
+    fn begin_worker(&mut self) {
         self.workers += 1;
-        self.workers == 1
     }
 
-    /// Counts a worker out; `true` when it was the last (syncing switched off).
-    fn end(&mut self) -> bool {
+    fn end_worker(&mut self) {
         self.workers = self.workers.saturating_sub(1);
-        self.workers == 0
     }
 
     fn active(&self) -> bool {
         self.workers > 0
+    }
+
+    fn begin_run(&mut self, account: AccountId) {
+        self.runs.insert(account, RunPlan::default());
+    }
+
+    fn end_run(&mut self, account: AccountId) {
+        self.runs.remove(&account);
+    }
+
+    fn plan(&mut self, account: AccountId, calendars: &[CalendarId]) {
+        let run = self.runs.entry(account).or_default();
+        run.planned = calendars.iter().map(|calendar| calendar.raw()).collect();
+        run.completed
+            .retain(|calendar| run.planned.contains(calendar));
+        run.plan_known = true;
+    }
+
+    fn calendar_started(&mut self, calendar: CalendarId) {
+        *self.calendars.entry(calendar.raw()).or_default() += 1;
+    }
+
+    fn calendar_finished(&mut self, calendar: CalendarId) {
+        if let Some(count) = self.calendars.get_mut(&calendar.raw()) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.calendars.remove(&calendar.raw());
+            }
+        }
+        for run in self.runs.values_mut() {
+            if run.planned.contains(&calendar.raw()) {
+                run.completed.insert(calendar.raw());
+            }
+        }
+    }
+
+    fn begin_time_tracking(&mut self) {
+        self.time_tracking += 1;
+    }
+
+    fn end_time_tracking(&mut self) {
+        self.time_tracking = self.time_tracking.saturating_sub(1);
+    }
+
+    fn snapshot(&self) -> SyncActivity {
+        let mut calendar_ids: Vec<i64> = self.calendars.keys().copied().collect();
+        calendar_ids.sort_unstable();
+        // The plan is known only when every running worker has reported one:
+        // a worker in discovery (or between runs) has no denominator yet.
+        let plan_known = self.workers > 0
+            && self.runs.len() == self.workers
+            && self.runs.values().all(|run| run.plan_known);
+        SyncActivity {
+            active: self.active(),
+            calendar_ids,
+            time_tracking: self.time_tracking > 0,
+            planned: plan_known
+                .then(|| self.runs.values().map(|run| run.planned.len() as u32).sum()),
+            completed: self
+                .runs
+                .values()
+                .map(|run| run.completed.len() as u32)
+                .sum(),
+        }
+    }
+}
+
+/// Ends an Account run's plan when the run returns, however it returns.
+struct RunActivity<'a> {
+    sync: &'a BackgroundSync,
+    account: AccountId,
+}
+
+impl Drop for RunActivity<'_> {
+    fn drop(&mut self) {
+        self.sync
+            .activity(|activity| activity.end_run(self.account));
+    }
+}
+
+/// Forwards one run's Calendar work to the shared Sync activity.
+struct RunObserver<'a> {
+    sync: &'a BackgroundSync,
+    account: AccountId,
+}
+
+impl SyncActivityObserver for RunObserver<'_> {
+    fn plan(&self, calendars: &[CalendarId]) {
+        self.sync
+            .activity(|activity| activity.plan(self.account, calendars));
+    }
+
+    fn calendar_started(&self, calendar: CalendarId) {
+        self.sync
+            .activity(|activity| activity.calendar_started(calendar));
+    }
+
+    fn calendar_finished(&self, calendar: CalendarId) {
+        self.sync
+            .activity(|activity| activity.calendar_finished(calendar));
+    }
+}
+
+/// Keeps a Time entries refresh counted until it drops.
+pub(crate) struct TimeTrackingActivity(Arc<BackgroundSync>);
+
+impl Drop for TimeTrackingActivity {
+    fn drop(&mut self) {
+        self.0.activity(|activity| activity.end_time_tracking());
     }
 }
 
@@ -333,9 +455,7 @@ impl BackgroundSync {
     /// Drains queued triggers for one Account on a blocking thread. A panic
     /// in a run is caught so it cannot strand the Account in `running`.
     fn run(&self, account: AccountId, mut trigger: Trigger) {
-        if lock(&self.activity).begin() {
-            self.emit_activity();
-        }
+        self.activity(|activity| activity.begin_worker());
         loop {
             if std::panic::catch_unwind(AssertUnwindSafe(|| self.run_once(account, trigger)))
                 .is_err()
@@ -347,12 +467,11 @@ impl BackgroundSync {
                 None => break,
             }
         }
-        if lock(&self.activity).end() {
-            self.emit_activity();
-        }
+        self.activity(|activity| activity.end_worker());
     }
 
     fn run_once(&self, account: AccountId, trigger: Trigger) {
+        let _run = self.run_activity(account);
         let Some(store) = self.store() else { return };
         let stored = match lock(store).accounts() {
             Ok(accounts) => accounts.into_iter().find(|a| a.id == account),
@@ -420,9 +539,16 @@ impl BackgroundSync {
                 eprintln!("tca: Calendar refresh of Account {account:?} failed: {err}");
             }
         }
-        let (reports, sync_error) =
-            self.engine
-                .sync_account_now_detailed(store, &credentials, trigger.force_reconcile);
+        let observer = RunObserver {
+            sync: self,
+            account,
+        };
+        let (reports, sync_error) = self.engine.sync_account_now_detailed_observed(
+            store,
+            &credentials,
+            trigger.force_reconcile,
+            &observer,
+        );
         let ids = reports.iter().map(|report| report.calendar.raw()).collect();
         let mut calendars = outcome_accounts
             .first()
@@ -515,31 +641,55 @@ impl BackgroundSync {
         lock(&self.outcomes).acknowledge(key)
     }
 
-    /// Emits the activity flag while holding the lock, so read and emit are
-    /// atomic against other workers' emits: a worker ending cannot emit
-    /// `false` after a new worker already emitted `true`. The tray shows the
-    /// same flag, for when the window is hidden.
-    fn emit_activity(&self) {
-        {
-            let activity = lock(&self.activity);
-            let _ = self.app.emit(
-                events::SYNC_STATUS_CHANGED,
-                SyncStatusChanged {
-                    active: activity.active(),
-                },
-            );
-        }
+    /// Applies `change` to the activity, emits the whole snapshot while
+    /// holding the lock (so read and emit stay atomic against other workers),
+    /// and moves the tray when the Account-worker flag flips. The tray shows
+    /// the same flag, for when the window is hidden.
+    fn activity(&self, change: impl FnOnce(&mut Activity)) {
+        let active_changed = {
+            let mut activity = lock(&self.activity);
+            let was_active = activity.active();
+            change(&mut activity);
+            let snapshot = activity.snapshot();
+            let _ = self.app.emit(events::SYNC_STATUS_CHANGED, snapshot);
+            was_active != activity.active()
+        };
         // The tray update is outside that atomic read+emit, so serialise it
         // and re-read the flag: whichever update runs last shows the truth,
         // not the edge it started from.
-        let _updating = lock(&self.tray_updates);
-        if let Some(tray) = self.app.try_state::<crate::tray::TrayStatus>() {
-            tray.set_syncing(self.is_active());
+        if active_changed {
+            let _updating = lock(&self.tray_updates);
+            if let Some(tray) = self.app.try_state::<crate::tray::TrayStatus>() {
+                tray.set_syncing(self.is_active());
+            }
         }
+    }
+
+    /// Emits the current snapshot without changing it.
+    fn emit_activity(&self) {
+        self.activity(|_| {});
+    }
+
+    fn run_activity(&self, account: AccountId) -> RunActivity<'_> {
+        self.activity(|activity| activity.begin_run(account));
+        RunActivity {
+            sync: self,
+            account,
+        }
+    }
+
+    /// Counts a Time entries refresh in; the returned guard counts it out.
+    pub(crate) fn track_time_refresh(self: &Arc<Self>) -> TimeTrackingActivity {
+        self.activity(|activity| activity.begin_time_tracking());
+        TimeTrackingActivity(Arc::clone(self))
     }
 
     fn is_active(&self) -> bool {
         lock(&self.activity).active()
+    }
+
+    fn snapshot(&self) -> SyncActivity {
+        lock(&self.activity).snapshot()
     }
 }
 
@@ -565,11 +715,11 @@ pub fn sync_now(background: SharedSync<'_>) {
     background.queue_all(false);
 }
 
-/// Whether any Account is syncing right now, for a view that mounts
-/// mid-sync and so missed the `syncStatusChanged` edge that turned it on.
+/// The live Sync activity snapshot, for a view that mounts mid-sync and so
+/// missed the `syncStatusChanged` edge that turned it on.
 #[tauri::command]
-pub fn sync_activity(background: SharedSync<'_>) -> bool {
-    background.is_active()
+pub fn sync_activity(background: SharedSync<'_>) -> SyncActivity {
+    background.snapshot()
 }
 
 /// Outcomes missed while no Week view was listening. Each view mount drains
@@ -713,14 +863,72 @@ mod tests {
     }
 
     #[test]
-    fn activity_reports_only_the_edges() {
+    fn activity_counts_workers_so_the_last_one_keeps_syncing_on() {
         let mut activity = Activity::default();
         assert!(!activity.active());
-        assert!(activity.begin(), "first worker switches syncing on");
-        assert!(!activity.begin(), "a second worker changes nothing");
+        activity.begin_worker();
+        activity.begin_worker();
         assert!(activity.active());
-        assert!(!activity.end(), "one worker still running");
-        assert!(activity.end(), "last worker switches syncing off");
+        activity.end_worker();
+        assert!(activity.active(), "one worker still running");
+        activity.end_worker();
         assert!(!activity.active());
+    }
+
+    #[test]
+    fn activity_snapshot_reports_planned_and_completed_calendar_units() {
+        let account = AccountId::from_raw(1);
+        let first = CalendarId::from_raw(10);
+        let second = CalendarId::from_raw(11);
+        let mut activity = Activity::default();
+        activity.begin_worker();
+        activity.begin_run(account);
+        assert_eq!(activity.snapshot().planned, None, "no plan reported yet");
+        activity.plan(account, &[first, second]);
+
+        activity.calendar_started(first);
+        let snapshot = activity.snapshot();
+        assert_eq!(snapshot.planned, Some(2));
+        assert_eq!(snapshot.completed, 0, "in progress is not complete");
+        assert_eq!(snapshot.calendar_ids, vec![10]);
+
+        activity.calendar_started(first);
+        activity.calendar_finished(first);
+        assert_eq!(
+            activity.snapshot().calendar_ids,
+            vec![10],
+            "an overlapping run keeps the Calendar active"
+        );
+        activity.calendar_finished(first);
+        assert_eq!(activity.snapshot().completed, 1);
+        assert!(activity.snapshot().calendar_ids.is_empty());
+
+        // A re-list that drops a Calendar also drops its completion.
+        activity.plan(account, &[second]);
+        let snapshot = activity.snapshot();
+        assert_eq!(snapshot.planned, Some(1));
+        assert_eq!(snapshot.completed, 0);
+
+        activity.end_run(account);
+        assert_eq!(
+            activity.snapshot().planned,
+            None,
+            "a worker between runs has no denominator"
+        );
+        activity.end_worker();
+    }
+
+    #[test]
+    fn activity_counts_overlapping_time_tracker_refreshes() {
+        let mut activity = Activity::default();
+        activity.begin_time_tracking();
+        activity.begin_time_tracking();
+        activity.end_time_tracking();
+        assert!(
+            activity.snapshot().time_tracking,
+            "the last refresh keeps the indicator on"
+        );
+        activity.end_time_tracking();
+        assert!(!activity.snapshot().time_tracking);
     }
 }
