@@ -155,12 +155,15 @@ impl Activity {
     }
 
     fn calendar_finished(&mut self, calendar: CalendarId) {
-        if let Some(count) = self.calendars.get_mut(&calendar.raw()) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                self.calendars.remove(&calendar.raw());
-            }
+        let Some(count) = self.calendars.get_mut(&calendar.raw()) else {
+            return;
+        };
+        *count = count.saturating_sub(1);
+        if *count > 0 {
+            // An overlapping run still has this Calendar in flight.
+            return;
         }
+        self.calendars.remove(&calendar.raw());
         for run in self.runs.values_mut() {
             if run.planned.contains(&calendar.raw()) {
                 run.completed.insert(calendar.raw());
@@ -184,17 +187,24 @@ impl Activity {
         let plan_known = self.workers > 0
             && self.runs.len() == self.workers
             && self.runs.values().all(|run| run.plan_known);
+        let planned =
+            plan_known.then(|| self.runs.values().map(|run| run.planned.len() as u32).sum());
+        // No denominator means no meaningful numerator: never pair an
+        // unknown plan with the superseded plan's completions.
+        let completed = if plan_known {
+            self.runs
+                .values()
+                .map(|run| run.completed.len() as u32)
+                .sum()
+        } else {
+            0
+        };
         SyncActivity {
             active: self.active(),
             calendar_ids,
             time_tracking: self.time_tracking > 0,
-            planned: plan_known
-                .then(|| self.runs.values().map(|run| run.planned.len() as u32).sum()),
-            completed: self
-                .runs
-                .values()
-                .map(|run| run.completed.len() as u32)
-                .sum(),
+            planned,
+            completed,
         }
     }
 }

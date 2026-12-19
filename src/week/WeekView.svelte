@@ -376,16 +376,17 @@
   const syncing = $derived(sync.active)
   const activeCalendarIds = $derived(new Set(sync.calendarIds))
   // A known plan with no units (nothing eligible) has nothing to count.
+  const calendarUnit = $derived(sync.planned === 1 ? 'Calendar' : 'Calendars')
   const syncLabel = $derived(
     sync.planned !== null && sync.planned > 0
-      ? `${sync.completed} of ${sync.planned} Calendars`
+      ? `${sync.completed} of ${sync.planned} ${calendarUnit}`
       : 'Syncing…',
   )
   // The visible label is short; assistive technology hears what it counts.
   // A unit is finished however its work ended, so this never claims success.
   const syncCountText = $derived(
     sync.planned !== null && sync.planned > 0
-      ? `Approximately ${sync.completed} of ${sync.planned} Calendars finished`
+      ? `Approximately ${sync.completed} of ${sync.planned} ${calendarUnit} finished`
       : '',
   )
   // The live region speaks only start and finish: a count that changed with
@@ -4399,7 +4400,9 @@
     overflow: hidden;
     text-align: end;
     white-space: nowrap;
-    color: var(--muted);
+    /* A message read at 12px: --muted fails AA on the dark surface
+       (ADR 0014), so the status uses the foreground token. */
+    color: var(--fg);
     font-size: 12px;
   }
   .syncing .label {

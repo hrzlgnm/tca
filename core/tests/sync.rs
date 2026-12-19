@@ -190,6 +190,7 @@ fn a_second_sync_with_nothing_new_fetches_nothing_and_skips_the_reconcile() {
 #[derive(Debug, PartialEq)]
 enum Recorded {
     Plan(Vec<CalendarId>),
+    PlanUnknown,
     Started(CalendarId),
     Finished(CalendarId),
 }
@@ -203,6 +204,10 @@ impl SyncActivityObserver for Observed {
             .lock()
             .unwrap()
             .push(Recorded::Plan(calendars.to_vec()));
+    }
+
+    fn plan_unknown(&self) {
+        self.0.lock().unwrap().push(Recorded::PlanUnknown);
     }
 
     fn calendar_started(&self, calendar: CalendarId) {
@@ -229,9 +234,15 @@ fn a_run_reports_its_plan_and_brackets_each_calendars_work() {
     assert!(error.is_none());
 
     let events = observed.0.lock().unwrap();
-    let Recorded::Plan(planned) = &events[0] else {
-        panic!("the plan comes before any Calendar work");
-    };
+    // The final plan: a re-list may report a new one mid-run.
+    let planned = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            Recorded::Plan(planned) => Some(planned),
+            _ => None,
+        })
+        .expect("a plan is reported before any Calendar work");
     assert!(planned.contains(&scratch.cal));
     assert_eq!(
         reports.len(),
