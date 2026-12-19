@@ -1250,6 +1250,12 @@
    * first shown) at the current time for one hour (#126). Offered in every
    * view mode: booking needs no Time-entry lane to be visible (#218). */
   function bookManualNow() {
+    if (view === 'calendar' && tracker && !tracker.needsLogin) {
+      // Calendar skips the periodic Clockodo refresh (#134): read the shown
+      // week once so the dialog's overlap and Absence checks are not stale.
+      // The answer arrives as timeEntriesChanged, which reloads the view.
+      refreshTimeEntries(days[0], days[6], zone).catch(() => {})
+    }
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
     const selectedSpan = selected ? span(selected) : null
     // An All-day Event's start is its date itself (#126 review).
