@@ -80,6 +80,8 @@ interface Served {
   calendars?: typeof calendars
   /** Holds the Calendar list answer until resolved. */
   calendarsGate?: Promise<void>
+  /** Rejects the range read, as a store error does. */
+  rangeError?: unknown
   absences?: AbsenceView[]
 }
 
@@ -94,6 +96,7 @@ function serve(served: Served) {
             ? served.calendarsGate.then(() => served.calendars ?? calendars)
             : (served.calendars ?? calendars)
         case 'get_range':
+          if (served.rangeError) throw served.rangeError
           return {
             occurrences: served.occurrences ?? [],
             timeEntries: served.entries ?? [],
@@ -1126,7 +1129,28 @@ test('a Calendar appearing ends the fallback with the same cleanup as a switch',
   served.calendars = calendars
   await emit('calendarChanged', null)
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  expect(screen.getByRole('button', { name: 'Calendar' }).getAttribute('aria-pressed')).toBe('true')
+  const calendarView = screen.getByRole('button', { name: 'Calendar' })
+  expect(calendarView.getAttribute('aria-pressed')).toBe('true')
+  // The focused editor is gone: the keyboard lands on the switch that stays.
+  await waitFor(() => expect(document.activeElement).toBe(calendarView))
+})
+
+test('a failed range read still retires the Occurrences of Calendars no longer listed', async () => {
+  const served: Served = {
+    tracker: ada,
+    occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
+  }
+  serve(served)
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByText('Workshop')
+
+  // The last Account goes: the list is authoritative and empty, the range read
+  // fails. Its old rows must not stay drawn under No Calendars.
+  served.calendars = []
+  served.rangeError = new Error('store unavailable')
+  await emit('calendarChanged', null)
+  expect(await screen.findByText(/No Calendars/)).toBeTruthy()
+  await waitFor(() => expect(screen.queryByText('Workshop')).toBeNull())
 })
 
 test('Tab leaves Commands and the No Calendars action for the next control', async () => {

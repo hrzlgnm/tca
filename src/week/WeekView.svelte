@@ -538,6 +538,14 @@
     error = null
   }
 
+  /** Drops Occurrences whose Calendar is no longer listed: an authoritative
+   * Calendar list can arrive after a range read failed (or was cached), and
+   * its old rows must not linger under No Calendars. */
+  function retireUnlisted(listed: CalendarView[]) {
+    const ids = new Set(listed.map((calendar) => calendar.id))
+    occurrences = occurrences.filter((occurrence) => ids.has(occurrence.id.calendarId))
+  }
+
   async function load(explicit = false) {
     // An explicit reload (a mutation, a failed write, a core announcement)
     // is authoritative: the preload is dropped before reading again.
@@ -567,6 +575,7 @@
           if (current !== loads || epoch !== loginEpoch) return
           calendars = listed
           calendarsLoaded = true
+          retireUnlisted(listed)
         })
         .catch(() => {})
       return
@@ -594,6 +603,7 @@
       if (listed && current === loads && epoch === loginEpoch) {
         calendars = listed
         calendarsLoaded = true
+        retireUnlisted(listed)
       }
       if (current === loads) error = apiError(err).message
     } finally {
@@ -670,6 +680,8 @@
    * Time entries view draws no Event to keep selected. */
   function leaveView(next: WeekViewMode) {
     cancelGestures()
+    // An entry editor still waiting on a drop belongs to the view left.
+    entryOpenings += 1
     if (next === 'calendar') {
       laneOpen = null
       tracking = null
@@ -688,11 +700,14 @@
       // Storage refused: the choice holds until the app closes.
     }
     leaveView(next)
+    await keepFocus(focused)
+  }
+  /** A switch can unmount the focused control (an Absence bar when Calendar
+   * alone takes the lane away), or leave it in a popover playing its outro:
+   * keep keyboard users on a control that remains. Only popovers outro; a
+   * dialog the switch keeps open (the mini-month) keeps its focus. */
+  async function keepFocus(focused: HTMLElement | null) {
     await tick()
-    // A switch can unmount the focused control (an Absence bar when Calendar
-    // alone takes the lane away), or leave it in a popover playing its outro:
-    // keep keyboard users on a control that remains. Only popovers outro; a
-    // dialog the switch keeps open (the mini-month) keeps its focus.
     if (focused && (!focused.isConnected || focused.closest('.pop'))) {
       viewSwitch?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus()
     }
@@ -707,7 +722,9 @@
     untrack(() => {
       if (current === lastView) return
       lastView = current
+      const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null
       leaveView(current)
+      void keepFocus(focused)
     })
   })
   // With no Calendar, `w` cycles only the Time-entry views: never onto an
@@ -1252,6 +1269,9 @@
   // Booking a Time entry from an Event (#44): the dialog at its card.
   /** What the tracking dialog books: see `TrackTarget` in TrackDialog. */
   let tracking = $state<{ target: TrackTarget; anchor: Element | null } | null>(null)
+  /** Entry-editor openings a view leave supersedes: an `openEntry` still
+   * waiting on a drop compares it before assigning `tracking`. */
+  let entryOpenings = 0
   /** Refuses a work booking over a non-working Absence, naming it
    * (#128): home office and work out of office never block. Says whether
    * it blocked. */
@@ -1564,7 +1584,11 @@
     // a pending placement passed in (prior !== entry) keeps its fields
     // (#126 review).
     const placedByDrag = prior !== entry
+    const opening = entryOpenings
     await entryDrops
+    // The view was left while waiting: this opening is obsolete, and a
+    // newer one (if any) owns the editor now.
+    if (opening !== entryOpenings) return
     if (!placedByDrag) {
       const settled = entryById(entry.id) ?? entry
       entry = apply === 'update' ? settled : entry

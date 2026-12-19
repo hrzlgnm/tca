@@ -35,13 +35,19 @@
    * Time tracker; a failed Account read keeps setup first, which says what
    * is wrong with the store. */
   async function decide() {
-    const [accounts, tracker] = await Promise.allSettled([listAccounts(), getClockodoStatus()])
-    if (accounts.status === 'rejected') {
+    // Both reads start together; the tracker answer is only awaited when
+    // the Account list is empty and it alone can decide. Its failure is no
+    // Time tracker, never an unhandled rejection.
+    const trackerRead = getClockodoStatus().catch(() => null)
+    let accounts
+    try {
+      accounts = await listAccounts()
+    } catch {
+      // Account setup says what is wrong with the store.
       screen = 'setup'
       return
     }
-    const connected = tracker.status === 'fulfilled' && tracker.value !== null
-    screen = accounts.value.length || connected ? 'week' : 'setup'
+    screen = accounts.length ? 'week' : (await trackerRead) ? 'week' : 'setup'
   }
   decide()
 

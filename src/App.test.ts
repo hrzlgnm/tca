@@ -178,6 +178,23 @@ test('a failed Time tracker read at startup is no Time tracker', async () => {
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
 })
 
+test('a pending Time tracker read does not hold the week when an Account exists', async () => {
+  serve([account], { get_clockodo_status: () => new Promise(() => {}) })
+  render(App)
+  expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
+})
+
+test('with no Account, setup still waits for the Time tracker answer', async () => {
+  let answer: (value: unknown) => void = () => {}
+  serve([], { get_clockodo_status: () => new Promise((resolve) => (answer = resolve)) })
+  render(App)
+  // The empty Account list is in; only the tracker answer can decide now.
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.getByText('Loading…')).toBeTruthy()
+  answer(null)
+  expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
+})
+
 test('a failed Account read keeps setup first, even with a connected Time tracker', async () => {
   serve([], {
     list_accounts: () => {
