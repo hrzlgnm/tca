@@ -3,7 +3,7 @@
 
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import KnownWords from './KnownWords.svelte'
 import { forgetKnownWords, rememberKnownWord } from './spell/known'
 
@@ -76,7 +76,10 @@ test('Clear empties the set and the provenance', async () => {
   await importWith('spell.knownWords')
   expect(await screen.findByText(/1 Known word\./)).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: /clear known words/i }))
-  expect(screen.getByText(/0 Known words/)).toBeTruthy()
+  const summary = screen.getByText(/0 Known words/)
+  expect(summary).toBeTruthy()
+  // The button disabled itself: focus stays in the section, not on the body.
+  await vi.waitFor(() => expect(document.activeElement).toBe(summary))
   expect(screen.queryByText(/Last import/)).toBeNull()
 })
 

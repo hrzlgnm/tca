@@ -63,6 +63,14 @@ test('a Known word is never flagged, whatever its casing', () => {
   expect(flagged('Qwertzuiop asdfghjkl')).toEqual(['asdfghjkl'])
 })
 
+test('a Known hyphenated compound suppresses the whole token', () => {
+  expect(flagged('Qwertzuiop-Asdfghjkl')).toEqual(['Qwertzuiop', 'Asdfghjkl'])
+  rememberKnownWord('Qwertzuiop-Asdfghjkl')
+  expect(flagged('Qwertzuiop-Asdfghjkl')).toEqual([])
+  // A whole compound is not a lesson about its parts.
+  expect(flagged('Qwertzuiop')).toEqual(['Qwertzuiop'])
+})
+
 test('a known hyphen part is left alone while the rest is still checked', () => {
   rememberKnownWord('Qwertzuiop')
   expect(flagged('Qwertzuiop-known')).toEqual([])

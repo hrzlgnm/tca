@@ -6,6 +6,7 @@
   // spell checking never flags. Words come from a HOCON `.conf` key of the
   // user's choosing or from Ignore; the set is local, never synced, and
   // Clear is its one bulk removal.
+  import { tick } from 'svelte'
   import { failure, importKnownWords } from './api'
   import {
     clearKnownWords,
@@ -26,6 +27,7 @@
   // The selected file, not its contents: it is read only when Import is
   // pressed, so a newer selection can never submit an older document.
   let file = $state<File | null>(null)
+  let summary = $state<HTMLParagraphElement>()
 
   // Whoever hosts this section keeps itself open while an import runs.
   $effect(() => {
@@ -69,13 +71,17 @@
     }
   }
 
-  function clear(): void {
+  async function clear(): Promise<void> {
     // Clear is the deliberate reset, never an undo of an import in flight.
     if (importing) return
     clearKnownWords()
     words = knownWords()
     last = null
     error = ''
+    // The clicked button just became disabled: keep keyboard users on the
+    // new state instead of dropping them on the page body.
+    await tick()
+    summary?.focus()
   }
 </script>
 
@@ -111,7 +117,7 @@
     </button>
   </form>
 
-  <p class="summary" aria-live="polite">
+  <p class="summary" aria-live="polite" bind:this={summary} tabindex="-1">
     {words.length}
     {words.length === 1 ? 'Known word' : 'Known words'}.
     {#if last}
@@ -185,6 +191,11 @@
   .summary {
     margin: 0.75rem 0 0.5rem;
     overflow-wrap: anywhere;
+  }
+  .summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 4px;
   }
   .error {
     color: var(--accent);

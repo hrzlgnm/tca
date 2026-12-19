@@ -4,7 +4,7 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { SpellingSuggestion } from '../api'
-import { clearKnownWords, forgetKnownWords, rememberKnownWord } from './known'
+import { clearKnownWords, forgetKnownWords, isKnownWord, rememberKnownWord } from './known'
 import { forgetSpellModelAvailability, spellcheck } from './spellcheck'
 
 const cleanups: (() => void)[] = []
@@ -421,8 +421,8 @@ test('a model flag is re-checked when its word becomes Known', async () => {
 })
 
 test('ignoring a model compound stores the parts checking compares', async () => {
-  serve({ answer: () => [{ start: 0, end: 15, replacement: 'Quartz-known' }] })
-  const input = field('Qwertzuiop-known')
+  serve({ answer: () => [{ start: 0, end: 21, replacement: 'Quartz-Something' }] })
+  const input = field('Qwertzuiop-Asdfghjkl')
   const button = await aiReady(input)
   button.click()
   await vi.waitFor(() => expect(busy(button)).toBe(false))
@@ -432,8 +432,21 @@ test('ignoring a model compound stores the parts checking compares', async () =>
   ignore.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   // The parts, not the compound, must be stored: a fresh field checks parts.
   forgetKnownWords()
-  const fresh = field('Qwertzuiop-known')
+  expect(isKnownWord('Qwertzuiop')).toBe(true)
+  expect(isKnownWord('Asdfghjkl')).toBe(true)
+  const fresh = field('Qwertzuiop-Asdfghjkl')
   expect(flags(fresh)).toEqual([])
+})
+
+test('Clear brings a word back in the field it was ignored from', () => {
+  const input = field('recieve')
+  open(input)
+  const ignore = [...menu(input).querySelectorAll('[role="option"]')].at(-1) as HTMLElement
+  ignore.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  expect(flags(input)).toEqual([])
+  clearKnownWords()
+  // No session dismissal outlives the set.
+  expect(flags(input)).toEqual(['recieve'])
 })
 
 test('accepting an AI suggestion replaces exactly its span and fires input', async () => {

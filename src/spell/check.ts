@@ -70,6 +70,9 @@ export function checkText(text: string): Misspelling[] {
     // Identifiers, URLs, addresses, times, dates and numbers: not prose,
     // never flagged (both paths share this skip list).
     if (skippable(chunk.text)) continue
+    // A whole hyphenated token in the set (an imported compound) is Known:
+    // its parts are checked below only when the token as a whole is not.
+    if (isKnownWord(wordCore(chunk.text))) continue
     for (const part of hyphenParts(chunk.text)) {
       // An apostrophe belongs to the word only between letters: `don't`
       // is one word, but the `'` after `house` in `'house'` is a quote.
@@ -179,6 +182,12 @@ export function spanIsSkipped(text: string, start: number, end: number): boolean
     if (chunk.start < to && from < chunkEnd && skippable(chunk.text)) return true
   }
   return false
+}
+
+/** The chunk without surrounding punctuation, so a Known compound still
+ * matches when it carries a comma or quote at its edge. */
+function wordCore(chunk: string): string {
+  return chunk.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '')
 }
 
 /** Splits a chunk on hyphens, keeping each part's offset in the chunk. */

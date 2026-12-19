@@ -405,7 +405,8 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
    * compares hyphen-separated parts, so a model span covering a compound
    * stores the parts it will be compared against. */
   function ignore(flag: Flag): void {
-    dismissed.add(flag.word.toLocaleLowerCase())
+    // No session dismissal: the Known set suppresses the word everywhere,
+    // and Clear must be able to bring it back in this very field.
     for (const part of flag.word.split('-')) rememberKnownWord(part)
     close()
     render()
