@@ -363,6 +363,18 @@ test.each([
   expect(part.querySelector('[aria-label="Locked by the edit lock"]')).toBeNull()
 })
 
+test('a needs-login tracker opens the editor with the login reason, not a stale lock', async () => {
+  serve({ tracker: { ...ada, needsLogin: true, editLock: '2026-12-15' }, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const part = await screen.findByRole('button', { name: /Acme · Website/ })
+  await fireEvent.click(part)
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(dialog.textContent).toContain('needs login')
+  expect(dialog.textContent).not.toContain('before the edit lock')
+  expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull()
+})
+
 test('a fold-crossing Time entry shows its wall start and elapsed duration', async () => {
   vi.setSystemTime(new Date('2026-10-21T10:00:00Z'))
   // 02:30 CEST to 03:30 CET on the Sunday the clocks fall back: two hours

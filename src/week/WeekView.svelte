@@ -1394,11 +1394,12 @@
   }
 
   /** The edit lock's first editable day, when a Display-zone day falls
-   * before it; null when it is editable or no lock is known. Core
-   * pre-flights the same days from the zone every write carries (#126
-   * review), so the lane, the editor and a drop agree. */
+   * before it; null when it is editable, no lock is known, or the tracker
+   * needs login (its stored lock may be stale). Core pre-flights the same
+   * days from the zone every write carries (#126 review), so the lane, the
+   * editor and a drop agree. */
   const lockFor = (day: string): string | null =>
-    tracker?.editLock && day < tracker.editLock ? tracker.editLock : null
+    !tracker?.needsLogin && tracker?.editLock && day < tracker.editLock ? tracker.editLock : null
   const entryLock = (entry: TimeEntryView): string | null =>
     lockFor(splitWall(wallAt(entry.start, zone)).day)
 
@@ -1417,6 +1418,9 @@
     const day = (iso: string) => splitWall(wallAt(iso, zone)).day
     if (day(entry.start) !== day(entry.end)) {
       return 'Multi-day Time entries are read-only in tca — edit them in Clockodo.'
+    }
+    if (tracker?.needsLogin) {
+      return 'Clockodo needs login: reconnect before changing this entry.'
     }
     const lock = entryLock(entry)
     if (lock) {
@@ -3650,8 +3654,7 @@
                 {@const heading = part.text || label}
                 {@const projected = projectedIds.has(part.id)}
                 {@const entry = entryById(part.id)}
-                {@const lock =
-                  entry && !projected && !tracker?.needsLogin ? entryLock(entry) : null}
+                {@const lock = entry && !projected ? entryLock(entry) : null}
                 <button
                   class="run part"
                   class:unbillable={!run.billable}
@@ -4681,9 +4684,6 @@
     border-style: dashed;
     background: color-mix(in srgb, var(--customer-color, var(--muted)) 8%, transparent);
     cursor: not-allowed;
-  }
-  .run.locked .lock {
-    margin-right: 3px;
   }
   .run .t {
     font-weight: 600;
