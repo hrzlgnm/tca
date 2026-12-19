@@ -656,7 +656,7 @@
     justify-content: flex-end;
     gap: 8px;
   }
-  /* The app's action idiom (as the booking dialog): a line2 border,
+  /* The app's action idiom (as the booking dialog): a muted border,
    * transparent fill and fg text for both, the primary's border alone in
    * the accent. */
   .absence .actions button {
