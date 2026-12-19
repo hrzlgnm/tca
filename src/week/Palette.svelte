@@ -8,9 +8,6 @@
 <script lang="ts" module>
   export interface Command {
     label: string
-    /** A glyph shown before the label: decoration, never part of the name
-     * or of what the user types to find the command. */
-    icon?: string
     /** The single-key shortcut that runs it outside the palette, if any. */
     key?: string
     /** Runs without closing, so the palette can swap in a second list. */
@@ -132,10 +129,7 @@
         }}
         onkeydown={() => {}}
       >
-        <span class="name">
-          {#if command.icon}<span aria-hidden="true">{command.icon}</span>{/if}
-          <span class="label">{command.label}</span>
-        </span>
+        <span class="label">{command.label}</span>
         {#if command.key}<kbd>{command.key}</kbd>{/if}
       </li>
     {:else}
@@ -191,12 +185,6 @@
   }
   li.chosen {
     background: color-mix(in srgb, var(--accent) 14%, transparent);
-  }
-  .name {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
   }
   .label {
     min-width: 0;
