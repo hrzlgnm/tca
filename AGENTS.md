@@ -90,6 +90,20 @@ clippy command, `cargo clippy --workspace --all-targets --locked --
 skips test code, so lint in tests slips through locally and only
 fails in CI).
 
+## Testing
+
+`pnpm test` needs nothing else. `cargo test --workspace` needs the hermetic
+Radicale rig for the server-backed suites (`account_setup`, `sync`, `replay`,
+`radicale_rig`): start it with
+`docker compose up -d --wait radicale` (seeded fixtures, on
+`127.0.0.1:5233`), and rebuild it with `docker compose up -d --build --wait
+radicale` after changing anything under `core/tests/radicale/`. Set
+`TCA_TEST_RADICALE_URL` to use another instance; that instance must serve
+the seeds from `core/tests/radicale/seed/` and the users from
+`core/tests/radicale/users` (`tca` and `sync`). Without the rig those
+suites fail with connection errors: that is the missing rig, not a code
+regression. CI runs Radicale natively instead, on port 5232.
+
 ## Spelling
 
 CI spell-checks the repo with [typos](https://github.com/crate-ci/typos); run `typos` at the repo root to check locally. Fix real typos; add true false positives to `typos.toml` with a comment saying why.
