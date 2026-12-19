@@ -3,12 +3,13 @@
   import Accounts from './Accounts.svelte'
   import AccountsLoading from './AccountsLoading.svelte'
   import TimeTracker from './TimeTracker.svelte'
-  import { displayZone, listAccounts } from './api'
+  import { displayZone, getClockodoStatus, listAccounts } from './api'
   import Popover from './week/Popover.svelte'
   import WeekView from './week/WeekView.svelte'
 
-  // Account setup is the first screen until an Account exists; then the
-  // week view owns the window, and Accounts open over it from the palette.
+  // Setup is the first screen until there is something to show: an Account
+  // or a connected Time tracker. Then the week view owns the window, and
+  // Accounts open over it from the palette.
   let screen = $state<'loading' | 'setup' | 'week'>('loading')
   let accountsOpen = $state(false)
   // Something in Accounts is still running: leaving would hide its answer.
@@ -28,19 +29,36 @@
     return () => clearInterval(tick)
   })
 
+  /** The startup decision, run once: the week view whenever there is
+   * something to show, an Account or a Time tracker (one that needs login
+   * again still counts as connected). A failed Time tracker read is no
+   * Time tracker; a failed Account read keeps setup first, which says what
+   * is wrong with the store. */
   async function decide() {
+    // Both reads start together; the tracker answer is only awaited when
+    // the Account list is empty and it alone can decide. Its failure is no
+    // Time tracker, never an unhandled rejection.
+    const trackerRead = getClockodoStatus().catch(() => null)
+    let accounts
     try {
-      const accounts = await listAccounts()
-      // A lookup, add or login started meanwhile keeps setup open.
-      if (accountsWorking) return
-      screen = accounts.length ? 'week' : 'setup'
+      accounts = await listAccounts()
     } catch {
-      if (accountsWorking) return
       // Account setup says what is wrong with the store.
       screen = 'setup'
+      return
     }
+    screen = accounts.length ? 'week' : (await trackerRead) ? 'week' : 'setup'
   }
   decide()
+
+  /** Setup is an option, not a gate: the week view opens regardless, and
+   * the keyboard lands on its Commands button, which stays (the setup
+   * button that was pressed is gone). */
+  async function openWeek() {
+    screen = 'week'
+    await tick()
+    calendar?.querySelector<HTMLElement>('.cmd')?.focus()
+  }
 
   let calendar = $state<HTMLElement>()
 
@@ -48,7 +66,6 @@
     if (accountsWorking || trackerWorking) return
     accountsOpen = false
     accountsAnchor = null
-    decide()
     // Back on a control that stays: whatever opened Accounts (the palette)
     // is gone. Once the calendar is no longer inert.
     await tick()
@@ -97,13 +114,21 @@
 <main>
   {#if screen === 'loading'}
     <div class="startup">
-      <AccountsLoading />
+      <AccountsLoading label="Loading…" />
     </div>
   {:else if screen === 'setup'}
-    <Accounts bind:working={accountsWorking} />
-    <p class="next">
-      <button onclick={decide} disabled={accountsWorking}>Open the calendar</button>
-    </p>
+    <!-- The same config surface as the Accounts popover, so its controls
+         wear the same field style. -->
+    <div class="config">
+      <Accounts bind:working={accountsWorking} />
+      <p class="next">Clockodo alone is enough: the calendar is optional.</p>
+      <TimeTracker bind:working={trackerWorking} />
+      <p class="next">
+        <button onclick={openWeek} disabled={accountsWorking || trackerWorking}>
+          Open the week view
+        </button>
+      </p>
+    </div>
   {:else if screen === 'week'}
     <div class="calendar" inert={accountsOpen} bind:this={calendar}>
       <WeekView
@@ -125,7 +150,7 @@
         modal={true}
         initialFocus={true}
         onkeydown={dialogKeys}
-        className="config-popover"
+        className="config"
       >
         <button class="back" onclick={closeAccounts} disabled={accountsWorking || trackerWorking}>
           Back to the calendar
@@ -150,7 +175,7 @@
   .startup {
     margin-top: 2rem;
   }
-  :global(.config-popover button) {
+  :global(.config button) {
     min-height: 32px;
     box-sizing: border-box;
     border: 1px solid var(--muted);
@@ -161,14 +186,16 @@
     font-size: 12.5px;
     cursor: pointer;
   }
-  :global(.config-popover button:disabled) {
-    opacity: 0.55;
+  :global(.config button:disabled) {
+    /* The same softened foreground as the palette and view switch: 0.55
+       blends below AA in the light theme (ADR 0014). */
+    opacity: 0.75;
     cursor: not-allowed;
   }
-  :global(.config-popover .setup button) {
+  :global(.config .setup button) {
     width: 100%;
   }
-  :global(.config-popover .quiet) {
+  :global(.config .quiet) {
     color: var(--muted);
   }
   .back {

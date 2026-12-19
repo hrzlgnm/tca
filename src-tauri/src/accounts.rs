@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
-use tauri::{State, async_runtime::spawn_blocking};
+use tauri::{AppHandle, State, async_runtime::spawn_blocking};
 use tca_core::{
     account::{AccountSetup, SetupError, SetupForm, Via},
     clockodo::TimeTracker,
@@ -240,10 +240,14 @@ pub async fn log_in_again(
 }
 
 #[tauri::command]
-pub async fn remove_account(accounts: Shared<'_>, id: i64) -> Result<(), Failure> {
+pub async fn remove_account(app: AppHandle, accounts: Shared<'_>, id: i64) -> Result<(), Failure> {
     blocking(&accounts, move |a| {
         Ok(a.setup
             .remove(&mut lock(a.store()?), AccountId::from_raw(id))?)
     })
-    .await
+    .await?;
+    // The removed Account took its Calendars with it: every view re-reads
+    // the list, which may now be empty (the week then says No Calendars).
+    crate::calendar::announce(&app, Vec::new());
+    Ok(())
 }

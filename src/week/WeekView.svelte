@@ -260,6 +260,9 @@
   let calendars = $state<CalendarView[]>([])
   /** Until the first load lands, no Calendars means "not known yet", not "no Account". */
   let calendarsLoaded = $state(false)
+  /** The Calendar list has loaded and holds none: the week is the Time
+   * tracker's alone, and calendar-only actions would do nothing. */
+  const noCalendars = $derived(calendarsLoaded && calendars.length === 0)
   const writableCalendars = $derived(
     calendars.filter((calendar) => !calendar.gone && !calendar.readOnly && !calendar.disabled),
   )
@@ -359,8 +362,12 @@
   }
   // Without a connected tracker the stored view is kept but the week
   // behaves as Calendar (#134); a tracker that needs login still counts
-  // as connected, so its Time-entry views stay.
-  const view = $derived<WeekViewMode>(tracker ? storedView : 'calendar')
+  // as connected, so its Time-entry views stay. With no Calendar at all,
+  // a stored Calendar view falls back to the Time entries but is not
+  // overwritten: it applies again once a Calendar appears (#280).
+  const view = $derived<WeekViewMode>(
+    tracker ? (noCalendars && storedView === 'calendar' ? 'combined' : storedView) : 'calendar',
+  )
   const laneShare = $derived(view === 'entries' ? 1 : LANE_SHARE)
   let laneOpen = $state<{ run: LaneRun; anchor: Element } | null>(null)
   let error = $state<string | null>(null)
@@ -531,6 +538,14 @@
     error = null
   }
 
+  /** Drops Occurrences whose Calendar is no longer listed: an authoritative
+   * Calendar list can arrive after a range read failed (or was cached), and
+   * its old rows must not linger under No Calendars. */
+  function retireUnlisted(listed: CalendarView[]) {
+    const ids = new Set(listed.map((calendar) => calendar.id))
+    occurrences = occurrences.filter((occurrence) => ids.has(occurrence.id.calendarId))
+  }
+
   async function load(explicit = false) {
     // An explicit reload (a mutation, a failed write, a core announcement)
     // is authoritative: the preload is dropped before reading again.
@@ -560,6 +575,7 @@
           if (current !== loads || epoch !== loginEpoch) return
           calendars = listed
           calendarsLoaded = true
+          retireUnlisted(listed)
         })
         .catch(() => {})
       return
@@ -587,6 +603,7 @@
       if (listed && current === loads && epoch === loginEpoch) {
         calendars = listed
         calendarsLoaded = true
+        retireUnlisted(listed)
       }
       if (current === loads) error = apiError(err).message
     } finally {
@@ -658,6 +675,21 @@
     document.querySelector<HTMLElement>('button.run')?.focus()
   }
 
+  /** Clears what belongs to the view being left (#134): a press begun there
+   * must not act in the new one, Calendar has no tracking surfaces, and the
+   * Time entries view draws no Event to keep selected. */
+  function leaveView(next: WeekViewMode) {
+    cancelGestures()
+    // An entry editor still waiting on a drop belongs to the view left.
+    entryOpenings += 1
+    if (next === 'calendar') {
+      laneOpen = null
+      tracking = null
+      bookingAbsence = null
+      absenceOpen = null
+    }
+    if (next === 'entries') select(null)
+  }
   async function setView(next: WeekViewMode) {
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null
     storedView = next
@@ -667,29 +699,42 @@
     } catch {
       // Storage refused: the choice holds until the app closes.
     }
-    // A press begun in the old view must not act in the new one.
-    cancelGestures()
-    // Calendar has no tracking: the lane popover and any open booking
-    // or entry editor close with it (#134 review).
-    if (next === 'calendar') {
-      laneOpen = null
-      tracking = null
-      bookingAbsence = null
-      absenceOpen = null
-    }
-    // No Event is drawn in the Time entries view, so none stays selected.
-    if (next === 'entries') select(null)
+    leaveView(next)
+    await keepFocus(focused)
+  }
+  /** A switch can unmount the focused control (an Absence bar when Calendar
+   * alone takes the lane away), or leave it in a popover playing its outro:
+   * keep keyboard users on a control that remains. Only popovers outro; a
+   * dialog the switch keeps open (the mini-month) keeps its focus. */
+  async function keepFocus(focused: HTMLElement | null) {
     await tick()
-    // A switch can unmount the focused control (an Absence bar when Calendar
-    // alone takes the lane away), or leave it in a popover playing its outro:
-    // keep keyboard users on a control that remains. Only popovers outro; a
-    // dialog the switch keeps open (the mini-month) keeps its focus.
     if (focused && (!focused.isConnected || focused.closest('.pop'))) {
       viewSwitch?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus()
     }
   }
-  const cycleView = () =>
-    setView(view === 'calendar' ? 'combined' : view === 'combined' ? 'entries' : 'calendar')
+  // The effective view also changes without setView: a Calendar appearing
+  // ends the empty-Calendar fallback (#280), and a tracker read can land or
+  // lose the connection. The same cleanup applies, or an entry editor would
+  // stay open over a lane that is gone.
+  let lastView = untrack(() => view)
+  $effect(() => {
+    const current = view
+    untrack(() => {
+      if (current === lastView) return
+      lastView = current
+      const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      leaveView(current)
+      void keepFocus(focused)
+    })
+  })
+  // With no Calendar, `w` cycles only the Time-entry views: never onto an
+  // empty grid (#280).
+  const cycleView = () => {
+    const order: WeekViewMode[] = noCalendars
+      ? ['combined', 'entries']
+      : ['combined', 'entries', 'calendar']
+    setView(order[(order.indexOf(view) + 1) % order.length])
+  }
 
   /** An open popover follows a reload's read-only state; its draft stays.
    * A Calendar that turns Disabled closes the popover and the tracking
@@ -1224,6 +1269,9 @@
   // Booking a Time entry from an Event (#44): the dialog at its card.
   /** What the tracking dialog books: see `TrackTarget` in TrackDialog. */
   let tracking = $state<{ target: TrackTarget; anchor: Element | null } | null>(null)
+  /** Entry-editor openings a view leave supersedes: an `openEntry` still
+   * waiting on a drop compares it before assigning `tracking`. */
+  let entryOpenings = 0
   /** Refuses a work booking over a non-working Absence, naming it
    * (#128): home office and work out of office never block. Says whether
    * it blocked. */
@@ -1536,7 +1584,11 @@
     // a pending placement passed in (prior !== entry) keeps its fields
     // (#126 review).
     const placedByDrag = prior !== entry
+    const opening = entryOpenings
     await entryDrops
+    // The view was left while waiting: this opening is obsolete, and a
+    // newer one (if any) owns the editor now.
+    if (opening !== entryOpenings) return
     if (!placedByDrag) {
       const settled = entryById(entry.id) ?? entry
       entry = apply === 'update' ? settled : entry
@@ -2920,7 +2972,9 @@
     },
     ...(tracker
       ? [
-          { label: 'View: Calendar', run: () => setView('calendar') },
+          // Still listed with no Calendar, so the switcher stays
+          // predictable, but it would open an empty grid (#280).
+          { label: 'View: Calendar', disabled: noCalendars, run: () => setView('calendar') },
           { label: 'View: Calendar + Time entries', run: () => setView('combined') },
           { label: 'View: Time entries', run: () => setView('entries') },
         ]
@@ -2957,12 +3011,17 @@
           },
         ]
       : []),
-    {
-      label: 'Sync now',
-      // Fire-and-forget (ADR 0007): outcomes arrive as events, and the
-      // syncing note is the feedback.
-      run: () => void syncNow(),
-    },
+    // Nothing to sync without a Calendar (#280).
+    ...(noCalendars
+      ? []
+      : [
+          {
+            label: 'Sync now',
+            // Fire-and-forget (ADR 0007): outcomes arrive as events, and the
+            // syncing note is the feedback.
+            run: () => void syncNow(),
+          },
+        ]),
     ...(onaccounts
       ? [{ label: 'Accounts…', run: () => onaccounts?.(commandsButton ?? null) }]
       : []),
@@ -3027,7 +3086,8 @@
     const onToggle = (event.target as Element | null)?.closest?.(
       '.legend button, .allhidden button',
     )
-    if (onToggle && ['Enter', ' '].includes(event.key)) return
+    // Tab too, so the No Calendars action stays reachable from Commands.
+    if (onToggle && ['Enter', ' ', 'Tab'].includes(event.key)) return
     // The view switch keeps Tab too: it moves on through the header
     // (#134 review).
     const onSwitch = (event.target as Element | null)?.closest?.('.viewswitch button')
@@ -3036,7 +3096,8 @@
     // hands it the focus, and Enter there must reopen it, not act on the
     // selected Event.
     const onCommands = (event.target as Element | null)?.closest?.('button.cmd')
-    if (onCommands && ['Enter', ' '].includes(event.key)) return
+    // Tab moves on into the header/notice instead of stepping the grid.
+    if (onCommands && ['Enter', ' ', 'Tab'].includes(event.key)) return
     // Absence buttons keep their native keys too: Enter opens the Absence
     // (or the form), never the selected Event (#128 review).
     const onAbsence = (event.target as Element | null)?.closest?.(
@@ -3454,7 +3515,11 @@
     <span class="syncing" role="status">{syncing ? 'Syncing…' : ''}</span>
     {#if tracker}
       <span class="viewswitch" role="group" aria-label="Week view" bind:this={viewSwitch}>
-        <button aria-pressed={view === 'calendar'} onclick={() => setView('calendar')}>
+        <button
+          aria-pressed={view === 'calendar'}
+          disabled={noCalendars}
+          onclick={() => setView('calendar')}
+        >
           Calendar
         </button>
         <button aria-pressed={view === 'combined'} onclick={() => setView('combined')}>
@@ -3478,7 +3543,14 @@
       {hiddenOnly.length === 1 ? 'Occurrence' : 'Occurrences'} on the hidden weekend, show weekend
     </button>
   {/if}
-  {#if allDisabled}
+  {#if noCalendars}
+    <p class="allhidden">
+      No Calendars
+      {#if onaccounts}
+        <button onclick={() => onaccounts?.(commandsButton ?? null)}>Add a Calendar</button>
+      {/if}
+    </p>
+  {:else if allDisabled}
     <p class="allhidden">All Calendars disabled — enable one in Accounts</p>
   {:else if allHidden}
     <p class="allhidden">
@@ -4901,6 +4973,14 @@
   }
   .viewswitch button:hover {
     color: var(--fg);
+  }
+  .viewswitch button:disabled,
+  .viewswitch button:disabled:hover {
+    /* --fg softened by opacity, not --muted: a muted label already fails
+       AA at this size (ADR 0014), and half of it much more. */
+    color: var(--fg);
+    opacity: 0.75;
+    cursor: not-allowed;
   }
   .viewswitch button[aria-pressed='true'] {
     color: var(--accent);

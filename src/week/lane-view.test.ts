@@ -7,7 +7,7 @@ import { emit } from '@tauri-apps/api/event'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../api'
+import type { AbsenceView, OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../api'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
 
@@ -76,6 +76,13 @@ interface Served {
   tracker?: TimeTrackerStatus | null
   entries?: TimeEntryView[]
   occurrences?: OccurrenceView[]
+  /** What list_calendars answers; changed between pulls to connect one. */
+  calendars?: typeof calendars
+  /** Holds the Calendar list answer until resolved. */
+  calendarsGate?: Promise<void>
+  /** Rejects the range read, as a store error does. */
+  rangeError?: unknown
+  absences?: AbsenceView[]
 }
 
 function serve(served: Served) {
@@ -85,9 +92,16 @@ function serve(served: Served) {
       calls.push([cmd, args as Args])
       switch (cmd) {
         case 'list_calendars':
-          return calendars
+          return served.calendarsGate
+            ? served.calendarsGate.then(() => served.calendars ?? calendars)
+            : (served.calendars ?? calendars)
         case 'get_range':
-          return { occurrences: served.occurrences ?? [], timeEntries: served.entries ?? [] }
+          if (served.rangeError) throw served.rangeError
+          return {
+            occurrences: served.occurrences ?? [],
+            timeEntries: served.entries ?? [],
+            absences: served.absences ?? [],
+          }
         case 'sync_activity':
           return false
         case 'get_autostart':
@@ -988,4 +1002,167 @@ test('a view change cancels a pending lane press (#134 review)', async () => {
 
   await new Promise((resolve) => setTimeout(resolve))
   expect(screen.queryByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeNull()
+})
+
+const holiday: AbsenceView = {
+  id: 77,
+  startDate: '2026-12-15',
+  endDate: '2026-12-15',
+  absenceType: 1,
+  status: 'approved',
+  halfDay: false,
+  note: null,
+  countDays: 1,
+}
+
+test('with no Calendar the lane draws Time entries and Absences, and books a manual entry', async () => {
+  serve({ tracker: ada, entries: [mockups], calendars: [], absences: [holiday] })
+  render(WeekView, { zone: 'UTC' })
+
+  expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: /Holiday from quota/ })).toBeTruthy()
+  // An Absence books as it does with Calendars.
+  await fireEvent.keyDown(window, { key: 'a' })
+  const absenceForm = await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  await fireEvent.keyDown(absenceForm, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  // The manual booking dialog behaves exactly as it does with Calendars.
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect(await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeTruthy()
+})
+
+test('the No Calendars notice appears only once the empty list has loaded', async () => {
+  let release!: () => void
+  const calendarsGate = new Promise<void>((resolve) => (release = resolve))
+  serve({ tracker: ada, calendars: [], calendarsGate })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Commands/ })
+  expect(screen.queryByText(/No Calendars/)).toBeNull()
+  release()
+  expect(await screen.findByText(/No Calendars/)).toBeTruthy()
+})
+
+test('with no Calendar the chrome says so, hides calendar-only actions, and they return with one', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  const served: Served = { tracker: ada, entries: [mockups], calendars: [] }
+  serve(served)
+  const opened: unknown[] = []
+  render(WeekView, {
+    zone: 'UTC',
+    onaccounts: (anchor: Element | null) => opened.push(anchor),
+  })
+
+  // The stored Calendar view falls back to the Time entries, unstored-wise.
+  expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
+  expect(localStorage.getItem('tca.weekView')).toBe('calendar')
+  expect(
+    screen.getByRole('button', { name: 'Calendar + Time entries' }).getAttribute('aria-pressed'),
+  ).toBe('true')
+
+  // The notice appears once the empty list has loaded, with a way to add one.
+  expect((await screen.findByText(/No Calendars/)).closest('p')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Add a Calendar' }))
+  expect(opened).toHaveLength(1)
+  // The legend stays empty instead of claiming placeholder Calendars.
+  expect(screen.getByRole('list', { name: 'Calendars' }).children).toHaveLength(0)
+
+  // Calendar view is visible but disabled, here and in the palette.
+  const calendarButton = screen.getByRole('button', { name: 'Calendar' }) as HTMLButtonElement
+  expect(calendarButton.disabled).toBe(true)
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'View: Calendar' } })
+  expect(screen.getByRole('option', { name: 'View: Calendar' }).getAttribute('aria-disabled')).toBe(
+    'true',
+  )
+  // Sync now is gone; what can work stays.
+  await fireEvent.input(input, { target: { value: 'sync' } })
+  expect(screen.queryByRole('option', { name: /Sync now/ })).toBeNull()
+  await fireEvent.input(input, { target: { value: 'new time' } })
+  expect(screen.getByRole('option', { name: /New Time entry/ })).toBeTruthy()
+  await fireEvent.input(input, { target: { value: 'accounts' } })
+  expect(screen.getByRole('option', { name: /Accounts/ })).toBeTruthy()
+  // An Event still says what it needs instead of failing silently.
+  await fireEvent.input(input, { target: { value: 'Standup mon 09-10' } })
+  expect(screen.getByRole('option', { name: /^Create “Standup”/ })).toBeTruthy()
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  expect(await screen.findByText('Add an Account first')).toBeTruthy()
+
+  // A Calendar connected meanwhile brings the Calendar view and Sync now back.
+  served.calendars = calendars
+  await emit('calendarChanged', null)
+  await waitFor(() => expect(calendarButton.disabled).toBe(false))
+  expect(calendarButton.getAttribute('aria-pressed')).toBe('true')
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {
+    target: { value: 'sync' },
+  })
+  expect(screen.getByRole('option', { name: /Sync now/ })).toBeTruthy()
+})
+
+test('with no Calendar w cycles only the Time-entry views', async () => {
+  serve({ tracker: ada, entries: [mockups], calendars: [] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Acme · Website/ })
+
+  const pressed = (name: string) =>
+    screen.getByRole('button', { name }).getAttribute('aria-pressed')
+  expect(pressed('Calendar + Time entries')).toBe('true')
+  await fireEvent.keyDown(window, { key: 'w' })
+  await waitFor(() => expect(pressed('Time entries')).toBe('true'))
+  await fireEvent.keyDown(window, { key: 'w' })
+  await waitFor(() => expect(pressed('Calendar + Time entries')).toBe('true'))
+  expect(pressed('Calendar')).toBe('false')
+})
+
+test('a Calendar appearing ends the fallback with the same cleanup as a switch', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  const served: Served = { tracker: ada, entries: [mockups], calendars: [] }
+  serve(served)
+  render(WeekView, { zone: 'UTC' })
+
+  // Open from the fallback's lane, which a Calendar would take away.
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  expect(await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })).toBeTruthy()
+
+  served.calendars = calendars
+  await emit('calendarChanged', null)
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  const calendarView = screen.getByRole('button', { name: 'Calendar' })
+  expect(calendarView.getAttribute('aria-pressed')).toBe('true')
+  // The focused editor is gone: the keyboard lands on the switch that stays.
+  await waitFor(() => expect(document.activeElement).toBe(calendarView))
+})
+
+test('a failed range read still retires the Occurrences of Calendars no longer listed', async () => {
+  const served: Served = {
+    tracker: ada,
+    occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
+  }
+  serve(served)
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByText('Workshop')
+
+  // The last Account goes: the list is authoritative and empty, the range read
+  // fails. Its old rows must not stay drawn under No Calendars.
+  served.calendars = []
+  served.rangeError = new Error('store unavailable')
+  await emit('calendarChanged', null)
+  expect(await screen.findByText(/No Calendars/)).toBeTruthy()
+  await waitFor(() => expect(screen.queryByText('Workshop')).toBeNull())
+})
+
+test('Tab leaves Commands and the No Calendars action for the next control', async () => {
+  serve({ tracker: ada, calendars: [] })
+  render(WeekView, { zone: 'UTC', onaccounts: () => {} })
+  await screen.findByText(/No Calendars/)
+
+  const tabLeaves = (element: Element) => {
+    const press = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    element.dispatchEvent(press)
+    return !press.defaultPrevented
+  }
+  expect(tabLeaves(screen.getByRole('button', { name: /Commands/ }))).toBe(true)
+  expect(tabLeaves(screen.getByRole('button', { name: 'Add a Calendar' }))).toBe(true)
 })

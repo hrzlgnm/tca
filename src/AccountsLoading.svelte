@@ -3,10 +3,14 @@
 
 <script lang="ts">
   import Spinner from './Spinner.svelte'
+
+  /** What is being read: the Accounts popover reads Accounts alone, while
+   * startup also waits on the Time tracker. */
+  let { label = 'Loading accounts…' }: { label?: string } = $props()
 </script>
 
 <p class="loading" role="status">
-  <Spinner size="1.25rem" />Loading accounts…
+  <Spinner size="1.25rem" />{label}
 </p>
 
 <style>
