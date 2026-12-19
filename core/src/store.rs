@@ -1033,6 +1033,121 @@ pub struct Store {
     calendar_sync: RefCell<HashMap<CalendarId, Arc<Mutex<()>>>>,
 }
 
+/// [`Store::replace_time_entries`] inside an open transaction.
+fn replace_time_entries_in(
+    tx: &Transaction<'_>,
+    window: std::ops::Range<i64>,
+    entries: &[StoredTimeEntry],
+) -> Result<bool, StoreError> {
+    let mut changed = false;
+    {
+        let mut stale =
+            tx.prepare("SELECT id FROM time_entries WHERE since >= ?1 AND since < ?2")?;
+        let gone: Vec<i64> = stale
+            .query_map([window.start, window.end], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for id in gone {
+            if !entries.iter().any(|entry| entry.id == id) {
+                tx.execute("DELETE FROM time_entries WHERE id = ?1", [id])?;
+                changed = true;
+            }
+        }
+        for entry in entries {
+            changed |= tx.execute(
+                "INSERT INTO time_entries
+                     (id, since, until, customer, project, service, text, billable,
+                      customer_id, project_id, subproject_id, service_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT (id) DO UPDATE SET
+                     since = excluded.since, until = excluded.until,
+                     customer = excluded.customer, project = excluded.project,
+                     service = excluded.service, text = excluded.text,
+                     billable = excluded.billable,
+                     customer_id = excluded.customer_id,
+                     project_id = excluded.project_id,
+                     subproject_id = excluded.subproject_id,
+                     service_id = excluded.service_id
+                 WHERE (since, until, customer, project, service, text, billable,
+                        customer_id, project_id, subproject_id, service_id)
+                     IS NOT (excluded.since, excluded.until, excluded.customer,
+                             excluded.project, excluded.service, excluded.text,
+                             excluded.billable, excluded.customer_id,
+                             excluded.project_id, excluded.subproject_id,
+                             excluded.service_id)",
+                params![
+                    entry.id,
+                    entry.since,
+                    entry.until,
+                    entry.customer,
+                    entry.project,
+                    entry.service,
+                    entry.text,
+                    entry.billable,
+                    entry.customer_id,
+                    entry.project_id,
+                    entry.subproject_id,
+                    entry.service_id
+                ],
+            )? > 0;
+        }
+    }
+    Ok(changed)
+}
+
+/// [`Store::replace_time_customer_colors`] inside an open transaction.
+fn replace_time_customer_colors_in(
+    tx: &Transaction<'_>,
+    customers: &[StoredTimeCustomerColor],
+) -> Result<bool, StoreError> {
+    let mut changed = false;
+    for customer in customers {
+        changed |= tx.execute(
+            "INSERT INTO time_customer_colors
+                 (customer_id, customer, clockodo_color)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT (customer_id) DO UPDATE SET
+                 customer = excluded.customer,
+                 clockodo_color = excluded.clockodo_color
+             WHERE (customer, clockodo_color)
+                 IS NOT (excluded.customer, excluded.clockodo_color)",
+            params![
+                customer.customer_id,
+                customer.customer,
+                customer.clockodo_color
+            ],
+        )? > 0;
+    }
+    Ok(changed)
+}
+
+/// [`Store::replace_absences`] inside an open transaction.
+fn replace_absences_in(
+    tx: &Transaction<'_>,
+    years: &[i64],
+    absences: &[StoredAbsence],
+) -> Result<bool, StoreError> {
+    let mut changed = false;
+    for year in years {
+        let mut stale = tx.prepare(
+            "SELECT id FROM absences WHERE CAST(substr(date_since, 1, 4) AS INTEGER) = ?1",
+        )?;
+        let gone: Vec<i64> = stale
+            .query_map([year], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        drop(stale);
+        for id in gone {
+            if !absences.iter().any(|absence| absence.id == id) {
+                tx.execute("DELETE FROM absences WHERE id = ?1", [id])?;
+                changed = true;
+            }
+        }
+    }
+    for absence in absences {
+        changed |= upsert_absence(tx, absence)?;
+    }
+    Ok(changed)
+}
+
 impl Store {
     /// Opens the store at `path`, creating it (and its directory) if
     /// missing, and migrates it to this binary's schema.
@@ -1346,24 +1461,7 @@ impl Store {
         customers: &[StoredTimeCustomerColor],
     ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
-        let mut changed = false;
-        for customer in customers {
-            changed |= tx.execute(
-                "INSERT INTO time_customer_colors
-                     (customer_id, customer, clockodo_color)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT (customer_id) DO UPDATE SET
-                     customer = excluded.customer,
-                     clockodo_color = excluded.clockodo_color
-                 WHERE (customer, clockodo_color)
-                     IS NOT (excluded.customer, excluded.clockodo_color)",
-                params![
-                    customer.customer_id,
-                    customer.customer,
-                    customer.clockodo_color
-                ],
-            )? > 0;
-        }
+        let changed = replace_time_customer_colors_in(&tx, customers)?;
         tx.commit()?;
         Ok(changed)
     }
@@ -1580,57 +1678,32 @@ impl Store {
         entries: &[StoredTimeEntry],
     ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
-        let mut changed = false;
-        {
-            let mut stale =
-                tx.prepare("SELECT id FROM time_entries WHERE since >= ?1 AND since < ?2")?;
-            let gone: Vec<i64> = stale
-                .query_map([window.start, window.end], |row| row.get(0))?
-                .collect::<Result<_, _>>()?;
-            for id in gone {
-                if !entries.iter().any(|entry| entry.id == id) {
-                    tx.execute("DELETE FROM time_entries WHERE id = ?1", [id])?;
-                    changed = true;
-                }
-            }
-            for entry in entries {
-                changed |= tx.execute(
-                    "INSERT INTO time_entries
-                         (id, since, until, customer, project, service, text, billable,
-                          customer_id, project_id, subproject_id, service_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-                     ON CONFLICT (id) DO UPDATE SET
-                         since = excluded.since, until = excluded.until,
-                         customer = excluded.customer, project = excluded.project,
-                         service = excluded.service, text = excluded.text,
-                         billable = excluded.billable,
-                         customer_id = excluded.customer_id,
-                         project_id = excluded.project_id,
-                         subproject_id = excluded.subproject_id,
-                         service_id = excluded.service_id
-                     WHERE (since, until, customer, project, service, text, billable,
-                            customer_id, project_id, subproject_id, service_id)
-                         IS NOT (excluded.since, excluded.until, excluded.customer,
-                                 excluded.project, excluded.service, excluded.text,
-                                 excluded.billable, excluded.customer_id,
-                                 excluded.project_id, excluded.subproject_id,
-                                 excluded.service_id)",
-                    params![
-                        entry.id,
-                        entry.since,
-                        entry.until,
-                        entry.customer,
-                        entry.project,
-                        entry.service,
-                        entry.text,
-                        entry.billable,
-                        entry.customer_id,
-                        entry.project_id,
-                        entry.subproject_id,
-                        entry.service_id
-                    ],
-                )? > 0;
-            }
+        let changed = replace_time_entries_in(&tx, window, entries)?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Replaces one Clockodo refresh's cached answers in one transaction:
+    /// the Time entries for `window`, the customer colors and the Absences
+    /// for `years` when the refresh read them. A failed write leaves the
+    /// cache as it was, so a refresh never commits part of its answer and
+    /// then fails without announcing it (ADR 0007). Returns whether
+    /// anything changed.
+    pub fn replace_time_cache(
+        &mut self,
+        window: std::ops::Range<i64>,
+        entries: &[StoredTimeEntry],
+        customers: Option<&[StoredTimeCustomerColor]>,
+        years: &[i64],
+        absences: Option<&[StoredAbsence]>,
+    ) -> Result<bool, StoreError> {
+        let tx = self.conn.transaction()?;
+        let mut changed = replace_time_entries_in(&tx, window, entries)?;
+        if let Some(customers) = customers {
+            changed |= replace_time_customer_colors_in(&tx, customers)?;
+        }
+        if let Some(absences) = absences {
+            changed |= replace_absences_in(&tx, years, absences)?;
         }
         tx.commit()?;
         Ok(changed)
@@ -1677,25 +1750,7 @@ impl Store {
         absences: &[StoredAbsence],
     ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
-        let mut changed = false;
-        for year in years {
-            let mut stale = tx.prepare(
-                "SELECT id FROM absences WHERE CAST(substr(date_since, 1, 4) AS INTEGER) = ?1",
-            )?;
-            let gone: Vec<i64> = stale
-                .query_map([year], |row| row.get(0))?
-                .collect::<Result<_, _>>()?;
-            drop(stale);
-            for id in gone {
-                if !absences.iter().any(|absence| absence.id == id) {
-                    tx.execute("DELETE FROM absences WHERE id = ?1", [id])?;
-                    changed = true;
-                }
-            }
-        }
-        for absence in absences {
-            changed |= upsert_absence(&tx, absence)?;
-        }
+        let changed = replace_absences_in(&tx, years, absences)?;
         tx.commit()?;
         Ok(changed)
     }
@@ -4852,6 +4907,97 @@ mod tests {
         assert_eq!(
             store.time_customer_colors().unwrap()[0].override_color,
             Some(0x1123456)
+        );
+    }
+
+    #[test]
+    fn a_refresh_write_that_fails_leaves_no_part_of_its_answer_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let entry = StoredTimeEntry {
+            id: 1,
+            since: 1,
+            until: 2,
+            customer: "Acme".into(),
+            project: None,
+            service: "Design".into(),
+            text: None,
+            billable: false,
+            customer_id: Some(1),
+            project_id: None,
+            subproject_id: None,
+            service_id: None,
+        };
+        let customer = StoredTimeCustomerColor {
+            customer_id: 1,
+            customer: "Acme".into(),
+            clockodo_color: Some(3),
+            override_color: None,
+        };
+        let absence = StoredAbsence {
+            id: 1,
+            since: "2026-01-05".into(),
+            until: "2026-01-06".into(),
+            absence_type: 1,
+            status: 1,
+            half_day: false,
+            count_hours: None,
+            sick_note: None,
+            note: None,
+            public_note: None,
+            count_days: None,
+        };
+        // The last step of the refresh refuses: the Time entries and colors
+        // written before it in the same transaction must not survive.
+        store
+            .conn
+            .execute(
+                "CREATE TRIGGER refuse_absences BEFORE INSERT ON absences
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+                [],
+            )
+            .unwrap();
+        let refused = store.replace_time_cache(
+            0..10,
+            std::slice::from_ref(&entry),
+            Some(std::slice::from_ref(&customer)),
+            &[2026],
+            Some(std::slice::from_ref(&absence)),
+        );
+        assert!(refused.is_err());
+        assert!(store.time_entries_overlapping(0, 10).unwrap().is_empty());
+        assert!(store.time_customer_colors().unwrap().is_empty());
+        assert!(
+            store
+                .absences_overlapping("2026-01-01", "2026-12-31")
+                .unwrap()
+                .is_empty()
+        );
+
+        // Once the store accepts the write again, the whole answer lands.
+        store
+            .conn
+            .execute("DROP TRIGGER refuse_absences", [])
+            .unwrap();
+        assert!(
+            store
+                .replace_time_cache(
+                    0..10,
+                    &[entry],
+                    Some(&[customer]),
+                    &[2026],
+                    Some(&[absence]),
+                )
+                .unwrap()
+        );
+        assert_eq!(store.time_entries_overlapping(0, 10).unwrap().len(), 1);
+        assert_eq!(store.time_customer_colors().unwrap().len(), 1);
+        assert_eq!(
+            store
+                .absences_overlapping("2026-01-01", "2026-12-31")
+                .unwrap()
+                .len(),
+            1
         );
     }
 

@@ -1187,6 +1187,9 @@ impl TimeTracker {
     /// Reads the user's Time entries for `from..to` (widened a day each
     /// side) and all customers' colors from Clockodo into the local cache.
     /// A refused key marks the tracker "needs login" and keeps the cache.
+    /// Everything read is written in one transaction, so a failed write
+    /// leaves the cache as it was: the caller never has to announce a
+    /// change that was only half committed.
     pub fn refresh(
         &self,
         store: &Mutex<Store>,
@@ -1267,14 +1270,13 @@ impl TimeTracker {
         {
             return Ok(Refresh::Skipped);
         }
-        let mut changed =
-            store.replace_time_entries(since.as_second()..until.as_second(), &entries)?;
-        if let Some(customers) = customers {
-            changed |= store.replace_time_customer_colors(&customers)?;
-        }
-        if let Some(absences) = absences {
-            changed |= store.replace_absences(&years, &absences)?;
-        }
+        let changed = store.replace_time_cache(
+            since.as_second()..until.as_second(),
+            &entries,
+            customers.as_deref(),
+            &years,
+            absences.as_deref(),
+        )?;
         // The Absence read was refused: the good Time-entry answer above is
         // kept, but the tracker needs login, as after a refused entry read.
         if absence_login_refused {
