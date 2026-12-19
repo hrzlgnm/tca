@@ -6,6 +6,7 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { AbsenceView, OccurrenceView, RangeQuery, RangeView, TimeEntryView } from '../api'
+import { idleSyncActivity } from '../api'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
@@ -65,7 +66,7 @@ function serve(
         return Array.isArray(answer) ? { occurrences: answer } : answer
       }
       if (cmd === 'get_category_colors' && !more[cmd]) return []
-      if (cmd === 'sync_activity' && !more[cmd]) return false
+      if (cmd === 'sync_activity' && !more[cmd]) return idleSyncActivity
       if (cmd === 'get_autostart' && !more[cmd]) return false
       if (cmd === 'sync_outcomes' && !more[cmd]) return []
       if (cmd === 'acknowledge_sync_outcome' && !more[cmd]) return true
@@ -1080,11 +1081,23 @@ test('a syncStatusChanged event shows and clears the syncing note in the header'
   await screen.findByRole('button', { name: /W51/ })
   expect(screen.queryByText('Syncing…')).toBeNull()
 
-  await emit('syncStatusChanged', { active: true })
+  await emit('syncStatusChanged', {
+    active: true,
+    calendarIds: [],
+    timeTracking: false,
+    planned: null,
+    completed: 0,
+  })
   const header = screen.getByRole('banner')
   expect(await within(header).findByText('Syncing…')).toBeTruthy()
 
-  await emit('syncStatusChanged', { active: false })
+  await emit('syncStatusChanged', {
+    active: false,
+    calendarIds: [],
+    timeTracking: false,
+    planned: null,
+    completed: 0,
+  })
   expect(await screen.findByRole('button', { name: /W51/ })).toBeTruthy()
   expect(screen.queryByText('Syncing…')).toBeNull()
 })
@@ -1256,19 +1269,107 @@ test('the header keeps a live status region for sync, empty while idle', async (
   const status = within(header).getByRole('status')
   expect(status.textContent).toBe('')
 
-  await emit('syncStatusChanged', { active: true })
-  expect(await within(header).findByText('Syncing…')).toBe(status)
+  await emit('syncStatusChanged', {
+    active: true,
+    calendarIds: [],
+    timeTracking: false,
+    planned: null,
+    completed: 0,
+  })
+  expect(await within(header).findByText('Syncing…')).toBeTruthy()
+  expect(status.textContent).toBe('Syncing')
 
-  await emit('syncStatusChanged', { active: false })
+  await emit('syncStatusChanged', {
+    active: false,
+    calendarIds: [],
+    timeTracking: false,
+    planned: null,
+    completed: 0,
+  })
   await screen.findByRole('button', { name: /W51/ })
   expect(within(header).getByRole('status')).toBe(status)
-  expect(status.textContent).toBe('')
+  expect(status.textContent).toBe('Syncing finished')
 })
 
 test('a view mounting mid-sync asks for the current activity', async () => {
-  serve(() => [], { sync_activity: () => true })
+  serve(() => [], {
+    sync_activity: () => ({
+      active: true,
+      calendarIds: [],
+      timeTracking: false,
+      planned: null,
+      completed: 0,
+    }),
+  })
   render(WeekView, { zone: 'UTC' })
   expect(await within(screen.getByRole('banner')).findByText('Syncing…')).toBeTruthy()
+})
+
+test('a known plan shows the approximate Calendar count in the header', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await emit('syncStatusChanged', {
+    active: true,
+    calendarIds: [],
+    timeTracking: false,
+    planned: 5,
+    completed: 2,
+  })
+
+  const header = screen.getByRole('banner')
+  expect(await within(header).findByText('2 of 5 finished')).toBeTruthy()
+  expect(within(header).getByText('Approximately 2 of 5 Calendars finished')).toBeTruthy()
+  // The live region stays brief: the count is not announced on every edge.
+  expect(within(header).getByRole('status').textContent).toBe('Syncing')
+})
+
+test('a syncing Calendar is described as syncing beside its legend entry', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const described = (button: HTMLElement) =>
+    document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent
+
+  await emit('syncStatusChanged', {
+    active: true,
+    calendarIds: [1],
+    timeTracking: false,
+    planned: 2,
+    completed: 0,
+  })
+
+  expect(described(await screen.findByRole('button', { name: 'Work' }))).toBe('Syncing')
+  expect(described(screen.getByRole('button', { name: 'Home' }))).toBe('')
+
+  await emit('syncStatusChanged', {
+    active: true,
+    calendarIds: [],
+    timeTracking: false,
+    planned: 2,
+    completed: 1,
+  })
+  expect(described(screen.getByRole('button', { name: 'Work' }))).toBe('')
+})
+
+test('refreshing Time entries marks the view switch segment', async () => {
+  serve(() => [], { get_clockodo_status: () => ada })
+  render(WeekView, { zone: 'UTC' })
+  const button = await screen.findByRole('button', { name: 'Time entries' })
+  const described = () =>
+    document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent
+  expect(described()).toBe('')
+
+  await emit('syncStatusChanged', {
+    active: true,
+    calendarIds: [],
+    timeTracking: true,
+    planned: null,
+    completed: 0,
+  })
+
+  await vi.waitFor(() => expect(described()).toBe('Refreshing Time entries'))
 })
 
 test('a calendarChanged event re-pulls the week', async () => {

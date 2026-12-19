@@ -6,6 +6,7 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { MutationResult, OccurrenceView, RangeQuery } from '../api'
+import { idleSyncActivity } from '../api'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
@@ -65,7 +66,7 @@ function serve(
         const query = (args as { query: RangeQuery }).query
         return { occurrences: occurrences(query) }
       }
-      if (cmd === 'sync_activity') return false
+      if (cmd === 'sync_activity') return idleSyncActivity
       if (cmd === 'get_autostart') return false
       if (cmd === 'get_category_colors') return []
       if (cmd === 'sync_outcomes') return []

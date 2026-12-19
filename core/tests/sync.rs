@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use jiff::Timestamp;
 use tca_core::store::{AccountId, CalendarId, NewAccount, Store, SyncState, Target};
-use tca_core::sync::{Credentials, Sync, SyncError};
+use tca_core::sync::{Credentials, Sync, SyncActivityObserver, SyncError};
 
 fn rig_url() -> String {
     std::env::var("TCA_TEST_RADICALE_URL").unwrap_or_else(|_| "http://127.0.0.1:5233".into())
@@ -184,6 +184,127 @@ fn a_second_sync_with_nothing_new_fetches_nothing_and_skips_the_reconcile() {
     assert!(
         !second.reconciled,
         "nothing changed and the reconcile is fresh"
+    );
+}
+
+#[derive(Debug, PartialEq)]
+enum Recorded {
+    Plan(Vec<CalendarId>),
+    PlanUnknown,
+    Started(CalendarId),
+    Finished(CalendarId),
+}
+
+#[derive(Default)]
+struct Observed(Mutex<Vec<Recorded>>);
+
+impl SyncActivityObserver for Observed {
+    fn plan(&self, calendars: &[CalendarId]) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(Recorded::Plan(calendars.to_vec()));
+    }
+
+    fn plan_unknown(&self) {
+        self.0.lock().unwrap().push(Recorded::PlanUnknown);
+    }
+
+    fn calendar_started(&self, calendar: CalendarId) {
+        self.0.lock().unwrap().push(Recorded::Started(calendar));
+    }
+
+    fn calendar_finished(&self, calendar: CalendarId) {
+        self.0.lock().unwrap().push(Recorded::Finished(calendar));
+    }
+}
+
+#[test]
+fn a_run_reports_its_plan_and_brackets_each_calendars_work() {
+    let (_dir, store) = rig();
+    let id = account(&store);
+    lock(&store)
+        .add_calendar(id, "/sync/seed/", "Seed")
+        .unwrap();
+    let scratch = scratch(&store, id, "observed");
+    let observed = Observed::default();
+
+    let (reports, error) =
+        Sync::new().sync_account_detailed_observed(&store, &creds(id), now(), false, &observed);
+    assert!(error.is_none());
+
+    let events = observed.0.lock().unwrap();
+    let at = |wanted: &Recorded| {
+        events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| (event == wanted).then_some(index))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        matches!(events.first(), Some(Recorded::Plan(_))),
+        "the plan comes before any Calendar work"
+    );
+    // The final plan: a re-list may report a new one mid-run.
+    let planned = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            Recorded::Plan(planned) => Some(planned),
+            _ => None,
+        })
+        .expect("a plan is reported");
+    assert!(planned.contains(&scratch.cal));
+    // Every Calendar that was ever started is bracketed, even one a re-list
+    // dropped from the final plan.
+    let mut started_calendars: Vec<CalendarId> = events
+        .iter()
+        .filter_map(|event| match event {
+            Recorded::Started(calendar) => Some(*calendar),
+            _ => None,
+        })
+        .collect();
+    started_calendars.sort_by_key(|calendar| calendar.raw());
+    started_calendars.dedup();
+    for calendar in &started_calendars {
+        let started = at(&Recorded::Started(*calendar));
+        let finished = at(&Recorded::Finished(*calendar));
+        assert_eq!(started.len(), 1, "one start per started Calendar");
+        assert_eq!(finished.len(), 1, "one finish per started Calendar");
+        assert!(
+            started[0] < finished[0],
+            "work is bracketed, not just started"
+        );
+    }
+    for calendar in planned {
+        assert!(
+            started_calendars.contains(calendar),
+            "every finally-planned Calendar is started"
+        );
+    }
+    assert_eq!(
+        reports.len(),
+        started_calendars.len(),
+        "every started Calendar reported exactly once"
+    );
+    // A re-list can drop a Calendar after it started: a start must follow
+    // the plan in force at that moment, not merely any plan that ever named it.
+    let planned_before = |index: usize, calendar: CalendarId| {
+        events[..index]
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Recorded::Plan(plan) => Some(plan.contains(&calendar)),
+                Recorded::PlanUnknown => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false)
+    };
+    assert!(
+        events.iter().enumerate().all(
+            |(index, event)| !matches!(event, Recorded::Started(c) if !planned_before(index, *c))
+        ),
+        "a Calendar starts only under a plan that names it"
     );
 }
 

@@ -7,6 +7,7 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { AbsenceView, OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../api'
+import { idleSyncActivity } from '../api'
 import { absenceDateText, absenceSpanText } from './absence'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
@@ -123,7 +124,7 @@ function serve(served: Served) {
           }
         }
         case 'sync_activity':
-          return false
+          return idleSyncActivity
         case 'get_autostart':
           return false
         case 'get_category_colors':

@@ -33,6 +33,7 @@
     getRange,
     getSyncActivity,
     getSyncOutcomes,
+    idleSyncActivity,
     listCalendars,
     onCoreEvent,
     refreshTimeEntries,
@@ -58,7 +59,7 @@
     type RangeView,
     type Scope,
     type SyncOutcome,
-    type SyncStatusChanged,
+    type SyncActivity,
     type TimeEntryView,
     type TimeTrackerStatus,
     type Booked,
@@ -371,7 +372,31 @@
   const laneShare = $derived(view === 'entries' ? 1 : LANE_SHARE)
   let laneOpen = $state<{ run: LaneRun; anchor: Element } | null>(null)
   let error = $state<string | null>(null)
-  let syncing = $state(false)
+  let sync = $state<SyncActivity>(idleSyncActivity)
+  const syncing = $derived(sync.active)
+  const activeCalendarIds = $derived(new Set(sync.calendarIds))
+  // A known plan with no units (nothing eligible) has nothing to count.
+  const calendarUnit = $derived(sync.planned === 1 ? 'Calendar' : 'Calendars')
+  const syncLabel = $derived(
+    sync.planned !== null && sync.planned > 0
+      ? `${sync.completed} of ${sync.planned} finished`
+      : 'Syncing…',
+  )
+  // The visible label is short; assistive technology hears what it counts.
+  // A unit is finished however its work ended, so this never claims success.
+  const syncCountText = $derived(
+    sync.planned !== null && sync.planned > 0
+      ? `Approximately ${sync.completed} of ${sync.planned} ${calendarUnit} finished`
+      : '',
+  )
+  // The live region speaks only start and finish: a count that changed with
+  // every Calendar would interrupt assistive-technology speech each time.
+  let syncAnnouncement = $state('')
+  function applySync(next: SyncActivity) {
+    if (next.active && !sync.active) syncAnnouncement = 'Syncing'
+    else if (!next.active && sync.active) syncAnnouncement = 'Syncing finished'
+    sync = next
+  }
   let outcomeStatus = $state<string | null>(null)
   let outcomeTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -3378,16 +3403,16 @@
         drainingOutcomes = false
         liveDuringDrain = []
       })
-    const stopSync = onCoreEvent<SyncStatusChanged>(CoreEvent.syncStatusChanged, (status) => {
+    const stopSync = onCoreEvent<SyncActivity>(CoreEvent.syncStatusChanged, (activity) => {
       syncEventSeen = true
-      syncing = status.active
+      applySync(activity)
     })
     // Only ask once the listener is actually registered: a fetch answered
-    // earlier could read `true` and then miss the ending `false`.
+    // earlier could read active work and then miss its ending edge.
     void stopSync
       .then(() => getSyncActivity())
-      .then((active) => {
-        if (!syncEventSeen) syncing = active
+      .then((activity) => {
+        if (!syncEventSeen) applySync(activity)
       })
       .catch(() => {})
     return () => {
@@ -3500,19 +3525,34 @@
             server{:else}<button
               class="cname"
               aria-pressed={!calendar.hidden}
+              aria-describedby="calendar-sync-{calendar.id}"
               onclick={() => toggleHidden(calendar)}
             >
               {#if calendar.readOnly}<span aria-hidden="true" title="Read-only Calendar">
                   👁️
                 </span>{' '}
                 <span class="sronly">read-only </span>{/if}{calendar.name}
-            </button>{/if}
+            </button>
+            <!-- The slot is always there, so a spinner never reflows the legend. -->
+            <span class="syncmark" aria-hidden="true">
+              {#if activeCalendarIds.has(calendar.id)}<Spinner size="10px" />{/if}
+            </span>
+            <span class="sronly" id="calendar-sync-{calendar.id}">
+              {activeCalendarIds.has(calendar.id) ? 'Syncing' : ''}
+            </span>{/if}
         </li>
       {/each}
     </ul>
     <!-- Always mounted so the live region announces reliably, and inside the
          header so a sync never shifts the grid. -->
-    <span class="syncing" role="status">{syncing ? 'Syncing…' : ''}</span>
+    <span class="syncing">
+      {#if syncing}
+        <Spinner size="12px" />
+        <span class="label" aria-hidden="true">{syncLabel}</span>
+        {#if syncCountText}<span class="sronly">{syncCountText}</span>{/if}
+      {/if}
+      <span class="sronly" role="status">{syncAnnouncement}</span>
+    </span>
     {#if tracker}
       <span class="viewswitch" role="group" aria-label="Week view" bind:this={viewSwitch}>
         <button
@@ -3525,9 +3565,19 @@
         <button aria-pressed={view === 'combined'} onclick={() => setView('combined')}>
           Calendar + Time entries
         </button>
-        <button aria-pressed={view === 'entries'} onclick={() => setView('entries')}>
+        <button
+          aria-pressed={view === 'entries'}
+          aria-describedby="time-entries-sync"
+          onclick={() => setView('entries')}
+        >
           Time entries
+          <span class="syncmark" aria-hidden="true">
+            {#if sync.timeTracking}<Spinner size="10px" />{/if}
+          </span>
         </button>
+        <span class="sronly" id="time-entries-sync">
+          {sync.timeTracking ? 'Refreshing Time entries' : ''}
+        </span>
       </span>
     {/if}
     <button class="cmd" bind:this={commandsButton} onclick={openPalette}>
@@ -4236,6 +4286,9 @@
     padding: 0;
   }
   .legend li {
+    display: flex;
+    align-items: center;
+    gap: 4px;
     min-width: 0;
     max-width: 100%;
     white-space: nowrap;
@@ -4255,6 +4308,11 @@
   .legend .cname {
     /* A 24px-high target (WCAG 2.5.8) without growing the 12px text. */
     display: inline-block;
+    /* Shrinks and truncates on its own, so the sync slot stays visible. */
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font: inherit;
     line-height: 24px;
     color: inherit;
@@ -4284,7 +4342,8 @@
     height: 7px;
     border-radius: 50%;
     background: var(--c);
-    margin-right: 6px;
+    /* The legend row's 4px gap makes up the rest of the 6px name offset. */
+    margin-right: 2px;
     vertical-align: 1px;
     padding: 0;
   }
@@ -4339,15 +4398,35 @@
     white-space: nowrap;
   }
   .syncing {
-    /* Room for "Syncing…" even while empty, so the legend never reflows;
-       it only shrinks once the legend has none left. */
-    flex: 0 1 5em;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    /* Room for the spinner and "12 of 12 Calendars" even while empty, so the
+       legend never reflows; it only shrinks once the legend has none left. */
+    flex: 0 1 9em;
+    min-width: 0;
     overflow: hidden;
-    text-overflow: ellipsis;
     text-align: end;
     white-space: nowrap;
-    color: var(--muted);
+    /* A message read at 12px: --muted fails AA on the dark surface
+       (ADR 0014), so the status uses the foreground token. */
+    color: var(--fg);
     font-size: 12px;
+  }
+  .syncing .label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* An indicator's slot, kept even while idle so transitions never reflow. */
+  .syncmark {
+    display: inline-flex;
+    width: 10px;
+    height: 10px;
+    flex: none;
+    vertical-align: middle;
   }
 
   .heads,
@@ -4964,6 +5043,9 @@
     border-radius: 9px;
   }
   .viewswitch button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     min-height: 24px;
     padding: 4px 10px;
     border-radius: 7px;

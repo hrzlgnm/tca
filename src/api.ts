@@ -640,8 +640,8 @@ export const retryPendingChange = (changeId: number) =>
 export const getSyncStatus = () => invoke<SyncStatus>('get_sync_status')
 /** Queues a background sync of every Account; outcomes arrive as events. */
 export const syncNow = () => invoke<null>('sync_now')
-/** Whether any Account is syncing right now (for a view mounting mid-sync). */
-export const getSyncActivity = () => invoke<boolean>('sync_activity')
+/** The live Sync activity snapshot (for a view mounting mid-sync). */
+export const getSyncActivity = () => invoke<SyncActivity>('sync_activity')
 /** Outcomes missed while the week view was not listening. */
 export const getSyncOutcomes = () => invoke<SyncOutcome[]>('sync_outcomes')
 /** Removes a live outcome from the replay queue. */
@@ -736,7 +736,6 @@ export const CoreEvent = {
 
 export type CoreEventName = (typeof CoreEvent)[keyof typeof CoreEvent]
 
-/** `syncStatusChanged`'s payload: whether any Account is syncing right now. */
 export interface CalendarSyncChange {
   calendarId: number
   name: string
@@ -749,8 +748,27 @@ export interface AccountSyncReport {
   calendars: CalendarSyncChange[]
 }
 
-export interface SyncStatusChanged {
+/** `syncStatusChanged`'s payload and `sync_activity`'s answer. */
+export interface SyncActivity {
+  /** Whether any Account worker is running, Account-level phases included. */
   active: boolean
+  /** The Calendars with work in flight right now. */
+  calendarIds: number[]
+  /** Whether Time entries are being refreshed, for any range. */
+  timeTracking: boolean
+  /** Calendar work units known for the active sync; null while unknown. */
+  planned: number | null
+  /** How many planned units have finished. */
+  completed: number
+}
+
+/** The idle Sync activity snapshot: the initial state and test mocks. */
+export const idleSyncActivity: SyncActivity = {
+  active: false,
+  calendarIds: [],
+  timeTracking: false,
+  planned: null,
+  completed: 0,
 }
 
 export interface SyncOutcome {

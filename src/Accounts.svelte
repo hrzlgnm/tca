@@ -110,23 +110,21 @@
     loading = false
   }
 
-  // A background sync can mark an Account needs-login (or clear it after
-  // a re-login elsewhere) while this view is open: re-pull the list so
-  // the re-login form tracks the store, not only this view's own actions.
+  // A sync can mark an Account needs-login (or clear it after a re-login
+  // elsewhere), rename or remove a Calendar: every run end announces
+  // `calendarChanged`, so this one pull keeps the view on the store. The
+  // `syncStatusChanged` snapshots carry per-Calendar progress and must not
+  // trigger these settings reads.
   onMount(() => {
-    const stop = onCoreEvent(CoreEvent.syncStatusChanged, () => refresh())
-    // A sync can also rename or remove a Calendar (e.g. re-enabling one
-    // discovers it gone): track the Calendar rows through the same pull.
     const stopCalendars = onCoreEvent(CoreEvent.calendarChanged, () => refresh())
-    // Registration is async: pull the list only once both land, so a
+    // Registration is async: pull the list only once it lands, so a
     // change announced in the gap is read from the store by that first
-    // pull instead of missed by the listeners.
-    void Promise.all([stop, stopCalendars]).then(
+    // pull instead of missed by the listener.
+    void stopCalendars.then(
       () => refresh(),
       () => refresh(),
     )
-    return () =>
-      stop.then((unlisten) => unlisten()).then(() => stopCalendars.then((unlisten) => unlisten()))
+    return () => stopCalendars.then((unlisten) => unlisten())
   })
 
   // A password belongs to the server it was typed for: forget it with that server.

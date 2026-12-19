@@ -62,11 +62,23 @@ pub struct CalendarChanged {
     pub calendar_ids: Vec<i64>,
 }
 
-/// `syncStatusChanged`'s payload: whether any Account is syncing right now,
-/// so the UI can show a syncing note while a run is in flight.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct SyncStatusChanged {
+/// `syncStatusChanged`'s payload and `sync_activity`'s answer: the live
+/// Sync activity snapshot, so the UI can show which sources are working and
+/// how far the known Calendar work plan has come.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncActivity {
+    /// Whether any Account worker is running, Account-level phases included.
     pub active: bool,
+    /// The Calendars with work in flight right now.
+    pub calendar_ids: Vec<i64>,
+    /// Whether Time entries are being refreshed, for any range.
+    pub time_tracking: bool,
+    /// The known Calendar work units for the active sync work; `None` while
+    /// the plan is not known yet (discovery, re-list, a run before its loop).
+    pub planned: Option<u32>,
+    /// How many planned units have finished.
+    pub completed: u32,
 }
 
 /// `syncOutcome`'s payload: Calendar lifecycle changes and failures from one Account sync.
