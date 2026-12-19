@@ -1393,6 +1393,15 @@
     reload()
   }
 
+  /** The edit lock's first editable day, when a Display-zone day falls
+   * before it; null when it is editable or no lock is known. Core
+   * pre-flights the same days from the zone every write carries (#126
+   * review), so the lane, the editor and a drop agree. */
+  const lockedBy = (day: string): string | null =>
+    tracker?.editLock && day < tracker.editLock ? tracker.editLock : null
+  const entryLock = (entry: TimeEntryView): string | null =>
+    lockedBy(splitWall(wallAt(entry.start, zone)).day)
+
   /** Why a lane entry is read-only here, if it is (#126): shown in the
    * editor, and refused again core-side. Multi-day and type come from
    * the entry; the lock from the connected tracker's stored date. */
@@ -1409,10 +1418,9 @@
     if (day(entry.start) !== day(entry.end)) {
       return 'Multi-day Time entries are read-only in tca — edit them in Clockodo.'
     }
-    // The lock compares Display-zone days; core pre-flights the same
-    // days from the zone every write carries (#126 review).
-    if (tracker?.editLock && day(entry.start) < tracker.editLock) {
-      return `This entry is before the edit lock (${tracker.editLock}) and cannot be changed in tca.`
+    const lock = entryLock(entry)
+    if (lock) {
+      return `This entry is before the edit lock (${lock}) and cannot be changed in tca.`
     }
     return null
   }
@@ -2366,8 +2374,9 @@
       openEntry(placed, event.ctrlKey ? 'create' : 'update', grid ?? null, entry)
       return
     }
-    if (tracker?.editLock && splitWall(startWall).day < tracker.editLock) {
-      say(`Entries before ${tracker.editLock} are locked by the edit lock`)
+    const lock = lockedBy(splitWall(startWall).day)
+    if (lock) {
+      say(`Entries before ${lock} are locked by the edit lock`)
       return
     }
     const prior: EntryEdit = {
@@ -3640,11 +3649,14 @@
                   : Math.max(partHeight, MIN_CARD_HOURS)}
                 {@const heading = part.text || label}
                 {@const projected = projectedIds.has(part.id)}
+                {@const entry = entryById(part.id)}
+                {@const lock = entry ? entryLock(entry) : null}
                 <button
                   class="run part"
                   class:unbillable={!run.billable}
                   class:short={partHeight < 0.5}
                   class:projected
+                  class:locked={!!lock}
                   data-key="{LANE_PREFIX}{part.id}"
                   aria-busy={projected}
                   disabled={projected}
@@ -3652,12 +3664,16 @@
                     (nextPart ? 0 : 2)}px"
                   aria-label="{[part.text, label, run.service]
                     .filter(Boolean)
-                    .join(', ')}, {clockText(part.startLabel)}–{clockText(part.endLabel)}"
+                    .join(', ')}, {clockText(part.startLabel)}–{clockText(part.endLabel)}{lock
+                    ? ', locked by the edit lock'
+                    : ''}"
                   title={projected
                     ? 'Booking in Clockodo…'
                     : tracker?.needsLogin
                       ? 'Clockodo needs login: these Time entries may be out of date'
-                      : label}
+                      : lock
+                        ? `Locked by the edit lock (${lock}): this entry cannot be changed in tca`
+                        : label}
                   onclick={(event) => {
                     if (suppressLaneClick) {
                       suppressLaneClick = false
@@ -3667,7 +3683,11 @@
                     if (entry) openEntry(entry, 'update', event.currentTarget)
                   }}
                 >
-                  <span class="t">{heading}</span>
+                  <span class="t">
+                    {#if lock}<span class="lock" role="img" aria-label="Locked by the edit lock">
+                        🔒
+                      </span>{/if}{heading}
+                  </span>
                   {#if partHeight >= 0.5}
                     <span class="m">
                       {clockText(part.startLabel)} · {duration(
@@ -4652,6 +4672,16 @@
     flex-direction: row;
     align-items: center;
     padding-block: 0;
+  }
+  /* A Time entry before the edit lock stays readable, never editable
+   * (#331): the dashed edge and the lock say so, the text keeps its
+   * contrast. */
+  .run.locked {
+    border-style: dashed;
+    cursor: not-allowed;
+  }
+  .run.locked .lock {
+    margin-right: 3px;
   }
   .run .t {
     font-weight: 600;
