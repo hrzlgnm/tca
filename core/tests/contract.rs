@@ -6265,6 +6265,8 @@ fn import_ics_queues_a_create_that_shows_at_once() {
             .unwrap()
             .contains("already")
     );
+    // Nothing queued a second time.
+    assert_eq!(f.store.pending_changes().unwrap().len(), 1);
 
     // The same UID in another Calendar is a different Event.
     let home = f

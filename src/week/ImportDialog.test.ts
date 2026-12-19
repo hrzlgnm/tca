@@ -88,6 +88,8 @@ test('the preview lists each Event, its skips, and preselects the default Calend
   })
 
   expect(await screen.findByText('Lunch')).toBeTruthy()
+  // The keyboard stays inside: the preview's primary action takes focus.
+  expect(document.activeElement?.textContent?.trim()).toBe('Import')
   expect(screen.getByText('Untitled Event')).toBeTruthy()
   expect(screen.getByText('All day')).toBeTruthy()
   expect(screen.getByText('Series')).toBeTruthy()
@@ -102,6 +104,8 @@ test('the preview lists each Event, its skips, and preselects the default Calend
   await fireEvent.click(screen.getByRole('button', { name: 'Import' }))
   expect(await screen.findByText('Imported')).toBeTruthy()
   expect(screen.getByText('already in this Calendar')).toBeTruthy()
+  // And the report hands it to Close, not to the document body.
+  expect(document.activeElement?.textContent?.trim()).toBe('Close')
   expect(calls[1]).toEqual(['import_ics', { calendarId: 2, content: [66, 69], displayZone: 'UTC' }])
 })
 

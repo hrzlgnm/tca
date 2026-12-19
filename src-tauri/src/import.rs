@@ -193,8 +193,12 @@ pub async fn import_ics(
         contract::import_ics(store, calendar_id, &content, &display_zone)
     })
     .await?;
-    calendar::announce(&app, vec![calendar_id]);
-    background.queue_calendar(CalendarId::from_raw(calendar_id));
+    // A file whose every Event was already there queued nothing: no view
+    // changed, and a push would find no Pending change.
+    if !result.imported.is_empty() {
+        calendar::announce(&app, vec![calendar_id]);
+        background.queue_calendar(CalendarId::from_raw(calendar_id));
+    }
     Ok(result)
 }
 

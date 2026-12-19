@@ -64,6 +64,21 @@
   let previewError = $state('')
   let report = $state<ImportReport | null>(null)
   let importError = $state('')
+  let body = $state<HTMLElement>()
+  // An async state replaces the controls that had focus (loading's Cancel,
+  // the disabled Import): keep the keyboard inside the modal.
+  $effect(() => {
+    void preview
+    void report
+    void previewError
+    void importError
+    void busy
+    if (busy || !body || body.contains(document.activeElement)) return
+    const target =
+      body.querySelector<HTMLElement>('button.primary:not(:disabled)') ??
+      body.querySelector<HTMLElement>('button:not(:disabled), [role="combobox"]')
+    target?.focus()
+  })
 
   $effect(() => {
     let current = true
@@ -142,76 +157,51 @@
   {onkeydown}
   className="import"
 >
-  <h2>Import “{file.name}”</h2>
+  <div bind:this={body}>
+    <h2>Import “{file.name}”</h2>
 
-  {#if file.problem}
-    <p class="problem" role="alert">{file.problem}</p>
-    <div class="actions">
-      <button onclick={close}>Close</button>
-    </div>
-  {:else if report}
-    <section class="part">
-      <h3>Imported</h3>
-      {#if report.imported.length}
-        <ul class="rows">
-          {#each report.imported as event (event.uid)}
-            <li><span class="summary">{event.summary || 'Untitled Event'}</span></li>
-          {/each}
-        </ul>
-      {:else}
-        <p>Nothing was imported.</p>
-      {/if}
-    </section>
-    {#if report.skipped.length}
+    {#if file.problem}
+      <p class="problem" role="alert">{file.problem}</p>
+      <div class="actions">
+        <button onclick={close}>Close</button>
+      </div>
+    {:else if report}
       <section class="part">
-        <h3>Skipped</h3>
-        <ul class="rows skipped">
-          {#each report.skipped as skip, index (index)}
-            <li>
-              {#if skip.summary}<span class="summary">{skip.summary}</span>{/if}
-              <span class="reason">{skip.reason}</span>
-            </li>
-          {/each}
-        </ul>
+        <h3>Imported</h3>
+        {#if report.imported.length}
+          <ul class="rows">
+            {#each report.imported as event (event.uid)}
+              <li><span class="summary">{event.summary || 'Untitled Event'}</span></li>
+            {/each}
+          </ul>
+        {:else}
+          <p>Nothing was imported.</p>
+        {/if}
       </section>
-    {/if}
-    <div class="actions">
-      <button onclick={close}>Close</button>
-    </div>
-  {:else if previewError}
-    <p class="problem" role="alert">{previewError}</p>
-    <div class="actions">
-      <button onclick={close}>Close</button>
-    </div>
-  {:else if preview && preview.events.length === 0}
-    <p>Nothing in this file can be imported.</p>
-    {#if preview.skipped.length}
-      <ul class="rows skipped">
-        {#each preview.skipped as skip, index (index)}
-          <li>
-            {#if skip.summary}<span class="summary">{skip.summary}</span>{/if}
-            <span class="reason">{skip.reason}</span>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-    <div class="actions">
-      <button onclick={close}>Close</button>
-    </div>
-  {:else if preview}
-    <ul class="rows">
-      {#each preview.events as event (event.uid)}
-        <li>
-          <span class="summary">{event.summary || 'Untitled Event'}</span>
-          {#if event.allDay}<span class="badge">All day</span>{/if}
-          {#if event.series}<span class="badge">Series</span>{/if}
-          <span class="time">{timeText(event)}</span>
-        </li>
-      {/each}
-    </ul>
-    {#if preview.skipped.length}
-      <section class="part">
-        <h3>Skipped</h3>
+      {#if report.skipped.length}
+        <section class="part">
+          <h3>Skipped</h3>
+          <ul class="rows skipped">
+            {#each report.skipped as skip, index (index)}
+              <li>
+                {#if skip.summary}<span class="summary">{skip.summary}</span>{/if}
+                <span class="reason">{skip.reason}</span>
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
+      <div class="actions">
+        <button onclick={close}>Close</button>
+      </div>
+    {:else if previewError}
+      <p class="problem" role="alert">{previewError}</p>
+      <div class="actions">
+        <button onclick={close}>Close</button>
+      </div>
+    {:else if preview && preview.events.length === 0}
+      <p>Nothing in this file can be imported.</p>
+      {#if preview.skipped.length}
         <ul class="rows skipped">
           {#each preview.skipped as skip, index (index)}
             <li>
@@ -220,30 +210,57 @@
             </li>
           {/each}
         </ul>
-      </section>
-    {/if}
-    <div class="field">
-      <span class="label">Calendar</span>
-      {#if choices.length}
-        <ListPicker {choices} bind:value={calendarId} label="Calendar" />
-      {:else}
-        <p>There is no Calendar to import into.</p>
       {/if}
-    </div>
-    {#if importError}<p class="problem" role="alert">{importError}</p>{/if}
-    <div class="actions">
-      <button onclick={close} disabled={busy}>Cancel</button>
-      <button class="primary" onclick={runImport} disabled={busy || choices.length === 0}>
-        {#if busy}<Spinner />{/if}
-        Import
-      </button>
-    </div>
-  {:else}
-    <p><Spinner /> Reading the file…</p>
-    <div class="actions">
-      <button onclick={close}>Cancel</button>
-    </div>
-  {/if}
+      <div class="actions">
+        <button onclick={close}>Close</button>
+      </div>
+    {:else if preview}
+      <ul class="rows">
+        {#each preview.events as event (event.uid)}
+          <li>
+            <span class="summary">{event.summary || 'Untitled Event'}</span>
+            {#if event.allDay}<span class="badge">All day</span>{/if}
+            {#if event.series}<span class="badge">Series</span>{/if}
+            <span class="time">{timeText(event)}</span>
+          </li>
+        {/each}
+      </ul>
+      {#if preview.skipped.length}
+        <section class="part">
+          <h3>Skipped</h3>
+          <ul class="rows skipped">
+            {#each preview.skipped as skip, index (index)}
+              <li>
+                {#if skip.summary}<span class="summary">{skip.summary}</span>{/if}
+                <span class="reason">{skip.reason}</span>
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
+      <div class="field">
+        <span class="label">Calendar</span>
+        {#if choices.length}
+          <ListPicker {choices} bind:value={calendarId} label="Calendar" />
+        {:else}
+          <p>There is no Calendar to import into.</p>
+        {/if}
+      </div>
+      {#if importError}<p class="problem" role="alert">{importError}</p>{/if}
+      <div class="actions">
+        <button onclick={close} disabled={busy}>Cancel</button>
+        <button class="primary" onclick={runImport} disabled={busy || choices.length === 0}>
+          {#if busy}<Spinner />{/if}
+          Import
+        </button>
+      </div>
+    {:else}
+      <p><Spinner /> Reading the file…</p>
+      <div class="actions">
+        <button onclick={close}>Cancel</button>
+      </div>
+    {/if}
+  </div>
 </Popover>
 
 <style>
