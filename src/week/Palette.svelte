@@ -155,7 +155,10 @@
     padding: 8px;
     box-sizing: border-box;
     background: var(--surface);
-    border: 1px solid var(--muted);
+    /* --fg, not --muted: the border's exterior is the scrim, a mid grey in
+     * light and near black in dark; --fg flips the other way and clears 3:1
+     * against both. The input underline stays --muted: it sits on --surface. */
+    border: 1px solid var(--fg);
     border-radius: 16px;
     box-shadow: 0 30px 80px rgb(0 0 0 / 0.35);
   }
