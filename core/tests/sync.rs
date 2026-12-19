@@ -234,6 +234,10 @@ fn a_run_reports_its_plan_and_brackets_each_calendars_work() {
     assert!(error.is_none());
 
     let events = observed.0.lock().unwrap();
+    assert!(
+        matches!(events.first(), Some(Recorded::Plan(_))),
+        "the plan comes before any Calendar work"
+    );
     // The final plan: a re-list may report a new one mid-run.
     let planned = events
         .iter()
@@ -242,24 +246,33 @@ fn a_run_reports_its_plan_and_brackets_each_calendars_work() {
             Recorded::Plan(planned) => Some(planned),
             _ => None,
         })
-        .expect("a plan is reported before any Calendar work");
+        .expect("a plan is reported");
     assert!(planned.contains(&scratch.cal));
+    for calendar in planned {
+        let at = |wanted: &Recorded| {
+            events
+                .iter()
+                .enumerate()
+                .filter_map(|(index, event)| (event == wanted).then_some(index))
+                .collect::<Vec<_>>()
+        };
+        let started = at(&Recorded::Started(*calendar));
+        let finished = at(&Recorded::Finished(*calendar));
+        assert_eq!(started.len(), 1, "one start per planned Calendar");
+        assert_eq!(finished.len(), 1, "one finish per planned Calendar");
+        assert!(
+            started[0] < finished[0],
+            "work is bracketed, not just started"
+        );
+    }
     assert_eq!(
         reports.len(),
-        planned.len(),
-        "every planned Calendar reported"
+        events
+            .iter()
+            .filter(|event| matches!(event, Recorded::Started(_)))
+            .count(),
+        "every started Calendar reported exactly once"
     );
-    for calendar in planned {
-        let started = events
-            .iter()
-            .position(|event| event == &Recorded::Started(*calendar))
-            .unwrap();
-        let finished = events
-            .iter()
-            .position(|event| event == &Recorded::Finished(*calendar))
-            .unwrap();
-        assert!(started < finished, "work is bracketed, not just started");
-    }
     assert!(
         events
             .iter()
