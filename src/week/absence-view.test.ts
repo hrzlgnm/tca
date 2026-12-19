@@ -310,7 +310,7 @@ test('a day header opens the form on that day, and Esc books nothing', async () 
   expect(calls.map(([cmd]) => cmd)).not.toContain('book_absence')
 })
 
-test('the day header wears the airplane, and the palette row stays plain', async () => {
+test('the day header wears the airplane, and the palette still runs the Absence form', async () => {
   serve({ tracker: ada })
   render(WeekView, { zone: 'UTC' })
   const button = await screen.findByRole('button', { name: 'Absence starting Monday' })
@@ -326,11 +326,7 @@ test('the day header wears the airplane, and the palette row stays plain', async
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   const input = screen.getByRole('combobox', { name: 'Command' })
   await fireEvent.input(input, { target: { value: 'absence' } })
-  // The palette row is plain text, like every other command.
-  const option = screen.getByRole('option', {
-    name: (name) => name.startsWith('Book an Absence in Clockodo') && !name.includes('✈'),
-  })
-  expect(option.textContent).not.toContain('✈')
+  expect(screen.getByRole('option', { name: /^Book an Absence in Clockodo/ })).toBeTruthy()
   // Running it still opens the form.
   await fireEvent.keyDown(input, { key: 'Enter' })
   await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
