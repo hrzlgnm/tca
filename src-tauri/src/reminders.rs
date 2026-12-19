@@ -33,6 +33,7 @@ pub struct ReminderRuntime {
     summaries: Mutex<HashSet<i32>>,
     previous: Mutex<Timestamp>,
     retried: Mutex<HashSet<FailedReminder>>,
+    ready: Mutex<bool>,
 }
 
 impl ReminderRuntime {
@@ -43,7 +44,21 @@ impl ReminderRuntime {
             summaries: Mutex::new(HashSet::new()),
             previous: Mutex::new(Timestamp::now()),
             retried: Mutex::new(HashSet::new()),
+            ready: Mutex::new(false),
         }
+    }
+
+    /// The startup screen's wait: set once the initial catch-up plan has
+    /// returned, whatever it did (a missing store, a swallowed error), and
+    /// never reset, so the 15-second loop announces nothing again.
+    fn mark_ready(&self) {
+        *lock(&self.ready) = true;
+    }
+
+    /// Whether that initial plan is behind us. Reads only this flag, never
+    /// the store, so it can't queue behind the very planning it waits for.
+    fn is_ready(&self) -> bool {
+        *lock(&self.ready)
     }
 
     fn id(&self) -> i32 {
@@ -571,6 +586,12 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
             now,
         );
         tick_runtime.retry_once(tick.unsettled);
+        // The startup screen waits for this plan: announce it on every exit,
+        // even a missing store or an error the plan swallowed, so a failed
+        // plan never traps the app on the loading screen. The flag first,
+        // then the event, so a listener that reacts by querying reads it.
+        tick_runtime.mark_ready();
+        let _ = tick_app.emit(contract::events::STARTUP_REMINDERS_READY, ());
         let mut next_trigger = tick.next;
         loop {
             std::thread::sleep(sleep_for(Timestamp::now(), next_trigger, REFRESH));
@@ -582,6 +603,11 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
         }
     });
     Ok(())
+}
+
+#[tauri::command]
+pub fn startup_reminders_ready(runtime: State<'_, Arc<ReminderRuntime>>) -> bool {
+    runtime.is_ready()
 }
 
 #[tauri::command]
@@ -669,6 +695,16 @@ mod tests {
             Err::<Option<()>, _>(())
         });
         assert_eq!(reads, 1);
+    }
+    #[test]
+    fn readiness_starts_false_and_stays_true_once_the_initial_plan_is_done() {
+        let runtime = ReminderRuntime::new();
+        assert!(!runtime.is_ready());
+        runtime.mark_ready();
+        assert!(runtime.is_ready());
+        // One-way: later ticks never reset it, so the event fires only once.
+        runtime.mark_ready();
+        assert!(runtime.is_ready());
     }
 
     #[test]

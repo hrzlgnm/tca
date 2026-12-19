@@ -5,7 +5,8 @@
   import Spinner from './Spinner.svelte'
 
   /** What is being read: the Accounts popover reads Accounts alone, while
-   * startup also waits on the Time tracker. */
+   * startup also waits on the Time tracker and the initial Reminder
+   * catch-up. */
   let { label = 'Loading accounts…' }: { label?: string } = $props()
 </script>
 

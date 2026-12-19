@@ -3,7 +3,14 @@
   import Accounts from './Accounts.svelte'
   import AccountsLoading from './AccountsLoading.svelte'
   import TimeTracker from './TimeTracker.svelte'
-  import { displayZone, getClockodoStatus, listAccounts } from './api'
+  import {
+    displayZone,
+    getClockodoStatus,
+    listAccounts,
+    CoreEvent,
+    onCoreEvent,
+    startupRemindersReady,
+  } from './api'
   import Popover from './week/Popover.svelte'
   import WeekView from './week/WeekView.svelte'
 
@@ -29,6 +36,43 @@
     return () => clearInterval(tick)
   })
 
+  /** Resolves once the initial Reminder catch-up has been planned: the
+   * event for a webview listening in time, the command for one that started
+   * late. A failed registration or query counts as settled, so a broken
+   * signal degrades to the old startup instead of hanging it. */
+  function remindersSettled(): Promise<void> {
+    return new Promise((resolve) => {
+      let unlisten: (() => void) | undefined
+      let done = false
+      const settle = () => {
+        if (done) return
+        done = true
+        unlisten?.()
+        resolve()
+      }
+      const stop = onCoreEvent(CoreEvent.startupRemindersReady, settle)
+      // Register, then query: a readiness landing in the gap is read by the
+      // command instead of missed by the listener.
+      void stop
+        .then(
+          (unlistenEvent) => (unlisten = unlistenEvent),
+          // No listener to learn from later: a broken signal is ready,
+          // never a hang on the loading screen.
+          () => settle(),
+        )
+        .then(() => {
+          if (done) {
+            unlisten?.()
+            return
+          }
+          startupRemindersReady().then(
+            (ready) => ready && settle(),
+            () => settle(),
+          )
+        })
+    })
+  }
+
   /** The startup decision, run once: the week view whenever there is
    * something to show, an Account or a Time tracker (one that needs login
    * again still counts as connected). A failed Time tracker read is no
@@ -39,15 +83,21 @@
     // the Account list is empty and it alone can decide. Its failure is no
     // Time tracker, never an unhandled rejection.
     const trackerRead = getClockodoStatus().catch(() => null)
+    // The initial Reminder catch-up runs behind this screen: leave it only
+    // once that plan has settled too, whatever settles first.
+    const reminders = remindersSettled()
     let accounts
     try {
       accounts = await listAccounts()
     } catch {
-      // Account setup says what is wrong with the store.
+      // Account setup says what is wrong with the store, after Reminders.
+      await reminders
       screen = 'setup'
       return
     }
-    screen = accounts.length ? 'week' : (await trackerRead) ? 'week' : 'setup'
+    const tracker = accounts.length ? null : await trackerRead
+    await reminders
+    screen = accounts.length || tracker ? 'week' : 'setup'
   }
   decide()
 
@@ -114,7 +164,7 @@
 <main>
   {#if screen === 'loading'}
     <div class="startup">
-      <AccountsLoading label="Loading…" />
+      <AccountsLoading label="Loading accounts and reminders…" />
     </div>
   {:else if screen === 'setup'}
     <!-- The same config surface as the Accounts popover, so its controls

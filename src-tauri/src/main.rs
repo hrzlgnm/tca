@@ -173,6 +173,7 @@ fn main() {
             time_tracker::delete_time_entry,
             time_tracker::book_absence,
             reminders::get_due_reminders,
+            reminders::startup_reminders_ready,
             reminders::snooze_reminder,
             reminders::dismiss_reminder,
             spell::check_spelling,

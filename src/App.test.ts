@@ -48,6 +48,8 @@ function serve(accounts: unknown[], more: Record<string, () => unknown> = {}) {
           return []
         case 'get_clockodo_status':
           return null
+        case 'startup_reminders_ready':
+          return true
         case 'get_time_customer_colors':
           return []
         case 'refresh_time_entries':
@@ -88,7 +90,10 @@ test.each([
     },
   })
   render(App)
-  expect(screen.getByRole('status').textContent).toBe('Loading…')
+  const status = screen.getByRole('status')
+  expect(status.textContent).toBe('Loading accounts and reminders…')
+  // Only the copy changed: the spinner is still the one status line.
+  expect(status.querySelector('.spinner')).toBeTruthy()
   await vi.waitFor(() => expect(reply).toBeDefined())
   reply?.(accounts)
   if (accounts.length) {
@@ -96,7 +101,125 @@ test.each([
   } else {
     expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
   }
-  await vi.waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
+  await vi.waitFor(() => expect(screen.queryByText('Loading accounts and reminders…')).toBeNull())
+})
+
+/** A promise whose answer the test hands out later. */
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {}
+  const promise = new Promise<T>((done) => (resolve = done))
+  return { promise, resolve }
+}
+
+/** Lets queued promise callbacks and effects run. */
+const flush = () => new Promise((resolve) => setTimeout(resolve))
+
+test.each([{ first: 'Accounts' }, { first: 'Reminders' }])(
+  'startup stays on loading until both settle, $first first',
+  async ({ first }) => {
+    const accounts = deferred<unknown[]>()
+    const reminders = deferred<boolean>()
+    serve([account], {
+      list_accounts: () => accounts.promise,
+      startup_reminders_ready: () => reminders.promise,
+    })
+    render(App)
+    const loading = () => screen.getByRole('status').textContent
+    expect(loading()).toBe('Loading accounts and reminders…')
+
+    const [settle, other] =
+      first === 'Accounts'
+        ? [() => accounts.resolve([account]), () => reminders.resolve(true)]
+        : [() => reminders.resolve(true), () => accounts.resolve([account])]
+    settle()
+    await flush()
+    // Whatever settled first, the screen waits for the other.
+    expect(loading()).toBe('Loading accounts and reminders…')
+    expect(screen.queryByRole('button', { name: /Commands/ })).toBeNull()
+
+    other()
+    expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
+    await vi.waitFor(() => expect(screen.queryByText('Loading accounts and reminders…')).toBeNull())
+  },
+)
+
+test('with no Account, setup appears only once Reminders settled too', async () => {
+  const reminders = deferred<boolean>()
+  const calls = serve([], { startup_reminders_ready: () => reminders.promise })
+  render(App)
+  await vi.waitFor(() =>
+    expect(calls.some(([cmd]) => cmd === 'startup_reminders_ready')).toBe(true),
+  )
+  // The empty Account list and the (absent) Time tracker are in: Reminders still plan.
+  await flush()
+  expect(screen.getByRole('status').textContent).toBe('Loading accounts and reminders…')
+  expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull()
+
+  reminders.resolve(true)
+  expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
+})
+
+test('a failed Account read still waits for Reminders, then setup', async () => {
+  const reminders = deferred<boolean>()
+  const calls = serve([], {
+    list_accounts: () => {
+      throw new Error('unreadable')
+    },
+    startup_reminders_ready: () => reminders.promise,
+  })
+  render(App)
+  await vi.waitFor(() =>
+    expect(calls.some(([cmd]) => cmd === 'startup_reminders_ready')).toBe(true),
+  )
+  await flush()
+  expect(screen.getByRole('status').textContent).toBe('Loading accounts and reminders…')
+  expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull()
+
+  reminders.resolve(true)
+  expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
+})
+
+test('with only a Time tracker, the week view still waits for Reminders', async () => {
+  const reminders = deferred<boolean>()
+  const calls = serve([], {
+    get_clockodo_status: () => tracker,
+    startup_reminders_ready: () => reminders.promise,
+  })
+  render(App)
+  await vi.waitFor(() =>
+    expect(calls.some(([cmd]) => cmd === 'startup_reminders_ready')).toBe(true),
+  )
+  await flush()
+  // The tracker alone would open the week view: the Reminder plan holds it.
+  expect(screen.getByRole('status').textContent).toBe('Loading accounts and reminders…')
+  expect(screen.queryByRole('button', { name: /Commands/ })).toBeNull()
+
+  reminders.resolve(true)
+  expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
+})
+
+test('a rejected readiness query still opens the app', async () => {
+  serve([account], {
+    startup_reminders_ready: () => {
+      throw new Error('broken signal')
+    },
+  })
+  render(App)
+  expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
+})
+
+test('a readiness event releases startup when the query answered not ready', async () => {
+  const calls = serve([account], { startup_reminders_ready: () => false })
+  render(App)
+  // The listener is registered before the query goes out.
+  await vi.waitFor(() =>
+    expect(calls.some(([cmd]) => cmd === 'startup_reminders_ready')).toBe(true),
+  )
+  await flush()
+  expect(screen.getByRole('status').textContent).toBe('Loading accounts and reminders…')
+
+  await emit('startupRemindersReady', null)
+  expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
 })
 
 test('with no Account and no Time tracker, setup is the first screen and offers both', async () => {
@@ -190,7 +313,7 @@ test('with no Account, setup still waits for the Time tracker answer', async () 
   render(App)
   // The empty Account list is in; only the tracker answer can decide now.
   await new Promise((resolve) => setTimeout(resolve))
-  expect(screen.getByText('Loading…')).toBeTruthy()
+  expect(screen.getByText('Loading accounts and reminders…')).toBeTruthy()
   answer(null)
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
 })
@@ -238,11 +361,11 @@ test('first-run setup shows loading until the empty Account list arrives', async
   serve([], { list_accounts: () => new Promise((resolve) => (reply = resolve)) })
   render(App)
   // The startup label waits on this very read (and the tracker's).
-  expect(await screen.findByText('Loading…')).toBeTruthy()
+  expect(await screen.findByText('Loading accounts and reminders…')).toBeTruthy()
   await vi.waitFor(() => expect(reply).toBeDefined())
   reply?.([])
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
-  await vi.waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
+  await vi.waitFor(() => expect(screen.queryByText('Loading accounts and reminders…')).toBeNull())
 })
 
 test('Accounts shows loading until the list arrives each time it opens', async () => {

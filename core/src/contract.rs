@@ -49,6 +49,7 @@ pub mod events {
     pub const TIME_ENTRIES_CHANGED: &str = "timeEntriesChanged";
     pub const CLOCKODO_CHANGED: &str = "clockodoChanged";
     pub const REMINDER_FIRED: &str = "reminderFired";
+    pub const STARTUP_REMINDERS_READY: &str = "startupRemindersReady";
     pub const OPEN_OCCURRENCE: &str = "openOccurrence";
     pub const OPEN_PALETTE: &str = "openPalette";
     pub const DISPLAY_ZONE_CHANGED: &str = "displayZoneChanged";

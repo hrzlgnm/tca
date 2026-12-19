@@ -665,6 +665,9 @@ export interface ReminderView {
   endAt: string | null
 }
 
+/** Whether the initial Reminder catch-up has been planned. Reads only the
+ * runtime flag, never the store, so it can't block behind planning. */
+export const startupRemindersReady = () => invoke<boolean>('startup_reminders_ready')
 export const getDueReminders = (fromInstant: string, toInstant: string, zoneName: string) =>
   invoke<ReminderView[]>('get_due_reminders', {
     fromInstant,
@@ -723,6 +726,7 @@ export const CoreEvent = {
   timeEntriesChanged: 'timeEntriesChanged',
   clockodoChanged: 'clockodoChanged',
   reminderFired: 'reminderFired',
+  startupRemindersReady: 'startupRemindersReady',
   openOccurrence: 'openOccurrence',
   openPalette: 'openPalette',
   joinMeeting: 'joinMeeting',
