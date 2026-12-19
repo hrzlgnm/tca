@@ -3841,6 +3841,32 @@ test('picking only the start weekday still sends it', async () => {
   })
 })
 
+test('refusing to clear the last weekday is announced as a status', async () => {
+  const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  serve([weekly], {
+    get_occurrence: () =>
+      detailOf(weekly, {
+        recurrence: {
+          editable: { freq: 'weekly', interval: 1, weekdays: [3], end: { kind: 'never' } },
+          summary: 'Weekly',
+        },
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly/ })
+  const popover = await openFirst('Weekly')
+  await waitFor(() =>
+    expect(within(popover).getByRole('combobox', { name: 'Repeat' }).textContent).toContain(
+      'Weekly',
+    ),
+  )
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Wed' }))
+  expect(within(popover).getByRole('status').textContent).toContain('Pick another day first')
+})
+
 test('a custom rule shows its summary and can be replaced or removed', async () => {
   const occurrence = standup()
   const sent = serve([occurrence], {

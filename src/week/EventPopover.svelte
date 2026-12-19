@@ -479,14 +479,10 @@
     return null
   })
   let asking = $state<Saved | null>(null)
-  /** What the weekday group reads out: its error, the untouched hint and
-   * the refusal note. */
+  /** What the weekday group reads out: its error and the untouched hint.
+   * The refusal note is a live region of its own. */
   const weekdaysDescribedBy = $derived(
-    [
-      repeatError === 'weekdays' ? errorId : null,
-      weekdayHint ? weekdayDefaultId : null,
-      weekdayNote ? weekdayNoteId : null,
-    ]
+    [repeatError === 'weekdays' ? errorId : null, weekdayHint ? weekdayDefaultId : null]
       .filter(Boolean)
       .join(' ') || undefined,
   )
@@ -1346,7 +1342,9 @@
                 {/if}
               </p>
             {/if}
-            {#if weekdayNote}<p id={weekdayNoteId} class="repeat-note">{weekdayNote}</p>{/if}
+            {#if weekdayNote}<p id={weekdayNoteId} class="repeat-note" role="status">
+                {weekdayNote}
+              </p>{/if}
           {:else if repeatFreq === 'monthly' && startDayOfMonth > 28}
             <p class="repeat-note">Months without this day are skipped.</p>
           {/if}
