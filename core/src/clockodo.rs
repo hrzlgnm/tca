@@ -1038,13 +1038,15 @@ impl RawEntry {
     }
 }
 
-/// What a [`TimeTracker::refresh`] did.
+/// What a Clockodo read did, shared by [`TimeTracker::refresh`] and
+/// [`TimeTracker::refresh_edit_lock`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refresh {
     /// No tracker, or one that needs login: Clockodo wasn't asked.
     Skipped,
+    /// Clockodo answered with what is already stored.
     Unchanged,
-    /// The cached Time entries or customer colors changed: `timeEntriesChanged`.
+    /// Something stored changed: the caller announces it.
     Changed,
     /// Clockodo refused the key, so the tracker now needs login:
     /// `clockodoChanged`.
@@ -1278,6 +1280,61 @@ impl TimeTracker {
         if absence_login_refused {
             return Ok(Refresh::LoggedOut);
         }
+        Ok(if changed {
+            Refresh::Changed
+        } else {
+            Refresh::Unchanged
+        })
+    }
+
+    /// Reconciles the connected tracker's edit lock with Clockodo on
+    /// startup (#333): reads `GET /v4/users/me` once and updates the stored
+    /// fixed and rolling locks when Clockodo reports another value. A field
+    /// the answer omits keeps its stored value. No tracker, or one that
+    /// needs login, is skipped without a request; a refused key marks it
+    /// needs login, as during a refresh. The connection generation is
+    /// checked before writing, so a reconnect during the read wins and the
+    /// old answer is discarded.
+    pub fn refresh_edit_lock(&self, store: &Mutex<Store>) -> Result<Refresh, TrackerError> {
+        let (tracker, generation) = {
+            let store = lock(store);
+            let Some(tracker) = store.time_tracker()? else {
+                return Ok(Refresh::Skipped);
+            };
+            (tracker, *lock(&self.connection_generation))
+        };
+        if tracker.needs_login {
+            return Ok(Refresh::Skipped);
+        }
+        let Some(api_key) = self.api_key(&tracker.email)? else {
+            return Ok(Refresh::Skipped);
+        };
+        let login = Login {
+            email: &tracker.email,
+            api_key: &api_key,
+        };
+        let me = match self.api.me(login) {
+            Err(TrackerError::WrongLogin) => {
+                return Ok(
+                    if self.refused(store, &tracker, &api_key, Some(generation))? {
+                        Refresh::LoggedOut
+                    } else {
+                        Refresh::Skipped
+                    },
+                );
+            }
+            other => other?,
+        };
+        let store = lock(store);
+        // Connected anew while Clockodo answered: that answer belongs to
+        // the earlier connection and must not rewrite the new lock.
+        if *lock(&self.connection_generation) != generation
+            || store.time_tracker()?.as_ref() != Some(&tracker)
+        {
+            return Ok(Refresh::Skipped);
+        }
+        let changed =
+            store.reconcile_time_tracker_edit_lock(me.edit_lock.as_deref(), me.edit_lock_dyn)?;
         Ok(if changed {
             Refresh::Changed
         } else {
