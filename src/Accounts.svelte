@@ -62,8 +62,11 @@
   // be overwritten by the older password.
   let loggingIn = $state<Record<number, boolean>>({})
   let removing = $state(0)
+  // A Known words import in the settings section below is work too: leaving
+  // would hide its answer, so it counts like a running account operation.
+  let knownWordsWorking = $state(false)
   $effect(() => {
-    working = busy || removing > 0 || Object.values(loggingIn).some(Boolean)
+    working = busy || removing > 0 || Object.values(loggingIn).some(Boolean) || knownWordsWorking
   })
 
   const form = (): SetupForm => ({
@@ -659,7 +662,7 @@
     {/if}
   </section>
 
-  <KnownWords />
+  <KnownWords bind:working={knownWordsWorking} />
 
   <form
     class="setup"

@@ -9,6 +9,7 @@ import {
   knownWords,
   lastKnownImport,
   mergeKnownWords,
+  onKnownWordsChange,
   rememberKnownWord,
 } from './known'
 
@@ -62,6 +63,18 @@ test('the set has no size limit', () => {
   mergeKnownWords(many, { file: 'big.conf', key: 'words' })
   expect(knownWords()).toHaveLength(5_000)
   expect(isKnownWord('name-4999')).toBe(true)
+})
+
+test('every change is announced, and unsubscribing stops it', () => {
+  let calls = 0
+  const stop = onKnownWordsChange(() => calls++)
+  rememberKnownWord('Ada')
+  mergeKnownWords(['Grace'], { file: 'app.conf', key: 'words' })
+  clearKnownWords()
+  expect(calls).toBe(3)
+  stop()
+  rememberKnownWord('Ada')
+  expect(calls).toBe(3)
 })
 
 test('a stored set is read back, and garbage storage starts empty', () => {

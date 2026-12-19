@@ -97,17 +97,51 @@ test('Clear cannot undo an import that is still running', async () => {
   expect(await screen.findByText(/2 Known words/)).toBeTruthy()
 })
 
-test('an oversized file is refused before it is read', async () => {
-  serve({})
+test('an oversized file is refused on Import, before it is read', async () => {
+  const calls: string[] = []
+  serve({
+    import_known_words: () => {
+      calls.push('import')
+      return []
+    },
+  })
   render(KnownWords)
   await pick('x'.repeat((1 << 20) + 1))
+  await fireEvent.click(screen.getByRole('button', { name: /^import/i }))
   expect(screen.getByRole('alert')).toHaveProperty(
     'textContent',
     'The file is too large to import.',
   )
-  expect((screen.getByRole('button', { name: /^import/i }) as HTMLButtonElement).disabled).toBe(
-    true,
-  )
+  expect(calls).toEqual([])
+})
+
+test('an empty file still reaches core, so its refusal is shown', async () => {
+  serve({
+    import_known_words: () => {
+      throw { kind: 'validation', message: 'No value at that key.' }
+    },
+  })
+  render(KnownWords)
+  await pick('')
+  const button = screen.getByRole('button', { name: /^import/i }) as HTMLButtonElement
+  expect(button.disabled).toBe(false)
+  await fireEvent.click(button)
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'No value at that key.')
+})
+
+test('provenance names the file and key that were sent, not later edits', async () => {
+  let answer: ((words: string[]) => void) | undefined
+  serve({
+    import_known_words: () => new Promise<string[]>((resolve) => (answer = resolve)),
+  })
+  render(KnownWords)
+  await pick(CONFIG, 'first.conf')
+  await importWith('first.key')
+  // Both stay editable while the import runs: the snapshot must win.
+  await pick(CONFIG, 'second.conf')
+  await fireEvent.input(screen.getByLabelText(/key path/i), { target: { value: 'second.key' } })
+  answer?.(['Ada'])
+  expect(await screen.findByText(/Last import: first.key from first.conf added 1/)).toBeTruthy()
 })
 
 test('nothing is imported before a file is picked', async () => {

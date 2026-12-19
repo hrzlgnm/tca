@@ -74,6 +74,24 @@ function save(): void {
   }
 }
 
+type Listener = () => void
+
+const listeners = new Set<Listener>()
+
+/** Calls `listener` after every change to the set (import, Ignore, Clear),
+ * so mounted fields re-check without waiting for the next keystroke.
+ * Returns an unsubscribe. */
+export function onKnownWordsChange(listener: Listener): () => void {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+function announce(): void {
+  for (const listener of listeners) listener()
+}
+
 function knownSet(): Set<string> {
   folded ??= new Set(read().words.map(foldKnownWord))
   return folded
@@ -108,7 +126,9 @@ export function isKnownWord(word: string): boolean {
 
 /** Adds one word (an Ignore), keeping it across fields and restarts. */
 export function rememberKnownWord(word: string): void {
-  if (add(word)) save()
+  if (!add(word)) return
+  save()
+  announce()
 }
 
 /** Merges an import into the set: adds only, never removes, collapses
@@ -122,6 +142,7 @@ export function mergeKnownWords(
   const lastImport = { file: source.file, key: source.key, added }
   read().lastImport = lastImport
   save()
+  announce()
   return lastImport
 }
 
@@ -131,6 +152,7 @@ export function clearKnownWords(): void {
   stored = { words: [], lastImport: null }
   folded = new Set()
   save()
+  announce()
 }
 
 /** Drops the in-memory copy so the stored set is read again. Only tests need

@@ -20,7 +20,7 @@ import {
   spanIsSkipped,
   suggestFor,
 } from './check'
-import { isKnownWord, rememberKnownWord } from './known'
+import { isKnownWord, onKnownWordsChange, rememberKnownWord } from './known'
 
 interface Flag {
   /** Character (code point) indices, like the core's. */
@@ -185,7 +185,10 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
 
   const flags = (): Flag[] => {
     const dictionary = checkText(input.value)
-    const shown = fromModel === null ? dictionary : mergeFlags(fromModel, dictionary)
+    // The model's answer is cached per text, but a Known word may have been
+    // added since it arrived: re-check membership now, not only on arrival.
+    const model = fromModel?.filter((flag) => !isKnownWord(flag.word)) ?? null
+    const shown = model === null ? dictionary : mergeFlags(model, dictionary)
     return shown.filter((flag) => !dismissed.has(flag.word.toLocaleLowerCase()))
   }
 
@@ -558,6 +561,11 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
 
   styleMirror()
   render()
+  // A Known word added or cleared anywhere (Ignore, settings) re-checks this
+  // field at once, instead of waiting for its next keystroke.
+  const stopKnownWords = onKnownWordsChange(() => {
+    if (!destroyed) render()
+  })
   input.addEventListener('input', onInput)
   input.addEventListener('scroll', onScroll)
   input.addEventListener('click', onClick)
@@ -567,6 +575,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
 
   return () => {
     destroyed = true
+    stopKnownWords()
     input.removeEventListener('input', onInput)
     input.removeEventListener('scroll', onScroll)
     input.removeEventListener('click', onClick)

@@ -123,26 +123,44 @@ pub fn import(document: &str, key: &str) -> Result<Vec<String>, ImportError> {
 /// `[ include ]`) is not one.
 fn includes_another_file(document: &str) -> Result<bool, ImportError> {
     let tokens = tokenize(document).map_err(|_| ImportError::Malformed)?;
-    Ok(tokens.iter().enumerate().any(|(index, token)| {
-        if token.kind != TokenKind::Unquoted || token.value != "include" {
-            return false;
+    // Only an object member can be an include directive: inside an array,
+    // `include` is an ordinary element (possibly concatenated with a string).
+    let mut containers: Vec<TokenKind> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        match token.kind {
+            TokenKind::LBrace => containers.push(TokenKind::LBrace),
+            TokenKind::LBracket => containers.push(TokenKind::LBracket),
+            TokenKind::RBrace | TokenKind::RBracket => {
+                containers.pop();
+            }
+            TokenKind::Unquoted if token.value == "include" => {
+                if containers.last() == Some(&TokenKind::LBracket) {
+                    continue;
+                }
+                let member_start = match index.checked_sub(1).map(|previous| &tokens[previous]) {
+                    None => true,
+                    Some(previous) => matches!(
+                        previous.kind,
+                        TokenKind::Newline | TokenKind::LBrace | TokenKind::Comma
+                    ),
+                };
+                let path_follows = tokens[index + 1..]
+                    .iter()
+                    .find(|next| next.kind != TokenKind::Newline)
+                    .is_some_and(|next| {
+                        matches!(
+                            next.kind,
+                            TokenKind::QuotedString
+                                | TokenKind::TripleQuotedString
+                                | TokenKind::Unquoted
+                        )
+                    });
+                if member_start && path_follows {
+                    return Ok(true);
+                }
+            }
+            _ => {}
         }
-        let member_start = match index.checked_sub(1).map(|previous| &tokens[previous]) {
-            None => true,
-            Some(previous) => matches!(
-                previous.kind,
-                TokenKind::Newline | TokenKind::LBrace | TokenKind::Comma
-            ),
-        };
-        let path_follows = tokens[index + 1..]
-            .iter()
-            .find(|next| next.kind != TokenKind::Newline)
-            .is_some_and(|next| {
-                matches!(
-                    next.kind,
-                    TokenKind::QuotedString | TokenKind::TripleQuotedString | TokenKind::Unquoted
-                )
-            });
-        member_start && path_follows
-    }))
+    }
+    Ok(false)
 }

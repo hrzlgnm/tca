@@ -139,6 +139,14 @@ fn the_word_include_is_not_a_directive() {
 }
 
 #[test]
+fn include_inside_an_array_is_an_ordinary_element() {
+    assert_eq!(
+        import("w = [ include, \"Ada\" ]", "w").unwrap(),
+        vec!["include", "Ada"]
+    );
+}
+
+#[test]
 fn an_oversized_document_is_refused() {
     let document = format!("{}\nw = [ \"Ada\" ]", "#".repeat(1 << 20));
     assert_eq!(import(&document, "w"), Err(ImportError::OversizedDocument));

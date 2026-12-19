@@ -16,45 +16,48 @@
     type KnownImport,
   } from './spell/known'
 
+  let { working = $bindable(false) }: { working?: boolean } = $props()
+
   let key = $state('')
   let words = $state<string[]>(knownWords())
   let last = $state<KnownImport | null>(lastKnownImport())
   let error = $state('')
   let importing = $state(false)
-  // The picked file's contents, kept in the webview only until Import hands
-  // them to core: the file is never re-read afterwards.
-  let contents = $state('')
-  let fileName = $state('')
+  // The selected file, not its contents: it is read only when Import is
+  // pressed, so a newer selection can never submit an older document.
+  let file = $state<File | null>(null)
 
-  async function pick(event: Event): Promise<void> {
-    const file = (event.currentTarget as HTMLInputElement).files?.[0]
-    if (!file) return
-    if (file.size > MAX_IMPORT_BYTES) {
-      contents = ''
-      fileName = ''
-      error = 'The file is too large to import.'
-      return
-    }
+  // Whoever hosts this section keeps itself open while an import runs.
+  $effect(() => {
+    working = importing
+  })
+
+  function pick(event: Event): void {
+    file = (event.currentTarget as HTMLInputElement).files?.[0] ?? null
     error = ''
-    try {
-      contents = await file.text()
-      fileName = file.name
-    } catch {
-      contents = ''
-      fileName = ''
-      error = 'The file could not be read.'
-    }
   }
 
   async function runImport(): Promise<void> {
-    if (!contents || importing) return
-    // Snapshot what this import is from: the fields stay editable while it
-    // runs, and the provenance must name the file and key that were sent.
-    const source = { file: fileName, key: key.trim() }
+    if (!file || importing) return
+    // Snapshot the selection and key: both stay editable while the read and
+    // the import run, and the provenance names what was actually sent.
+    const chosen = file
+    const source = { file: chosen.name, key: key.trim() }
+    if (chosen.size > MAX_IMPORT_BYTES) {
+      error = 'The file is too large to import.'
+      return
+    }
     importing = true
     error = ''
     try {
-      const imported = await importKnownWords(contents, key)
+      let contents: string
+      try {
+        contents = await chosen.text()
+      } catch {
+        error = 'The file could not be read.'
+        return
+      }
+      const imported = await importKnownWords(contents, source.key)
       // Merged only after core accepted the document: a failed import
       // leaves the set exactly as it was.
       last = mergeKnownWords(imported, source)
@@ -103,7 +106,7 @@
         spellcheck="false"
       />
     </label>
-    <button type="submit" disabled={!contents || importing}>
+    <button type="submit" disabled={!file || importing}>
       {importing ? 'Importing…' : 'Import'}
     </button>
   </form>

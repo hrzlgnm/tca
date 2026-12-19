@@ -396,6 +396,30 @@ test('other model suggestions still merge while a Known one is dropped', async (
   expect(options(input)[0]).toBe('receive')
 })
 
+test('an Ignore in one field clears the same flag in another at once', () => {
+  const first = field('recieve')
+  const second = field('recieve')
+  expect(flags(second)).toEqual(['recieve'])
+  open(first)
+  const ignore = [...menu(first).querySelectorAll('[role="option"]')].at(-1) as HTMLElement
+  ignore.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  expect(flags(first)).toEqual([])
+  // No typing in the second field: the set's change re-checks it.
+  expect(flags(second)).toEqual([])
+})
+
+test('a model flag is re-checked when its word becomes Known', async () => {
+  serve({ answer: () => [{ start: 0, end: 10, replacement: 'Quartz' }] })
+  const input = field('Qwertzuiop recieve')
+  const button = await aiReady(input)
+  button.click()
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  expect(flags(input)).toEqual(['Qwertzuiop', 'recieve'])
+  rememberKnownWord('Qwertzuiop')
+  // The cached model answer must not outlive the word's new status.
+  expect(flags(input)).toEqual(['recieve'])
+})
+
 test('accepting an AI suggestion replaces exactly its span and fires input', async () => {
   serve({ answer: () => [{ start: 4, end: 11, replacement: 'receive' }] })
   const input = field('Das recieve Haus')
