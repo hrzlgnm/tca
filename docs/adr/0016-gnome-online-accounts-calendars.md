@@ -1,0 +1,13 @@
+# GNOME Online Accounts: re-add the CalDAV server, do not integrate
+
+When calendars are enabled for an account in GNOME Online Accounts (GOA, "Online Accounts" in GNOME Settings), GNOME Settings does not become a calendar store: `goa-daemon` is a credential broker that exposes the account over D-Bus, and Evolution Data Server (EDS) owns the actual calendars and syncs them. Other applications reach them only through EDS's `libedataserver`/`libecal` API, or not at all. tca therefore does not integrate with GOA or EDS; it stays a plain CalDAV client (an Account is one CalDAV server login, authenticated with HTTP Basic, its password in the Secret Service keyring), and a user who already has a GNOME account re-adds the underlying server there.
+
+## Consequences
+
+- **WebDAV / Nextcloud GOA account: usable by re-adding the server.** The calendar is ordinary CalDAV at the account's `CalDavUri` with a username and password. Add the same URL and credentials in tca, or create a fresh Nextcloud app password if the one GOA holds is unknown. No code change is needed.
+- **Google GOA account: only with an app password.** GOA's Google provider uses OAuth2 and EDS authenticates with GOA's token; tca handles neither. Google stopped accepting an account's ordinary password for CalDAV in March 2025, with app passwords as the exception, and an app password requires 2-Step Verification. Without one, the calendar is unusable in tca. OAuth support would be a separate feature, not a variation on CalDAV setup.
+- **Microsoft 365 / Exchange GOA account: not usable.** GOA exposes no CalDAV URI for these providers; EDS speaks Microsoft Graph or EWS. Using them would need a Graph/EWS integration, not CalDAV.
+- **Reading GOA or EDS state is not an integration.** The GOA account file and EDS `.source` files are private implementation details carrying no reusable credentials (GOA-backed sources are marked external, with secrets in GOA's keyring item), `cache.db` is EDS's internal SQLite cache whose schema is not a public contract, and writing to it behind EDS risks data loss. GOA's own D-Bus API is explicitly unstable and asks third-party applications to coordinate with its maintainers first.
+- **If automatic import ever becomes a requirement**, the only supported routes are becoming an EDS client (`libecal` over D-Bus) or a GOA client (D-Bus plus OAuth refresh handling). Both add a large platform dependency; the EDS route would also surface every non-GOA calendar on the machine, which is a different product decision.
+
+Research and primary sources: [research/gnome-online-accounts-calendars.md](../../research/gnome-online-accounts-calendars.md).
