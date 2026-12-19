@@ -1402,6 +1402,26 @@ test('an invalid All-day custom time does not mark the Reminders as touched', as
   ).toBe('true')
 })
 
+test('re-adding the seeded Default Reminder does not mark the Reminders as touched', async () => {
+  serve([], {
+    list_calendars: () => [
+      { ...calendars[0], defaultReminder: 15 },
+      { ...calendars[1], defaultReminder: 30 },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const input = within(popover).getByLabelText('Custom reminder minutes')
+  await fireEvent.input(input, { target: { value: '15' } })
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Add custom' }))
+  await chooseCalendar(popover, 'Home')
+  expect(within(popover).getByRole('button', { name: '30 min' }).getAttribute('aria-pressed')).toBe(
+    'true',
+  )
+})
+
 test('quick create carries the Calendar Default Reminder', async () => {
   const sent = serve([], {
     list_calendars: () => [{ ...calendars[0], defaultReminder: 20 }, { ...calendars[1] }],
