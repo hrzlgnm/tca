@@ -1221,6 +1221,11 @@
   function bookManual(span: { start: string; end: string }, anchor: Element | null) {
     if (!tracker || tracker.needsLogin) return
     if (blockedByAbsence(span.start, span.end)) return
+    const lock = lockFor(splitWall(wallAt(span.start, zone)).day)
+    if (lock) {
+      say(`Entries before ${lock} are locked by the edit lock`)
+      return
+    }
     tracking = { target: { kind: 'manual', span }, anchor }
   }
   /** The palette/shortcut span: the selected day (else today's, else the
@@ -1354,6 +1359,11 @@
       else say('Tracked in Clockodo')
       return
     }
+    const lock = occurrenceLock(occurrence)
+    if (lock) {
+      say(`Entries before ${lock} are locked by the edit lock`)
+      return
+    }
     tracking = {
       target: { kind: 'event', occurrence },
       anchor: anchor ?? cardElement(occurrence),
@@ -1393,6 +1403,32 @@
     reload()
   }
 
+  /** The edit lock's first editable day, when a Display-zone day falls
+   * before it; null when it is editable, no lock is known, or the tracker
+   * needs login (its stored lock may be stale). Core pre-flights the same
+   * days from the zone every write carries (#126 review), so the lane, the
+   * editor and a drop agree. */
+  const lockFor = (day: string): string | null =>
+    !tracker?.needsLogin && tracker?.editLock && day < tracker.editLock ? tracker.editLock : null
+  const entryLock = (entry: TimeEntryView): string | null =>
+    lockFor(splitWall(wallAt(entry.start, zone)).day)
+
+  /** The edit lock refusing a new Time entry for `occurrence`, if any. */
+  const occurrenceLock = (occurrence: OccurrenceView): string | null => {
+    const times = span(occurrence)
+    return times ? lockFor(splitWall(times.start).day) : null
+  }
+
+  /** Lane days a new Time entry cannot start on, with the lock that refuses
+   * them (#331). The lane's surface there is not-allowed; Time entries drawn
+   * above it stay clickable for their details. */
+  const lockedLane = $derived(
+    [...laneDays].flatMap((day) => {
+      const lock = lockFor(visibleDays[day])
+      return lock ? [{ day, lock }] : []
+    }),
+  )
+
   /** Why a lane entry is read-only here, if it is (#126): shown in the
    * editor, and refused again core-side. Multi-day and type come from
    * the entry; the lock from the connected tracker's stored date. */
@@ -1409,10 +1445,12 @@
     if (day(entry.start) !== day(entry.end)) {
       return 'Multi-day Time entries are read-only in tca — edit them in Clockodo.'
     }
-    // The lock compares Display-zone days; core pre-flights the same
-    // days from the zone every write carries (#126 review).
-    if (tracker?.editLock && day(entry.start) < tracker.editLock) {
-      return `This entry is before the edit lock (${tracker.editLock}) and cannot be changed in tca.`
+    if (tracker?.needsLogin) {
+      return 'Clockodo needs login: reconnect before changing this entry.'
+    }
+    const lock = entryLock(entry)
+    if (lock) {
+      return `This entry is before the edit lock (${lock}) and cannot be changed in tca.`
     }
     return null
   }
@@ -2223,6 +2261,9 @@
     // A blocked day refuses the gesture itself (#128): its not-allowed
     // overlay is the cursor, and no lane drag starts under it.
     if ((event.target as Element).closest('.absence-block')) return
+    // A day before the edit lock takes no new Time entry (#331): its lane
+    // surface carries the not-allowed cursor too.
+    if ((event.target as Element).closest('.edit-lock')) return
     // A bookable span is a button of its own: its click tracks the Event,
     // never an empty-lane booking (#134 review).
     if ((event.target as Element).closest('button.untracked:not(:disabled)')) return
@@ -2366,8 +2407,9 @@
       openEntry(placed, event.ctrlKey ? 'create' : 'update', grid ?? null, entry)
       return
     }
-    if (tracker?.editLock && splitWall(startWall).day < tracker.editLock) {
-      say(`Entries before ${tracker.editLock} are locked by the edit lock`)
+    const lock = lockFor(splitWall(startWall).day)
+    if (lock) {
+      say(`Entries before ${lock} are locked by the edit lock`)
       return
     }
     const prior: EntryEdit = {
@@ -3602,13 +3644,18 @@
             {@const span = item.span}
             {@const box = laneBox(cols[span.day], laneShare)}
             {@const under = spanOccurrence(span)}
+            {@const lock = lockFor(visibleDays[span.day])}
             <button
               type="button"
               class="untracked"
-              class:bookable={!!under}
+              class:bookable={!!under && !lock}
               data-untracked={item.i}
-              title={under ? `Track “${under.title}” in Clockodo` : 'Planned, not tracked'}
-              disabled={!under}
+              title={lock
+                ? `Locked by the edit lock (${lock}): no new Time entries before this day`
+                : under
+                  ? `Track “${under.title}” in Clockodo`
+                  : 'Planned, not tracked'}
+              disabled={!under || !!lock}
               onclick={(event) => under && track(under, event.currentTarget)}
               style="top:{span.start * HOUR}px; height:{(span.end - span.start) *
                 HOUR}px; left:{box.left}%; width:{box.width}%"
@@ -3640,11 +3687,14 @@
                   : Math.max(partHeight, MIN_CARD_HOURS)}
                 {@const heading = part.text || label}
                 {@const projected = projectedIds.has(part.id)}
+                {@const entry = entryById(part.id)}
+                {@const lock = entry && !projected ? entryLock(entry) : null}
                 <button
                   class="run part"
                   class:unbillable={!run.billable}
                   class:short={partHeight < 0.5}
                   class:projected
+                  class:locked={!!lock}
                   data-key="{LANE_PREFIX}{part.id}"
                   aria-busy={projected}
                   disabled={projected}
@@ -3652,22 +3702,29 @@
                     (nextPart ? 0 : 2)}px"
                   aria-label="{[part.text, label, run.service]
                     .filter(Boolean)
-                    .join(', ')}, {clockText(part.startLabel)}–{clockText(part.endLabel)}"
+                    .join(', ')}, {clockText(part.startLabel)}–{clockText(part.endLabel)}{lock
+                    ? `, locked by the edit lock (editable from ${lock})`
+                    : ''}"
                   title={projected
                     ? 'Booking in Clockodo…'
                     : tracker?.needsLogin
                       ? 'Clockodo needs login: these Time entries may be out of date'
-                      : label}
+                      : lock
+                        ? `Locked by the edit lock (${lock}): this entry cannot be changed in tca`
+                        : label}
                   onclick={(event) => {
                     if (suppressLaneClick) {
                       suppressLaneClick = false
                       return
                     }
-                    const entry = entryById(part.id)
                     if (entry) openEntry(entry, 'update', event.currentTarget)
                   }}
                 >
-                  <span class="t">{heading}</span>
+                  <span class="t">
+                    {#if lock}<span class="lock" role="img" aria-label="Locked by the edit lock">
+                        🔒
+                      </span>{/if}{heading}
+                  </span>
                   {#if partHeight >= 0.5}
                     <span class="m">
                       {clockText(part.startLabel)} · {duration(
@@ -3680,6 +3737,14 @@
               {/each}
             </div>
           {/if}
+        {/each}
+        {#each lockedLane as { day, lock } (day)}
+          {@const box = laneBox(cols[day], laneShare)}
+          <div
+            class="edit-lock"
+            title="Locked by the edit lock ({lock}): no new Time entries before this day"
+            style="left:{box.left}%; width:{box.width}%"
+          ></div>
         {/each}
         {#if lanePreview}
           {@const box = laneBox(cols[lanePreview.column], laneShare)}
@@ -4653,6 +4718,14 @@
     align-items: center;
     padding-block: 0;
   }
+  /* A Time entry before the edit lock stays readable, never editable
+   * (#331): the dashed edge, the quieter surface and the lock say so.
+   * The text keeps its contrast, as ADR 0014 requires: muting text that
+   * carries meaning is a defect, not a style. */
+  .run.locked {
+    border-style: dashed;
+    background: color-mix(in srgb, var(--customer-color, var(--muted)) 8%, transparent);
+  }
   .run .t {
     font-weight: 600;
     white-space: nowrap;
@@ -4720,6 +4793,20 @@
       transparent 4px 8px
     );
   }
+  /* A day before the edit lock (#331): the lane's not-allowed surface for
+   * new Time entries. Above the hatching and the bookable spans, under the
+   * Time entries, whose parts stay clickable for their details. */
+  .edit-lock {
+    position: absolute;
+    inset-block: 0;
+    z-index: 1;
+    cursor: not-allowed;
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--muted) 7%, transparent) 0 4px,
+      transparent 4px 8px
+    );
+  }
   .ev .check {
     margin-right: 4px;
     color: var(--accent);
@@ -4751,6 +4838,11 @@
   /* The Time entries view keeps the lane's own width, tinted by Customer. */
   .grid.entries .lane.colored .run {
     border: 2px solid var(--customer-color);
+  }
+  /* A locked entry keeps its dashed edge there too (#331), color and
+   * width from the tint above. */
+  .grid.entries .lane.colored .run.locked {
+    border-style: dashed;
   }
   .entry h2 {
     margin: 0 0 0.25rem;

@@ -284,6 +284,146 @@ test('a Time entry shorter than 30 minutes stays one compact line and still open
   expect(await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })).toBeTruthy()
 })
 
+test('a Time entry before the edit lock is marked uneditable, and one after it is not', async () => {
+  const after: TimeEntryView = {
+    ...mockups,
+    id: 3,
+    start: '2026-12-16T08:00:00Z',
+    end: '2026-12-16T09:00:00Z',
+    text: 'After',
+  }
+  serve({ tracker: { ...ada, editLock: '2026-12-15' }, entries: [mockups, after] })
+  render(WeekView, { zone: 'UTC' })
+
+  const [before, editable] = await screen.findAllByRole('button', { name: /Acme · Website/ })
+  expect(before.classList.contains('locked')).toBe(true)
+  expect(editable.classList.contains('locked')).toBe(false)
+  // The lock is said, not only shown: in the name, the marker and the hint.
+  expect(before.getAttribute('aria-label')).toContain('locked by the edit lock')
+  expect(before.getAttribute('aria-label')).toContain('2026-12-15')
+  expect(before.querySelector('[aria-label="Locked by the edit lock"]')?.textContent).toBe('🔒')
+  expect(before.title).toContain('2026-12-15')
+  // Still a button: the pointer, not not-allowed, since it opens details.
+  expect(getComputedStyle(before).cursor).toBe('pointer')
+  expect(editable.getAttribute('aria-label')).not.toContain('locked')
+  expect(editable.querySelector('[aria-label="Locked by the edit lock"]')).toBeNull()
+
+  // Still readable: the read-only editor opens with the reason.
+  await fireEvent.click(before)
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(dialog.textContent).toContain('before the edit lock')
+})
+
+test('a merged run marks only the parts before the edit lock', async () => {
+  const overnight: TimeEntryView = {
+    ...mockups,
+    id: 4,
+    start: '2026-12-14T23:00:00Z',
+    end: '2026-12-15T01:00:00Z',
+    text: 'Overnight',
+  }
+  const next: TimeEntryView = {
+    ...mockups,
+    id: 5,
+    start: '2026-12-15T01:00:00Z',
+    end: '2026-12-15T02:00:00Z',
+    text: 'Next',
+  }
+  serve({ tracker: { ...ada, editLock: '2026-12-15' }, entries: [overnight, next] })
+  render(WeekView, { zone: 'UTC' })
+
+  const overnightParts = await screen.findAllByRole('button', { name: /Overnight/ })
+  const editable = screen.getByRole('button', { name: /Next/ })
+  // The overnight entry started on the 14th, so its part drawn on the
+  // 15th is locked too, even though it shares a run with the editable one.
+  const merged = overnightParts.find((part) => part.closest('.lane') === editable.closest('.lane'))
+  expect(merged?.classList.contains('locked')).toBe(true)
+  expect(editable.classList.contains('locked')).toBe(false)
+})
+
+test('a short Time entry before the edit lock still carries the marker', async () => {
+  serve({
+    tracker: { ...ada, editLock: '2026-12-15' },
+    entries: [{ ...mockups, end: '2026-12-14T08:20:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const part = await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(part.classList.contains('short')).toBe(true)
+  expect(part.classList.contains('locked')).toBe(true)
+  expect(part.querySelector('[aria-label="Locked by the edit lock"]')).toBeTruthy()
+})
+
+test.each([
+  ['no edit lock', ada],
+  ['a tracker that needs login', { ...ada, needsLogin: true, editLock: '2026-12-15' }],
+])('no lock mark with %s', async (_state, tracker: TimeTrackerStatus) => {
+  serve({ tracker, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const part = await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(part.classList.contains('locked')).toBe(false)
+  expect(part.querySelector('[aria-label="Locked by the edit lock"]')).toBeNull()
+  expect(document.querySelector('.edit-lock')).toBeNull()
+})
+
+test('a day before the edit lock locks the lane against new Time entries', async () => {
+  serve({ tracker: { ...ada, editLock: '2026-12-15' }, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const overlay = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>('.edit-lock')
+    expect(found).not.toBeNull()
+    return found!
+  })
+  expect(overlay.title).toContain('2026-12-15')
+  expect(getComputedStyle(overlay).cursor).toBe('not-allowed')
+
+  // A press on the locked surface starts no booking.
+  await fireEvent.pointerDown(overlay, { button: 0, clientX: 10, clientY: 10, pointerId: 1 })
+  await fireEvent.pointerUp(overlay, { button: 0, clientX: 10, clientY: 10, pointerId: 1 })
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  // The Time entry drawn above it still opens its read-only details.
+  await fireEvent.click(screen.getByRole('button', { name: /Acme · Website/ }))
+  expect(await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })).toBeTruthy()
+})
+
+test('a locked day offers no booking from its not-tracked span', async () => {
+  serve({
+    tracker: { ...ada, editLock: '2026-12-15' },
+    entries: [mockups],
+    occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const button = (await screen.findByText('not tracked')).closest('button')!
+  expect(button.disabled).toBe(true)
+  expect(button.title).toContain('2026-12-15')
+})
+
+test('a locked colored entry keeps its dashed border in the Time entries view', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({ tracker: { ...ada, editLock: '2026-12-15' }, entries: [{ ...mockups, colorCode: 3 }] })
+  render(WeekView, { zone: 'UTC' })
+
+  const part = await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(part.closest('.lane')?.classList.contains('colored')).toBe(true)
+  expect(getComputedStyle(part).borderStyle).toBe('dashed')
+})
+
+test('a needs-login tracker opens the editor with the login reason, not a stale lock', async () => {
+  serve({ tracker: { ...ada, needsLogin: true, editLock: '2026-12-15' }, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const part = await screen.findByRole('button', { name: /Acme · Website/ })
+  await fireEvent.click(part)
+  const dialog = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  expect(dialog.textContent).toContain('needs login')
+  expect(dialog.textContent).not.toContain('before the edit lock')
+  expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull()
+})
+
 test('a fold-crossing Time entry shows its wall start and elapsed duration', async () => {
   vi.setSystemTime(new Date('2026-10-21T10:00:00Z'))
   // 02:30 CEST to 03:30 CET on the Sunday the clocks fall back: two hours
