@@ -1250,6 +1250,10 @@
    * the command again) start no second read, and the week shows it busy
    * (#218 review). */
   let bookingManual = $state(false)
+  /** Whether another surface owns the screen while the Calendar read runs:
+   * the booking dialog must never open over or behind one (#218 review). */
+  const anotherSurfaceOpen = () =>
+    !!(tracking || bookingAbsence || editing || palette || laneOpen || absenceOpen || asking)
   /** The palette/shortcut span: the selected day (else today's, else the
    * first shown) at the current time for one hour (#126). Offered in every
    * view mode: booking needs no Time-entry lane to be visible (#218). */
@@ -1290,9 +1294,9 @@
       } finally {
         bookingManual = false
       }
-      // A dialog opened while the read ran owns the screen: do not stack
+      // A surface opened while the read ran owns the screen: do not stack
       // another on top of it (#218 review).
-      if (tracking || bookingAbsence) return
+      if (anotherSurfaceOpen()) return
     }
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
     const selectedSpan = selected ? span(selected) : null
