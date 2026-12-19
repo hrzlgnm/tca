@@ -4683,7 +4683,6 @@
   .run.locked {
     border-style: dashed;
     background: color-mix(in srgb, var(--customer-color, var(--muted)) 8%, transparent);
-    cursor: not-allowed;
   }
   .run .t {
     font-weight: 600;

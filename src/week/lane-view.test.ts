@@ -302,6 +302,8 @@ test('a Time entry before the edit lock is marked uneditable, and one after it i
   expect(before.getAttribute('aria-label')).toContain('locked by the edit lock')
   expect(before.querySelector('[aria-label="Locked by the edit lock"]')?.textContent).toBe('🔒')
   expect(before.title).toContain('2026-12-15')
+  // Still a button: the pointer, not not-allowed, since it opens details.
+  expect(getComputedStyle(before).cursor).toBe('pointer')
   expect(editable.getAttribute('aria-label')).not.toContain('locked')
   expect(editable.querySelector('[aria-label="Locked by the edit lock"]')).toBeNull()
 
