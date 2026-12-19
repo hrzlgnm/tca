@@ -1422,6 +1422,31 @@ test('re-adding the seeded Default Reminder does not mark the Reminders as touch
   )
 })
 
+test('a second new Event in the same popover starts fresh', async () => {
+  serve([], {
+    list_calendars: () => [{ ...calendars[0], defaultReminder: 15 }, { ...calendars[1] }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const grid = sizeGrid()
+  await drag(grid, point(3, 13), point(3, 14))
+  let popover = await screen.findByRole('dialog', { name: 'New Event' })
+  await fireEvent.input(within(popover).getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'First' },
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: '15 min' }))
+
+  // Another slot opens another new Event in the same popover position.
+  await drag(grid, point(4, 15), point(4, 16))
+  popover = await screen.findByRole('dialog', { name: 'New Event' })
+  expect((within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement).value).toBe(
+    '',
+  )
+  expect(within(popover).getByRole('button', { name: '15 min' }).getAttribute('aria-pressed')).toBe(
+    'true',
+  )
+})
+
 test('quick create carries the Calendar Default Reminder', async () => {
   const sent = serve([], {
     list_calendars: () => [{ ...calendars[0], defaultReminder: 20 }, { ...calendars[1] }],

@@ -638,6 +638,25 @@ test('a Default Reminder saves for its Calendar and Clear sends none', async () 
   await vi.waitFor(() =>
     expect(screen.queryByRole('button', { name: 'Clear Default Reminder for Work' })).toBeNull(),
   )
+  // The button unmounted: focus stays in the field it belonged to.
+  await vi.waitFor(() => expect(document.activeElement).toBe(field))
+})
+
+test('a refused Clear restores the stored Default Reminder', async () => {
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [calendarRow({ defaultReminder: 15 })],
+    set_calendar_default_reminder: () => {
+      throw { kind: 'readOnly', message: 'that Calendar is gone', tried: [] }
+    },
+  })
+  render(Accounts)
+
+  const field = (await screen.findByLabelText('Default Reminder for Work')) as HTMLInputElement
+  expect(field.value).toBe('15')
+  await fireEvent.click(screen.getByRole('button', { name: 'Clear Default Reminder for Work' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('gone')
+  await vi.waitFor(() => expect(field.value).toBe('15'))
 })
 
 test('a Default Reminder the core refuses is reported', async () => {

@@ -540,6 +540,18 @@ test('a pending category-colour read still applies after a cached week switch', 
   )
 })
 
+test('a cached week switch re-reads the Calendars', async () => {
+  let listed = [{ ...calendars[0] }, { ...calendars[1] }]
+  const { queries } = serve(() => [], { list_calendars: () => listed })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await vi.waitFor(() => expect(queries).toHaveLength(2))
+
+  listed = [{ ...calendars[0], name: 'Renamed' }, { ...calendars[1] }]
+  await fireEvent.keyDown(window, { key: 'l' })
+  expect(await screen.findByRole('button', { name: 'Renamed' })).toBeTruthy()
+})
+
 test('a cached week switch re-reads the category colours', async () => {
   let colors = [{ name: 'Work', color: '#ff0000' }]
   serve(

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import AccountsLoading from './AccountsLoading.svelte'
   import {
     addAccount,
@@ -296,9 +296,25 @@
     // the command runs is newer and stays.
     const submitted = defaultReminders[calendar.id] ?? ''
     return run(async () => {
-      await setCalendarDefaultReminder(calendar.id, null)
+      try {
+        await setCalendarDefaultReminder(calendar.id, null)
+      } catch (err) {
+        // As with Save: a refusal leaves the store as it was, so show that.
+        await refresh()
+        if ((defaultReminders[calendar.id] ?? '') === submitted) {
+          const stored = calendars.find((one) => one.id === calendar.id)?.defaultReminder
+          defaultReminders[calendar.id] = stored == null ? '' : String(stored)
+        }
+        throw err
+      }
       if ((defaultReminders[calendar.id] ?? '') === submitted) defaultReminders[calendar.id] = ''
       await refresh()
+      // The Clear button unmounted with the value: keep keyboard users in
+      // the field it belonged to instead of dropping them on the page.
+      await tick()
+      if (document.activeElement === document.body) {
+        document.getElementById(`default-reminder-${calendar.id}`)?.focus()
+      }
     })
   }
 
@@ -490,6 +506,7 @@
                     onsubmit={(e) => (e.preventDefault(), saveDefaultReminder(calendar))}
                   >
                     <input
+                      id={`default-reminder-${calendar.id}`}
                       type="number"
                       aria-label={`Default Reminder for ${calendar.name}`}
                       aria-describedby={`default-reminder-summary-${calendar.id}`}

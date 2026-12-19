@@ -553,6 +553,15 @@
         timeEntries: entriesInWeek(cached.range.timeEntries ?? [], week, zone),
         absences: absencesInWeek(cached.range.absences ?? [], week),
       })
+      // The paint needs no round trip, but the Calendars may have changed
+      // since the preload: read them behind it, without disturbing the week.
+      void listCalendars()
+        .then((listed) => {
+          if (current !== loads || epoch !== loginEpoch) return
+          calendars = listed
+          calendarsLoaded = true
+        })
+        .catch(() => {})
       return
     }
     weekLoading = true
@@ -3906,7 +3915,7 @@
   {/if}
 
   {#if editing}
-    {#key editing.occurrence ? key(editing.occurrence) : 'new'}
+    {#key editing.occurrence ? key(editing.occurrence) : editing.draft}
       <EventPopover
         anchor={anchorOf}
         occurrence={editing.occurrence}
