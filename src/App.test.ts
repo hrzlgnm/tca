@@ -48,6 +48,8 @@ function serve(accounts: unknown[], more: Record<string, () => unknown> = {}) {
           return []
         case 'get_clockodo_status':
           return null
+        case 'startup_reminders_ready':
+          return true
         case 'get_time_customer_colors':
           return []
         case 'refresh_time_entries':
@@ -88,7 +90,7 @@ test.each([
     },
   })
   render(App)
-  expect(screen.getByRole('status').textContent).toBe('Loading…')
+  expect(screen.getByRole('status').textContent).toBe('Loading accounts and reminders…')
   await vi.waitFor(() => expect(reply).toBeDefined())
   reply?.(accounts)
   if (accounts.length) {
@@ -96,7 +98,96 @@ test.each([
   } else {
     expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
   }
-  await vi.waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
+  await vi.waitFor(() => expect(screen.queryByText('Loading accounts and reminders…')).toBeNull())
+})
+
+test.each([{ first: 'Accounts' }, { first: 'Reminders' }])(
+  'startup stays on loading until both settle, $first first',
+  async ({ first }) => {
+    let replies: Record<'accounts' | 'reminders', ((value: unknown) => void) | undefined> = {
+      accounts: undefined,
+      reminders: undefined,
+    }
+    serve([account], {
+      list_accounts: () => new Promise((resolve) => (replies.accounts = resolve)),
+      startup_reminders_ready: () => new Promise((resolve) => (replies.reminders = resolve)),
+    })
+    render(App)
+    const loading = () => screen.getByRole('status').textContent
+    expect(loading()).toBe('Loading accounts and reminders…')
+    await vi.waitFor(() => expect(replies.accounts).toBeDefined())
+    await vi.waitFor(() => expect(replies.reminders).toBeDefined())
+
+    const settle =
+      first === 'Accounts' ? () => replies.accounts?.([account]) : () => replies.reminders?.(true)
+    settle?.()
+    await new Promise((resolve) => setTimeout(resolve))
+    // Whatever settled first, the screen waits for the other.
+    expect(loading()).toBe('Loading accounts and reminders…')
+    expect(screen.queryByRole('button', { name: /Commands/ })).toBeNull()
+
+    const other =
+      first === 'Accounts' ? () => replies.reminders?.(true) : () => replies.accounts?.([account])
+    other?.()
+    expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
+    await vi.waitFor(() => expect(screen.queryByText('Loading accounts and reminders…')).toBeNull())
+  },
+)
+
+test('with no Account, setup appears only once Reminders settled too', async () => {
+  let reply: ((value: unknown) => void) | undefined
+  serve([], { startup_reminders_ready: () => new Promise((resolve) => (reply = resolve)) })
+  render(App)
+  await vi.waitFor(() => expect(reply).toBeDefined())
+  // The empty Account list and the (absent) Time tracker are in: Reminders still plan.
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.getByRole('status').textContent).toBe('Loading accounts and reminders…')
+  expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull()
+
+  reply?.(true)
+  expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
+})
+
+test('a failed Account read still waits for Reminders, then setup', async () => {
+  let reply: ((value: unknown) => void) | undefined
+  serve([], {
+    list_accounts: () => {
+      throw new Error('unreadable')
+    },
+    startup_reminders_ready: () => new Promise((resolve) => (reply = resolve)),
+  })
+  render(App)
+  await vi.waitFor(() => expect(reply).toBeDefined())
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.getByRole('status').textContent).toBe('Loading accounts and reminders…')
+  expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull()
+
+  reply?.(true)
+  expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
+})
+
+test('a rejected readiness query still opens the app', async () => {
+  serve([account], {
+    startup_reminders_ready: () => {
+      throw new Error('broken signal')
+    },
+  })
+  render(App)
+  expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
+})
+
+test('a readiness event releases startup when the query answered not ready', async () => {
+  const calls = serve([account], { startup_reminders_ready: () => false })
+  render(App)
+  // The listener is registered before the query goes out.
+  await vi.waitFor(() =>
+    expect(calls.some(([cmd]) => cmd === 'startup_reminders_ready')).toBe(true),
+  )
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.getByRole('status').textContent).toBe('Loading accounts and reminders…')
+
+  await emit('startupRemindersReady', null)
+  expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
 })
 
 test('with no Account and no Time tracker, setup is the first screen and offers both', async () => {
@@ -190,7 +281,7 @@ test('with no Account, setup still waits for the Time tracker answer', async () 
   render(App)
   // The empty Account list is in; only the tracker answer can decide now.
   await new Promise((resolve) => setTimeout(resolve))
-  expect(screen.getByText('Loading…')).toBeTruthy()
+  expect(screen.getByText('Loading accounts and reminders…')).toBeTruthy()
   answer(null)
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
 })
@@ -238,11 +329,11 @@ test('first-run setup shows loading until the empty Account list arrives', async
   serve([], { list_accounts: () => new Promise((resolve) => (reply = resolve)) })
   render(App)
   // The startup label waits on this very read (and the tracker's).
-  expect(await screen.findByText('Loading…')).toBeTruthy()
+  expect(await screen.findByText('Loading accounts and reminders…')).toBeTruthy()
   await vi.waitFor(() => expect(reply).toBeDefined())
   reply?.([])
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
-  await vi.waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
+  await vi.waitFor(() => expect(screen.queryByText('Loading accounts and reminders…')).toBeNull())
 })
 
 test('Accounts shows loading until the list arrives each time it opens', async () => {
