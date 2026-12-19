@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import AccountsLoading from './AccountsLoading.svelte'
   import {
     addAccount,
@@ -16,6 +16,7 @@
     removeAccount,
     setCalendarColor,
     setCalendarDefault,
+    setCalendarDefaultReminder,
     setCalendarDisabled,
     setCalendarDisplayName,
     setCategoryColor,
@@ -39,6 +40,9 @@
   // Display name drafts per Calendar, seeded from its stored override the
   // first time the Calendar is listed; a refresh never clobbers typing.
   let displayNames = $state<Record<number, string>>({})
+  // Default Reminder drafts per Calendar, seeded like the Display names: a
+  // refresh never clobbers typing.
+  let defaultReminders = $state<Record<number, string>>({})
   let address = $state('')
   let username = $state('')
   let usernameEdited = $state(false)
@@ -88,6 +92,10 @@
       for (const calendar of listedCalendars.value) {
         if (!(calendar.id in displayNames)) {
           displayNames[calendar.id] = calendar.displayNameOverride ?? ''
+        }
+        if (!(calendar.id in defaultReminders)) {
+          defaultReminders[calendar.id] =
+            calendar.defaultReminder === null ? '' : String(calendar.defaultReminder)
         }
       }
     }
@@ -230,6 +238,85 @@
       }
       await refresh()
     })
+
+  /** What a Default Reminder offset reads as, in plain words. */
+  function reminderSummary(value: string): string {
+    const text = value.trim()
+    if (text === '') return 'No default'
+    const minutes = Number(text)
+    if (!Number.isInteger(minutes)) return 'Whole minutes only'
+    if (minutes === 0) return 'At start'
+    let rest = Math.abs(minutes)
+    const days = Math.floor(rest / 1440)
+    rest %= 1440
+    const hours = Math.floor(rest / 60)
+    rest %= 60
+    const parts: string[] = []
+    if (days) parts.push(`${days} day${days === 1 ? '' : 's'}`)
+    if (hours) parts.push(`${hours} h`)
+    if (rest) parts.push(`${rest} min`)
+    return `${parts.join(' ')} ${minutes > 0 ? 'before' : 'after'} start`
+  }
+
+  const saveDefaultReminder = (calendar: CalendarView) =>
+    run(async () => {
+      const raw = (defaultReminders[calendar.id] ?? '').trim()
+      const minutes = raw === '' ? null : Number(raw)
+      // The core owns the range; a non-integer would otherwise cross the
+      // bridge as null and silently clear instead of being refused.
+      if (minutes !== null && !Number.isInteger(minutes)) {
+        throw {
+          kind: 'validation',
+          message: 'A Default Reminder must be whole minutes',
+          tried: [],
+        }
+      }
+      try {
+        await setCalendarDefaultReminder(calendar.id, minutes)
+      } catch (err) {
+        // A refusal leaves the store as it was, but an overlapping save may
+        // have stored a newer value than this row was captured with: read
+        // the list again before putting its value back, unless typing
+        // continued meanwhile.
+        await refresh()
+        if ((defaultReminders[calendar.id] ?? '').trim() === raw) {
+          const stored = calendars.find((one) => one.id === calendar.id)?.defaultReminder
+          defaultReminders[calendar.id] = stored == null ? '' : String(stored)
+        }
+        throw err
+      }
+      if ((defaultReminders[calendar.id] ?? '').trim() === raw) {
+        defaultReminders[calendar.id] = minutes === null ? '' : String(minutes)
+      }
+      await refresh()
+    })
+
+  const clearDefaultReminder = (calendar: CalendarView) => {
+    // What the field held when Clear was pressed: typing that starts while
+    // the command runs is newer and stays.
+    const submitted = defaultReminders[calendar.id] ?? ''
+    return run(async () => {
+      try {
+        await setCalendarDefaultReminder(calendar.id, null)
+      } catch (err) {
+        // As with Save: a refusal leaves the store as it was, so show that.
+        await refresh()
+        if ((defaultReminders[calendar.id] ?? '') === submitted) {
+          const stored = calendars.find((one) => one.id === calendar.id)?.defaultReminder
+          defaultReminders[calendar.id] = stored == null ? '' : String(stored)
+        }
+        throw err
+      }
+      if ((defaultReminders[calendar.id] ?? '') === submitted) defaultReminders[calendar.id] = ''
+      await refresh()
+      // The Clear button unmounted with the value: keep keyboard users in
+      // the field it belonged to instead of dropping them on the page.
+      await tick()
+      if (document.activeElement === document.body) {
+        document.getElementById(`default-reminder-${calendar.id}`)?.focus()
+      }
+    })
+  }
 
   // One default Calendar for new Events (#238), shared by every Account's
   // list: choosing another replaces it. Disabled, read-only or hidden
@@ -414,6 +501,36 @@
                       <button type="submit">Save</button>
                     </form>
                   </div>
+                  <form
+                    class="row reminder-default"
+                    onsubmit={(e) => (e.preventDefault(), saveDefaultReminder(calendar))}
+                  >
+                    <input
+                      id={`default-reminder-${calendar.id}`}
+                      type="number"
+                      aria-label={`Default Reminder for ${calendar.name}`}
+                      aria-describedby={`default-reminder-summary-${calendar.id}`}
+                      placeholder="No default"
+                      value={defaultReminders[calendar.id] ?? ''}
+                      oninput={(event) =>
+                        (defaultReminders[calendar.id] = event.currentTarget.value)}
+                    />
+                    <span id={`default-reminder-summary-${calendar.id}`}>
+                      {reminderSummary(defaultReminders[calendar.id] ?? '')}
+                    </span>
+                    <button type="submit" aria-label={`Save Default Reminder for ${calendar.name}`}>
+                      Save reminder
+                    </button>
+                    {#if calendar.defaultReminder !== null}
+                      <button
+                        type="button"
+                        aria-label={`Clear Default Reminder for ${calendar.name}`}
+                        onclick={() => clearDefaultReminder(calendar)}
+                      >
+                        Clear
+                      </button>
+                    {/if}
+                  </form>
                   <label class="row">
                     <input
                       type="radio"
@@ -826,6 +943,11 @@
   }
   .accounts.compact .calendar form.row {
     flex: 1;
+  }
+  /* Four items (field, summary, Save, Clear) do not fit one compact line:
+     wrapping keeps the field readable instead of squeezing it to nothing. */
+  .accounts.compact .calendar form.reminder-default {
+    flex-wrap: wrap;
   }
   .accounts.compact .calendar form.row input {
     min-width: 0;

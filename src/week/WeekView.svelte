@@ -124,6 +124,7 @@
   import Palette, { type Command } from './Palette.svelte'
   import Popover from './Popover.svelte'
   import { parseQuick } from './quick'
+  import { startingReminders } from './default-reminder'
   import { CLASS_LABEL, CLASS_SYMBOL, classMark } from './event-class'
   import ScopePrompt from './ScopePrompt.svelte'
   import Spinner from '../Spinner.svelte'
@@ -552,11 +553,21 @@
         timeEntries: entriesInWeek(cached.range.timeEntries ?? [], week, zone),
         absences: absencesInWeek(cached.range.absences ?? [], week),
       })
+      // The paint needs no round trip, but the Calendars may have changed
+      // since the preload: read them behind it, without disturbing the week.
+      void listCalendars()
+        .then((listed) => {
+          if (current !== loads || epoch !== loginEpoch) return
+          calendars = listed
+          calendarsLoaded = true
+        })
+        .catch(() => {})
       return
     }
     weekLoading = true
+    let listed: CalendarView[] | null = null
     try {
-      const listed = await listCalendars()
+      listed = await listCalendars()
       const range = await getRange({
         fromDate: week[0],
         toDate: week[6],
@@ -570,6 +581,13 @@
       paint(range)
       void preloadMonth(anchor)
     } catch (err) {
+      // The Calendars still land when the range read fails: a preference
+      // saved in Accounts must reach the next new Event, not wait for a
+      // successful week query.
+      if (listed && current === loads && epoch === loginEpoch) {
+        calendars = listed
+        calendarsLoaded = true
+      }
       if (current === loads) error = apiError(err).message
     } finally {
       // Only the newest read owns the indicator: an overtaken answer must
@@ -1626,6 +1644,7 @@
     opening++
     saveError = null
     select(null)
+    const target = chosen ? calendarId! : defaultCalendars[0].id
     editing = {
       occurrence: null,
       detail: null,
@@ -1637,7 +1656,8 @@
         class: 'public',
         start,
         end,
-        calendarId: chosen ? calendarId! : defaultCalendars[0].id,
+        reminders: startingReminders(calendars, target),
+        calendarId: target,
       },
     }
     // The ghost card is drawn after this tick.
@@ -2633,7 +2653,8 @@
           ghost = null
           return say('Add an Account first')
         }
-        const event = { ...draft, calendarId }
+        const reminders = startingReminders(calendars, calendarId)
+        const event = { ...draft, calendarId, ...(reminders.length ? { reminders } : {}) }
         // The draft's preview becomes a create's own, held until the core
         // answers (#221, #241 review).
         const mine = --operationKey
@@ -3894,7 +3915,7 @@
   {/if}
 
   {#if editing}
-    {#key editing.occurrence ? key(editing.occurrence) : 'new'}
+    {#key editing.occurrence ? key(editing.occurrence) : editing.draft}
       <EventPopover
         anchor={anchorOf}
         occurrence={editing.occurrence}
