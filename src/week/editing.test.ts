@@ -3664,10 +3664,13 @@ test('a new Event can repeat weekly, and the rule goes into the create call', as
   const repeat = within(popover).getByRole('combobox', { name: 'Repeat' })
   expect(repeat.textContent).toContain('Does not repeat')
   await choose(popover, 'Repeat', 'Weekly')
-  // The start's weekday is preselected; Friday is added.
-  expect(within(popover).getByRole('button', { name: 'Thu' }).getAttribute('aria-pressed')).toBe(
-    'true',
-  )
+  // Nothing is picked yet: no day is chosen, and the hint names the
+  // start's day the save would use.
+  const thu = within(popover).getByRole('button', { name: 'Thu' })
+  expect(thu.getAttribute('aria-pressed')).toBe('false')
+  expect(within(popover).getByText(/day follows the start: Thu/)).toBeTruthy()
+  expect(within(popover).queryByText(/keeps the Series' day/)).toBeNull()
+  await fireEvent.click(thu)
   await fireEvent.click(within(popover).getByRole('button', { name: 'Fri' }))
   await choose(popover, 'Ends', 'After a number of times')
   await fireEvent.input(within(popover).getByLabelText('Repeat times'), {
@@ -3741,6 +3744,127 @@ test('a Series repeat change asks only this-and-following or all, and sends the 
       ],
     ]),
   )
+})
+
+/** Opens a weekly Series on a Wednesday, optionally picks a day, bumps the
+ * interval and saves at `scope`: the weekday list is what the assertions
+ * inspect. */
+async function saveWeekly(
+  scope: 'all' | 'thisAndFollowing',
+  {
+    editableWeekdays,
+    pick,
+    bumpInterval = true,
+  }: { editableWeekdays?: number[]; pick?: string; bumpInterval?: boolean } = {},
+) {
+  const wednesday = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  const sent = serve([wednesday], {
+    get_occurrence: () =>
+      detailOf(wednesday, {
+        recurrence: {
+          editable: {
+            freq: 'weekly',
+            interval: 1,
+            ...(editableWeekdays ? { weekdays: editableWeekdays } : {}),
+            end: { kind: 'never' },
+          },
+          summary: 'Weekly',
+        },
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly/ })
+  const popover = await openFirst('Weekly')
+  await waitFor(() =>
+    expect(within(popover).getByRole('combobox', { name: 'Repeat' }).textContent).toContain(
+      'Weekly',
+    ),
+  )
+  // The day is only hinted: the scope decides the real one.
+  const wed = within(popover).getByRole('button', { name: 'Wed' })
+  expect(wed.getAttribute('aria-pressed')).toBe(editableWeekdays?.includes(3) ? 'true' : 'false')
+  if (editableWeekdays) {
+    expect(within(popover).queryByText(/The day follows the scope/)).toBeNull()
+  } else {
+    expect(within(popover).getByText(/The day follows the scope/)).toBeTruthy()
+  }
+  if (pick) await fireEvent.click(within(popover).getByRole('button', { name: pick }))
+  if (bumpInterval) {
+    await fireEvent.input(within(popover).getByRole('spinbutton', { name: 'Repeat every' }), {
+      target: { value: '2' },
+    })
+  }
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  const prompt = await screen.findByRole('listbox', { name: /Save changes/ })
+  if (scope === 'all') await fireEvent.click(within(prompt).getByRole('option', { name: /All/ }))
+  else await fireEvent.keyDown(prompt, { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  return sent[0][1]
+}
+
+test('an untouched weekly day is left to the core and resolved by scope', async () => {
+  const saved = await saveWeekly('all')
+  expect((saved.fields as EventFields).recurrence).toEqual({
+    action: 'set',
+    rule: { freq: 'weekly', interval: 2, end: { kind: 'never' } },
+  })
+  expect(saved.scope).toBe('all')
+})
+
+test('an untouched weekly day saved for this and following is also left to the core', async () => {
+  const saved = await saveWeekly('thisAndFollowing')
+  expect((saved.fields as EventFields).recurrence).toEqual({
+    action: 'set',
+    rule: { freq: 'weekly', interval: 2, end: { kind: 'never' } },
+  })
+  expect(saved.scope).toBe('thisAndFollowing')
+})
+
+test('weekdays of a loaded rule are sent unchanged', async () => {
+  const saved = await saveWeekly('all', { editableWeekdays: [1, 3] })
+  expect((saved.fields as EventFields).recurrence).toEqual({
+    action: 'set',
+    rule: { freq: 'weekly', interval: 2, weekdays: [1, 3], end: { kind: 'never' } },
+  })
+})
+
+test('picking only the start weekday still sends it', async () => {
+  // The loaded rule has no weekday list; picking the day it already
+  // implies is an explicit choice the change check must not swallow.
+  const saved = await saveWeekly('all', { pick: 'Wed', bumpInterval: false })
+  expect((saved.fields as EventFields).recurrence).toEqual({
+    action: 'set',
+    rule: { freq: 'weekly', interval: 1, weekdays: [3], end: { kind: 'never' } },
+  })
+})
+
+test('refusing to clear the last weekday is announced as a status', async () => {
+  const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  serve([weekly], {
+    get_occurrence: () =>
+      detailOf(weekly, {
+        recurrence: {
+          editable: { freq: 'weekly', interval: 1, weekdays: [3], end: { kind: 'never' } },
+          summary: 'Weekly',
+        },
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly/ })
+  const popover = await openFirst('Weekly')
+  await waitFor(() =>
+    expect(within(popover).getByRole('combobox', { name: 'Repeat' }).textContent).toContain(
+      'Weekly',
+    ),
+  )
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Wed' }))
+  expect(within(popover).getByRole('status').textContent).toContain('Pick another day first')
 })
 
 test('a custom rule shows its summary and can be replaced or removed', async () => {
