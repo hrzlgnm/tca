@@ -4852,8 +4852,11 @@ fn now_ms() -> i64 {
 }
 
 /// How far back and ahead the Reminder projection is materialised (#265):
-/// the planner's startup catch-up spans a year, and ticks look ahead.
-const REMINDER_RETENTION: i64 = 366 * 86_400;
+/// the planner's startup catch-up spans a year, and ticks look ahead. The
+/// retention keeps a day past that catch-up, so the exact-edge window it
+/// asks for (computed a moment before the query) stays inside it instead of
+/// falling back to expanding every Event.
+const REMINDER_RETENTION: i64 = 367 * 86_400;
 const REMINDER_HORIZON: i64 = 366 * 86_400;
 
 /// How many resources one read rebuilds: enough to make progress on a bulk
@@ -5345,6 +5348,32 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             .unwrap()
             .expect("the projection answers");
         assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn the_projection_answers_the_startup_catch_up_window() {
+        // The planner asks for exactly the last 366 days at startup, a
+        // moment before the query runs: that window must stay inside the
+        // retention, or every startup expands the whole store instead.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_with(&dir.path().join("tca.db"), MIGRATIONS).unwrap();
+        let now = Timestamp::now();
+        let from = now - jiff::SignedDuration::from_secs(366 * 86_400);
+        let zone = TimeZone::UTC;
+        assert!(
+            store
+                .reminder_projection(from, now, &zone)
+                .unwrap()
+                .is_some()
+        );
+        // Further back is still outside: the retention keeps bounding it.
+        let older = from - jiff::SignedDuration::from_secs(2 * 86_400);
+        assert!(
+            store
+                .reminder_projection(older, now, &zone)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
