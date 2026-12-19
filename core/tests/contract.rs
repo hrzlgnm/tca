@@ -5124,10 +5124,10 @@ fn this_and_following_rule_edit_bounds_the_head_and_repeats_the_tail_anew() {
     assert_eq!(titles.len(), 4, "{titles:?}");
 }
 
-#[test]
-fn an_untouched_weekly_edit_keeps_the_primarys_day_for_all() {
+/// The Sunday extra date of `mixed_series`, re-ruled weekly with no
+/// weekday list at `scope`: the core resolves the day.
+fn mixed_weekly(scope: Scope) -> Fixture {
     let mut f = mixed_series();
-    // The Sunday extra date: its own day is not the Primary's Tuesday.
     let occurrence = id(f.cal, "mixed@tca", Some("20261220T100000Z"));
     contract::update_event(
         &mut f.store,
@@ -5138,10 +5138,17 @@ fn an_untouched_weekly_edit_keeps_the_primarys_day_for_all() {
             None,
             RecurrenceEnd::Never,
         )),
-        Scope::All,
+        scope,
         "UTC",
     )
     .unwrap();
+    f
+}
+
+#[test]
+fn an_untouched_weekly_edit_keeps_the_primarys_day_for_all() {
+    // The Sunday extra date: its own day is not the Primary's Tuesday.
+    let f = mixed_weekly(Scope::All);
     let raw = raw_of(&f, "mixed@tca");
     assert!(
         raw.contains("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TU\r\n"),
@@ -5151,21 +5158,7 @@ fn an_untouched_weekly_edit_keeps_the_primarys_day_for_all() {
 
 #[test]
 fn an_untouched_weekly_edit_takes_the_tails_day_for_this_and_following() {
-    let mut f = mixed_series();
-    let occurrence = id(f.cal, "mixed@tca", Some("20261220T100000Z"));
-    contract::update_event(
-        &mut f.store,
-        &occurrence,
-        &repeat_fields(repeat(
-            RecurrenceFrequency::Weekly,
-            2,
-            None,
-            RecurrenceEnd::Never,
-        )),
-        Scope::ThisAndFollowing,
-        "UTC",
-    )
-    .unwrap();
+    let f = mixed_weekly(Scope::ThisAndFollowing);
     let tail = f
         .store
         .local_events()

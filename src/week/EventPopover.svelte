@@ -257,7 +257,11 @@
       : null,
   )
 
-  const shownWeekdays = $derived(repeatWeekdaysTouched ? repeatWeekdays : [startWeekday])
+  /** The days the user picked; undefined while the scope still decides. */
+  const pickedWeekdays = $derived(repeatWeekdaysTouched ? repeatWeekdays : undefined)
+  /** The untouched weekly hint: only a Series has a scope to resolve it. */
+  const weekdayHint = $derived(occurrence?.isSeries === true && pickedWeekdays === undefined)
+  const weekdayDefaultId = 'weekday-default'
   function isoWeekday(date: string): number {
     const at = new Date(`${date}T00:00:00Z`)
     const sundayBased = at.getUTCDay()
@@ -289,8 +293,8 @@
       // An untouched weekday list is left out: the core then takes the
       // scope's day, the Primary's for All or the tail's for This and
       // following. Only days the user picked are sent.
-      ...(repeatFreq === 'weekly' && repeatWeekdaysTouched
-        ? { weekdays: [...repeatWeekdays].sort((a, b) => a - b) }
+      ...(repeatFreq === 'weekly' && pickedWeekdays
+        ? { weekdays: [...pickedWeekdays].sort((a, b) => a - b) }
         : {}),
       end,
     }
@@ -318,8 +322,8 @@
             ? 'Monthly'
             : 'Yearly'
     let text = repeatInterval > 1 ? `Every ${repeatInterval} ${repeatUnit}s` : label
-    if (repeatFreq === 'weekly' && repeatWeekdaysTouched) {
-      text += ` on ${shownWeekdays.map(weekdayName).join(', ')}`
+    if (repeatFreq === 'weekly' && pickedWeekdays) {
+      text += ` on ${pickedWeekdays.map(weekdayName).join(', ')}`
     }
     if (repeatEnd === 'count') {
       text += Number.isFinite(repeatCount) ? `, ${repeatCount} times` : ', a number of times'
@@ -339,7 +343,9 @@
     })
   }
   function toggleWeekday(iso: number) {
-    const days = new Set(shownWeekdays)
+    // The untouched default is not a choice: the first click starts a
+    // picked set of its own.
+    const days = new Set(pickedWeekdays ?? [])
     if (days.has(iso)) {
       // Never leave a weekly rule with no day at all: RFC 5545 would then
       // fall back to the start's weekday, silently ignoring the choice.
@@ -466,6 +472,12 @@
     return null
   })
   let asking = $state<Saved | null>(null)
+  /** What the weekday group reads out: its error, and the untouched hint. */
+  const weekdaysDescribedBy = $derived(
+    [repeatError === 'weekdays' ? errorId : null, weekdayHint ? weekdayDefaultId : null]
+      .filter(Boolean)
+      .join(' ') || undefined,
+  )
   /** Which scopes the save may reach: a repeat change belongs to the
    * Series, so it never offers "this one"; at the first Occurrence only
    * "all" differs from "this and following". */
@@ -1296,27 +1308,28 @@
               class="weekdays"
               role="group"
               aria-label="Repeat on"
-              aria-describedby={repeatError === 'weekdays' ? errorId : undefined}
+              aria-describedby={weekdaysDescribedBy}
             >
               {#each WEEKDAYS as weekday (weekday.iso)}
                 <button
                   type="button"
                   class="pill"
-                  class:chosen={repeatWeekdaysTouched && shownWeekdays.includes(weekday.iso)}
-                  class:default={!repeatWeekdaysTouched && weekday.iso === startWeekday}
-                  aria-pressed={repeatWeekdaysTouched
-                    ? shownWeekdays.includes(weekday.iso)
-                    : undefined}
+                  class:chosen={pickedWeekdays?.includes(weekday.iso) ?? false}
+                  aria-pressed={pickedWeekdays?.includes(weekday.iso) ?? false}
                   onclick={() => toggleWeekday(weekday.iso)}
                 >
                   {weekday.short}
                 </button>
               {/each}
             </div>
-            {#if !repeatWeekdaysTouched}
-              <p class="repeat-note">
-                The day follows the scope: All keeps the Series' day, This and following uses this
-                occurrence's.
+            {#if weekdayHint}
+              <p id={weekdayDefaultId} class="repeat-note">
+                {#if occurrence?.isFirst}
+                  Untouched, the day stays the Series' day.
+                {:else}
+                  The day follows the scope: All keeps the Series' day, This and following uses this
+                  occurrence's day.
+                {/if}
               </p>
             {/if}
             {#if weekdayNote}<p class="repeat-note">{weekdayNote}</p>{/if}
@@ -1649,13 +1662,6 @@
   .pill.chosen {
     border-color: var(--accent);
     background: color-mix(in srgb, var(--accent) 14%, transparent);
-  }
-  /* The untouched weekly day: the scope decides it, so it is only
-   * hinted, never shown as a picked day. */
-  .pill.default {
-    border-style: dashed;
-    border-color: var(--accent);
-    color: var(--muted);
   }
   .pill:focus-visible {
     outline: 2px solid var(--accent);

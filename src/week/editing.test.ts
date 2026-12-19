@@ -3664,12 +3664,12 @@ test('a new Event can repeat weekly, and the rule goes into the create call', as
   const repeat = within(popover).getByRole('combobox', { name: 'Repeat' })
   expect(repeat.textContent).toContain('Does not repeat')
   await choose(popover, 'Repeat', 'Weekly')
-  // The start's weekday is only the default the scope resolves: it is
-  // hinted, not shown as a picked day.
+  // Nothing is picked yet, and a new Event has no scope to resolve a
+  // default: no day is chosen and no hint shows.
   const thu = within(popover).getByRole('button', { name: 'Thu' })
-  expect(thu.getAttribute('aria-pressed')).toBeNull()
-  expect(thu.classList.contains('default')).toBe(true)
-  expect(within(popover).getByText(/All keeps the Series' day/)).toBeTruthy()
+  expect(thu.getAttribute('aria-pressed')).toBe('false')
+  expect(within(popover).queryByText(/keeps the Series' day/)).toBeNull()
+  await fireEvent.click(thu)
   await fireEvent.click(within(popover).getByRole('button', { name: 'Fri' }))
   await choose(popover, 'Ends', 'After a number of times')
   await fireEvent.input(within(popover).getByLabelText('Repeat times'), {
@@ -3745,7 +3745,9 @@ test('a Series repeat change asks only this-and-following or all, and sends the 
   )
 })
 
-test('an untouched weekly day is left to the core and resolved by scope', async () => {
+/** Opens a weekly Series on a Wednesday, bumps the interval and saves at
+ * `scope`: the untouched weekday list is what the assertions inspect. */
+async function saveUntouchedWeekly(scope: 'all' | 'thisAndFollowing', editableWeekdays?: number[]) {
   const wednesday = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
     id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
     isSeries: true,
@@ -3754,7 +3756,12 @@ test('an untouched weekly day is left to the core and resolved by scope', async 
     get_occurrence: () =>
       detailOf(wednesday, {
         recurrence: {
-          editable: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
+          editable: {
+            freq: 'weekly',
+            interval: 1,
+            ...(editableWeekdays ? { weekdays: editableWeekdays } : {}),
+            end: { kind: 'never' },
+          },
           summary: 'Weekly',
         },
       }),
@@ -3767,60 +3774,49 @@ test('an untouched weekly day is left to the core and resolved by scope', async 
       'Weekly',
     ),
   )
-  // The occurrence's day is only hinted: the scope decides the real one.
+  // The day is only hinted: the scope decides the real one.
   const wed = within(popover).getByRole('button', { name: 'Wed' })
-  expect(wed.getAttribute('aria-pressed')).toBeNull()
-  expect(wed.classList.contains('default')).toBe(true)
+  expect(wed.getAttribute('aria-pressed')).toBe(editableWeekdays?.includes(3) ? 'true' : 'false')
+  if (editableWeekdays) {
+    expect(within(popover).queryByText(/The day follows the scope/)).toBeNull()
+  } else {
+    expect(within(popover).getByText(/The day follows the scope/)).toBeTruthy()
+  }
   await fireEvent.input(within(popover).getByRole('spinbutton', { name: 'Repeat every' }), {
     target: { value: '2' },
   })
   await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
-  const scope = await screen.findByRole('listbox', { name: /Save changes/ })
-  await fireEvent.click(within(scope).getByRole('option', { name: /All/ }))
+  const prompt = await screen.findByRole('listbox', { name: /Save changes/ })
+  if (scope === 'all') await fireEvent.click(within(prompt).getByRole('option', { name: /All/ }))
+  else await fireEvent.keyDown(prompt, { key: 'Enter' })
   await waitFor(() => expect(sent).toHaveLength(1))
-  const fields = sent[0][1].fields as EventFields
-  expect(fields.recurrence).toEqual({
+  return sent[0][1]
+}
+
+test('an untouched weekly day is left to the core and resolved by scope', async () => {
+  const saved = await saveUntouchedWeekly('all')
+  expect((saved.fields as EventFields).recurrence).toEqual({
     action: 'set',
     rule: { freq: 'weekly', interval: 2, end: { kind: 'never' } },
   })
-  expect(sent[0][1].scope).toBe('all')
+  expect(saved.scope).toBe('all')
 })
 
 test('an untouched weekly day saved for this and following is also left to the core', async () => {
-  const wednesday = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
-    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
-    isSeries: true,
-  })
-  const sent = serve([wednesday], {
-    get_occurrence: () =>
-      detailOf(wednesday, {
-        recurrence: {
-          editable: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
-          summary: 'Weekly',
-        },
-      }),
-  })
-  render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('article', { name: /Weekly/ })
-  const popover = await openFirst('Weekly')
-  await waitFor(() =>
-    expect(within(popover).getByRole('combobox', { name: 'Repeat' }).textContent).toContain(
-      'Weekly',
-    ),
-  )
-  await fireEvent.input(within(popover).getByRole('spinbutton', { name: 'Repeat every' }), {
-    target: { value: '2' },
-  })
-  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
-  const scope = await screen.findByRole('listbox', { name: /Save changes/ })
-  await fireEvent.keyDown(scope, { key: 'Enter' })
-  await waitFor(() => expect(sent).toHaveLength(1))
-  const fields = sent[0][1].fields as EventFields
-  expect(fields.recurrence).toEqual({
+  const saved = await saveUntouchedWeekly('thisAndFollowing')
+  expect((saved.fields as EventFields).recurrence).toEqual({
     action: 'set',
     rule: { freq: 'weekly', interval: 2, end: { kind: 'never' } },
   })
-  expect(sent[0][1].scope).toBe('thisAndFollowing')
+  expect(saved.scope).toBe('thisAndFollowing')
+})
+
+test('weekdays of a loaded rule are sent unchanged', async () => {
+  const saved = await saveUntouchedWeekly('all', [1, 3])
+  expect((saved.fields as EventFields).recurrence).toEqual({
+    action: 'set',
+    rule: { freq: 'weekly', interval: 2, weekdays: [1, 3], end: { kind: 'never' } },
+  })
 })
 
 test('a custom rule shows its summary and can be replaced or removed', async () => {
