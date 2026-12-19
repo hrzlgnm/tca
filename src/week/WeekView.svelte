@@ -1359,6 +1359,11 @@
       else say('Tracked in Clockodo')
       return
     }
+    const lock = occurrenceLock(occurrence)
+    if (lock) {
+      say(`Entries before ${lock} are locked by the edit lock`)
+      return
+    }
     tracking = {
       target: { kind: 'event', occurrence },
       anchor: anchor ?? cardElement(occurrence),
@@ -1407,6 +1412,12 @@
     !tracker?.needsLogin && tracker?.editLock && day < tracker.editLock ? tracker.editLock : null
   const entryLock = (entry: TimeEntryView): string | null =>
     lockFor(splitWall(wallAt(entry.start, zone)).day)
+
+  /** The edit lock refusing a new Time entry for `occurrence`, if any. */
+  const occurrenceLock = (occurrence: OccurrenceView): string | null => {
+    const times = span(occurrence)
+    return times ? lockFor(splitWall(times.start).day) : null
+  }
 
   /** Lane days a new Time entry cannot start on, with the lock that refuses
    * them (#331). The lane's surface there is not-allowed; Time entries drawn
@@ -3633,13 +3644,18 @@
             {@const span = item.span}
             {@const box = laneBox(cols[span.day], laneShare)}
             {@const under = spanOccurrence(span)}
+            {@const lock = lockFor(visibleDays[span.day])}
             <button
               type="button"
               class="untracked"
-              class:bookable={!!under}
+              class:bookable={!!under && !lock}
               data-untracked={item.i}
-              title={under ? `Track “${under.title}” in Clockodo` : 'Planned, not tracked'}
-              disabled={!under}
+              title={lock
+                ? `Locked by the edit lock (${lock}): no new Time entries before this day`
+                : under
+                  ? `Track “${under.title}” in Clockodo`
+                  : 'Planned, not tracked'}
+              disabled={!under || !!lock}
               onclick={(event) => under && track(under, event.currentTarget)}
               style="top:{span.start * HOUR}px; height:{(span.end - span.start) *
                 HOUR}px; left:{box.left}%; width:{box.width}%"
@@ -3687,7 +3703,7 @@
                   aria-label="{[part.text, label, run.service]
                     .filter(Boolean)
                     .join(', ')}, {clockText(part.startLabel)}–{clockText(part.endLabel)}{lock
-                    ? ', locked by the edit lock'
+                    ? `, locked by the edit lock (editable from ${lock})`
                     : ''}"
                   title={projected
                     ? 'Booking in Clockodo…'
@@ -4822,6 +4838,11 @@
   /* The Time entries view keeps the lane's own width, tinted by Customer. */
   .grid.entries .lane.colored .run {
     border: 2px solid var(--customer-color);
+  }
+  /* A locked entry keeps its dashed edge there too (#331), color and
+   * width from the tint above. */
+  .grid.entries .lane.colored .run.locked {
+    border-style: dashed;
   }
   .entry h2 {
     margin: 0 0 0.25rem;

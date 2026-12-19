@@ -300,6 +300,7 @@ test('a Time entry before the edit lock is marked uneditable, and one after it i
   expect(editable.classList.contains('locked')).toBe(false)
   // The lock is said, not only shown: in the name, the marker and the hint.
   expect(before.getAttribute('aria-label')).toContain('locked by the edit lock')
+  expect(before.getAttribute('aria-label')).toContain('2026-12-15')
   expect(before.querySelector('[aria-label="Locked by the edit lock"]')?.textContent).toBe('🔒')
   expect(before.title).toContain('2026-12-15')
   // Still a button: the pointer, not not-allowed, since it opens details.
@@ -386,6 +387,29 @@ test('a day before the edit lock locks the lane against new Time entries', async
   // The Time entry drawn above it still opens its read-only details.
   await fireEvent.click(screen.getByRole('button', { name: /Acme · Website/ }))
   expect(await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })).toBeTruthy()
+})
+
+test('a locked day offers no booking from its not-tracked span', async () => {
+  serve({
+    tracker: { ...ada, editLock: '2026-12-15' },
+    entries: [mockups],
+    occurrences: [timed('Workshop', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const button = (await screen.findByText('not tracked')).closest('button')!
+  expect(button.disabled).toBe(true)
+  expect(button.title).toContain('2026-12-15')
+})
+
+test('a locked colored entry keeps its dashed border in the Time entries view', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({ tracker: { ...ada, editLock: '2026-12-15' }, entries: [{ ...mockups, colorCode: 3 }] })
+  render(WeekView, { zone: 'UTC' })
+
+  const part = await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(part.closest('.lane')?.classList.contains('colored')).toBe(true)
+  expect(getComputedStyle(part).borderStyle).toBe('dashed')
 })
 
 test('a needs-login tracker opens the editor with the login reason, not a stale lock', async () => {
