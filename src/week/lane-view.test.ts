@@ -809,7 +809,7 @@ test('clicking or pressing c on a bookable span in the Time entries view books i
   expect(await screen.findByRole('dialog', { name: /Track “Workshop”/ })).toBeTruthy()
 })
 
-test('the Calendar view has no tracking actions, but keeps the tracked check (#134)', async () => {
+test('the Calendar view has no Event tracking actions, but keeps the tracked check and Time entry booking (#134, #218)', async () => {
   localStorage.setItem('tca.weekView', 'calendar')
   const calls = serve({
     tracker: ada,

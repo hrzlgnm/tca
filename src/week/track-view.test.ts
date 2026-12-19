@@ -951,7 +951,7 @@ test.each(['calendar', 'combined', 'entries'] as const)(
   'the New Time entry command opens manual booking in the %s view (#218)',
   async (view) => {
     localStorage.setItem('tca.weekView', view)
-    const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
+    const calls = serve({ tracker: ada, lastUsed })
     render(WeekView, { zone: 'UTC' })
     await screen.findByRole('button', { name: 'Time entries' })
 
@@ -963,20 +963,15 @@ test.each(['calendar', 'combined', 'entries'] as const)(
     // pre-filled from the last-used choice.
     const dialog = await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })
     expect(within(dialog).getByText(/10:30–11:30/)).toBeTruthy()
-    await fireEvent.click(within(dialog).getByRole('button', { name: /^Book/ }))
 
-    await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
-    const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
-    expect(args.booking).toMatchObject({
-      occurrenceId: null,
-      choice: lastUsed,
-      start: '2026-12-16T10:30:00Z',
-      end: '2026-12-16T11:30:00Z',
-    })
+    // Cancelling books nothing: the command is wiring, not a new booking path.
+    await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
   },
 )
 
-test('b keeps opening manual booking in the Calendar view (#218)', async () => {
+test('b opens manual booking in the Calendar view (#218)', async () => {
   localStorage.setItem('tca.weekView', 'calendar')
   serve({ tracker: ada })
   render(WeekView, { zone: 'UTC' })
