@@ -33,7 +33,10 @@ function serve(accounts: unknown[], more: Record<string, () => unknown> = {}) {
         case 'list_accounts':
           return accounts
         case 'list_calendars':
-          return [{ id: 1, accountId: 1, name: 'Work', gone: false, color: '#6e56cf' }]
+          // Calendars belong to an Account: the fake matches the world.
+          return accounts.length
+            ? [{ id: 1, accountId: 1, name: 'Work', gone: false, color: '#6e56cf' }]
+            : []
         case 'get_range':
           return { occurrences: [] }
         case 'get_autostart':
@@ -113,6 +116,42 @@ test('a connected Time tracker alone opens the week view', async () => {
   expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull()
 })
 
+test('with a Time tracker and no Account, Accounts still opens from the week view', async () => {
+  serve([], { get_clockodo_status: () => tracker })
+  render(App)
+  await screen.findByRole('button', { name: /Commands/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
+  await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+  const dialog = await screen.findByRole('dialog', { name: 'Accounts' })
+  expect(within(dialog).getByRole('heading', { name: 'Time tracker' })).toBeTruthy()
+  expect(within(dialog).getByLabelText(/Add calendar via email or server/i)).toBeTruthy()
+})
+
+test('removing the last Account leaves the week view open, not setup', async () => {
+  let accounts = [account]
+  serve([account], {
+    list_accounts: () => accounts,
+    remove_account: () => ((accounts = []), null),
+  })
+  render(App)
+  await screen.findByRole('button', { name: /Commands/ })
+
+  await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
+  const dialog = await screen.findByRole('dialog', { name: 'Accounts' })
+  await within(dialog).findByText(account.emailAddress)
+  await fireEvent.click(
+    within(dialog).getByRole('button', { name: `Remove ${account.emailAddress}` }),
+  )
+  await vi.waitFor(() => expect(within(dialog).queryByText(account.emailAddress)).toBeNull())
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Back to the calendar' }))
+
+  // The startup decision runs at startup only: closing Accounts is not a reset.
+  expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
+  expect(screen.getByRole('button', { name: /Commands/ })).toBeTruthy()
+})
+
 test('a Time tracker that needs login still counts as connected at startup', async () => {
   serve([], { get_clockodo_status: () => ({ ...tracker, needsLogin: true }) })
   render(App)
@@ -129,11 +168,24 @@ test('a failed Time tracker read at startup is no Time tracker', async () => {
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
 })
 
+test('a failed Account read keeps setup first, even with a connected Time tracker', async () => {
+  serve([], {
+    list_accounts: () => {
+      throw new Error('unreadable')
+    },
+    get_clockodo_status: () => tracker,
+  })
+  render(App)
+  expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
+})
+
 test('with nothing connected, Open the week view still opens it', async () => {
   serve([])
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Open the week view' }))
   expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
+  // With no Calendar, the week says so instead of looking broken.
+  expect(await screen.findByText(/No Calendars/)).toBeTruthy()
 })
 
 test('connecting the Time tracker on setup then opening the week view keeps it', async () => {

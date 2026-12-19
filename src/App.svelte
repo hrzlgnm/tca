@@ -105,14 +105,18 @@
       <AccountsLoading label="Loading…" />
     </div>
   {:else if screen === 'setup'}
-    <Accounts bind:working={accountsWorking} />
-    <p class="next">Clockodo alone is enough: the calendar is optional.</p>
-    <TimeTracker bind:working={trackerWorking} />
-    <p class="next">
-      <button onclick={openWeek} disabled={accountsWorking || trackerWorking}>
-        Open the week view
-      </button>
-    </p>
+    <!-- The same config surface as the Accounts popover, so its controls
+         wear the same field style. -->
+    <div class="config">
+      <Accounts bind:working={accountsWorking} />
+      <p class="next">Clockodo alone is enough: the calendar is optional.</p>
+      <TimeTracker bind:working={trackerWorking} />
+      <p class="next">
+        <button onclick={openWeek} disabled={accountsWorking || trackerWorking}>
+          Open the week view
+        </button>
+      </p>
+    </div>
   {:else if screen === 'week'}
     <div class="calendar" inert={accountsOpen} bind:this={calendar}>
       <WeekView
@@ -134,7 +138,7 @@
         modal={true}
         initialFocus={true}
         onkeydown={dialogKeys}
-        className="config-popover"
+        className="config"
       >
         <button class="back" onclick={closeAccounts} disabled={accountsWorking || trackerWorking}>
           Back to the calendar
@@ -159,7 +163,7 @@
   .startup {
     margin-top: 2rem;
   }
-  :global(.config-popover button) {
+  :global(.config button) {
     min-height: 32px;
     box-sizing: border-box;
     border: 1px solid var(--muted);
@@ -170,14 +174,14 @@
     font-size: 12.5px;
     cursor: pointer;
   }
-  :global(.config-popover button:disabled) {
+  :global(.config button:disabled) {
     opacity: 0.55;
     cursor: not-allowed;
   }
-  :global(.config-popover .setup button) {
+  :global(.config .setup button) {
     width: 100%;
   }
-  :global(.config-popover .quiet) {
+  :global(.config .quiet) {
     color: var(--muted);
   }
   .back {

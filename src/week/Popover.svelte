@@ -121,7 +121,7 @@
     max-height: calc(100vh - 24px);
     overflow-y: auto;
   }
-  .pop.config-popover {
+  .pop.config {
     padding: 18px 20px 20px;
   }
 </style>

@@ -195,7 +195,10 @@
     background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
   li.disabled {
-    color: var(--muted);
+    /* --fg softened by opacity, not --muted: a muted label fails AA at
+       this size (ADR 0014), and 75% of --fg stays well above it. */
+    color: var(--fg);
+    opacity: 0.75;
     cursor: default;
   }
   .label {

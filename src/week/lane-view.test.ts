@@ -78,6 +78,8 @@ interface Served {
   occurrences?: OccurrenceView[]
   /** What list_calendars answers; changed between pulls to connect one. */
   calendars?: typeof calendars
+  /** Holds the Calendar list answer until resolved. */
+  calendarsGate?: Promise<void>
   absences?: AbsenceView[]
 }
 
@@ -88,7 +90,9 @@ function serve(served: Served) {
       calls.push([cmd, args as Args])
       switch (cmd) {
         case 'list_calendars':
-          return served.calendars ?? calendars
+          return served.calendarsGate
+            ? served.calendarsGate.then(() => served.calendars ?? calendars)
+            : (served.calendars ?? calendars)
         case 'get_range':
           return {
             occurrences: served.occurrences ?? [],
@@ -1014,9 +1018,26 @@ test('with no Calendar the lane draws Time entries and Absences, and books a man
 
   expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
   expect(await screen.findByRole('button', { name: /Holiday from quota/ })).toBeTruthy()
+  // An Absence books as it does with Calendars.
+  await fireEvent.keyDown(window, { key: 'a' })
+  const absenceForm = await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  await fireEvent.keyDown(absenceForm, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   // The manual booking dialog behaves exactly as it does with Calendars.
   await fireEvent.keyDown(window, { key: 'b' })
   expect(await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeTruthy()
+})
+
+test('the No Calendars notice appears only once the empty list has loaded', async () => {
+  let release!: () => void
+  const calendarsGate = new Promise<void>((resolve) => (release = resolve))
+  serve({ tracker: ada, calendars: [], calendarsGate })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Commands/ })
+  expect(screen.queryByText(/No Calendars/)).toBeNull()
+  release()
+  expect(await screen.findByText(/No Calendars/)).toBeTruthy()
 })
 
 test('with no Calendar the chrome says so, hides calendar-only actions, and they return with one', async () => {
@@ -1059,7 +1080,11 @@ test('with no Calendar the chrome says so, hides calendar-only actions, and they
   expect(screen.getByRole('option', { name: /New Time entry/ })).toBeTruthy()
   await fireEvent.input(input, { target: { value: 'accounts' } })
   expect(screen.getByRole('option', { name: /Accounts/ })).toBeTruthy()
-  await fireEvent.keyDown(input, { key: 'Escape' })
+  // An Event still says what it needs instead of failing silently.
+  await fireEvent.input(input, { target: { value: 'Standup mon 09-10' } })
+  expect(screen.getByRole('option', { name: /^Create “Standup”/ })).toBeTruthy()
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  expect(await screen.findByText('Add an Account first')).toBeTruthy()
 
   // A Calendar connected meanwhile brings the Calendar view and Sync now back.
   served.calendars = calendars
