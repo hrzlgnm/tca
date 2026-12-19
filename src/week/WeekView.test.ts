@@ -84,6 +84,11 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-16T10:30:00Z') })
 })
 
+/** The shortcut badge a palette row prints, if any. */
+function paletteBadge(name: RegExp): string | null {
+  return screen.getByRole('option', { name }).querySelector('kbd')?.textContent ?? null
+}
+
 afterEach(async () => {
   // Unmount first, and let the view stop listening through the mocked IPC.
   cleanup()
@@ -761,14 +766,12 @@ test('the palette shows the navigation and creation keys, and each runs its row'
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
 
-  const badge = (name: RegExp) =>
-    screen.getByRole('option', { name }).querySelector('kbd')?.textContent ?? null
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
-  expect(badge(/New Event/)).toBe('n')
-  expect(badge(/Go to today/)).toBe('t')
-  expect(badge(/Next week/)).toBe('l')
-  expect(badge(/Previous week/)).toBe('h')
-  expect(badge(/Pick a week/)).toBe('m')
+  expect(paletteBadge(/New Event/)).toBe('n')
+  expect(paletteBadge(/Go to today/)).toBe('t')
+  expect(paletteBadge(/Next week/)).toBe('l')
+  expect(paletteBadge(/Previous week/)).toBe('h')
+  expect(paletteBadge(/Pick a week/)).toBe('m')
   await fireEvent.keyDown(window, { key: 'Escape' })
 
   // h and l step the week; t returns to today's.
@@ -821,10 +824,8 @@ test('the palette names w for Next view, and w and W stay distinct', async () =>
   await screen.findByRole('button', { name: 'Time entries' })
 
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
-  const badge = (name: RegExp) =>
-    screen.getByRole('option', { name }).querySelector('kbd')?.textContent ?? null
-  expect(badge(/Next view/)).toBe('w')
-  expect(badge(/Hide weekend/)).toBe('W')
+  expect(paletteBadge(/Next view/)).toBe('w')
+  expect(paletteBadge(/Hide weekend/)).toBe('W')
   await fireEvent.keyDown(window, { key: 'Escape' })
 
   const pressed = (name: string) =>

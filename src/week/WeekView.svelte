@@ -3234,7 +3234,7 @@
     }
     // One dispatch path: a command's shortcut is the badge the palette
     // shows, so a key that runs something is always the one named there.
-    const command = commands.find((command) => command.shortcut?.match(event))
+    const command = commands.find((candidate) => candidate.shortcut?.match(event))
     if (!command) return
     event.preventDefault()
     command.run()
