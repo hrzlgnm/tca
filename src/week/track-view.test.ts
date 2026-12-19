@@ -2994,10 +2994,13 @@ test('the Time entry text checks with the model only when its AI button is press
   const description = (await within(dialog).findByRole('textbox', {
     name: 'Description',
   })) as HTMLInputElement
+  // Typing alone never asks the model. The fake clock runs past the old
+  // debounce, so a reintroduced one would show.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   await fireEvent.input(description, { target: { value: 'Meating' } })
-  // Typing alone never asks the model.
-  await new Promise((resolve) => setTimeout(resolve))
+  await vi.advanceTimersByTimeAsync(1_000)
   expect(calls.filter(([cmd]) => cmd === 'check_spelling')).toEqual([])
+  vi.useRealTimers()
 
   const field = description.closest('.spell-field') as HTMLElement
   const button = await within(field).findByRole('button', {

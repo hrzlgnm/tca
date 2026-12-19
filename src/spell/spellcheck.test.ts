@@ -208,8 +208,20 @@ test('the AI button is named in words, its sparkle decorative', async () => {
   expect(sparkle.textContent).toBe('✨')
   expect(sparkle.getAttribute('aria-hidden')).toBe('true')
   expect(button.getAttribute('aria-label')).toBe(aiName())
+  // The sighted hint says the same as the screen-reader name.
+  expect(button.title).toBe(aiName())
   // The emoji is never the accessible name.
   expect(button.getAttribute('aria-label')).not.toContain('✨')
+})
+
+test('the AI button is refused while the field is empty', async () => {
+  serve()
+  const input = field('')
+  const button = await aiReady(input)
+  expect(busy(button)).toBe(true)
+  input.value = 'recieve'
+  input.dispatchEvent(new Event('input'))
+  expect(busy(button)).toBe(false)
 })
 
 test('the AI button is a real button, reachable from the keyboard', async () => {
@@ -260,6 +272,7 @@ test('pressing sends the whole field text once, and the answer is busy until it 
   expect(busy(button)).toBe(true)
   expect(button.getAttribute('aria-busy')).toBe('true')
   expect(button.getAttribute('aria-label')).toBe(aiName(true))
+  expect(button.title).toBe(aiName(true))
 
   answers[0]([{ start: 4, end: 11, replacement: 'receive' }])
   await vi.waitFor(() => expect(busy(button)).toBe(false))
@@ -288,7 +301,9 @@ test('an empty or whitespace-only field sends nothing', async () => {
   button.click()
   await new Promise((resolve) => setTimeout(resolve))
   expect(checks).toEqual([])
-  expect(busy(button)).toBe(false)
+  // Nothing to check: the button says so and stays idle-looking otherwise.
+  expect(busy(button)).toBe(true)
+  expect(button.hasAttribute('aria-busy')).toBe(false)
 })
 
 test('each field has its own request state', async () => {

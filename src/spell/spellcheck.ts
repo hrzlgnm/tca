@@ -173,6 +173,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   let active = 0
   let inFlight = false
   let destroyed = false
+  let ai: HTMLButtonElement | undefined
 
   const flags = (): Flag[] => {
     const dictionary = checkText(input.value)
@@ -265,6 +266,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
       cursor = flag.end
     }
     if (cursor < characters.length) mirror.append(characters.slice(cursor).join(''))
+    updateAi()
   }
 
   function close(): void {
@@ -449,28 +451,29 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     return name ? `${action} ${name} spelling with AI` : `${action} spelling with AI`
   }
 
-  /** Shows the button's request state in words, not just in looks. */
-  function setBusy(button: HTMLButtonElement, busy: boolean): void {
+  /** Shows the button's state in words, not just in looks: which field it
+   * checks, what it is doing, and that it is refused while empty or busy. */
+  function updateAi(): void {
+    if (!ai) return
+    const empty = input.value.trim() === ''
     // Never the `disabled` attribute: disabling a focused button drops focus
-    // back to the page, losing a keyboard user's place. The in-flight guard
-    // is what keeps one request per field, and `aria-disabled` says so.
-    button.setAttribute('aria-label', aiLabel(busy))
-    if (busy) {
-      button.setAttribute('aria-disabled', 'true')
-      button.setAttribute('aria-busy', 'true')
-    } else {
-      button.removeAttribute('aria-disabled')
-      button.removeAttribute('aria-busy')
-    }
+    // back to the page, losing a keyboard user's place. The guards keep one
+    // request per field and none for empty text, and `aria-disabled` says so.
+    ai.setAttribute('aria-label', aiLabel(inFlight))
+    ai.title = aiLabel(inFlight)
+    if (inFlight || empty) ai.setAttribute('aria-disabled', 'true')
+    else ai.removeAttribute('aria-disabled')
+    if (inFlight) ai.setAttribute('aria-busy', 'true')
+    else ai.removeAttribute('aria-busy')
   }
 
   /** Asks the model once for the whole field, only when the user pressed. */
-  async function runModel(button: HTMLButtonElement): Promise<void> {
+  async function runModel(): Promise<void> {
     if (destroyed || inFlight) return
     const text = input.value
     if (!text.trim()) return
     inFlight = true
-    setBusy(button, true)
+    updateAi()
     let answer: SpellingSuggestion[] | null = null
     try {
       answer = await checkSpelling(text)
@@ -479,7 +482,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     }
     inFlight = false
     if (destroyed) return
-    setBusy(button, false)
+    updateAi()
     // Discard answers for text that is no longer current.
     if (input.value !== text) return
     const modelFlags = answer === null ? null : toFlags(text, answer)
@@ -511,7 +514,8 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     const button = document.createElement('button')
     button.type = 'button'
     button.className = 'spell-ai'
-    button.setAttribute('aria-label', aiLabel(false))
+    ai = button
+    updateAi()
     const sparkle = document.createElement('span')
     sparkle.setAttribute('aria-hidden', 'true')
     sparkle.textContent = '✨'
@@ -519,7 +523,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     // Like the menu options: keep focus in the field, so an open menu is
     // still there (and its selection kept) when the answer arrives.
     button.addEventListener('mousedown', (event) => event.preventDefault())
-    button.addEventListener('click', () => void runModel(button))
+    button.addEventListener('click', () => void runModel())
     return button
   }
 
