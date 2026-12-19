@@ -1397,10 +1397,10 @@
    * before it; null when it is editable or no lock is known. Core
    * pre-flights the same days from the zone every write carries (#126
    * review), so the lane, the editor and a drop agree. */
-  const lockedBy = (day: string): string | null =>
+  const lockFor = (day: string): string | null =>
     tracker?.editLock && day < tracker.editLock ? tracker.editLock : null
   const entryLock = (entry: TimeEntryView): string | null =>
-    lockedBy(splitWall(wallAt(entry.start, zone)).day)
+    lockFor(splitWall(wallAt(entry.start, zone)).day)
 
   /** Why a lane entry is read-only here, if it is (#126): shown in the
    * editor, and refused again core-side. Multi-day and type come from
@@ -2374,7 +2374,7 @@
       openEntry(placed, event.ctrlKey ? 'create' : 'update', grid ?? null, entry)
       return
     }
-    const lock = lockedBy(splitWall(startWall).day)
+    const lock = lockFor(splitWall(startWall).day)
     if (lock) {
       say(`Entries before ${lock} are locked by the edit lock`)
       return
@@ -3650,7 +3650,8 @@
                 {@const heading = part.text || label}
                 {@const projected = projectedIds.has(part.id)}
                 {@const entry = entryById(part.id)}
-                {@const lock = entry ? entryLock(entry) : null}
+                {@const lock =
+                  entry && !projected && !tracker?.needsLogin ? entryLock(entry) : null}
                 <button
                   class="run part"
                   class:unbillable={!run.billable}
@@ -3679,7 +3680,6 @@
                       suppressLaneClick = false
                       return
                     }
-                    const entry = entryById(part.id)
                     if (entry) openEntry(entry, 'update', event.currentTarget)
                   }}
                 >
@@ -4674,10 +4674,12 @@
     padding-block: 0;
   }
   /* A Time entry before the edit lock stays readable, never editable
-   * (#331): the dashed edge and the lock say so, the text keeps its
-   * contrast. */
+   * (#331): the dashed edge, the quieter surface and the lock say so.
+   * The text keeps its contrast, as ADR 0014 requires: muting text that
+   * carries meaning is a defect, not a style. */
   .run.locked {
     border-style: dashed;
+    background: color-mix(in srgb, var(--customer-color, var(--muted)) 8%, transparent);
     cursor: not-allowed;
   }
   .run.locked .lock {

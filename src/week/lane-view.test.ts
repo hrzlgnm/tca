@@ -338,6 +338,31 @@ test('a merged run marks only the parts before the edit lock', async () => {
   expect(editable.classList.contains('locked')).toBe(false)
 })
 
+test('a short Time entry before the edit lock still carries the marker', async () => {
+  serve({
+    tracker: { ...ada, editLock: '2026-12-15' },
+    entries: [{ ...mockups, end: '2026-12-14T08:20:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const part = await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(part.classList.contains('short')).toBe(true)
+  expect(part.classList.contains('locked')).toBe(true)
+  expect(part.querySelector('[aria-label="Locked by the edit lock"]')).toBeTruthy()
+})
+
+test.each([
+  ['no edit lock', ada],
+  ['a tracker that needs login', { ...ada, needsLogin: true, editLock: '2026-12-15' }],
+])('no lock mark with %s', async (_state, tracker: TimeTrackerStatus) => {
+  serve({ tracker, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const part = await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(part.classList.contains('locked')).toBe(false)
+  expect(part.querySelector('[aria-label="Locked by the edit lock"]')).toBeNull()
+})
+
 test('a fold-crossing Time entry shows its wall start and elapsed duration', async () => {
   vi.setSystemTime(new Date('2026-10-21T10:00:00Z'))
   // 02:30 CEST to 03:30 CET on the Sunday the clocks fall back: two hours
