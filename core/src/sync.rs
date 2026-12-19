@@ -385,11 +385,13 @@ impl Sync {
             // what a replay that lost its race lands on, and a landed push
             // leaves nothing for the pull to fetch back.
             let report = {
+                // Start first: a panic in the callback must not drop a guard
+                // that would report an unmatched finish.
+                observer.calendar_started(calendar.id);
                 let _activity = CalendarActivity {
                     observer,
                     calendar: calendar.id,
                 };
-                observer.calendar_started(calendar.id);
                 exclusive(store, calendar.id, elapsed_since(now, started), |now| {
                     // The Account (or this Calendar) may have been removed
                     // after the snapshot above, while an earlier Calendar was
@@ -468,23 +470,21 @@ impl Sync {
                     observer.plan_unknown();
                     match self.refresh_account(store, creds) {
                         Ok(report) => {
-                            let still_listed = match lock(store).calendars(creds.account) {
-                                Ok(fresh) => {
-                                    let still_listed = fresh
-                                        .iter()
-                                        .any(|current| current.id == calendar.id && !current.gone);
-                                    // Scan the fresh list from the start:
-                                    // newly discovered Calendars join this
-                                    // run, and dropped ones no longer run.
-                                    // Already worked ones are skipped through
-                                    // `done`.
-                                    calendars = fresh;
-                                    index = 0;
-                                    observer.plan(&eligible_calendars(&calendars));
-                                    still_listed
-                                }
+                            let fresh = match lock(store).calendars(creds.account) {
+                                Ok(fresh) => fresh,
                                 Err(err) => return (reports, Some(err.into())),
                             };
+                            let still_listed = fresh
+                                .iter()
+                                .any(|current| current.id == calendar.id && !current.gone);
+                            // Scan the fresh list from the start: newly
+                            // discovered Calendars join this run, and dropped
+                            // ones no longer run. Already worked ones are
+                            // skipped through `done`. Reported after the Store
+                            // guard is dropped, like the plan at loop start.
+                            calendars = fresh;
+                            index = 0;
+                            observer.plan(&eligible_calendars(&calendars));
                             reports.push(SyncReport {
                                 calendar: calendar.id,
                                 failed: still_listed.then(|| {
