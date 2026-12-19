@@ -4826,6 +4826,28 @@ fn raw_of(f: &Fixture, uid: &str) -> String {
     .unwrap()
 }
 
+/// A Tuesday weekly Series with a Sunday extra date and a moved Override.
+fn mixed_series() -> Fixture {
+    let f = fixture();
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:mixed@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+RRULE:FREQ=WEEKLY;COUNT=6\r\nRDATE:20261220T100000Z\r\nEXDATE:20261229T100000Z\r\n\
+SUMMARY:Mixed\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:mixed@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T110000Z\r\n\
+DTEND:20261222T120000Z\r\nSUMMARY:Mixed (moved)\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    f.store
+        .record_server_copy(
+            f.cal,
+            "/dav/calendars/me/work/mixed.ics",
+            Some("\"1\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    f
+}
+
 #[test]
 fn create_event_writes_the_simple_rule_and_its_occurrences_follow() {
     let mut f = fixture();
@@ -5019,23 +5041,7 @@ SUMMARY:Custom\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
 #[test]
 fn an_all_rule_edit_replaces_rule_dates_and_exclusions_but_keeps_overrides() {
-    let mut f = fixture();
-    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
-BEGIN:VEVENT\r\nUID:mixed@tca\r\nDTSTAMP:20261201T000000Z\r\n\
-DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
-RRULE:FREQ=WEEKLY;COUNT=6\r\nRDATE:20261220T100000Z\r\nEXDATE:20261229T100000Z\r\n\
-SUMMARY:Mixed\r\nEND:VEVENT\r\n\
-BEGIN:VEVENT\r\nUID:mixed@tca\r\nDTSTAMP:20261201T000000Z\r\n\
-RECURRENCE-ID:20261222T100000Z\r\nDTSTART:20261222T110000Z\r\n\
-DTEND:20261222T120000Z\r\nSUMMARY:Mixed (moved)\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-    f.store
-        .record_server_copy(
-            f.cal,
-            "/dav/calendars/me/work/mixed.ics",
-            Some("\"1\""),
-            raw.as_bytes(),
-        )
-        .unwrap();
+    let mut f = mixed_series();
     let occurrence = id(f.cal, "mixed@tca", Some("20261215T100000Z"));
     contract::update_event(
         &mut f.store,
@@ -5116,6 +5122,70 @@ fn this_and_following_rule_edit_bounds_the_head_and_repeats_the_tail_anew() {
     );
     let titles = weekly_titles(&f, f.cal);
     assert_eq!(titles.len(), 4, "{titles:?}");
+}
+
+#[test]
+fn an_untouched_weekly_edit_keeps_the_primarys_day_for_all() {
+    let mut f = mixed_series();
+    // The Sunday extra date: its own day is not the Primary's Tuesday.
+    let occurrence = id(f.cal, "mixed@tca", Some("20261220T100000Z"));
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &repeat_fields(repeat(
+            RecurrenceFrequency::Weekly,
+            2,
+            None,
+            RecurrenceEnd::Never,
+        )),
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let raw = raw_of(&f, "mixed@tca");
+    assert!(
+        raw.contains("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TU\r\n"),
+        "{raw}"
+    );
+}
+
+#[test]
+fn an_untouched_weekly_edit_takes_the_tails_day_for_this_and_following() {
+    let mut f = mixed_series();
+    let occurrence = id(f.cal, "mixed@tca", Some("20261220T100000Z"));
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &repeat_fields(repeat(
+            RecurrenceFrequency::Weekly,
+            2,
+            None,
+            RecurrenceEnd::Never,
+        )),
+        Scope::ThisAndFollowing,
+        "UTC",
+    )
+    .unwrap();
+    let tail = f
+        .store
+        .local_events()
+        .unwrap()
+        .into_iter()
+        .find(|local| {
+            local.event.uid() != "mixed@tca"
+                && String::from_utf8_lossy(&local.event.to_bytes()).contains("INTERVAL=2")
+        })
+        .expect("the tail is its own Series");
+    let tail_raw = String::from_utf8(tail.event.to_bytes()).unwrap();
+    // The tail starts at the cut, the Sunday extra date.
+    assert!(
+        tail_raw.contains("DTSTART:20261220T100000Z\r\n"),
+        "{tail_raw}"
+    );
+    assert!(
+        tail_raw.contains("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=SU\r\n"),
+        "{tail_raw}"
+    );
 }
 
 #[test]

@@ -286,7 +286,12 @@
     return {
       freq: repeatFreq,
       interval: repeatInterval,
-      ...(repeatFreq === 'weekly' ? { weekdays: [...shownWeekdays].sort((a, b) => a - b) } : {}),
+      // An untouched weekday list is left out: the core then takes the
+      // scope's day, the Primary's for All or the tail's for This and
+      // following. Only days the user picked are sent.
+      ...(repeatFreq === 'weekly' && repeatWeekdaysTouched
+        ? { weekdays: [...repeatWeekdays].sort((a, b) => a - b) }
+        : {}),
       end,
     }
   }
@@ -313,7 +318,7 @@
             ? 'Monthly'
             : 'Yearly'
     let text = repeatInterval > 1 ? `Every ${repeatInterval} ${repeatUnit}s` : label
-    if (repeatFreq === 'weekly') {
+    if (repeatFreq === 'weekly' && repeatWeekdaysTouched) {
       text += ` on ${shownWeekdays.map(weekdayName).join(', ')}`
     }
     if (repeatEnd === 'count') {
@@ -1297,14 +1302,23 @@
                 <button
                   type="button"
                   class="pill"
-                  class:chosen={shownWeekdays.includes(weekday.iso)}
-                  aria-pressed={shownWeekdays.includes(weekday.iso)}
+                  class:chosen={repeatWeekdaysTouched && shownWeekdays.includes(weekday.iso)}
+                  class:default={!repeatWeekdaysTouched && weekday.iso === startWeekday}
+                  aria-pressed={repeatWeekdaysTouched
+                    ? shownWeekdays.includes(weekday.iso)
+                    : undefined}
                   onclick={() => toggleWeekday(weekday.iso)}
                 >
                   {weekday.short}
                 </button>
               {/each}
             </div>
+            {#if !repeatWeekdaysTouched}
+              <p class="repeat-note">
+                The day follows the scope: All keeps the Series' day, This and following uses this
+                occurrence's.
+              </p>
+            {/if}
             {#if weekdayNote}<p class="repeat-note">{weekdayNote}</p>{/if}
           {:else if repeatFreq === 'monthly' && startDayOfMonth > 28}
             <p class="repeat-note">Months without this day are skipped.</p>
@@ -1635,6 +1649,13 @@
   .pill.chosen {
     border-color: var(--accent);
     background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  /* The untouched weekly day: the scope decides it, so it is only
+   * hinted, never shown as a picked day. */
+  .pill.default {
+    border-style: dashed;
+    border-color: var(--accent);
+    color: var(--muted);
   }
   .pill:focus-visible {
     outline: 2px solid var(--accent);

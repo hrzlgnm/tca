@@ -3664,10 +3664,12 @@ test('a new Event can repeat weekly, and the rule goes into the create call', as
   const repeat = within(popover).getByRole('combobox', { name: 'Repeat' })
   expect(repeat.textContent).toContain('Does not repeat')
   await choose(popover, 'Repeat', 'Weekly')
-  // The start's weekday is preselected; Friday is added.
-  expect(within(popover).getByRole('button', { name: 'Thu' }).getAttribute('aria-pressed')).toBe(
-    'true',
-  )
+  // The start's weekday is only the default the scope resolves: it is
+  // hinted, not shown as a picked day.
+  const thu = within(popover).getByRole('button', { name: 'Thu' })
+  expect(thu.getAttribute('aria-pressed')).toBeNull()
+  expect(thu.classList.contains('default')).toBe(true)
+  expect(within(popover).getByText(/All keeps the Series' day/)).toBeTruthy()
   await fireEvent.click(within(popover).getByRole('button', { name: 'Fri' }))
   await choose(popover, 'Ends', 'After a number of times')
   await fireEvent.input(within(popover).getByLabelText('Repeat times'), {
@@ -3741,6 +3743,84 @@ test('a Series repeat change asks only this-and-following or all, and sends the 
       ],
     ]),
   )
+})
+
+test('an untouched weekly day is left to the core and resolved by scope', async () => {
+  const wednesday = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  const sent = serve([wednesday], {
+    get_occurrence: () =>
+      detailOf(wednesday, {
+        recurrence: {
+          editable: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
+          summary: 'Weekly',
+        },
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly/ })
+  const popover = await openFirst('Weekly')
+  await waitFor(() =>
+    expect(within(popover).getByRole('combobox', { name: 'Repeat' }).textContent).toContain(
+      'Weekly',
+    ),
+  )
+  // The occurrence's day is only hinted: the scope decides the real one.
+  const wed = within(popover).getByRole('button', { name: 'Wed' })
+  expect(wed.getAttribute('aria-pressed')).toBeNull()
+  expect(wed.classList.contains('default')).toBe(true)
+  await fireEvent.input(within(popover).getByRole('spinbutton', { name: 'Repeat every' }), {
+    target: { value: '2' },
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  const scope = await screen.findByRole('listbox', { name: /Save changes/ })
+  await fireEvent.click(within(scope).getByRole('option', { name: /All/ }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  const fields = sent[0][1].fields as EventFields
+  expect(fields.recurrence).toEqual({
+    action: 'set',
+    rule: { freq: 'weekly', interval: 2, end: { kind: 'never' } },
+  })
+  expect(sent[0][1].scope).toBe('all')
+})
+
+test('an untouched weekly day saved for this and following is also left to the core', async () => {
+  const wednesday = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  const sent = serve([wednesday], {
+    get_occurrence: () =>
+      detailOf(wednesday, {
+        recurrence: {
+          editable: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
+          summary: 'Weekly',
+        },
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly/ })
+  const popover = await openFirst('Weekly')
+  await waitFor(() =>
+    expect(within(popover).getByRole('combobox', { name: 'Repeat' }).textContent).toContain(
+      'Weekly',
+    ),
+  )
+  await fireEvent.input(within(popover).getByRole('spinbutton', { name: 'Repeat every' }), {
+    target: { value: '2' },
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
+  const scope = await screen.findByRole('listbox', { name: /Save changes/ })
+  await fireEvent.keyDown(scope, { key: 'Enter' })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  const fields = sent[0][1].fields as EventFields
+  expect(fields.recurrence).toEqual({
+    action: 'set',
+    rule: { freq: 'weekly', interval: 2, end: { kind: 'never' } },
+  })
+  expect(sent[0][1].scope).toBe('thisAndFollowing')
 })
 
 test('a custom rule shows its summary and can be replaced or removed', async () => {
