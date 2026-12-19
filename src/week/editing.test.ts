@@ -1279,6 +1279,76 @@ test('a new Event starts with its Calendar Default Reminder and follows the Cale
   await waitFor(() => expect(sent[0][1].event).toHaveProperty('reminders', [15]))
 })
 
+test('a Calendar Default Reminder reads from midnight on an All-day Event', async () => {
+  const sent = serve([], {
+    list_calendars: () => [{ ...calendars[0], defaultReminder: 900 }, { ...calendars[1] }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+  // The same minutes before midnight read as a day-and-clock time.
+  expect(
+    within(popover)
+      .getByRole('button', { name: '1 day before, 09:00' })
+      .getAttribute('aria-pressed'),
+  ).toBe('true')
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Trip' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() => expect(sent[0][1].event).toMatchObject({ allDay: true, reminders: [900] }))
+})
+
+test('clearing a prefilled Default Reminder creates the Event with none', async () => {
+  const sent = serve([], {
+    list_calendars: () => [{ ...calendars[0], defaultReminder: 15 }, { ...calendars[1] }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  await fireEvent.click(within(popover).getByRole('button', { name: '15 min' }))
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Focus' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() => expect(sent[0][1].event).not.toHaveProperty('reminders'))
+})
+
+test('an existing Event with no Reminders opens with none despite its Calendar default', async () => {
+  const occurrence = standup()
+  serve([occurrence], {
+    list_calendars: () => [{ ...calendars[0], defaultReminder: 15 }, { ...calendars[1] }],
+    get_occurrence: () => detailOf(occurrence, { reminders: [] }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const reminders = within(popover).getByRole('group', { name: 'Reminders' })
+  expect(within(reminders).queryByRole('button', { pressed: true })).toBeNull()
+})
+
+test('a new Series carries the Calendar Default Reminder on its Primary', async () => {
+  const sent = serve([], {
+    list_calendars: () => [{ ...calendars[0], defaultReminder: 15 }, { ...calendars[1] }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  await fireEvent.click(within(popover).getByRole('combobox', { name: 'Repeat' }))
+  await fireEvent.click(within(popover).getByRole('option', { name: 'Weekly' }))
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Weekly sync' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() =>
+    expect(sent[0][1].event).toMatchObject({
+      reminders: [15],
+      recurrence: { freq: 'weekly' },
+    }),
+  )
+})
+
 test('quick create carries the Calendar Default Reminder', async () => {
   const sent = serve([], {
     list_calendars: () => [{ ...calendars[0], defaultReminder: 20 }, { ...calendars[1] }],

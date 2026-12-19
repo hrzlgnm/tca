@@ -262,16 +262,26 @@
     run(async () => {
       const raw = (defaultReminders[calendar.id] ?? '').trim()
       const minutes = raw === '' ? null : Number(raw)
-      // The core owns the range; a non-number would otherwise cross the
+      // The core owns the range; a non-integer would otherwise cross the
       // bridge as null and silently clear instead of being refused.
-      if (minutes !== null && (!Number.isInteger(minutes) || Math.abs(minutes) > 366 * 24 * 60)) {
+      if (minutes !== null && !Number.isInteger(minutes)) {
         throw {
           kind: 'validation',
-          message: 'A Default Reminder must be whole minutes within 366 days',
+          message: 'A Default Reminder must be whole minutes',
           tried: [],
         }
       }
-      await setCalendarDefaultReminder(calendar.id, minutes)
+      try {
+        await setCalendarDefaultReminder(calendar.id, minutes)
+      } catch (err) {
+        // A refusal leaves the store as it was: put its value back unless
+        // typing continued meanwhile.
+        if ((defaultReminders[calendar.id] ?? '').trim() === raw) {
+          defaultReminders[calendar.id] =
+            calendar.defaultReminder === null ? '' : String(calendar.defaultReminder)
+        }
+        throw err
+      }
       if ((defaultReminders[calendar.id] ?? '').trim() === raw) {
         defaultReminders[calendar.id] = minutes === null ? '' : String(minutes)
       }

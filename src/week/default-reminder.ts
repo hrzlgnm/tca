@@ -8,7 +8,7 @@ import type { CalendarView } from '../api'
  * and quick create so both seed the same Event from the same Calendar. */
 export function startingReminders(
   calendars: CalendarView[],
-  calendarId: number | null | undefined,
+  calendarId: number | undefined,
 ): number[] {
   const offset = calendars.find((calendar) => calendar.id === calendarId)?.defaultReminder
   return offset == null ? [] : [offset]

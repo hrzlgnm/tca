@@ -1247,9 +1247,13 @@
                 alignedDay = day
               }
               // Offsets just chosen for one kind would fire at unintended
-              // times on the other, so a new Event starts them over. An
-              // existing Event keeps its own, labelled by when they fire.
-              if (isNew) reminderOffsets = []
+              // times on the other, so a new Event starts them over: back
+              // to the Calendar's Default Reminder while untouched, none
+              // once the user has chosen. An existing Event keeps its own,
+              // labelled by when they fire.
+              if (isNew) {
+                reminderOffsets = remindersTouched ? [] : startingReminders(calendars, calendarId)
+              }
               if (event.currentTarget.checked) {
                 const end = endWall ? splitWall(endWall) : null
                 endDay =

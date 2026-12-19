@@ -2870,6 +2870,7 @@ pub fn set_calendar_default_reminder(
     calendar_id: i64,
     default_reminder: Option<i64>,
 ) -> Result<(), ApiError> {
+    let calendar = live_calendar(store, calendar_id)?;
     if let Some(minutes) = default_reminder
         && !(-MAX_REMINDER_MINUTES..=MAX_REMINDER_MINUTES).contains(&minutes)
     {
@@ -2877,7 +2878,6 @@ pub fn set_calendar_default_reminder(
             "a Default Reminder must be within 366 days of the start",
         ));
     }
-    let calendar = live_calendar(store, calendar_id)?;
     store.set_calendar_default_reminder(calendar, default_reminder)?;
     Ok(())
 }

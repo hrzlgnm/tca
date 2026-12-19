@@ -638,10 +638,17 @@ test('a Default Reminder saves for its Calendar and Clear sends none', async () 
   await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull())
 })
 
-test('a nonsense Default Reminder is refused before it reaches the core', async () => {
+test('a Default Reminder the core refuses is reported', async () => {
   const calls = serve({
     list_accounts: () => [oneAccount],
     list_calendars: () => [calendarRow()],
+    set_calendar_default_reminder: () => {
+      throw {
+        kind: 'validation',
+        message: 'a Default Reminder must be within 366 days of the start',
+        tried: [],
+      }
+    },
   })
   render(Accounts)
 
@@ -650,8 +657,13 @@ test('a nonsense Default Reminder is refused before it reaches the core', async 
   await fireEvent.click(
     within(field.closest('form')!).getByRole('button', { name: 'Save reminder' }),
   )
+  expect(calls).toContainEqual([
+    'set_calendar_default_reminder',
+    { calendarId: 1, defaultReminder: 999999 },
+  ])
   expect((await screen.findByRole('alert')).textContent).toContain('within 366 days')
-  expect(calls.some(([cmd]) => cmd === 'set_calendar_default_reminder')).toBe(false)
+  // The refused draft gives way to the value still stored.
+  await vi.waitFor(() => expect(field.value).toBe(''))
 })
 
 test('the default Calendar radio reflects the list and choosing another replaces it across Accounts', async () => {
