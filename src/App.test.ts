@@ -405,11 +405,13 @@ test('with Accounts, the week view shows; Accounts open from the palette', async
 
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'accounts' } })
-  // The row prints the chord the App handles.
+  // The row prints the chord the App handles...
   expect(screen.getByRole('option', { name: /Accounts/ }).querySelector('kbd')?.textContent).toBe(
     'Ctrl ,',
   )
-  await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+  // ...and, with the palette closed, that chord opens Accounts.
+  await fireEvent.keyDown(window, { key: 'Escape' })
+  await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
   expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
   const configDialog = screen.getByRole('dialog', { name: 'Accounts' })
   expect(configDialog.querySelector('[aria-labelledby=\"tracker-title\"]')).toBeTruthy()

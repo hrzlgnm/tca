@@ -801,6 +801,11 @@ test('only commands with a shortcut carry a badge', async () => {
   expect(screen.getByRole('option', { name: /Sync now/ }).querySelector('kbd')).toBeNull()
   // No Time tracker: no view commands, and no Next view row to name `w`.
   expect(screen.queryByRole('option', { name: /Next view/ })).toBeNull()
+  expect(
+    screen
+      .queryAllByRole('option')
+      .some((option) => option.querySelector('kbd')?.textContent === 'w'),
+  ).toBe(false)
 
   // Text that reads as an Event offers a Create row, which has no shortcut.
   const input = screen.getByRole('combobox', { name: 'Command' })
