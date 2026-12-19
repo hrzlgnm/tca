@@ -3664,10 +3664,11 @@ test('a new Event can repeat weekly, and the rule goes into the create call', as
   const repeat = within(popover).getByRole('combobox', { name: 'Repeat' })
   expect(repeat.textContent).toContain('Does not repeat')
   await choose(popover, 'Repeat', 'Weekly')
-  // Nothing is picked yet, and a new Event has no scope to resolve a
-  // default: no day is chosen and no hint shows.
+  // Nothing is picked yet: no day is chosen, and the hint names the
+  // start's day the save would use.
   const thu = within(popover).getByRole('button', { name: 'Thu' })
   expect(thu.getAttribute('aria-pressed')).toBe('false')
+  expect(within(popover).getByText(/day follows the start: Thu/)).toBeTruthy()
   expect(within(popover).queryByText(/keeps the Series' day/)).toBeNull()
   await fireEvent.click(thu)
   await fireEvent.click(within(popover).getByRole('button', { name: 'Fri' }))
@@ -3745,9 +3746,17 @@ test('a Series repeat change asks only this-and-following or all, and sends the 
   )
 })
 
-/** Opens a weekly Series on a Wednesday, bumps the interval and saves at
- * `scope`: the untouched weekday list is what the assertions inspect. */
-async function saveUntouchedWeekly(scope: 'all' | 'thisAndFollowing', editableWeekdays?: number[]) {
+/** Opens a weekly Series on a Wednesday, optionally picks a day, bumps the
+ * interval and saves at `scope`: the weekday list is what the assertions
+ * inspect. */
+async function saveWeekly(
+  scope: 'all' | 'thisAndFollowing',
+  {
+    editableWeekdays,
+    pick,
+    bumpInterval = true,
+  }: { editableWeekdays?: number[]; pick?: string; bumpInterval?: boolean } = {},
+) {
   const wednesday = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
     id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
     isSeries: true,
@@ -3782,9 +3791,12 @@ async function saveUntouchedWeekly(scope: 'all' | 'thisAndFollowing', editableWe
   } else {
     expect(within(popover).getByText(/The day follows the scope/)).toBeTruthy()
   }
-  await fireEvent.input(within(popover).getByRole('spinbutton', { name: 'Repeat every' }), {
-    target: { value: '2' },
-  })
+  if (pick) await fireEvent.click(within(popover).getByRole('button', { name: pick }))
+  if (bumpInterval) {
+    await fireEvent.input(within(popover).getByRole('spinbutton', { name: 'Repeat every' }), {
+      target: { value: '2' },
+    })
+  }
   await fireEvent.click(within(popover).getByRole('button', { name: /^Save/ }))
   const prompt = await screen.findByRole('listbox', { name: /Save changes/ })
   if (scope === 'all') await fireEvent.click(within(prompt).getByRole('option', { name: /All/ }))
@@ -3794,7 +3806,7 @@ async function saveUntouchedWeekly(scope: 'all' | 'thisAndFollowing', editableWe
 }
 
 test('an untouched weekly day is left to the core and resolved by scope', async () => {
-  const saved = await saveUntouchedWeekly('all')
+  const saved = await saveWeekly('all')
   expect((saved.fields as EventFields).recurrence).toEqual({
     action: 'set',
     rule: { freq: 'weekly', interval: 2, end: { kind: 'never' } },
@@ -3803,7 +3815,7 @@ test('an untouched weekly day is left to the core and resolved by scope', async 
 })
 
 test('an untouched weekly day saved for this and following is also left to the core', async () => {
-  const saved = await saveUntouchedWeekly('thisAndFollowing')
+  const saved = await saveWeekly('thisAndFollowing')
   expect((saved.fields as EventFields).recurrence).toEqual({
     action: 'set',
     rule: { freq: 'weekly', interval: 2, end: { kind: 'never' } },
@@ -3812,10 +3824,20 @@ test('an untouched weekly day saved for this and following is also left to the c
 })
 
 test('weekdays of a loaded rule are sent unchanged', async () => {
-  const saved = await saveUntouchedWeekly('all', [1, 3])
+  const saved = await saveWeekly('all', { editableWeekdays: [1, 3] })
   expect((saved.fields as EventFields).recurrence).toEqual({
     action: 'set',
     rule: { freq: 'weekly', interval: 2, weekdays: [1, 3], end: { kind: 'never' } },
+  })
+})
+
+test('picking only the start weekday still sends it', async () => {
+  // The loaded rule has no weekday list; picking the day it already
+  // implies is an explicit choice the change check must not swallow.
+  const saved = await saveWeekly('all', { pick: 'Wed', bumpInterval: false })
+  expect((saved.fields as EventFields).recurrence).toEqual({
+    action: 'set',
+    rule: { freq: 'weekly', interval: 1, weekdays: [3], end: { kind: 'never' } },
   })
 })
 
