@@ -438,9 +438,12 @@ fn converge_projection(accounts: &Accounts, now: Timestamp) {
         return;
     };
     let from = now - jiff::SignedDuration::from_secs(366 * 24 * 60 * 60);
+    // The same window the first plan reads, look-ahead end included:
+    // warming a narrower one could leave the horizon edge for that read.
+    let to = now + jiff::SignedDuration::from_secs(REFRESH.as_secs() as i64 + 2);
     converge(CONVERGE_READS, || {
         let store = lock(store);
-        store.reminder_projection(from, now, &display)
+        store.reminder_projection(from, to, &display)
     });
 }
 
