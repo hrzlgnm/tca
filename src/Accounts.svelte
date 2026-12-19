@@ -113,8 +113,15 @@
   // A background sync can mark an Account needs-login (or clear it after
   // a re-login elsewhere) while this view is open: re-pull the list so
   // the re-login form tracks the store, not only this view's own actions.
+  // Activity edges arrive per Calendar, so coalesce them: one pull per burst
+  // instead of one full settings read per Calendar start and finish.
+  let syncRefresh: ReturnType<typeof setTimeout> | undefined
+  function refreshSoon() {
+    clearTimeout(syncRefresh)
+    syncRefresh = setTimeout(() => void refresh(), 150)
+  }
   onMount(() => {
-    const stop = onCoreEvent(CoreEvent.syncStatusChanged, () => refresh())
+    const stop = onCoreEvent(CoreEvent.syncStatusChanged, refreshSoon)
     // A sync can also rename or remove a Calendar (e.g. re-enabling one
     // discovers it gone): track the Calendar rows through the same pull.
     const stopCalendars = onCoreEvent(CoreEvent.calendarChanged, () => refresh())
@@ -125,8 +132,10 @@
       () => refresh(),
       () => refresh(),
     )
-    return () =>
+    return () => {
+      clearTimeout(syncRefresh)
       stop.then((unlisten) => unlisten()).then(() => stopCalendars.then((unlisten) => unlisten()))
+    }
   })
 
   // A password belongs to the server it was typed for: forget it with that server.

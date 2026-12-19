@@ -754,7 +754,7 @@ export interface SyncActivity {
   active: boolean
   /** The Calendars with work in flight right now. */
   calendarIds: number[]
-  /** Whether the shown range's Time entries are being refreshed. */
+  /** Whether Time entries are being refreshed, for any range. */
   timeTracking: boolean
   /** Calendar work units known for the active sync; null while unknown. */
   planned: number | null

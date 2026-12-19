@@ -509,6 +509,10 @@ impl Sync {
                             return (reports, Some(SyncError::Setup(err)));
                         }
                         Err(err) => {
+                            // The re-list failed, so the run keeps its old
+                            // snapshot: restore that plan instead of leaving
+                            // the denominator unknown for the rest of it.
+                            observer.plan(&eligible_calendars(&calendars));
                             reports.push(SyncReport {
                                 calendar: calendar.id,
                                 failed: Some(err.to_string()),

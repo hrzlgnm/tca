@@ -4286,6 +4286,9 @@
     padding: 0;
   }
   .legend li {
+    display: flex;
+    align-items: center;
+    gap: 4px;
     min-width: 0;
     max-width: 100%;
     white-space: nowrap;
@@ -4305,6 +4308,11 @@
   .legend .cname {
     /* A 24px-high target (WCAG 2.5.8) without growing the 12px text. */
     display: inline-block;
+    /* Shrinks and truncates on its own, so the sync slot stays visible. */
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font: inherit;
     line-height: 24px;
     color: inherit;

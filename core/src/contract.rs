@@ -72,7 +72,7 @@ pub struct SyncActivity {
     pub active: bool,
     /// The Calendars with work in flight right now.
     pub calendar_ids: Vec<i64>,
-    /// Whether the shown range's Time entries are being refreshed.
+    /// Whether Time entries are being refreshed, for any range.
     pub time_tracking: bool,
     /// The known Calendar work units for the active sync work; `None` while
     /// the plan is not known yet (discovery, re-list, a run before its loop).
