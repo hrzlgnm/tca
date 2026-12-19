@@ -665,6 +665,19 @@
     document.querySelector<HTMLElement>('button.run')?.focus()
   }
 
+  /** Clears what belongs to the view being left (#134): a press begun there
+   * must not act in the new one, Calendar has no tracking surfaces, and the
+   * Time entries view draws no Event to keep selected. */
+  function leaveView(next: WeekViewMode) {
+    cancelGestures()
+    if (next === 'calendar') {
+      laneOpen = null
+      tracking = null
+      bookingAbsence = null
+      absenceOpen = null
+    }
+    if (next === 'entries') select(null)
+  }
   async function setView(next: WeekViewMode) {
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null
     storedView = next
@@ -674,18 +687,7 @@
     } catch {
       // Storage refused: the choice holds until the app closes.
     }
-    // A press begun in the old view must not act in the new one.
-    cancelGestures()
-    // Calendar has no tracking: the lane popover and any open booking
-    // or entry editor close with it (#134 review).
-    if (next === 'calendar') {
-      laneOpen = null
-      tracking = null
-      bookingAbsence = null
-      absenceOpen = null
-    }
-    // No Event is drawn in the Time entries view, so none stays selected.
-    if (next === 'entries') select(null)
+    leaveView(next)
     await tick()
     // A switch can unmount the focused control (an Absence bar when Calendar
     // alone takes the lane away), or leave it in a popover playing its outro:
@@ -695,6 +697,19 @@
       viewSwitch?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus()
     }
   }
+  // The effective view also changes without setView: a Calendar appearing
+  // ends the empty-Calendar fallback (#280), and a tracker read can land or
+  // lose the connection. The same cleanup applies, or an entry editor would
+  // stay open over a lane that is gone.
+  let lastView = untrack(() => view)
+  $effect(() => {
+    const current = view
+    untrack(() => {
+      if (current === lastView) return
+      lastView = current
+      leaveView(current)
+    })
+  })
   // With no Calendar, `w` cycles only the Time-entry views: never onto an
   // empty grid (#280).
   const cycleView = () => {
@@ -3047,7 +3062,8 @@
     const onToggle = (event.target as Element | null)?.closest?.(
       '.legend button, .allhidden button',
     )
-    if (onToggle && ['Enter', ' '].includes(event.key)) return
+    // Tab too, so the No Calendars action stays reachable from Commands.
+    if (onToggle && ['Enter', ' ', 'Tab'].includes(event.key)) return
     // The view switch keeps Tab too: it moves on through the header
     // (#134 review).
     const onSwitch = (event.target as Element | null)?.closest?.('.viewswitch button')
@@ -3056,7 +3072,8 @@
     // hands it the focus, and Enter there must reopen it, not act on the
     // selected Event.
     const onCommands = (event.target as Element | null)?.closest?.('button.cmd')
-    if (onCommands && ['Enter', ' '].includes(event.key)) return
+    // Tab moves on into the header/notice instead of stepping the grid.
+    if (onCommands && ['Enter', ' ', 'Tab'].includes(event.key)) return
     // Absence buttons keep their native keys too: Enter opens the Absence
     // (or the form), never the selected Event (#128 review).
     const onAbsence = (event.target as Element | null)?.closest?.(

@@ -1112,3 +1112,33 @@ test('with no Calendar w cycles only the Time-entry views', async () => {
   await waitFor(() => expect(pressed('Calendar + Time entries')).toBe('true'))
   expect(pressed('Calendar')).toBe('false')
 })
+
+test('a Calendar appearing ends the fallback with the same cleanup as a switch', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  const served: Served = { tracker: ada, entries: [mockups], calendars: [] }
+  serve(served)
+  render(WeekView, { zone: 'UTC' })
+
+  // Open from the fallback's lane, which a Calendar would take away.
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  expect(await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })).toBeTruthy()
+
+  served.calendars = calendars
+  await emit('calendarChanged', null)
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.getByRole('button', { name: 'Calendar' }).getAttribute('aria-pressed')).toBe('true')
+})
+
+test('Tab leaves Commands and the No Calendars action for the next control', async () => {
+  serve({ tracker: ada, calendars: [] })
+  render(WeekView, { zone: 'UTC', onaccounts: () => {} })
+  await screen.findByText(/No Calendars/)
+
+  const tabLeaves = (element: Element) => {
+    const press = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    element.dispatchEvent(press)
+    return !press.defaultPrevented
+  }
+  expect(tabLeaves(screen.getByRole('button', { name: /Commands/ }))).toBe(true)
+  expect(tabLeaves(screen.getByRole('button', { name: 'Add a Calendar' }))).toBe(true)
+})

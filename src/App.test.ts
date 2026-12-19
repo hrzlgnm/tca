@@ -1,6 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
+import { emit } from '@tauri-apps/api/event'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -134,7 +135,12 @@ test('removing the last Account leaves the week view open, not setup', async () 
   serve([account], {
     list_accounts: () => accounts,
     list_calendars: () => (accounts.length ? [calendar] : []),
-    remove_account: () => ((accounts = []), null),
+    remove_account: async () => {
+      accounts = []
+      // The command announces the changed Calendar list, as the backend does.
+      await emit('calendarChanged', null)
+      return null
+    },
   })
   render(App)
   await screen.findByRole('button', { name: /Commands/ })
@@ -151,6 +157,9 @@ test('removing the last Account leaves the week view open, not setup', async () 
   // The startup decision runs at startup only: closing Accounts is not a reset.
   expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
   expect(screen.getByRole('button', { name: /Commands/ })).toBeTruthy()
+  // The week re-read the Calendar list it lost: it says so instead of
+  // drawing the removed Account's Calendars.
+  expect(await screen.findByText(/No Calendars/)).toBeTruthy()
 })
 
 test('a Time tracker that needs login still counts as connected at startup', async () => {
