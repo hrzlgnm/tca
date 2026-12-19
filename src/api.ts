@@ -449,6 +449,9 @@ export interface CalendarView {
   serverName: string
   /** The locally set Display name, or `null` to show the server name. */
   displayNameOverride: string | null
+  /** The Reminder offset new Events start with, in minutes before the
+   * start; `null` means no default. A local preference, never on the server. */
+  defaultReminder: number | null
   gone: boolean
   /** Switched off: dormant, with Events and unsynced changes held. */
   disabled: boolean
@@ -559,6 +562,9 @@ export const setCalendarDisabled = (calendarId: number, disabled: boolean) =>
   invoke<null>('set_calendar_disabled', { calendarId, disabled })
 export const setCalendarDisplayName = (calendarId: number, displayName: string) =>
   invoke<null>('set_calendar_display_name', { calendarId, displayName })
+/** Sets the Reminder offset new Events in a Calendar start with, or clears it with `null`. */
+export const setCalendarDefaultReminder = (calendarId: number, defaultReminder: number | null) =>
+  invoke<null>('set_calendar_default_reminder', { calendarId, defaultReminder })
 export const removeCalendar = (calendarId: number) =>
   invoke<null>('remove_calendar', { calendarId })
 export const getRange = (query: RangeQuery) => invoke<RangeView>('get_range', { query })

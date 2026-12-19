@@ -1246,6 +1246,53 @@ test('a custom reminder can be added, removed, and saved', async () => {
   await waitFor(() => expect(sent[0][1].event).not.toHaveProperty('reminders'))
 })
 
+test('a new Event starts with its Calendar Default Reminder and follows the Calendar until touched', async () => {
+  const sent = serve([], {
+    list_calendars: () => [
+      { ...calendars[0], defaultReminder: 15 },
+      { ...calendars[1], defaultReminder: 30 },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const reminders = within(popover).getByRole('group', { name: 'Reminders' })
+  const chip = (name: string) => within(reminders).getByRole('button', { name })
+  expect(chip('15 min').getAttribute('aria-pressed')).toBe('true')
+
+  // Switching Calendar follows its default while the Reminders are untouched.
+  await chooseCalendar(popover, 'Home')
+  expect(chip('30 min').getAttribute('aria-pressed')).toBe('true')
+  expect(chip('15 min').getAttribute('aria-pressed')).toBe('false')
+
+  // Touching them ends the following: switching back seeds nothing.
+  await fireEvent.click(chip('30 min'))
+  await chooseCalendar(popover, 'Work')
+  expect(within(reminders).queryByRole('button', { pressed: true })).toBeNull()
+
+  // What is left chosen is what the created Event carries.
+  await fireEvent.click(chip('15 min'))
+  const title = within(popover).getByRole('textbox', { name: 'Title' })
+  await fireEvent.input(title, { target: { value: 'Focus' } })
+  await fireEvent.keyDown(title, { key: 'Enter' })
+  await waitFor(() => expect(sent[0][1].event).toHaveProperty('reminders', [15]))
+})
+
+test('quick create carries the Calendar Default Reminder', async () => {
+  const sent = serve([], {
+    list_calendars: () => [{ ...calendars[0], defaultReminder: 20 }, { ...calendars[1] }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await screen.findByText('Work')
+  await fireEvent.keyDown(window, { key: 'n' })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'Lunch fri 13-14 #work' } })
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(sent[0][1].event).toMatchObject({ calendarId: 1, reminders: [20] }))
+})
+
 test('Enter adds a custom reminder without saving the Event', async () => {
   const sent = serve([])
   render(WeekView, { zone: 'UTC' })

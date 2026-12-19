@@ -124,6 +124,7 @@
   import Palette, { type Command } from './Palette.svelte'
   import Popover from './Popover.svelte'
   import { parseQuick } from './quick'
+  import { startingReminders } from './default-reminder'
   import { CLASS_LABEL, CLASS_SYMBOL, classMark } from './event-class'
   import ScopePrompt from './ScopePrompt.svelte'
   import Spinner from '../Spinner.svelte'
@@ -1626,6 +1627,7 @@
     opening++
     saveError = null
     select(null)
+    const target = chosen ? calendarId! : defaultCalendars[0].id
     editing = {
       occurrence: null,
       detail: null,
@@ -1637,7 +1639,8 @@
         class: 'public',
         start,
         end,
-        calendarId: chosen ? calendarId! : defaultCalendars[0].id,
+        reminders: startingReminders(calendars, target),
+        calendarId: target,
       },
     }
     // The ghost card is drawn after this tick.
@@ -2633,7 +2636,8 @@
           ghost = null
           return say('Add an Account first')
         }
-        const event = { ...draft, calendarId }
+        const reminders = startingReminders(calendars, calendarId)
+        const event = { ...draft, calendarId, ...(reminders.length ? { reminders } : {}) }
         // The draft's preview becomes a create's own, held until the core
         // answers (#221, #241 review).
         const mine = --operationKey

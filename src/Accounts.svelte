@@ -16,6 +16,7 @@
     removeAccount,
     setCalendarColor,
     setCalendarDefault,
+    setCalendarDefaultReminder,
     setCalendarDisabled,
     setCalendarDisplayName,
     setCategoryColor,
@@ -39,6 +40,9 @@
   // Display name drafts per Calendar, seeded from its stored override the
   // first time the Calendar is listed; a refresh never clobbers typing.
   let displayNames = $state<Record<number, string>>({})
+  // Default Reminder drafts per Calendar, seeded like the Display names: a
+  // refresh never clobbers typing.
+  let defaultReminders = $state<Record<number, string>>({})
   let address = $state('')
   let username = $state('')
   let usernameEdited = $state(false)
@@ -88,6 +92,10 @@
       for (const calendar of listedCalendars.value) {
         if (!(calendar.id in displayNames)) {
           displayNames[calendar.id] = calendar.displayNameOverride ?? ''
+        }
+        if (!(calendar.id in defaultReminders)) {
+          defaultReminders[calendar.id] =
+            calendar.defaultReminder === null ? '' : String(calendar.defaultReminder)
         }
       }
     }
@@ -228,6 +236,52 @@
       if ((displayNames[calendar.id] ?? '').trim() === draft) {
         displayNames[calendar.id] = draft
       }
+      await refresh()
+    })
+
+  /** What a Default Reminder offset reads as, in plain words. */
+  function reminderSummary(value: string): string {
+    const text = value.trim()
+    if (text === '') return 'No default'
+    const minutes = Number(text)
+    if (!Number.isInteger(minutes)) return 'Whole minutes only'
+    if (minutes === 0) return 'At start'
+    let rest = Math.abs(minutes)
+    const days = Math.floor(rest / 1440)
+    rest %= 1440
+    const hours = Math.floor(rest / 60)
+    rest %= 60
+    const parts: string[] = []
+    if (days) parts.push(`${days} day${days === 1 ? '' : 's'}`)
+    if (hours) parts.push(`${hours} h`)
+    if (rest) parts.push(`${rest} min`)
+    return `${parts.join(' ')} ${minutes > 0 ? 'before' : 'after'} start`
+  }
+
+  const saveDefaultReminder = (calendar: CalendarView) =>
+    run(async () => {
+      const raw = (defaultReminders[calendar.id] ?? '').trim()
+      const minutes = raw === '' ? null : Number(raw)
+      // The core owns the range; a non-number would otherwise cross the
+      // bridge as null and silently clear instead of being refused.
+      if (minutes !== null && (!Number.isInteger(minutes) || Math.abs(minutes) > 366 * 24 * 60)) {
+        throw {
+          kind: 'validation',
+          message: 'A Default Reminder must be whole minutes within 366 days',
+          tried: [],
+        }
+      }
+      await setCalendarDefaultReminder(calendar.id, minutes)
+      if ((defaultReminders[calendar.id] ?? '').trim() === raw) {
+        defaultReminders[calendar.id] = minutes === null ? '' : String(minutes)
+      }
+      await refresh()
+    })
+
+  const clearDefaultReminder = (calendar: CalendarView) =>
+    run(async () => {
+      await setCalendarDefaultReminder(calendar.id, null)
+      defaultReminders[calendar.id] = ''
       await refresh()
     })
 
@@ -414,6 +468,26 @@
                       <button type="submit">Save</button>
                     </form>
                   </div>
+                  <form
+                    class="row"
+                    onsubmit={(e) => (e.preventDefault(), saveDefaultReminder(calendar))}
+                  >
+                    <input
+                      type="number"
+                      aria-label={`Default Reminder for ${calendar.name}`}
+                      placeholder="No default"
+                      value={defaultReminders[calendar.id] ?? ''}
+                      oninput={(event) =>
+                        (defaultReminders[calendar.id] = event.currentTarget.value)}
+                    />
+                    <span class="meta">{reminderSummary(defaultReminders[calendar.id] ?? '')}</span>
+                    <button type="submit">Save reminder</button>
+                    {#if calendar.defaultReminder !== null}
+                      <button type="button" onclick={() => clearDefaultReminder(calendar)}>
+                        Clear
+                      </button>
+                    {/if}
+                  </form>
                   <label class="row">
                     <input
                       type="radio"

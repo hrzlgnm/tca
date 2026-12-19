@@ -1506,6 +1506,7 @@ test('two Calendars with the same name still open the palette', async () => {
     name: 'Scratchy',
     serverName: 'Scratchy',
     displayNameOverride: null,
+    defaultReminder: null,
     gone: false,
     disabled: false,
     readOnly: false,

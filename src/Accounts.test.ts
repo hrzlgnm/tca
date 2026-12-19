@@ -431,6 +431,7 @@ const calendarRow = (over: Partial<CalendarView> = {}): CalendarView => ({
   name: 'Work',
   serverName: 'Work',
   displayNameOverride: null,
+  defaultReminder: null,
   gone: false,
   disabled: false,
   readOnly: false,
@@ -486,6 +487,7 @@ test('a Calendar row shows badges, the differing server name, and toggles Disabl
   expect(screen.queryByLabelText('Enable Old')).toBeNull()
   expect(screen.queryByLabelText('Display name for Old')).toBeNull()
   expect(screen.queryByLabelText('Default for new Events: Old')).toBeNull()
+  expect(screen.queryByLabelText('Default Reminder for Old')).toBeNull()
 
   const toggle = screen.getByLabelText('Enable My Work') as HTMLInputElement
   expect(toggle.checked).toBe(true)
@@ -590,6 +592,66 @@ test('saving a Display name sends it for that Calendar; blank clears it server-s
       { calendarId: 1, displayName: 'Mine' },
     ]),
   )
+})
+
+test('a Default Reminder saves for its Calendar and Clear sends none', async () => {
+  let calendars = [calendarRow({ defaultReminder: 15 })]
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => calendars,
+    set_calendar_default_reminder: (args) => {
+      const { calendarId, defaultReminder } = args as Args
+      calendars = calendars.map((calendar) =>
+        calendar.id === calendarId
+          ? { ...calendar, defaultReminder: defaultReminder as number | null }
+          : calendar,
+      )
+      return null
+    },
+  })
+  render(Accounts)
+
+  const field = (await screen.findByLabelText('Default Reminder for Work')) as HTMLInputElement
+  expect(field.value).toBe('15')
+  expect(screen.getByText('15 min before start')).toBeTruthy()
+
+  await fireEvent.input(field, { target: { value: '90' } })
+  expect(screen.getByText('1 h 30 min before start')).toBeTruthy()
+  await fireEvent.click(
+    within(field.closest('form')!).getByRole('button', { name: 'Save reminder' }),
+  )
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_calendar_default_reminder',
+      { calendarId: 1, defaultReminder: 90 },
+    ]),
+  )
+
+  const clear = await screen.findByRole('button', { name: 'Clear' })
+  await fireEvent.click(clear)
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_calendar_default_reminder',
+      { calendarId: 1, defaultReminder: null },
+    ]),
+  )
+  await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull())
+})
+
+test('a nonsense Default Reminder is refused before it reaches the core', async () => {
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [calendarRow()],
+  })
+  render(Accounts)
+
+  const field = (await screen.findByLabelText('Default Reminder for Work')) as HTMLInputElement
+  await fireEvent.input(field, { target: { value: '999999' } })
+  await fireEvent.click(
+    within(field.closest('form')!).getByRole('button', { name: 'Save reminder' }),
+  )
+  expect((await screen.findByRole('alert')).textContent).toContain('within 366 days')
+  expect(calls.some(([cmd]) => cmd === 'set_calendar_default_reminder')).toBe(false)
 })
 
 test('the default Calendar radio reflects the list and choosing another replaces it across Accounts', async () => {

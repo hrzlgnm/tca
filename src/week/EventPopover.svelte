@@ -64,6 +64,7 @@
   } from './layout'
   import Popover from './Popover.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
+  import { startingReminders } from './default-reminder'
   import TimeField from './TimeField.svelte'
   import { CLASS_LABEL, CLASS_SYMBOL, EVENT_CLASSES } from './event-class'
   import { spellcheck } from '../spell/spellcheck'
@@ -149,6 +150,9 @@
   let endPass = $state(0)
   let calendarId = $state(-1)
   let reminderOffsets = $state<number[]>([])
+  // Once the user changes the Reminders, a Calendar switch leaves them be:
+  // the Calendar's Default Reminder only seeds an untouched new Event.
+  let remindersTouched = $state(false)
   let customReminder = $state('')
   let customReminderTime = $state('09:00')
 
@@ -508,6 +512,22 @@
   }
 
   const isNew = $derived(occurrence === null)
+  // A new Event follows its Calendar's Default Reminder until the user
+  // touches the Reminders; an existing Event's own VALARMs are authoritative.
+  let followedCalendarId: number | undefined
+  $effect(() => {
+    const id = calendarId
+    untrack(() => {
+      if (followedCalendarId === undefined) {
+        followedCalendarId = id
+        return
+      }
+      if (id === followedCalendarId) return
+      followedCalendarId = id
+      if (!isNew || remindersTouched) return
+      reminderOffsets = startingReminders(calendars, id)
+    })
+  })
   const readOnly = $derived(occurrence?.readOnly ?? false)
   /** The class as it now is, for the read-only details. */
   const shownClass = $derived(detail?.occurrence.class ?? occurrence?.class ?? 'public')
@@ -635,6 +655,7 @@
   }
 
   function toggleReminder(minutes: number) {
+    remindersTouched = true
     reminderOffsets = reminderOffsets.includes(minutes)
       ? reminderOffsets.filter((offset) => offset !== minutes)
       : [...reminderOffsets, minutes].sort((a, b) => b - a)
@@ -739,6 +760,7 @@
 
   function addCustomReminder() {
     if (customReminder === '') return
+    remindersTouched = true
     const count = Number(customReminder)
     if (!Number.isInteger(count) || count < 0) return
     let minutes = count
