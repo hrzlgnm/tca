@@ -1257,7 +1257,16 @@
       await readTracker()
       await refreshTimeEntries(days[0], days[6], zone).catch(() => {})
       await reload()
-      if (!tracker || tracker.needsLogin) return
+      // The refresh can lose the connection: say why nothing opens instead
+      // of discarding the command silently (#218 review).
+      if (!tracker) {
+        sayError('No Time tracker is connected: connect Clockodo to book a Time entry.')
+        return
+      }
+      if (tracker.needsLogin) {
+        sayError('Clockodo needs login: reconnect before booking a Time entry.')
+        return
+      }
     }
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
     const selectedSpan = selected ? span(selected) : null

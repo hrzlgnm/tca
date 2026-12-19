@@ -984,6 +984,25 @@ test('b opens manual booking in the Calendar view (#218)', async () => {
 })
 
 test.each([
+  [null, /No Time tracker is connected/],
+  [{ ...ada, needsLogin: true }, /Clockodo needs login/],
+] as [TimeTrackerStatus | null, RegExp][])(
+  'a tracker lost during the Calendar refresh says why booking did not open (#218)',
+  async (lost, message) => {
+    localStorage.setItem('tca.weekView', 'calendar')
+    const served: Served = { tracker: ada }
+    serve(served)
+    render(WeekView, { zone: 'UTC' })
+    await screen.findByRole('button', { name: 'Time entries' })
+
+    // The refresh's status read finds the tracker gone or logged out.
+    served.tracker = lost
+    await fireEvent.keyDown(window, { key: 'b' })
+    expect((await screen.findByRole('alert')).textContent).toMatch(message)
+  },
+)
+
+test.each([
   ['no tracker', null],
   ['a tracker that needs login', { ...ada, needsLogin: true }],
 ] as [string, TimeTrackerStatus | null][])(
