@@ -12,6 +12,7 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
   document.body.innerHTML = ''
   clearMocks()
+  vi.useRealTimers()
   // The availability answer is shared per app run: each test is a new one.
   forgetSpellModelAvailability()
 })
@@ -226,19 +227,24 @@ test('typing alone never asks the model', async () => {
   const { checks } = serve()
   const input = field('recieve')
   await aiReady(input)
+  // Past the old debounce: a reintroduced background request would fire.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   input.value = 'recieve more'
   input.dispatchEvent(new Event('input'))
-  await new Promise((resolve) => setTimeout(resolve))
+  await vi.advanceTimersByTimeAsync(1_000)
   expect(checks).toEqual([])
+  vi.useRealTimers()
 })
 
 test('a programmatic write never asks the model either', async () => {
   const { checks } = serve()
   const input = field('recieve')
   await aiReady(input)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   input.value = 'recieve more'
-  await new Promise((resolve) => setTimeout(resolve))
+  await vi.advanceTimersByTimeAsync(1_000)
   expect(checks).toEqual([])
+  vi.useRealTimers()
 })
 
 test('pressing sends the whole field text once, and the answer is busy until it returns', async () => {

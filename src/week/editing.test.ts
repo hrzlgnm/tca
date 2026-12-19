@@ -4007,10 +4007,13 @@ test('the Event editor checks a field with the model only when its AI button is 
     'Check Description spelling with AI',
   ])
 
+  // Typing alone never asks: no debounce, no background request. The fake
+  // clock runs past the old debounce, so a reintroduced one would show.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   await fireEvent.input(title, { target: { value: 'Meating' } })
-  // Typing alone never asks: no debounce, no background request.
-  await new Promise((resolve) => setTimeout(resolve))
+  await vi.advanceTimersByTimeAsync(1_000)
   expect(sent.filter(([cmd]) => cmd === 'check_spelling')).toEqual([])
+  vi.useRealTimers()
 
   const field = title.closest('.spell-field') as HTMLElement
   await fireEvent.click(within(field).getByRole('button', { name: 'Check Title spelling with AI' }))
@@ -4063,9 +4066,14 @@ test('the Event editor discards a late AI answer for text that has changed', asy
 })
 
 test('the Event editor keeps its dictionary flags when the model does not answer', async () => {
+  const answers: ((answer: unknown) => void)[] = []
+  const checked: string[] = []
   serve([standup()], {
     spell_model_enabled: () => true,
-    check_spelling: () => null,
+    check_spelling: (args) => {
+      checked.push((args as { text: string }).text)
+      return new Promise((resolve) => answers.push(resolve))
+    },
     get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
   })
   render(WeekView, { zone: 'UTC' })
@@ -4078,6 +4086,10 @@ test('the Event editor keeps its dictionary flags when the model does not answer
   const field = title.closest('.spell-field') as HTMLElement
   const button = await within(field).findByRole('button', { name: 'Check Title spelling with AI' })
   await fireEvent.click(button)
+  // The press really asked, for the whole field, and waits for the answer.
+  await waitFor(() => expect(checked).toEqual(['Meating']))
+  expect(button.getAttribute('aria-busy')).toBe('true')
+  answers[0](null)
   await waitFor(() => expect(button.getAttribute('aria-busy')).toBeNull())
   // The dictionary's underline is still there, with no error shown.
   expect([...field.querySelectorAll('.spell-flag')].map((flag) => flag.textContent)).toEqual([
