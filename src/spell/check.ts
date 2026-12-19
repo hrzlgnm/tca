@@ -11,6 +11,7 @@ import deAff from './dictionaries/de_DE/index.aff?raw'
 import deDic from './dictionaries/de_DE/index.dic?raw'
 import enAff from './dictionaries/en_US/index.aff?raw'
 import enDic from './dictionaries/en_US/index.dic?raw'
+import { isKnownWord } from './known'
 
 /** At most this many suggestions per flagged word. */
 const MAX_SUGGESTIONS = 6
@@ -87,10 +88,13 @@ export function checkText(text: string): Misspelling[] {
 }
 
 /** Whether either dictionary knows the word, remembered per word.
+ * A Known word (imported or ignored) is treated as in-dictionary, so it is
+ * never flagged on any path.
  * The dictionaries store composed text, so a decomposed token (`scho` plus
  * U+0308 plus `n`) must be normalized before the lookup. */
 function isCorrect(word: string): boolean {
   const key = word.normalize('NFC')
+  if (isKnownWord(key)) return true
   const cached = known.get(key)
   if (cached !== undefined) return cached
   const { de, en } = bundled()
@@ -100,15 +104,17 @@ function isCorrect(word: string): boolean {
 }
 
 /** The suggestions for one word, computed only when asked for (opening a
- * flagged word), never on every keystroke, and remembered per word. */
+ * flagged word), never on every keystroke, and remembered per word. Known
+ * words are suppressions only, never offered as replacements. */
 export function suggestFor(word: string): string[] {
   const key = word.normalize('NFC')
-  const cached = suggested.get(key)
-  if (cached) return cached
-  const { de, en } = bundled()
-  const merged = mergeSuggestions(de.suggest(key), en.suggest(key), key)
-  suggested.set(key, merged)
-  return merged
+  let merged = suggested.get(key)
+  if (!merged) {
+    const { de, en } = bundled()
+    merged = mergeSuggestions(de.suggest(key), en.suggest(key), key)
+    suggested.set(key, merged)
+  }
+  return merged.filter((suggestion) => !isKnownWord(suggestion))
 }
 
 /** A string's length in characters (code points), not UTF-16 code units. */

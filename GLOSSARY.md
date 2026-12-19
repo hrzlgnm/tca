@@ -108,6 +108,10 @@ _Avoid_: Percentage, ETA, time remaining
 A proposed replacement for a flagged span in an editable **Event** or **Time entry** field, applied only when the user accepts it.
 _Avoid_: Correction, autocorrect
 
+**Known words**:
+Words the user has declared real, imported from a chosen key in a HOCON `.conf` file or accepted with Ignore, that spell checking never flags.
+_Avoid_: Personal dictionary, whitelist, allowlist, custom dictionary
+
 **Conflict**:
 A Pending change that can't be applied to the server's current version and waits for the user to decide.
 _Avoid_: Sync error, collision

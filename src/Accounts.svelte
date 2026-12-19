@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import AccountsLoading from './AccountsLoading.svelte'
+  import KnownWords from './KnownWords.svelte'
   import {
     addAccount,
     CALENDAR_COLORS,
@@ -657,6 +658,8 @@
       </p>
     {/if}
   </section>
+
+  <KnownWords />
 
   <form
     class="setup"

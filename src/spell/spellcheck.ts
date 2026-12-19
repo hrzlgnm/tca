@@ -20,6 +20,7 @@ import {
   spanIsSkipped,
   suggestFor,
 } from './check'
+import { isKnownWord, rememberKnownWord } from './known'
 
 interface Flag {
   /** Character (code point) indices, like the core's. */
@@ -115,10 +116,13 @@ function ensureStyles(): void {
   document.head.append(style)
 }
 
-/** The core's suggestion spans, as flags over the current text. */
+/** The core's suggestion spans, as flags over the current text. A span that
+ * is exactly a Known word is dropped: the model cannot re-flag declared
+ * vocabulary any more than the dictionaries can. */
 function toFlags(text: string, suggestions: SpellingSuggestion[]): Flag[] {
   return suggestions
     .filter((suggestion) => !spanIsSkipped(text, suggestion.start, suggestion.end))
+    .filter((suggestion) => !isKnownWord(sliceCodePoints(text, suggestion.start, suggestion.end)))
     .map((suggestion) => {
       const word = sliceCodePoints(text, suggestion.start, suggestion.end)
       return {
@@ -361,6 +365,9 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     // Dictionary suggestions are computed here, when the word is opened,
     // never on every keystroke.
     flag.suggestions ??= suggestFor(flag.word)
+    // Known words are suppressions only, never offered as replacements,
+    // whichever source proposed them.
+    flag.suggestions = flag.suggestions.filter((suggestion) => !isKnownWord(suggestion))
     opened = flag
     active = 0
     renderMenu()
@@ -384,6 +391,9 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
 
   function dismiss(flag: Flag): void {
     dismissed.add(flag.word.toLocaleLowerCase())
+    // Ignore is now persistent: the word joins the one Known words set, so
+    // it stays ignored in every field and after a restart.
+    rememberKnownWord(flag.word)
     close()
     render()
   }

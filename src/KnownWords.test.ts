@@ -1,0 +1,100 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
+import { afterEach, expect, test, vi } from 'vitest'
+import KnownWords from './KnownWords.svelte'
+import { forgetKnownWords, rememberKnownWord } from './spell/known'
+
+type Args = Record<string, unknown>
+
+function serve(handlers: Record<string, (args: Args) => unknown>) {
+  mockIPC((cmd, args) => {
+    const handler = handlers[cmd]
+    if (!handler) throw new Error(`unexpected command ${cmd}`)
+    return handler(args as Args)
+  })
+}
+
+const CONFIG = 'spell { knownWords = [ "Ada", "Grace" ] }'
+
+/** Chooses a file as the picker would hand it over (its contents only). */
+async function pick(contents: string, name = 'app.conf'): Promise<void> {
+  const file = new File([contents], name, { type: 'text/plain' })
+  const picker = screen.getByLabelText(/hocon file/i) as HTMLInputElement
+  Object.defineProperty(picker, 'files', { value: [file], configurable: true })
+  await fireEvent.change(picker)
+}
+
+async function importWith(key: string): Promise<void> {
+  await fireEvent.input(screen.getByLabelText(/key path/i), { target: { value: key } })
+  await fireEvent.click(screen.getByRole('button', { name: /^import/i }))
+}
+
+afterEach(() => {
+  cleanup()
+  clearMocks()
+  localStorage.clear()
+  forgetKnownWords()
+})
+
+test('importing a picked file shows the count and the last import', async () => {
+  serve({
+    import_known_words: ({ contents, key }) => {
+      expect(contents).toBe(CONFIG)
+      expect(key).toBe('spell.knownWords')
+      return ['Ada', 'Grace']
+    },
+  })
+  render(KnownWords)
+  await pick(CONFIG)
+  await importWith('spell.knownWords')
+  expect(await screen.findByText(/2 Known words/)).toBeTruthy()
+  expect(screen.getByText(/Last import: spell.knownWords from app.conf added 2/)).toBeTruthy()
+})
+
+test('a failed import shows the error and keeps the previous set', async () => {
+  rememberKnownWord('Ada')
+  serve({
+    import_known_words: () => {
+      throw { kind: 'knownWords', message: 'No value at that key.' }
+    },
+  })
+  render(KnownWords)
+  expect(screen.getByText(/1 Known word\./)).toBeTruthy()
+  await pick(CONFIG)
+  await importWith('spell.missing')
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'No value at that key.')
+  expect(screen.getByText(/1 Known word\./)).toBeTruthy()
+})
+
+test('Clear empties the set and the provenance', async () => {
+  serve({ import_known_words: () => ['Ada'] })
+  render(KnownWords)
+  await pick(CONFIG)
+  await importWith('spell.knownWords')
+  expect(await screen.findByText(/1 Known word\./)).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: /clear known words/i }))
+  expect(screen.getByText(/0 Known words/)).toBeTruthy()
+  expect(screen.queryByText(/Last import/)).toBeNull()
+})
+
+test('nothing is imported before a file is picked', async () => {
+  serve({})
+  render(KnownWords)
+  const button = screen.getByRole('button', { name: /^import/i }) as HTMLButtonElement
+  expect(button.disabled).toBe(true)
+})
+
+test('the file label, key field, actions and status are all labelled', async () => {
+  serve({ import_known_words: () => [] })
+  render(KnownWords)
+  expect(screen.getByLabelText(/hocon file/i)).toBeTruthy()
+  expect(screen.getByLabelText(/key path/i)).toBeTruthy()
+  expect(screen.getByRole('button', { name: /^import/i })).toBeTruthy()
+  expect(screen.getByRole('button', { name: /clear known words/i })).toBeTruthy()
+  expect(screen.getByText(/0 Known words/).getAttribute('aria-live')).toBe('polite')
+  // The file input is reachable without a mouse, like every other control.
+  expect((screen.getByLabelText(/hocon file/i) as HTMLInputElement).tabIndex).not.toBe(-1)
+})

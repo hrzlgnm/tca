@@ -4,6 +4,7 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { SpellingSuggestion } from '../api'
+import { clearKnownWords, forgetKnownWords, rememberKnownWord } from './known'
 import { forgetSpellModelAvailability, spellcheck } from './spellcheck'
 
 const cleanups: (() => void)[] = []
@@ -15,6 +16,8 @@ afterEach(() => {
   vi.useRealTimers()
   // The availability answer is shared per app run: each test is a new one.
   forgetSpellModelAvailability()
+  clearKnownWords()
+  forgetKnownWords()
 })
 
 type TextField = HTMLInputElement | HTMLTextAreaElement
@@ -183,6 +186,18 @@ test('a dismissed word stays as written for the session', () => {
   expect(flags(input)).toEqual([])
 })
 
+test('an ignored word stays ignored in the next field and after a restart', () => {
+  const first = field('recieve')
+  open(first)
+  first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  expect(flags(first)).toEqual([])
+  // A fresh attachment is a new field, and forgetting the in-memory copy
+  // stands in for a restart: the stored set answers both.
+  forgetKnownWords()
+  const second = field('recieve')
+  expect(flags(second)).toEqual([])
+})
+
 test('no AI button without a configured model', async () => {
   const { asks } = serve({ available: false })
   const input = field('recieve')
@@ -340,6 +355,34 @@ test('a model answer merges into the dictionary suggestions, model first', async
   expect(options(input)[0]).toBe('receive')
   expect(options(input)).toContain('reviere')
   expect(options(input).filter((option) => option?.toLowerCase() === 'receive')).toHaveLength(1)
+})
+
+test('a model suggestion spanning exactly a Known word is suppressed', async () => {
+  rememberKnownWord('Qwertzuiop')
+  serve({ answer: () => [{ start: 0, end: 11, replacement: 'Quartz' }] })
+  const input = field('Qwertzuiop recieve')
+  const button = await aiReady(input)
+  button.click()
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  // The model cannot re-flag declared vocabulary; the dictionary flag stays.
+  expect(flags(input)).toEqual(['recieve'])
+})
+
+test('other model suggestions still merge while a Known one is dropped', async () => {
+  rememberKnownWord('Qwertzuiop')
+  serve({
+    answer: () => [
+      { start: 0, end: 11, replacement: 'Quartz' },
+      { start: 12, end: 19, replacement: 'receive' },
+    ],
+  })
+  const input = field('Qwertzuiop recieve')
+  const button = await aiReady(input)
+  button.click()
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  input.setSelectionRange(12, 12)
+  input.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  expect(options(input)[0]).toBe('receive')
 })
 
 test('accepting an AI suggestion replaces exactly its span and fires input', async () => {
