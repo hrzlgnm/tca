@@ -2859,7 +2859,7 @@
     ...(tracker && !tracker.needsLogin && view !== 'calendar'
       ? [
           { label: 'Book a Time entry in Clockodo', key: 'b', run: bookManualNow },
-          { label: 'Book an Absence in Clockodo', key: 'a', run: bookAbsenceNow },
+          { label: 'Book an Absence in Clockodo', key: 'a', icon: '✈️', run: bookAbsenceNow },
         ]
       : []),
     {
@@ -3450,7 +3450,7 @@
               title="Book an Absence"
               onclick={(event) => bookAbsenceFrom(column.day, event.currentTarget)}
             >
-              +
+              <span aria-hidden="true">✈️</span>
             </button>
           {/if}
         </div>
@@ -4761,8 +4761,8 @@
     pointer-events: auto;
     cursor: pointer;
   }
-  /* Booking an Absence from a day's header (#128): a compact + that fits
-   * a narrow column, its aria-label naming the day. */
+  /* Booking an Absence from a day's header (#128): a compact airplane that
+   * fits a narrow column, its aria-label naming the day. */
   .book-absence {
     flex: none;
     align-self: center;
