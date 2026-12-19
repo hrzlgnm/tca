@@ -379,7 +379,7 @@
   const calendarUnit = $derived(sync.planned === 1 ? 'Calendar' : 'Calendars')
   const syncLabel = $derived(
     sync.planned !== null && sync.planned > 0
-      ? `${sync.completed} of ${sync.planned} ${calendarUnit}`
+      ? `${sync.completed} of ${sync.planned} done`
       : 'Syncing…',
   )
   // The visible label is short; assistive technology hears what it counts.

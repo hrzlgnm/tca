@@ -1319,7 +1319,7 @@ test('a known plan shows the approximate Calendar count in the header', async ()
   })
 
   const header = screen.getByRole('banner')
-  expect(await within(header).findByText('2 of 5 Calendars')).toBeTruthy()
+  expect(await within(header).findByText('2 of 5 done')).toBeTruthy()
   expect(within(header).getByText('Approximately 2 of 5 Calendars finished')).toBeTruthy()
   // The live region stays brief: the count is not announced on every edge.
   expect(within(header).getByRole('status').textContent).toBe('Syncing')
