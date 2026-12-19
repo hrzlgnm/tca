@@ -677,10 +677,11 @@ pub struct StoredTimeTracker {
     pub user_name: String,
     /// Clockodo refused the stored API key; the key must be entered again.
     pub needs_login: bool,
-    /// The fixed edit lock (`YYYY-MM-DD`) as last read at connect;
-    /// entries starting before the effective boundary refuse writes.
+    /// The fixed edit lock (`YYYY-MM-DD`) as last read from Clockodo (at
+    /// connect, or reconciled at startup); entries starting before the
+    /// effective boundary refuse writes.
     pub edit_lock: Option<String>,
-    /// The rolling edit lock in days, as last read at connect.
+    /// The rolling edit lock in days, as last read from Clockodo.
     pub edit_lock_dyn: Option<i64>,
 }
 
@@ -1249,6 +1250,34 @@ impl Store {
             [needs_login],
         )?;
         Ok(())
+    }
+
+    /// Reconciles the connected tracker's edit lock with a fresh
+    /// `/v4/users/me` read (#333): `None` is no news and keeps the stored
+    /// value, so an API version that omits a field never clears a lock.
+    /// Both columns are written together, and only when one differs.
+    /// Says whether the row changed; no other column and no cache is
+    /// touched.
+    pub fn reconcile_time_tracker_edit_lock(
+        &self,
+        edit_lock: Option<&str>,
+        edit_lock_dyn: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        let Some(stored) = self.time_tracker()? else {
+            return Ok(false);
+        };
+        let next_lock = edit_lock
+            .map(str::to_owned)
+            .or_else(|| stored.edit_lock.clone());
+        let next_dyn = edit_lock_dyn.or(stored.edit_lock_dyn);
+        if next_lock == stored.edit_lock && next_dyn == stored.edit_lock_dyn {
+            return Ok(false);
+        }
+        self.conn.execute(
+            "UPDATE time_tracker SET edit_lock = ?1, edit_lock_dyn = ?2 WHERE id = 1",
+            params![next_lock, next_dyn],
+        )?;
+        Ok(true)
     }
 
     /// Forgets the Time tracker, its cached Time entries and customer colors.

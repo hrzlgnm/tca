@@ -93,13 +93,23 @@ pub async fn get_clockodo_status(
     .await
 }
 
-/// Warms the picker cache in the background (#214): on startup for an
-/// already-connected tracker and right after a connect, so a booking
-/// dialog opened later reads the cache instead of fetching on click.
-/// Best effort and off the caller's path: a failure leaves the dialog's
-/// cold-cache fallback to fetch on open, except a refused key, which
-/// `clockodoChanged` announces like a failed refresh.
+/// Warms the picker cache in the background (#214) right after a connect,
+/// so a booking dialog opened later reads the cache instead of fetching on
+/// click. Best effort and off the caller's path: a failure leaves the
+/// dialog's cold-cache fallback to fetch on open, except a refused key,
+/// which `clockodoChanged` announces like a failed refresh.
 pub(crate) fn warm_picker_cache(app: AppHandle, accounts: Arc<Accounts>) {
+    warm_up(app, accounts, false);
+}
+
+/// The startup warm-up: reconciles the stored edit lock with Clockodo once
+/// per start (#333), then warms the picker cache as [`warm_picker_cache`]
+/// does. Both run in the background, off the UI path.
+pub(crate) fn warm_up_on_startup(app: AppHandle, accounts: Arc<Accounts>) {
+    warm_up(app, accounts, true);
+}
+
+fn warm_up(app: AppHandle, accounts: Arc<Accounts>, reconcile_edit_lock: bool) {
     tauri::async_runtime::spawn(async move {
         let _ = spawn_blocking(move || {
             let Ok(store) = accounts.store() else {
@@ -111,6 +121,24 @@ pub(crate) fn warm_picker_cache(app: AppHandle, accounts: Arc<Accounts>) {
             );
             if !connected {
                 return;
+            }
+            if reconcile_edit_lock {
+                // Best effort: a failed read keeps the stored lock and is
+                // silent; only a real change or a refused key is announced.
+                match accounts.tracker.refresh_edit_lock(store) {
+                    Ok(Refresh::Changed) => {
+                        let _ = app.emit(events::CLOCKODO_CHANGED, ());
+                    }
+                    Ok(Refresh::LoggedOut) => {
+                        let _ = app.emit(events::CLOCKODO_CHANGED, ());
+                        // A refused key fails the picker fetch too: ask once.
+                        return;
+                    }
+                    Ok(Refresh::Unchanged | Refresh::Skipped) => {}
+                    Err(err) => eprintln!(
+                        "tca: Clockodo edit lock unavailable; keeping the stored one: {err}"
+                    ),
+                }
             }
             match accounts.tracker.prefetch_pickers(store) {
                 Ok(()) => {}

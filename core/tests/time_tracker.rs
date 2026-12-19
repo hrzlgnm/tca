@@ -294,7 +294,21 @@ fn connected(
     Mutex<Store>,
     Receiver<String>,
 ) {
-    let mut all = vec![("200 OK", ME)];
+    connected_with(ME, replies)
+}
+
+/// As [`connected`], with the answer the connect itself gets: a login whose
+/// stored edit lock is already set, say.
+fn connected_with(
+    me: &'static str,
+    replies: Vec<(&'static str, &'static str)>,
+) -> (
+    TimeTracker,
+    tempfile::TempDir,
+    Mutex<Store>,
+    Receiver<String>,
+) {
+    let mut all = vec![("200 OK", me)];
     all.extend(replies);
     let (base, requests) = fake_clockodo(all);
     let (tracker, _keyring, dir, store) = setup(base);
@@ -921,4 +935,162 @@ fn an_old_refusal_cannot_log_out_a_reconnected_login_with_the_same_key() {
     });
     server.join().unwrap();
     assert!(!tracker.status(&store).unwrap().unwrap().needs_login);
+}
+
+// ── Refreshing the edit lock on startup (#333) ──────────────────────────
+
+const ME_LOCK_DYN: &str =
+    r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org","edit_lock_dyn":3}}"#;
+const ME_LOCK_FIXED: &str = r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org","edit_lock":"2026-12-15"}}"#;
+const ME_LOCK_FIXED_NEW: &str = r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org","edit_lock":"2026-12-17"}}"#;
+const ME_LOCK_BOTH: &str = r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org","edit_lock":"2026-12-17","edit_lock_dyn":10}}"#;
+
+#[test]
+fn a_startup_refresh_updates_a_changed_rolling_edit_lock() {
+    let (tracker, _dir, store, requests) = connected(vec![("200 OK", ME_LOCK_DYN)]);
+
+    assert_eq!(tracker.refresh_edit_lock(&store).unwrap(), Refresh::Changed);
+    assert_eq!(
+        lock(&store).time_tracker().unwrap().unwrap().edit_lock_dyn,
+        Some(3)
+    );
+    let request = requests.recv().unwrap();
+    assert!(request.starts_with("GET /api/v4/users/me "), "{request}");
+}
+
+#[test]
+fn a_startup_refresh_updates_a_changed_fixed_edit_lock() {
+    let (tracker, _dir, store, _requests) = connected(vec![("200 OK", ME_LOCK_FIXED)]);
+
+    assert_eq!(tracker.refresh_edit_lock(&store).unwrap(), Refresh::Changed);
+    assert_eq!(
+        lock(&store)
+            .time_tracker()
+            .unwrap()
+            .unwrap()
+            .edit_lock
+            .as_deref(),
+        Some("2026-12-15")
+    );
+}
+
+#[test]
+fn a_startup_refresh_leaves_an_unchanged_row_alone() {
+    let (tracker, _dir, store, _requests) =
+        connected_with(ME_LOCK_DYN, vec![("200 OK", ME_LOCK_DYN)]);
+    let before = lock(&store).time_tracker().unwrap();
+
+    assert_eq!(
+        tracker.refresh_edit_lock(&store).unwrap(),
+        Refresh::Unchanged
+    );
+    assert_eq!(lock(&store).time_tracker().unwrap(), before);
+}
+
+#[test]
+fn a_startup_refresh_keeps_a_lock_the_reply_does_not_mention() {
+    let (tracker, _dir, store, _requests) =
+        connected_with(ME_LOCK_DYN, vec![("200 OK", ME_LOCK_FIXED_NEW)]);
+
+    assert_eq!(tracker.refresh_edit_lock(&store).unwrap(), Refresh::Changed);
+    let tracker = lock(&store).time_tracker().unwrap().unwrap();
+    assert_eq!(tracker.edit_lock.as_deref(), Some("2026-12-17"));
+    assert_eq!(
+        tracker.edit_lock_dyn,
+        Some(3),
+        "an absent field keeps its stored value"
+    );
+}
+
+#[test]
+fn a_startup_refresh_writes_both_lock_columns_together() {
+    let (tracker, _dir, store, _requests) =
+        connected_with(ME_LOCK_DYN, vec![("200 OK", ME_LOCK_BOTH)]);
+
+    assert_eq!(tracker.refresh_edit_lock(&store).unwrap(), Refresh::Changed);
+    let tracker = lock(&store).time_tracker().unwrap().unwrap();
+    assert_eq!(tracker.edit_lock.as_deref(), Some("2026-12-17"));
+    assert_eq!(tracker.edit_lock_dyn, Some(10));
+}
+
+#[test]
+fn a_startup_refresh_without_a_tracker_asks_nothing() {
+    let (base, requests) = fake_clockodo(vec![]);
+    let (tracker, _keyring, _dir, store) = setup(base);
+
+    assert_eq!(tracker.refresh_edit_lock(&store).unwrap(), Refresh::Skipped);
+    assert!(
+        requests
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_startup_refresh_skips_a_tracker_that_needs_login() {
+    let (tracker, _dir, store, requests) = connected(vec![]);
+    lock(&store).set_time_tracker_needs_login(true).unwrap();
+
+    assert_eq!(tracker.refresh_edit_lock(&store).unwrap(), Refresh::Skipped);
+    assert!(
+        requests
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_refused_key_during_the_startup_refresh_marks_needs_login() {
+    let (tracker, _dir, store, _requests) = connected(vec![("401 Unauthorized", "{}")]);
+
+    assert_eq!(
+        tracker.refresh_edit_lock(&store).unwrap(),
+        Refresh::LoggedOut
+    );
+    assert!(tracker.status(&store).unwrap().unwrap().needs_login);
+}
+
+#[test]
+fn an_in_flight_startup_refresh_cannot_write_after_a_reconnect() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
+    let (read_asked, wait_for_read) = channel();
+    let (reconnected, wait_for_reconnect) = channel::<()>();
+    let server = std::thread::spawn(move || {
+        let reply = |conn: &mut std::net::TcpStream, body: &str| {
+            let mut buf = vec![0; 16384];
+            assert!(conn.read(&mut buf).unwrap() > 0);
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        };
+        let (mut first, _) = listener.accept().unwrap();
+        reply(&mut first, ME);
+        let (mut read, _) = listener.accept().unwrap();
+        read_asked.send(()).unwrap();
+        let (mut second, _) = listener.accept().unwrap();
+        reply(&mut second, ME);
+        wait_for_reconnect.recv().unwrap();
+        // The old connection's answer arrives after the reconnect.
+        reply(&mut read, ME_LOCK_DYN);
+    });
+    let (tracker, _keyring, _dir, store) = setup(base);
+    tracker.connect(&store, "ada@example.org", "key").unwrap();
+    std::thread::scope(|scope| {
+        let refreshing = scope.spawn(|| tracker.refresh_edit_lock(&store));
+        wait_for_read.recv().unwrap();
+        tracker.connect(&store, "ada@example.org", "key").unwrap();
+        reconnected.send(()).unwrap();
+        assert_eq!(refreshing.join().unwrap().unwrap(), Refresh::Skipped);
+    });
+    server.join().unwrap();
+    assert_eq!(
+        lock(&store).time_tracker().unwrap().unwrap().edit_lock_dyn,
+        None,
+        "the old read's answer was discarded"
+    );
 }
