@@ -57,7 +57,7 @@ test('a failed initial Account load replaces the loading message with the error'
   expect(screen.queryByText('Loading accounts…')).toBeNull()
 })
 
-test('a syncStatusChanged event refreshes the list, surfacing a background needs-login', async () => {
+test('a calendarChanged event refreshes the list, surfacing a background needs-login', async () => {
   let needsLogin = false
   serve({
     list_accounts: () => [
@@ -77,10 +77,29 @@ test('a syncStatusChanged event refreshes the list, surfacing a background needs
   expect(screen.queryByLabelText(/new password for/i)).toBeNull()
 
   // A background sync is refused for login and marks the Account; the
-  // open view must show the re-login form without a remount.
+  // run end announces calendarChanged, and the open view must show the
+  // re-login form without a remount.
   needsLogin = true
-  await emit('syncStatusChanged', { active: false })
+  await emit('calendarChanged', { calendarIds: [] })
   expect(await screen.findByLabelText(/new password for/i)).toBeTruthy()
+})
+
+test('sync activity snapshots do not reload Accounts settings', async () => {
+  const calls = serve({ list_accounts: () => [] })
+  render(Accounts)
+  const reads = () => calls.filter(([cmd]) => cmd === 'list_accounts').length
+  await vi.waitFor(() => expect(reads()).toBe(1))
+
+  await emit('syncStatusChanged', {
+    active: true,
+    calendarIds: [1],
+    timeTracking: false,
+    planned: 2,
+    completed: 0,
+  })
+  await new Promise((resolve) => setTimeout(resolve))
+
+  expect(reads()).toBe(1)
 })
 
 test('an email fills the user name, the URL is shown, then the password adds the Account', async () => {
