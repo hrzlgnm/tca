@@ -1687,9 +1687,9 @@ impl Store {
     /// the Time entries for `window`, the customer colors and the Absences
     /// for `years` when the refresh read them. A failed write leaves the
     /// cache as it was, so a refresh never commits part of its answer and
-    /// then fails without announcing it (ADR 0007). Returns whether
+    /// then fails without announcing it (ADR 0007, #284). Returns whether
     /// anything changed.
-    pub fn replace_time_cache(
+    pub fn replace_time_tracker_cache(
         &mut self,
         window: std::ops::Range<i64>,
         entries: &[StoredTimeEntry],
@@ -4911,7 +4911,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refresh_write_that_fails_leaves_no_part_of_its_answer_behind() {
+    fn a_refresh_write_that_fails_keeps_the_cache_it_had() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
         let entry = StoredTimeEntry {
@@ -4947,8 +4947,34 @@ mod tests {
             public_note: None,
             count_days: None,
         };
-        // The last step of the refresh refuses: the Time entries and colors
-        // written before it in the same transaction must not survive.
+        // The answer of an earlier refresh.
+        assert!(
+            store
+                .replace_time_tracker_cache(
+                    0..10,
+                    std::slice::from_ref(&entry),
+                    Some(std::slice::from_ref(&customer)),
+                    &[2026],
+                    Some(std::slice::from_ref(&absence)),
+                )
+                .unwrap()
+        );
+        let revised_entry = StoredTimeEntry {
+            text: Some("Revised".into()),
+            ..entry.clone()
+        };
+        let revised_customer = StoredTimeCustomerColor {
+            clockodo_color: Some(4),
+            ..customer.clone()
+        };
+        // A new Absence id, so the refusal below hits an insert.
+        let revised_absence = StoredAbsence {
+            id: 2,
+            ..absence.clone()
+        };
+        // The last step of the next refresh refuses: the Time entries and
+        // colors written before it in the same transaction must roll back,
+        // and the earlier answer must survive untouched.
         store
             .conn
             .execute(
@@ -4957,47 +4983,61 @@ mod tests {
                 [],
             )
             .unwrap();
-        let refused = store.replace_time_cache(
-            0..10,
-            std::slice::from_ref(&entry),
-            Some(std::slice::from_ref(&customer)),
-            &[2026],
-            Some(std::slice::from_ref(&absence)),
-        );
-        assert!(refused.is_err());
-        assert!(store.time_entries_overlapping(0, 10).unwrap().is_empty());
-        assert!(store.time_customer_colors().unwrap().is_empty());
         assert!(
             store
+                .replace_time_tracker_cache(
+                    0..10,
+                    std::slice::from_ref(&revised_entry),
+                    Some(std::slice::from_ref(&revised_customer)),
+                    &[2026],
+                    Some(std::slice::from_ref(&revised_absence)),
+                )
+                .is_err()
+        );
+        assert_eq!(
+            store.time_entries_overlapping(0, 10).unwrap(),
+            vec![entry.clone()]
+        );
+        assert_eq!(
+            store.time_customer_colors().unwrap(),
+            vec![customer.clone()]
+        );
+        assert_eq!(
+            store
                 .absences_overlapping("2026-01-01", "2026-12-31")
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+            vec![absence.clone()]
         );
 
-        // Once the store accepts the write again, the whole answer lands.
+        // Once the store accepts the write again, the whole new answer lands.
         store
             .conn
             .execute("DROP TRIGGER refuse_absences", [])
             .unwrap();
         assert!(
             store
-                .replace_time_cache(
+                .replace_time_tracker_cache(
                     0..10,
-                    &[entry],
-                    Some(&[customer]),
+                    std::slice::from_ref(&revised_entry),
+                    Some(std::slice::from_ref(&revised_customer)),
                     &[2026],
-                    Some(&[absence]),
+                    Some(std::slice::from_ref(&revised_absence)),
                 )
                 .unwrap()
         );
-        assert_eq!(store.time_entries_overlapping(0, 10).unwrap().len(), 1);
-        assert_eq!(store.time_customer_colors().unwrap().len(), 1);
+        assert_eq!(
+            store.time_entries_overlapping(0, 10).unwrap(),
+            vec![revised_entry]
+        );
+        assert_eq!(
+            store.time_customer_colors().unwrap(),
+            vec![revised_customer]
+        );
         assert_eq!(
             store
                 .absences_overlapping("2026-01-01", "2026-12-31")
-                .unwrap()
-                .len(),
-            1
+                .unwrap(),
+            vec![revised_absence]
         );
     }
 

@@ -1270,7 +1270,7 @@ impl TimeTracker {
         {
             return Ok(Refresh::Skipped);
         }
-        let changed = store.replace_time_cache(
+        let changed = store.replace_time_tracker_cache(
             since.as_second()..until.as_second(),
             &entries,
             customers.as_deref(),
