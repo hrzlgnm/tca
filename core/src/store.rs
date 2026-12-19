@@ -9,7 +9,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt, fs, io,
     ops::Range,
     path::Path,
@@ -20,7 +20,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::{
-    ical::{EventResource, Occurrence, ParseError, When},
+    ical::{ClockedReminder, EventResource, Occurrence, ParseError, When},
     intent::Intent,
 };
 
@@ -420,6 +420,38 @@ CREATE TABLE default_calendar (
     calendar_id INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE
 ) STRICT;
 "#,
+    r#"
+-- The Reminder projection, finished (#328). `reminder_pending` is a
+-- fingerprint of the Pending changes a resource's firings were built from:
+-- a mismatch on read rebuilds that one resource, and any write to
+-- `pending_changes` changes it, so no write path can miss it.
+ALTER TABLE resources ADD COLUMN reminder_pending TEXT;
+-- A Floating or All-day firing keeps wall-clock components: trigger_wall
+-- says trigger_at is one, span_wall says what start_at/end_at are (0 an
+-- instant, 1 a Floating wall clock, 2 All-day dates at midnight). A query
+-- resolves them in the current Display zone, so a zone change rebuilds
+-- nothing.
+ALTER TABLE reminder_firings ADD COLUMN trigger_wall INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE reminder_firings ADD COLUMN span_wall INTEGER NOT NULL DEFAULT 0;
+-- The projection's row layout changed meaning: it is a derived cache, so
+-- drop it and let the next query rebuild. Raw bytes, Pending changes and
+-- Reminder actions are untouched.
+DELETE FROM reminder_firings;
+UPDATE resources SET reminder_known = 0, reminder_has_alarms = 0,
+    reminder_zone = NULL, reminder_from = NULL, reminder_to = NULL;
+-- A query must find what needs rebuilding without reading every resource:
+-- the few unbuilt or Pending-stamped rows, and the rows that can fire.
+CREATE INDEX resources_reminder_check ON resources (calendar_id, href)
+    WHERE deleted_at IS NULL AND (reminder_known = 0 OR reminder_pending IS NOT NULL);
+CREATE INDEX resources_reminder_alarms ON resources (calendar_id, href)
+    WHERE deleted_at IS NULL AND reminder_has_alarms = 1;
+-- How far the projection reaches ahead as last built, so an aged one
+-- falls back rather than answering short.
+CREATE TABLE reminder_projection_state (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    built_at  INTEGER NOT NULL
+) STRICT;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -802,10 +834,8 @@ pub struct StoredReminderFiring {
 /// A resource's Reminder-projection stamp, read before any raw bytes.
 struct Meta {
     known: bool,
-    alarms: bool,
-    zone: Option<String>,
-    from: Option<i64>,
-    to: Option<i64>,
+    /// The Pending-change fingerprint the firings were built from.
+    pending: Option<String>,
 }
 
 /// A Calendar of an Account, as stored.
@@ -2332,47 +2362,68 @@ impl Store {
 
     /// Due Reminder firings in `[from, to)` from the derived projection
     /// (#265), or `None` when it cannot answer exactly and the caller must
-    /// expand Events instead. It never answers partially: Pending changes,
-    /// another Display zone, or a window outside the materialised horizon
-    /// all fall back. Missing per-Event projections are built first.
+    /// expand Events instead. It never answers partially: a window outside
+    /// the materialised horizon falls back. Missing or stale per-Event
+    /// projections are built first, and Floating and All-day firings are
+    /// resolved in `display` at query time, so neither a Pending change nor
+    /// a Display-zone change costs a whole-store rebuild (#328).
     pub fn reminder_projection(
         &self,
         from: Timestamp,
         to: Timestamp,
-        zone_name: &str,
         display: &TimeZone,
     ) -> Result<Option<Vec<StoredReminderFiring>>, StoreError> {
-        if !self.pending_changes()?.is_empty() {
-            return Ok(None);
-        }
         let now = Timestamp::now().as_second();
         if from.as_second() < now.saturating_sub(REMINDER_RETENTION)
             || to.as_second() > now.saturating_add(REMINDER_HORIZON)
         {
             return Ok(None);
         }
+        // Every row is materialised over one shared window, `built_at`'s.
+        // A query past its future edge cannot be answered from the rows, so
+        // move the window forward and rebuild the Events that can fire: no
+        // answer goes out until every one of them is rebuilt, and an idle
+        // store recovers instead of degrading to expansion forever.
+        let mut built_at: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT built_at FROM reminder_projection_state WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if built_at.is_none_or(|built| to.as_second() > built.saturating_add(REMINDER_HORIZON)) {
+            built_at = Some(now);
+            self.conn.execute(
+                "INSERT INTO reminder_projection_state (singleton, built_at) VALUES (1, ?1)
+                 ON CONFLICT (singleton) DO UPDATE SET built_at = excluded.built_at",
+                [now],
+            )?;
+            self.conn.execute(
+                "UPDATE resources SET reminder_known = 0
+                  WHERE deleted_at IS NULL AND reminder_has_alarms = 1 AND reminder_known = 1",
+                [],
+            )?;
+        }
+        let window_from =
+            Timestamp::from_second(built_at.unwrap_or(now).saturating_sub(REMINDER_RETENTION))
+                .unwrap_or(Timestamp::MIN);
+        let window_to =
+            Timestamp::from_second(built_at.unwrap_or(now).saturating_add(REMINDER_HORIZON))
+                .unwrap_or(Timestamp::MAX);
 
-        // One metadata row per live resource, read without touching raw.
-        let meta = self.reminder_meta()?;
-        let needs: Vec<(CalendarId, String)> = meta
-            .iter()
-            .filter(|(_, one)| {
-                !one.known
-                    || (one.alarms
-                        && (one.zone.as_deref() != Some(zone_name)
-                            || one.from.is_none_or(|at| at > from.as_second())
-                            || one.to.is_none_or(|at| at < to.as_second())))
-            })
-            .map(|((calendar, href), _)| (CalendarId::from_raw(*calendar), href.clone()))
-            .collect();
+        // Pending changes are not a reason to give up: each resource's stamp
+        // records the changes its firings were built from, so only the ones
+        // whose local view moved are rebuilt (#328).
+        let stamps = pending_stamps(&self.pending_changes()?);
+        let needs = self.reminder_needs(&stamps, REMINDER_BUILD_BUDGET)?;
 
         // A bounded slice per read: a rebuild must not hold the store for
         // the whole projection. The caller falls back to expansion and the
         // next tick continues from the rows stamped here.
-        const BUILD_BUDGET: usize = 32;
         let mut locals = Vec::new();
         let mut unreadable = Vec::new();
-        for (calendar, href) in needs.into_iter().take(BUILD_BUDGET) {
+        for (calendar, href) in needs {
             match self.local_event_at(calendar, &href)? {
                 Some(local) => locals.push(local),
                 // The expansion path skips bytes the parser rejects, so this
@@ -2382,12 +2433,6 @@ impl Store {
             }
         }
         if !locals.is_empty() || !unreadable.is_empty() {
-            // Stamp the whole horizon, not just this query: the next tick's
-            // window is a little later and must not rebuild everything.
-            let window_from = Timestamp::from_second(now.saturating_sub(REMINDER_RETENTION))
-                .unwrap_or(Timestamp::MIN);
-            let window_to = Timestamp::from_second(now.saturating_add(REMINDER_HORIZON))
-                .unwrap_or(Timestamp::MAX);
             let tx = self.conn.unchecked_transaction()?;
             for (calendar, href) in unreadable {
                 tx.execute(
@@ -2397,79 +2442,155 @@ impl Store {
                 tx.execute(
                     "UPDATE resources
                         SET reminder_known = 1, reminder_has_alarms = 0,
-                            reminder_zone = ?3, reminder_from = ?4, reminder_to = ?5
+                            reminder_pending = ?3
                       WHERE calendar_id = ?1 AND href = ?2 AND deleted_at IS NULL",
-                    params![
-                        calendar.0,
-                        href,
-                        zone_name,
-                        window_from.as_second(),
-                        window_to.as_second()
-                    ],
+                    params![calendar.0, href, stamps.get(&(calendar.0, href.clone())),],
                 )?;
             }
             for local in &locals {
-                self.build_reminder_rows(&tx, local, window_from, window_to, zone_name, display)?;
+                self.build_reminder_rows(
+                    &tx,
+                    local,
+                    window_from,
+                    window_to,
+                    stamps
+                        .get(&(local.calendar.0, local.href.clone()))
+                        .map(String::as_str),
+                    display,
+                )?;
             }
             tx.commit()?;
         }
         // A resource that could not be read or rebuilt leaves the answer
         // incomplete: expand instead, never return part of it.
-        if self.reminder_meta()?.values().any(|one| {
-            !one.known
-                || (one.alarms
-                    && (one.zone.as_deref() != Some(zone_name)
-                        || one.from.is_none_or(|at| at > from.as_second())
-                        || one.to.is_none_or(|at| at < to.as_second())))
-        }) {
+        if !self.reminder_needs(&stamps, 1)?.is_empty() {
             return Ok(None);
         }
 
+        let slack = REMINDER_CLOCK_SLACK;
         let mut stmt = self.conn.prepare(
             "SELECT f.calendar_id, f.href, f.uid, f.recurrence_id, f.trigger_at,
-                    f.start_at, f.end_at, f.title, f.location, f.cancelled
+                    f.start_at, f.end_at, f.title, f.location, f.cancelled,
+                    f.trigger_wall, f.span_wall
                FROM reminder_firings f
                JOIN resources r ON r.calendar_id = f.calendar_id AND r.href = f.href
-              WHERE r.deleted_at IS NULL AND f.trigger_at >= ?1 AND f.trigger_at < ?2
-              ORDER BY f.trigger_at, f.uid",
+              WHERE r.deleted_at IS NULL
+                AND ((f.trigger_wall = 0 AND f.trigger_at >= ?1 AND f.trigger_at < ?2)
+                  OR (f.trigger_wall = 1 AND f.trigger_at >= ?3 AND f.trigger_at < ?4))",
         )?;
-        let rows = stmt.query_map(params![from.as_second(), to.as_second()], |row| {
-            Ok(StoredReminderFiring {
+        let mut rows = stmt.query(params![
+            from.as_second(),
+            to.as_second(),
+            from.as_second().saturating_sub(slack),
+            to.as_second().saturating_add(slack)
+        ])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let trigger_at: i64 = row.get(4)?;
+            let trigger_at = match row.get::<_, i64>(10)? {
+                0 => trigger_at,
+                _ => match resolve_wall(display, trigger_at) {
+                    Some(at) => at,
+                    // A wall clock this zone cannot place is no firing in
+                    // this window; the expansion path would skip it too.
+                    None => continue,
+                },
+            };
+            if trigger_at < from.as_second() || trigger_at >= to.as_second() {
+                continue;
+            }
+            let span_wall = row.get::<_, i64>(11)?;
+            found.push(StoredReminderFiring {
                 calendar: CalendarId::from_raw(row.get(0)?),
                 href: row.get(1)?,
                 uid: row.get(2)?,
                 recurrence_id: row.get(3)?,
-                trigger_at: row.get(4)?,
-                start_at: row.get(5)?,
-                end_at: row.get(6)?,
+                trigger_at,
+                start_at: resolve_span(display, row.get(5)?, span_wall),
+                end_at: resolve_span(display, row.get(6)?, span_wall),
                 title: row.get(7)?,
                 location: row.get(8)?,
                 cancelled: row.get::<_, i64>(9)? != 0,
-            })
-        })?;
-        Ok(Some(rows.collect::<Result<_, _>>()?))
+            });
+        }
+        // Wall rows were searched widened, so their resolved order is not
+        // the index's: sort the merged answer.
+        found.sort_by(|a, b| {
+            a.trigger_at
+                .cmp(&b.trigger_at)
+                .then_with(|| a.uid.cmp(&b.uid))
+        });
+        Ok(Some(found))
     }
 
-    /// Every live resource's Reminder-projection stamp, by identity.
-    fn reminder_meta(&self) -> Result<HashMap<(i64, String), Meta>, StoreError> {
+    /// The resources whose projection is stale: unbuilt ones, ones stamped
+    /// from other Pending changes, and ones a Pending change newly names.
+    /// Reads only the small dirty set, never every resource (#328), and at
+    /// most `limit` of it so a rebuild stays bounded.
+    fn reminder_needs(
+        &self,
+        stamps: &HashMap<(i64, String), String>,
+        limit: usize,
+    ) -> Result<Vec<(CalendarId, String)>, StoreError> {
+        let mut needs = Vec::new();
+        let mut seen: HashSet<(i64, String)> = HashSet::new();
         let mut stmt = self.conn.prepare(
-            "SELECT calendar_id, href, reminder_known, reminder_has_alarms,
-                    reminder_zone, reminder_from, reminder_to
-               FROM resources WHERE deleted_at IS NULL",
+            "SELECT calendar_id, href, reminder_known, reminder_pending
+               FROM resources
+              WHERE deleted_at IS NULL AND (reminder_known = 0 OR reminder_pending IS NOT NULL)",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                (row.get::<_, i64>(0)?, row.get::<_, String>(1)?),
-                Meta {
-                    known: row.get::<_, i64>(2)? != 0,
-                    alarms: row.get::<_, i64>(3)? != 0,
-                    zone: row.get(4)?,
-                    from: row.get(5)?,
-                    to: row.get(6)?,
-                },
-            ))
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut rows = stmt.query([])?;
+        while needs.len() < limit {
+            let Some(row) = rows.next()? else {
+                break;
+            };
+            let calendar: i64 = row.get(0)?;
+            let href: String = row.get(1)?;
+            let one = Meta {
+                known: row.get::<_, i64>(2)? != 0,
+                pending: row.get(3)?,
+            };
+            seen.insert((calendar, href.clone()));
+            if reminder_stale(
+                &one,
+                stamps.get(&(calendar, href.clone())).map(String::as_str),
+            ) {
+                needs.push((CalendarId::from_raw(calendar), href));
+            }
+        }
+        // A change queued on a resource that had none: its stamp just
+        // appeared, so the dirty index above does not know the row yet.
+        for (calendar, href) in stamps.keys() {
+            if needs.len() >= limit {
+                break;
+            }
+            if seen.contains(&(*calendar, href.clone())) {
+                continue;
+            }
+            let one: Option<Meta> = self
+                .conn
+                .query_row(
+                    "SELECT reminder_known, reminder_pending FROM resources
+                      WHERE deleted_at IS NULL AND calendar_id = ?1 AND href = ?2",
+                    params![calendar, href],
+                    |row| {
+                        Ok(Meta {
+                            known: row.get::<_, i64>(0)? != 0,
+                            pending: row.get(1)?,
+                        })
+                    },
+                )
+                .optional()?;
+            if let Some(one) = one
+                && reminder_stale(
+                    &one,
+                    stamps.get(&(*calendar, href.clone())).map(String::as_str),
+                )
+            {
+                needs.push((CalendarId::from_raw(*calendar), href.clone()));
+            }
+        }
+        Ok(needs)
     }
 
     /// Rebuilds one resource's firing rows over `[from, to)` and stamps it.
@@ -2479,7 +2600,7 @@ impl Store {
         local: &LocalEvent,
         from: Timestamp,
         to: Timestamp,
-        zone_name: &str,
+        pending: Option<&str>,
         display: &TimeZone,
     ) -> Result<(), StoreError> {
         tx.execute(
@@ -2488,15 +2609,15 @@ impl Store {
         )?;
         let alarms = local.event.has_alarms();
         if alarms {
-            // One expansion of the Occurrences gives every firing its span.
-            // A firing can precede its Occurrence, so look wider than the
-            // firing window: the same year the fallback search uses.
+            // One expansion of the Occurrences gives every firing its span
+            // and clock. A firing can precede its Occurrence, so look wider
+            // than the firing window: the same year the fallback search uses.
             let reach = jiff::SignedDuration::from_secs(366 * 86_400);
             let span_from = from.saturating_sub(reach).unwrap_or(Timestamp::MIN);
             let span_to = to.saturating_add(reach).unwrap_or(Timestamp::MAX);
-            let mut spans: HashMap<String, (i64, i64)> = HashMap::new();
+            let mut spans: HashMap<String, OccurrenceInfo> = HashMap::new();
             for one in local.event.placed(span_from..span_to, display) {
-                let Some(span) = placed_span(&one, display) else {
+                let Some(info) = occurrence_info(&one, display) else {
                     continue;
                 };
                 let key = one
@@ -2511,16 +2632,16 @@ impl Store {
                     && key.as_bytes().get(8) == Some(&b'T')
                     && key.get(9..).is_some_and(|time| time.starts_with("000000"))
                 {
-                    spans.insert(key[..8].to_owned(), span);
+                    spans.insert(key[..8].to_owned(), info.clone());
                 }
-                spans.insert(key, span);
+                spans.insert(key, info);
             }
             // A trigger can precede its Occurrence by more than the span
             // expansion reaches. The identity itself names the date, so one
             // narrow expansion around it finds the Occurrence.
-            let span_for = |identity: &str| -> Option<(i64, i64)> {
-                if let Some(span) = spans.get(identity) {
-                    return Some(*span);
+            let info_for = |identity: &str| -> Option<OccurrenceInfo> {
+                if let Some(info) = spans.get(identity) {
+                    return Some(info.clone());
                 }
                 let date = identity.get(..8)?;
                 let year = date.get(0..4)?.parse().ok()?;
@@ -2549,10 +2670,21 @@ impl Store {
                             || (identity.len() == 8
                                 && key.starts_with(identity)
                                 && key.get(9..).is_some_and(|time| time.starts_with("000000")));
-                        matches.then(|| placed_span(&one, display)).flatten()
+                        matches.then(|| occurrence_info(&one, display)).flatten()
                     })
             };
-            for reminder in local.event.reminders(from..to, display) {
+            // Wall firings are kept widened by the most a zone can move a
+            // clock: one outside this window here may be inside it in the
+            // zone a later query resolves them in. Fixed instants are kept
+            // only inside the window.
+            let slack = jiff::SignedDuration::from_secs(REMINDER_CLOCK_SLACK);
+            let wide_from = from.saturating_sub(slack).unwrap_or(Timestamp::MIN);
+            let wide_to = to.saturating_add(slack).unwrap_or(Timestamp::MAX);
+            for clocked in local.event.reminders_clocked(wide_from..wide_to, display) {
+                let ClockedReminder { reminder, wall } = clocked;
+                if wall.is_none() && (reminder.at < from || reminder.at >= to) {
+                    continue;
+                }
                 let recurrence_id = reminder.recurrence_id.clone().unwrap_or_default();
                 let written = recurrence_id.trim_end_matches('Z');
                 // A midnight timed Occurrence is spelled date-only by
@@ -2569,25 +2701,29 @@ impl Store {
                 } else {
                     written
                 };
-                let span = span_for(identity).or_else(|| {
-                    if !recurrence_id.is_empty() {
-                        return None;
-                    }
-                    local.event.times()
-                });
+                let (span, span_wall) = match info_for(identity) {
+                    Some(OccurrenceInfo {
+                        span: Some(span),
+                        wall,
+                    }) => (Some(span), wall),
+                    _ if recurrence_id.is_empty() => (local.event.times(), 0),
+                    _ => (None, 0),
+                };
                 tx.execute(
                     "INSERT OR REPLACE INTO reminder_firings
-                     (calendar_id, href, uid, recurrence_id, trigger_at,
-                      start_at, end_at, title, location, cancelled)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                     (calendar_id, href, uid, recurrence_id, trigger_at, trigger_wall,
+                      start_at, end_at, span_wall, title, location, cancelled)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         local.calendar.0,
                         local.href,
                         local.event.uid(),
                         recurrence_id,
-                        reminder.at.as_second(),
+                        wall.unwrap_or(reminder.at.as_second()),
+                        i64::from(wall.is_some()),
                         span.map(|(start, _)| start),
                         span.map(|(_, end)| end),
+                        span_wall,
                         reminder.summary,
                         local.event.location(identity),
                         i64::from(local.event.occurrence_cancelled(identity)),
@@ -2597,17 +2733,9 @@ impl Store {
         }
         tx.execute(
             "UPDATE resources
-                SET reminder_known = 1, reminder_has_alarms = ?3, reminder_zone = ?4,
-                    reminder_from = ?5, reminder_to = ?6
+                SET reminder_known = 1, reminder_has_alarms = ?3, reminder_pending = ?4
               WHERE calendar_id = ?1 AND href = ?2",
-            params![
-                local.calendar.0,
-                local.href,
-                i64::from(alarms),
-                zone_name,
-                from.as_second(),
-                to.as_second(),
-            ],
+            params![local.calendar.0, local.href, i64::from(alarms), pending,],
         )?;
         Ok(())
     }
@@ -4017,29 +4145,7 @@ fn replayed_by_resource<'a>(
             ChangeState::Conflict(_) => (false, true),
             ChangeState::Reverted => continue,
         };
-        let tail = Intent::split_tail_href(&change.kind, &change.intent)
-            .map(|href| (change.target.calendar, href));
-        // A Move's destination card shows the Move's pending/conflict
-        // state even though the intent is keyed to the source (whose
-        // row is hidden): status only — the destination row's bytes
-        // are already its local view, so the intent must not replay
-        // over them.
-        let destination = match Intent::from_stored(&change.kind, &change.intent) {
-            Some(Intent::Move { calendar_id, .. }) => change
-                .intent
-                .get("href")
-                .and_then(serde_json::Value::as_str)
-                .map(|href| (CalendarId::from_raw(calendar_id), href)),
-            _ => None,
-        };
-        for key in [
-            Some((change.target.calendar, change.target.href.as_str())),
-            tail,
-            destination,
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for key in affected_rows(change) {
             let entry = by.entry(key).or_default();
             entry.pending |= pending;
             entry.conflict |= conflict;
@@ -4051,6 +4157,70 @@ fn replayed_by_resource<'a>(
         }
     }
     by
+}
+
+/// The rows one Pending change names: its target, a Split's new Series, and
+/// a Move's destination. Only the target's bytes are replayed; the others
+/// carry the change's status.
+fn affected_rows(change: &PendingChange) -> impl Iterator<Item = (CalendarId, &str)> {
+    let target = Some((change.target.calendar, change.target.href.as_str()));
+    let tail = Intent::split_tail_href(&change.kind, &change.intent)
+        .map(|href| (change.target.calendar, href));
+    // A Move's destination card shows the Move's pending/conflict state even
+    // though the intent is keyed to the source (whose row is hidden): status
+    // only - the destination row's bytes are already its local view, so the
+    // intent must not replay over them.
+    let destination = match Intent::from_stored(&change.kind, &change.intent) {
+        Some(Intent::Move { calendar_id, .. }) => change
+            .intent
+            .get("href")
+            .and_then(serde_json::Value::as_str)
+            .map(|href| (CalendarId::from_raw(calendar_id), href)),
+        _ => None,
+    };
+    [target, tail, destination].into_iter().flatten()
+}
+
+/// A fingerprint of the Pending changes naming each row, by identity: the
+/// Reminder projection is rebuilt when it changes (#328). Every write to
+/// `pending_changes` - queue, amend, discard, revert, remove - changes it,
+/// so no write path can miss its invalidation; a mismatch on read is the
+/// safety net.
+fn pending_stamps(changes: &[PendingChange]) -> HashMap<(i64, String), String> {
+    use std::fmt::Write as _;
+
+    let mut stamps: HashMap<(i64, String), String> = HashMap::new();
+    for change in changes {
+        let state = match &change.state {
+            ChangeState::Pending => "pending",
+            ChangeState::Conflict(_) => "conflict",
+            ChangeState::Reverted => "reverted",
+        };
+        for (calendar, href) in affected_rows(change) {
+            let stamp = stamps.entry((calendar.0, href.to_owned())).or_default();
+            let intent = change.intent.to_string();
+            // Lengths separate the parts, so no crafted intent can forge
+            // another change's fingerprint.
+            let _ = write!(
+                stamp,
+                "{}:{}:{}:{}:{}:{}:{};",
+                change.id.0,
+                change.revision,
+                state,
+                change.kind.len(),
+                change.kind,
+                intent.len(),
+                intent
+            );
+        }
+    }
+    stamps
+}
+
+/// Whether a resource's projected firings need rebuilding: never built, or
+/// built from other Pending changes.
+fn reminder_stale(one: &Meta, stamp: Option<&str>) -> bool {
+    !one.known || one.pending.as_deref() != stamp
 }
 
 /// An Occurrence's start and end as instants, All-day dates at midnight in
@@ -4065,6 +4235,81 @@ fn placed_span(one: &crate::ical::Placed, display: &TimeZone) -> Option<(i64, i6
                     .map(|zoned| zoned.timestamp().as_second())
             };
             Some((midnight(start)?, midnight(end)?))
+        }
+    }
+}
+
+/// One Occurrence's span and clock for the Reminder projection: the span
+/// either as instants or as wall-clock components, and which they are.
+#[derive(Clone)]
+struct OccurrenceInfo {
+    span: Option<(i64, i64)>,
+    /// 0 an instant, 1 a Floating wall clock, 2 All-day dates.
+    wall: i64,
+}
+
+/// The span and clock of one Occurrence, zone-independent for Floating and
+/// All-day times so a Display-zone change rebuilds nothing (#328).
+fn occurrence_info(one: &crate::ical::Placed, display: &TimeZone) -> Option<OccurrenceInfo> {
+    let wall_seconds = |at: jiff::civil::DateTime| {
+        at.to_zoned_datetime(TimeZone::UTC)
+            .ok()
+            .map(|zoned| zoned.timestamp().as_second())
+    };
+    match one.occurrence.when {
+        When::AllDay { start, end } => Some(OccurrenceInfo {
+            span: Some((wall_date(start)?, wall_date(end)?)),
+            wall: 2,
+        }),
+        // Floating times belong to no zone: their wall clock is what the
+        // Display zone places at query time.
+        When::Timed { .. } if one.zone.is_none() => {
+            let (start, end) = one.local?;
+            Some(OccurrenceInfo {
+                span: Some((wall_seconds(start)?, wall_seconds(end)?)),
+                wall: 1,
+            })
+        }
+        When::Timed { .. } => Some(OccurrenceInfo {
+            span: placed_span(one, display),
+            wall: 0,
+        }),
+    }
+}
+
+/// A date's midnight as a wall-clock reading (seconds as if on UTC).
+fn wall_date(date: jiff::civil::Date) -> Option<i64> {
+    date.to_zoned_datetime(TimeZone::UTC)
+        .ok()
+        .map(|zoned| zoned.timestamp().as_second())
+}
+
+/// The instant a wall-clock reading names in `display`, resolved as the
+/// iCalendar expansion resolves a written time: a gap or a fold takes the
+/// offset in force before it (RFC 5545 3.3.5).
+fn resolve_wall(display: &TimeZone, wall: i64) -> Option<i64> {
+    let civil = TimeZone::UTC.to_datetime(Timestamp::from_second(wall).ok()?);
+    display
+        .to_ambiguous_timestamp(civil)
+        .compatible()
+        .ok()
+        .map(|at| at.as_second())
+}
+
+/// A projected span in `display`: an instant stays, a wall clock resolves,
+/// an All-day date starts its day.
+fn resolve_span(display: &TimeZone, at: Option<i64>, wall: i64) -> Option<i64> {
+    let at = at?;
+    match wall {
+        0 => Some(at),
+        1 => resolve_wall(display, at),
+        _ => {
+            let date = TimeZone::UTC
+                .to_datetime(Timestamp::from_second(at).ok()?)
+                .date();
+            date.to_zoned_datetime(display.clone())
+                .ok()
+                .map(|zoned| zoned.timestamp().as_second())
         }
     }
 }
@@ -4522,6 +4767,16 @@ fn now_ms() -> i64 {
 const REMINDER_RETENTION: i64 = 366 * 86_400;
 const REMINDER_HORIZON: i64 = 366 * 86_400;
 
+/// How many resources one read rebuilds: enough to make progress on a bulk
+/// import, few enough not to hold the store for the whole projection.
+const REMINDER_BUILD_BUDGET: usize = 32;
+
+/// How far a zone offset can move a wall clock from UTC, and then some:
+/// Floating and All-day firings are searched this much wider before being
+/// resolved in the Display zone. The same margin the iCalendar expansion
+/// uses for its own clock walks.
+const REMINDER_CLOCK_SLACK: i64 = 48 * 60 * 60;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4703,6 +4958,7 @@ DTEND:20261214T091500Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
                 reminder_known INTEGER NOT NULL DEFAULT 0,
                 reminder_has_alarms INTEGER NOT NULL DEFAULT 0,
                 reminder_zone TEXT, reminder_from INTEGER, reminder_to INTEGER,
+                reminder_pending TEXT,
                 PRIMARY KEY (calendar_id, href)
             ) STRICT, WITHOUT ROWID;
             INSERT INTO resources_new SELECT * FROM resources;
@@ -4821,7 +5077,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             .unwrap();
         let zone = TimeZone::UTC;
         let rows = store
-            .reminder_projection(from, to, "UTC", &zone)
+            .reminder_projection(from, to, &zone)
             .unwrap()
             .expect("the projection answers");
         assert_eq!(rows.len(), 1);
@@ -4837,7 +5093,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             .record_server_copy(cal, "/cal/alarm.ics", None, without_alarm.as_bytes())
             .unwrap();
         let rows = store
-            .reminder_projection(from, to, "UTC", &zone)
+            .reminder_projection(from, to, &zone)
             .unwrap()
             .expect("the projection answers");
         assert!(rows.is_empty());
@@ -4845,7 +5101,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         // A tombstoned resource's rows are not the week's, even if kept.
         store.tombstone(cal, "/cal/alarm.ics").unwrap();
         let rows = store
-            .reminder_projection(from, to, "UTC", &zone)
+            .reminder_projection(from, to, &zone)
             .unwrap()
             .expect("the projection answers");
         assert!(rows.is_empty());
@@ -4880,7 +5136,6 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
                     .unwrap(),
                 now.saturating_add(jiff::SignedDuration::from_secs(60))
                     .unwrap(),
-                "UTC",
                 &TimeZone::UTC,
             )
             .unwrap()
@@ -4930,7 +5185,6 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
                 midnight
                     .saturating_add(jiff::SignedDuration::from_secs(300))
                     .unwrap(),
-                "UTC",
                 &TimeZone::UTC,
             )
             .unwrap()
@@ -4983,13 +5237,13 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         // One read rebuilds only its budget, so it cannot answer yet.
         assert!(
             store
-                .reminder_projection(from, to, "UTC", &TimeZone::UTC)
+                .reminder_projection(from, to, &TimeZone::UTC)
                 .unwrap()
                 .is_none()
         );
         // The next continues from what the first stamped.
         let rows = store
-            .reminder_projection(from, to, "UTC", &TimeZone::UTC)
+            .reminder_projection(from, to, &TimeZone::UTC)
             .unwrap()
             .expect("the projection answers");
         assert_eq!(rows.len(), 33);
@@ -5058,5 +5312,212 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             .query_row("SELECT body FROM notes", [], |row| row.get(0))
             .unwrap();
         assert_eq!(note, "irreplaceable");
+    }
+
+    // ---- The Reminder projection's stamps (#328) ----
+
+    /// An Event starting an hour from now, with an alarm ten minutes before.
+    fn alarm_event() -> String {
+        let start = Timestamp::now()
+            .saturating_add(jiff::SignedDuration::from_secs(3600))
+            .unwrap();
+        let end = start
+            .saturating_add(jiff::SignedDuration::from_secs(1800))
+            .unwrap();
+        let stamp = |at: Timestamp| at.strftime("%Y%m%dT%H%M%SZ").to_string();
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:a@tca\r\nDTSTAMP:{}\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nSUMMARY:Standup\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nDESCRIPTION:Soon\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+            stamp(start),
+            stamp(start),
+            stamp(end)
+        )
+    }
+
+    /// A store with one Calendar holding an Event whose alarm is due now.
+    fn alarm_store() -> (tempfile::TempDir, Store, CalendarId) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+        store
+            .record_server_copy(cal, "/cal/a.ics", None, alarm_event().as_bytes())
+            .unwrap();
+        (dir, store, cal)
+    }
+
+    /// The projected firings over the hours around now, as `(uid, title)`:
+    /// `None` when the projection fell back instead of answering.
+    fn projected(store: &Store) -> Option<Vec<(String, String)>> {
+        let now = Timestamp::now();
+        // A window around the alarm, ending before the Event does: a Reminder
+        // whose Event already ended is not due.
+        let from = now
+            .saturating_add(jiff::SignedDuration::from_secs(40 * 60))
+            .unwrap();
+        let to = now
+            .saturating_add(jiff::SignedDuration::from_secs(70 * 60))
+            .unwrap();
+        store
+            .reminder_projection(from, to, &TimeZone::UTC)
+            .unwrap()
+            .map(|rows| rows.into_iter().map(|row| (row.uid, row.title)).collect())
+    }
+
+    fn reopen(dir: &tempfile::TempDir, store: Store) -> Store {
+        drop(store);
+        Store::open(&dir.path().join("tca.db")).unwrap()
+    }
+
+    #[test]
+    fn a_projection_follows_a_server_copy_across_a_reopen() {
+        let (dir, store, cal) = alarm_store();
+        assert_eq!(
+            projected(&store),
+            Some(vec![("a@tca".into(), "Standup".into())])
+        );
+        store
+            .record_server_copy(cal, "/cal/a.ics", None, EVENT)
+            .unwrap();
+        let store = reopen(&dir, store);
+        assert_eq!(projected(&store), Some(vec![]));
+    }
+
+    #[test]
+    fn a_projection_follows_a_local_copy_across_a_reopen() {
+        let (dir, store, cal) = alarm_store();
+        store
+            .record_local_copy(cal, "/cal/local.ics", alarm_event().as_bytes())
+            .unwrap();
+        let store = reopen(&dir, store);
+        assert_eq!(projected(&store).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_projection_follows_a_queued_amended_and_removed_change_across_a_reopen() {
+        let (dir, store, cal) = alarm_store();
+        let target = Target {
+            calendar: cal,
+            href: "/cal/a.ics".into(),
+            recurrence_id: String::new(),
+        };
+        let queued = |summary: &str| serde_json::json!({"v": 1, "summary": summary});
+        let change = store
+            .queue_change(&target, "retitle", &queued("Queued"))
+            .unwrap();
+        let store = reopen(&dir, store);
+        assert_eq!(
+            projected(&store),
+            Some(vec![("a@tca".into(), "Queued".into())])
+        );
+        store
+            .queue_change_amending(&target, "retitle", &queued("Amended"))
+            .unwrap();
+        let mut store = reopen(&dir, store);
+        assert_eq!(
+            projected(&store),
+            Some(vec![("a@tca".into(), "Amended".into())])
+        );
+        store.remove_change(change).unwrap();
+        let store = reopen(&dir, store);
+        assert_eq!(
+            projected(&store),
+            Some(vec![("a@tca".into(), "Standup".into())])
+        );
+    }
+
+    #[test]
+    fn a_projection_follows_a_tombstone_and_a_calendar_deletion_across_a_reopen() {
+        let (dir, store, cal) = alarm_store();
+        let mut store = store;
+        store.tombstone(cal, "/cal/a.ics").unwrap();
+        let mut store = reopen(&dir, store);
+        assert_eq!(projected(&store), Some(vec![]));
+        store.mark_calendar_gone(cal).unwrap();
+        store.remove_gone_calendar(cal).unwrap();
+        let store = reopen(&dir, store);
+        assert_eq!(projected(&store), Some(vec![]));
+    }
+
+    #[test]
+    fn a_reminder_projection_migration_keeps_raw_changes_actions_and_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        let raw = alarm_event();
+        let now = Timestamp::now();
+        // A window around the alarm, ending before the Event does: a Reminder
+        // whose Event already ended is not due.
+        let from = now
+            .saturating_add(jiff::SignedDuration::from_secs(40 * 60))
+            .unwrap();
+        let to = now
+            .saturating_add(jiff::SignedDuration::from_secs(70 * 60))
+            .unwrap();
+        let window = |store: &Store| {
+            crate::contract::get_due_reminders(
+                store,
+                &from.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                &to.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                "UTC",
+            )
+            .unwrap()
+        };
+        let before = {
+            let store = Store::open_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
+            let account = add_account_at(&store, "me@example.org");
+            let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
+            store
+                .record_server_copy(cal, "/cal/a.ics", None, raw.as_bytes())
+                .unwrap();
+            let target = Target {
+                calendar: cal,
+                href: "/cal/a.ics".into(),
+                recurrence_id: String::new(),
+            };
+            store
+                .queue_change(
+                    &target,
+                    "retitle",
+                    &serde_json::json!({"v": 1, "summary": "Queued"}),
+                )
+                .unwrap();
+            store
+                .set_reminder_action(
+                    cal,
+                    "other@tca",
+                    "",
+                    from.as_second(),
+                    "snooze",
+                    Some(to.as_second()),
+                )
+                .unwrap();
+            // The old schema has no projection: this answers by expansion.
+            window(&store)
+        };
+        let store = Store::open(&path).unwrap();
+        let after = window(&store);
+        assert_eq!(before, after);
+        // A second read rebuilds nothing and answers the same.
+        assert_eq!(window(&store), after);
+        // Dropping the projection forces a real rebuild: still the same.
+        store
+            .conn
+            .execute("DELETE FROM reminder_firings", [])
+            .unwrap();
+        store
+            .conn
+            .execute("UPDATE resources SET reminder_known = 0", [])
+            .unwrap();
+        assert_eq!(window(&store), after);
+        assert_eq!(store.pending_changes().unwrap().len(), 1);
+        assert_eq!(store.reminder_actions().unwrap().len(), 1);
+        let cal = CalendarId::from_raw(after[0].calendar_id);
+        assert_eq!(
+            store.server_copy(cal, "/cal/a.ics").unwrap().unwrap().raw,
+            raw.as_bytes()
+        );
     }
 }

@@ -5587,3 +5587,586 @@ SUMMARY:Last\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         "{tail_raw}"
     );
 }
+
+// ---- The Reminder projection (#328) ----
+
+/// A minute-aligned instant `minutes` from now. The projection's horizon is
+/// relative to the clock, so projection tests must be too.
+fn from_now(minutes: i64) -> jiff::Timestamp {
+    let at = jiff::Timestamp::now().as_second() + minutes * 60;
+    jiff::Timestamp::from_second(at - at.rem_euclid(60)).unwrap()
+}
+
+/// An instant as iCalendar writes it.
+fn ical_instant(at: jiff::Timestamp) -> String {
+    at.strftime("%Y%m%dT%H%M%SZ").to_string()
+}
+
+/// An instant as the Reminder contract takes it.
+fn due_instant(at: jiff::Timestamp) -> String {
+    at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+fn minutes(at: jiff::Timestamp, minutes: i64) -> jiff::Timestamp {
+    at.checked_add(jiff::SignedDuration::from_secs(minutes * 60))
+        .unwrap()
+}
+
+fn record(f: &Fixture, href: &str, raw: &str) {
+    f.store
+        .record_server_copy(f.cal, href, Some("\"1\""), raw.as_bytes())
+        .unwrap();
+}
+
+/// A timed UTC Event with one alarm `before` minutes before its start.
+fn alarm_event(uid: &str, start: jiff::Timestamp, before: i64, extra: &str) -> String {
+    let end = minutes(start, 60);
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nSUMMARY:{uid}\r\n{extra}\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nTRIGGER:-PT{before}M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(end)
+    )
+}
+
+fn due(
+    f: &Fixture,
+    from: jiff::Timestamp,
+    to: jiff::Timestamp,
+    zone: &str,
+) -> Vec<contract::ReminderView> {
+    contract::get_due_reminders(&f.store, &due_instant(from), &due_instant(to), zone).unwrap()
+}
+
+/// A one-minute window around `at`.
+fn around(f: &Fixture, at: jiff::Timestamp, zone: &str) -> Vec<contract::ReminderView> {
+    due(f, minutes(at, -1), minutes(at, 1), zone)
+}
+
+#[test]
+fn a_pending_edit_reshapes_a_projected_reminder() {
+    let mut f = fixture();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/alarm.ics",
+        &alarm_event("alarm@tca", start, 10, ""),
+    );
+    let trigger = minutes(start, -10);
+    assert_eq!(around(&f, trigger, "UTC").len(), 1);
+
+    let occurrence = id(f.cal, "alarm@tca", None);
+    // Remove the alarm: the projected firing must go with it.
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &EventFields {
+            reminders: Some(vec![]),
+            ..Default::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    assert!(around(&f, trigger, "UTC").is_empty());
+
+    // Move it: only the new trigger is due.
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &EventFields {
+            reminders: Some(vec![30, 5]),
+            ..Default::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    assert!(around(&f, trigger, "UTC").is_empty());
+    assert_eq!(around(&f, minutes(start, -5), "UTC").len(), 1);
+
+    // Discarding every queued change restores the server copy's alarm.
+    let changes: Vec<_> = f
+        .store
+        .pending_changes()
+        .unwrap()
+        .into_iter()
+        .map(|change| change.id)
+        .collect();
+    for change in changes {
+        contract::discard_pending_change(&mut f.store, change.raw()).unwrap();
+    }
+    assert_eq!(around(&f, trigger, "UTC").len(), 1);
+}
+
+#[test]
+fn a_projected_reminder_follows_a_sync_arrival_and_a_reverted_conflict() {
+    let mut f = fixture();
+    let start = from_now(90);
+    let href = "/dav/calendars/me/work/synced.ics";
+    let trigger = minutes(start, -10);
+    record(&f, href, &alarm_event("synced@tca", start, 10, ""));
+    assert_eq!(around(&f, trigger, "UTC").len(), 1);
+
+    // A server copy arriving via sync replaces the bytes and the alarm.
+    let later = minutes(start, 20);
+    record(&f, href, &alarm_event("synced@tca", later, 10, ""));
+    assert!(around(&f, trigger, "UTC").is_empty());
+    assert_eq!(around(&f, minutes(later, -10), "UTC").len(), 1);
+
+    // A Pending edit conflicts; while it does, the local view still shows.
+    let occurrence = id(f.cal, "synced@tca", None);
+    contract::update_event(
+        &mut f.store,
+        &occurrence,
+        &EventFields {
+            reminders: Some(vec![]),
+            ..Default::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    let change = f.store.pending_changes().unwrap().last().unwrap().id;
+    f.store.mark_conflict(change, "server-changed").unwrap();
+    assert!(around(&f, minutes(later, -10), "UTC").is_empty());
+
+    // Reverting it stands the server copy back, firings and all.
+    f.store.mark_reverted(change).unwrap();
+    assert_eq!(around(&f, minutes(later, -10), "UTC").len(), 1);
+}
+
+#[test]
+fn an_override_moves_its_occurrences_reminder() {
+    let f = fixture();
+    let start = from_now(120);
+    let moved = minutes(start, 90);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Daily\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:{}\r\nDTSTART:{}\r\nDTEND:{}\r\nSUMMARY:Moved\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 60)),
+        ical_instant(start),
+        ical_instant(moved),
+        ical_instant(minutes(moved, 60)),
+    );
+    record(&f, "/dav/calendars/me/work/series.ics", &raw);
+
+    // The Override moved the first Occurrence: the alarm follows it there.
+    assert!(around(&f, minutes(start, -10), "UTC").is_empty());
+    assert_eq!(around(&f, minutes(moved, -10), "UTC").len(), 1);
+}
+
+#[test]
+fn a_cancelled_occurrence_and_a_declined_invitation_produce_no_reminder() {
+    let f = fixture();
+    let start = from_now(120);
+    // A cancelled Override keeps the Series' alarm but must not fire.
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:cancelled@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nSUMMARY:Gone\r\nSTATUS:CANCELLED\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 60)),
+    );
+    record(&f, "/dav/calendars/me/work/cancelled.ics", &raw);
+    assert!(around(&f, minutes(start, -10), "UTC").is_empty());
+
+    // An Invitation the user declined is quiet too.
+    let seen = minutes(start, 30);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:declined@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nSUMMARY:Declined\r\n\
+ORGANIZER:mailto:chair@example.org\r\n\
+ATTENDEE;PARTSTAT=DECLINED:mailto:me@example.org\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(seen),
+        ical_instant(minutes(seen, 60)),
+    );
+    record(&f, "/dav/calendars/me/work/declined.ics", &raw);
+    assert!(around(&f, minutes(seen, -10), "UTC").is_empty());
+}
+
+#[test]
+fn floating_and_all_day_firings_answer_the_same_in_two_display_zones() {
+    let f = fixture();
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .tomorrow()
+        .unwrap();
+    let date = day.strftime("%Y%m%d").to_string();
+    // A Floating Event at 10:00 and an All-day Event, both with an alarm.
+    let floating = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:floating@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{date}T100000\r\nDTEND:{date}T110000\r\nSUMMARY:Floating\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    record(&f, "/dav/calendars/me/work/floating.ics", &floating);
+    let all_day = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:allday-alarm@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART;VALUE=DATE:{date}\r\nDTEND;VALUE=DATE:{}\r\nSUMMARY:Offsite\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        day.tomorrow().unwrap().strftime("%Y%m%d"),
+    );
+    record(&f, "/dav/calendars/me/work/allday-alarm.ics", &all_day);
+
+    let resolve = |date: jiff::civil::Date, hour: i8, zone: &str| {
+        jiff::tz::TimeZone::get(zone)
+            .unwrap()
+            .to_ambiguous_timestamp(date.at(hour, 0, 0, 0))
+            .compatible()
+            .unwrap()
+    };
+    for zone in ["UTC", "Asia/Tokyo"] {
+        let floating_trigger = resolve(day, 9, zone) + jiff::SignedDuration::from_secs(50 * 60);
+        let found = around(&f, floating_trigger, zone);
+        assert_eq!(found.len(), 1, "{zone}: {found:?}");
+        assert_eq!(found[0].uid, "floating@tca");
+        assert_eq!(
+            found[0].start_at.as_deref(),
+            Some(due_instant(resolve(day, 10, zone)).as_str()),
+            "{zone}"
+        );
+        let all_day_trigger = resolve(day, 0, zone);
+        let found = around(&f, minutes(all_day_trigger, -10), zone);
+        assert_eq!(found.len(), 1, "{zone}: {found:?}");
+        assert_eq!(found[0].uid, "allday-alarm@tca");
+        assert_eq!(
+            found[0].start_at.as_deref(),
+            Some(due_instant(all_day_trigger).as_str()),
+            "{zone}"
+        );
+    }
+}
+
+#[test]
+fn a_disabled_calendar_suppresses_and_restores_projected_reminders() {
+    let f = fixture();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/toggle.ics",
+        &alarm_event("toggle@tca", start, 10, ""),
+    );
+    let trigger = minutes(start, -10);
+    assert_eq!(around(&f, trigger, "UTC").len(), 1);
+
+    contract::set_calendar_disabled(&f.store, f.cal.raw(), true).unwrap();
+    assert!(around(&f, trigger, "UTC").is_empty());
+
+    contract::set_calendar_disabled(&f.store, f.cal.raw(), false).unwrap();
+    assert_eq!(around(&f, trigger, "UTC").len(), 1);
+}
+
+#[test]
+fn windows_outside_the_materialised_horizon_and_an_ended_series_still_answer() {
+    let f = fixture();
+    // An unbounded daily Series, both older than retention and running on.
+    let start = from_now(-400 * 24 * 60);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:forever@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Forever\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 30)),
+    );
+    record(&f, "/dav/calendars/me/work/forever.ics", &raw);
+    // Far ahead, past the horizon: resolved by expansion, still correct.
+    let far = from_now(400 * 24 * 60);
+    assert_eq!(around(&f, minutes(far, -10), "UTC").len(), 1);
+    // Older than retention: same.
+    let old = from_now(-399 * 24 * 60);
+    assert_eq!(around(&f, minutes(old, -10), "UTC").len(), 1);
+
+    // A Series that ended must not invent firings (its own store: the
+    // unbounded one above fires every day).
+    let f = fixture();
+    let ended = from_now(-5 * 24 * 60);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:ended@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Ended\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(ended),
+        ical_instant(minutes(ended, 30)),
+    );
+    record(&f, "/dav/calendars/me/work/ended.ics", &raw);
+    // Its three Occurrences happened; a fourth would be a phantom.
+    assert!(around(&f, minutes(ended, 3 * 24 * 60 - 10), "UTC").is_empty());
+}
+
+#[test]
+fn delivered_fields_match_the_expansion_path() {
+    let f = fixture();
+    let start = from_now(120);
+    let raw = alarm_event(
+        "fields@tca",
+        start,
+        10,
+        "LOCATION:Room 1\r\nDESCRIPTION:Join https://meet.jitsi.example/planning here\r\n",
+    );
+    record(&f, "/dav/calendars/me/work/fields.ics", &raw);
+    let found = around(&f, minutes(start, -10), "UTC");
+    assert_eq!(found.len(), 1);
+    let one = &found[0];
+    assert_eq!(one.title, "fields@tca");
+    assert_eq!(one.location.as_deref(), Some("Room 1"));
+    assert_eq!(
+        one.meeting_url.as_deref(),
+        Some("https://meet.jitsi.example/planning")
+    );
+    assert_eq!(one.start_at.as_deref(), Some(due_instant(start).as_str()));
+    assert_eq!(
+        one.end_at.as_deref(),
+        Some(due_instant(minutes(start, 60)).as_str())
+    );
+}
+
+#[test]
+fn snoozing_dismissing_and_firing_settle_a_projected_reminder() {
+    let f = fixture();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/acted.ics",
+        &alarm_event("acted@tca", start, 10, ""),
+    );
+    let trigger = minutes(start, -10);
+    assert_eq!(around(&f, trigger, "UTC").len(), 1);
+
+    contract::snooze_reminder(
+        &f.store,
+        f.cal.raw(),
+        "acted@tca",
+        None,
+        &due_instant(trigger),
+        &due_instant(minutes(trigger, 5)),
+    )
+    .unwrap();
+    assert!(around(&f, trigger, "UTC").is_empty());
+    assert_eq!(around(&f, minutes(trigger, 5), "UTC").len(), 1);
+
+    contract::dismiss_reminder(
+        &f.store,
+        f.cal.raw(),
+        "acted@tca",
+        None,
+        &due_instant(trigger),
+    )
+    .unwrap();
+    assert!(around(&f, minutes(trigger, 5), "UTC").is_empty());
+}
+
+#[test]
+fn a_deleted_occurrence_and_a_split_take_their_firings_with_them() {
+    let mut f = fixture();
+    let start = from_now(60);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:split@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=DAILY;COUNT=6\r\nSUMMARY:Split\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 30)),
+    );
+    record(&f, "/dav/calendars/me/work/split.ics", &raw);
+    let at = |day: i64| minutes(start, day * 24 * 60 - 10);
+    let identity = |day: i64| {
+        Some(
+            minutes(start, day * 24 * 60)
+                .strftime("%Y%m%dT%H%M%SZ")
+                .to_string(),
+        )
+    };
+    let uids = |views: Vec<contract::ReminderView>| -> Vec<String> {
+        views.into_iter().map(|view| view.uid).collect()
+    };
+
+    // This one: only that Occurrence's Reminder goes.
+    contract::delete_event(
+        &mut f.store,
+        &id(f.cal, "split@tca", identity(2).as_deref()),
+        Scope::ThisOne,
+        "UTC",
+    )
+    .unwrap();
+    assert!(around(&f, at(2), "UTC").is_empty());
+    assert_eq!(uids(around(&f, at(1), "UTC")), ["split@tca"]);
+
+    // This and following: the head keeps its firings, the old Series stops.
+    contract::delete_event(
+        &mut f.store,
+        &id(f.cal, "split@tca", identity(4).as_deref()),
+        Scope::ThisAndFollowing,
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(uids(around(&f, at(3), "UTC")), ["split@tca"]);
+    assert!(!uids(around(&f, at(5), "UTC")).contains(&"split@tca".to_owned()));
+}
+
+#[test]
+fn a_pending_edit_can_add_a_reminder_to_an_event_with_none() {
+    let mut f = fixture();
+    let start = from_now(120);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:added@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nSUMMARY:No alarm yet\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 60)),
+    );
+    record(&f, "/dav/calendars/me/work/added.ics", &raw);
+    assert!(around(&f, minutes(start, -15), "UTC").is_empty());
+
+    // The resource is clean and has no alarm: only the newly queued change
+    // makes it stale, through the stamp rather than the dirty index.
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "added@tca", None),
+        &EventFields {
+            reminders: Some(vec![15]),
+            ..Default::default()
+        },
+        Scope::All,
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(around(&f, minutes(start, -15), "UTC").len(), 1);
+}
+
+#[test]
+fn a_cancelled_override_produces_no_reminder() {
+    let f = fixture();
+    let start = from_now(120);
+    let second = minutes(start, 24 * 60);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:cancelled-override@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Daily\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:cancelled-override@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:{}\r\nDTSTART:{}\r\nDTEND:{}\r\nSTATUS:CANCELLED\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 60)),
+        ical_instant(second),
+        ical_instant(second),
+        ical_instant(minutes(second, 60)),
+    );
+    record(&f, "/dav/calendars/me/work/cancelled-override.ics", &raw);
+    assert_eq!(around(&f, minutes(start, -10), "UTC").len(), 1);
+    assert!(around(&f, minutes(second, -10), "UTC").is_empty());
+}
+
+#[test]
+fn a_series_ended_by_until_invents_no_firings() {
+    let f = fixture();
+    let start = from_now(-5 * 24 * 60);
+    let until = minutes(start, 2 * 24 * 60);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:until@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=DAILY;UNTIL={}\r\nSUMMARY:Until\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 30)),
+        ical_instant(until),
+    );
+    record(&f, "/dav/calendars/me/work/until.ics", &raw);
+    // The last Occurrence fires...
+    assert_eq!(around(&f, minutes(until, -10), "UTC").len(), 1);
+    // ...and the next would be a phantom.
+    assert!(around(&f, minutes(start, 3 * 24 * 60 - 10), "UTC").is_empty());
+}
+
+#[test]
+fn a_fired_reminder_is_not_delivered_again() {
+    let f = fixture();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/fired.ics",
+        &alarm_event("fired@tca", start, 10, ""),
+    );
+    let trigger = minutes(start, -10);
+    assert_eq!(around(&f, trigger, "UTC").len(), 1);
+    contract::mark_reminder_fired(
+        &f.store,
+        f.cal.raw(),
+        "fired@tca",
+        None,
+        &due_instant(trigger),
+        None,
+    )
+    .unwrap();
+    assert!(around(&f, trigger, "UTC").is_empty());
+}
+
+#[test]
+fn a_split_takes_the_old_series_later_firings_with_it() {
+    let mut f = fixture();
+    let start = from_now(60);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:split-series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=DAILY;COUNT=6\r\nSUMMARY:Series\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 30)),
+    );
+    record(&f, "/dav/calendars/me/work/split-series.ics", &raw);
+    let at = |day: i64| minutes(start, day * 24 * 60 - 10);
+    let identity = |day: i64| {
+        Some(
+            minutes(start, day * 24 * 60)
+                .strftime("%Y%m%dT%H%M%SZ")
+                .to_string(),
+        )
+    };
+    let uids = |views: Vec<contract::ReminderView>| -> Vec<String> {
+        views.into_iter().map(|view| view.uid).collect()
+    };
+
+    // An edit from one Occurrence on splits the Series in two.
+    contract::update_event(
+        &mut f.store,
+        &id(f.cal, "split-series@tca", identity(3).as_deref()),
+        &EventFields {
+            title: Some("Renamed".into()),
+            ..Default::default()
+        },
+        Scope::ThisAndFollowing,
+        "UTC",
+    )
+    .unwrap();
+    assert!(uids(around(&f, at(1), "UTC")).contains(&"split-series@tca".to_owned()));
+    // From the split on, the old Series owns nothing.
+    assert!(!uids(around(&f, at(4), "UTC")).contains(&"split-series@tca".to_owned()));
+}
