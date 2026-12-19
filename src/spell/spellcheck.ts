@@ -129,7 +129,6 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   let fromModel: Flag[] | null = null
   let opened: Flag | null = null
   let active = 0
-  let sequence = 0
   let inFlight = false
   let destroyed = false
 
@@ -404,10 +403,17 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
 
   /** Shows the button's request state in words, not just in looks. */
   function setBusy(button: HTMLButtonElement, busy: boolean): void {
-    button.disabled = busy
+    // Never the `disabled` attribute: disabling a focused button drops focus
+    // back to the page, losing a keyboard user's place. The in-flight guard
+    // is what keeps one request per field, and `aria-disabled` says so.
     button.setAttribute('aria-label', busy ? 'Checking spelling with AI' : 'Check spelling with AI')
-    if (busy) button.setAttribute('aria-busy', 'true')
-    else button.removeAttribute('aria-busy')
+    if (busy) {
+      button.setAttribute('aria-disabled', 'true')
+      button.setAttribute('aria-busy', 'true')
+    } else {
+      button.removeAttribute('aria-disabled')
+      button.removeAttribute('aria-busy')
+    }
   }
 
   /** Asks the model once for the whole field, only when the user pressed. */
@@ -417,7 +423,6 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     if (!text.trim()) return
     inFlight = true
     setBusy(button, true)
-    const current = ++sequence
     let answer: SpellingSuggestion[] | null = null
     try {
       answer = await checkSpelling(text)
@@ -428,7 +433,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     if (destroyed) return
     setBusy(button, false)
     // Discard answers for text that is no longer current.
-    if (current !== sequence || input.value !== text) return
+    if (input.value !== text) return
     const modelFlags = answer === null ? null : toFlags(text, answer)
     // A non-empty answer whose spans are all skipped is no usable answer:
     // the dictionary's stay. An explicit empty answer adds nothing.
@@ -489,7 +494,6 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
 
   return () => {
     destroyed = true
-    sequence++
     input.removeEventListener('input', onInput)
     input.removeEventListener('scroll', onScroll)
     input.removeEventListener('click', onClick)

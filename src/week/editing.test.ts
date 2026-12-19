@@ -4023,3 +4023,56 @@ test('the Event editor checks a field with the model only when its AI button is 
   // Accepting only edits the field: nothing was saved or booked.
   expect(sent.filter(([cmd]) => cmd !== 'check_spelling')).toEqual([])
 })
+
+test('the Event editor discards a late AI answer for text that has changed', async () => {
+  const answers: ((answer: unknown) => void)[] = []
+  serve([standup()], {
+    spell_model_enabled: () => true,
+    check_spelling: () => new Promise((resolve) => answers.push(resolve)),
+    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const title = within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement
+  await waitFor(() => expect(title.value).toBe('Standup'))
+  await fireEvent.input(title, { target: { value: 'Meating' } })
+
+  const field = title.closest('.spell-field') as HTMLElement
+  const button = await within(field).findByRole('button', { name: 'Check spelling with AI' })
+  await fireEvent.click(button)
+  await waitFor(() => expect(answers).toHaveLength(1))
+
+  // The user keeps typing before the model answers.
+  await fireEvent.input(title, { target: { value: 'Meeting notes' } })
+  answers[0]([{ start: 0, end: 7, replacement: 'Old' }])
+  await waitFor(() => expect(button.getAttribute('aria-busy')).toBeNull())
+
+  await fireEvent.click(title)
+  const menu = field.querySelector('.spell-menu') as HTMLElement
+  expect(within(menu).queryByRole('option', { name: 'Old' })).toBeNull()
+})
+
+test('the Event editor keeps its dictionary flags when the model does not answer', async () => {
+  serve([standup()], {
+    spell_model_enabled: () => true,
+    check_spelling: () => null,
+    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const title = within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement
+  await waitFor(() => expect(title.value).toBe('Standup'))
+  await fireEvent.input(title, { target: { value: 'Meating' } })
+
+  const field = title.closest('.spell-field') as HTMLElement
+  const button = await within(field).findByRole('button', { name: 'Check spelling with AI' })
+  await fireEvent.click(button)
+  await waitFor(() => expect(button.getAttribute('aria-busy')).toBeNull())
+  // The dictionary's underline is still there, with no error shown.
+  expect([...field.querySelectorAll('.spell-flag')].map((flag) => flag.textContent)).toEqual([
+    'Meating',
+  ])
+  expect(within(popover).queryByRole('alert')).toBeNull()
+})

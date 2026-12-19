@@ -3,7 +3,7 @@
 
 //! Spell-check commands (ADR 0009): the optional local-model check. The
 //! dictionary path lives in the UI; this only asks a model the user hosts
-//! themselves, and never surfaces an error while typing.
+//! themselves, and never surfaces an error.
 
 use tauri::State;
 use tca_core::{contract::SpellingSuggestion, spell};

@@ -65,6 +65,9 @@ const options = (input: TextField) =>
 
 const ai = (input: TextField) => fieldOf(input).querySelector<HTMLButtonElement>('.spell-ai')
 
+/** Whether a press would be refused: `aria-disabled`, which keeps focus. */
+const busy = (button: HTMLButtonElement) => button.getAttribute('aria-disabled') === 'true'
+
 /** The AI button appears after the availability answer: wait for it. */
 async function aiReady(input: TextField): Promise<HTMLButtonElement> {
   await vi.waitFor(() => expect(ai(input)).toBeTruthy())
@@ -203,13 +206,13 @@ test('the AI button is named in words, its sparkle decorative', async () => {
   expect(button.getAttribute('aria-label')).not.toContain('✨')
 })
 
-test('the AI button is a real button, reachable and activatable from the keyboard', async () => {
+test('the AI button is a real button, reachable from the keyboard', async () => {
   serve()
   const input = field('recieve')
   const button = await aiReady(input)
   expect(button.tagName).toBe('BUTTON')
   expect(button.type).toBe('button')
-  expect(button.disabled).toBe(false)
+  expect(busy(button)).toBe(false)
   button.focus()
   expect(document.activeElement).toBe(button)
 })
@@ -243,12 +246,12 @@ test('pressing sends the whole field text once, and the answer is busy until it 
 
   button.click()
   await vi.waitFor(() => expect(checks).toEqual(['Das recieve Haus']))
-  expect(button.disabled).toBe(true)
+  expect(busy(button)).toBe(true)
   expect(button.getAttribute('aria-busy')).toBe('true')
   expect(button.getAttribute('aria-label')).toBe('Checking spelling with AI')
 
   answers[0]([{ start: 4, end: 11, replacement: 'receive' }])
-  await vi.waitFor(() => expect(button.disabled).toBe(false))
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
   expect(button.hasAttribute('aria-busy')).toBe(false)
   expect(button.getAttribute('aria-label')).toBe('Check spelling with AI')
 })
@@ -259,7 +262,7 @@ test('a press after the answer asks again with the current text', async () => {
   const button = await aiReady(input)
   button.click()
   await vi.waitFor(() => expect(checks).toHaveLength(1))
-  await vi.waitFor(() => expect(button.disabled).toBe(false))
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
 
   input.value = 'recieve more'
   input.dispatchEvent(new Event('input'))
@@ -274,7 +277,7 @@ test('an empty or whitespace-only field sends nothing', async () => {
   button.click()
   await new Promise((resolve) => setTimeout(resolve))
   expect(checks).toEqual([])
-  expect(button.disabled).toBe(false)
+  expect(busy(button)).toBe(false)
 })
 
 test('each field has its own request state', async () => {
@@ -288,16 +291,16 @@ test('each field has its own request state', async () => {
 
   one.click()
   await vi.waitFor(() => expect(checks).toEqual(['recieve']))
-  expect(one.disabled).toBe(true)
+  expect(busy(one)).toBe(true)
   // The other field is not blocked by the first one's slow check.
-  expect(two.disabled).toBe(false)
+  expect(busy(two)).toBe(false)
   two.click()
   await vi.waitFor(() => expect(checks).toEqual(['recieve', 'helo']))
 
   answers[0](null)
   answers[1](null)
-  await vi.waitFor(() => expect(one.disabled).toBe(false))
-  await vi.waitFor(() => expect(two.disabled).toBe(false))
+  await vi.waitFor(() => expect(busy(one)).toBe(false))
+  await vi.waitFor(() => expect(busy(two)).toBe(false))
 })
 
 test('a model answer merges into the dictionary suggestions, model first', async () => {
@@ -305,7 +308,7 @@ test('a model answer merges into the dictionary suggestions, model first', async
   const input = field('recieve')
   const button = await aiReady(input)
   button.click()
-  await vi.waitFor(() => expect(button.disabled).toBe(false))
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
   open(input)
   // The model's first, then the dictionary's, with no case-insensitive repeats.
   expect(options(input)[0]).toBe('receive')
@@ -318,7 +321,7 @@ test('accepting an AI suggestion replaces exactly its span and fires input', asy
   const input = field('Das recieve Haus')
   const button = await aiReady(input)
   button.click()
-  await vi.waitFor(() => expect(button.disabled).toBe(false))
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
 
   open(input)
   const first = menu(input).querySelector('[role="option"]') as HTMLElement
@@ -341,7 +344,7 @@ test('an answer for superseded text is discarded', async () => {
   input.value = 'recieve x'
   input.dispatchEvent(new Event('input'))
   answers[0]([{ start: 0, end: 7, replacement: 'Old' }])
-  await vi.waitFor(() => expect(button.disabled).toBe(false))
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
 
   open(input)
   expect(options(input)).not.toContain('Old')
@@ -352,7 +355,7 @@ test('the dictionary stays when no model answers', async () => {
   const input = field('Qwertzuiop')
   const button = await aiReady(input)
   button.click()
-  await vi.waitFor(() => expect(button.disabled).toBe(false))
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
   expect(flags(input)).toEqual(['Qwertzuiop'])
 })
 
@@ -361,7 +364,7 @@ test('an explicit empty model answer leaves the dictionary suggestions', async (
   const input = field('recieve')
   const button = await aiReady(input)
   button.click()
-  await vi.waitFor(() => expect(button.disabled).toBe(false))
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
   // Merging: the empty union is the dictionary's own suggestions (#129).
   expect(flags(input)).toEqual(['recieve'])
 })
@@ -372,7 +375,7 @@ test('a non-empty model answer that is all skipped keeps the dictionary flags', 
   const input = field('recieve 12:30')
   const button = await aiReady(input)
   button.click()
-  await vi.waitFor(() => expect(button.disabled).toBe(false))
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
   expect(flags(input)).toEqual(['recieve'])
 })
 
@@ -381,7 +384,7 @@ test('a model replacement is cased like the typed word', async () => {
   const input = field('RECIEVE')
   const button = await aiReady(input)
   button.click()
-  await vi.waitFor(() => expect(button.disabled).toBe(false))
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
   open(input)
   expect(options(input)[0]).toBe('RECEIVE')
 })
@@ -396,7 +399,7 @@ test('a dismissal holds for AI suggestions too', async () => {
   expect(flags(input)).toEqual([])
 
   button.click()
-  await vi.waitFor(() => expect(button.disabled).toBe(false))
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
   expect(flags(input)).toEqual([])
 })
 
@@ -405,7 +408,7 @@ test('a programmatic write drops the model answer', async () => {
   const input = field('recieve')
   const button = await aiReady(input)
   button.click()
-  await vi.waitFor(() => expect(button.disabled).toBe(false))
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
   open(input)
   expect(options(input)[0]).toBe('receive')
 
@@ -427,4 +430,38 @@ test('closing the field leaves a late answer with nowhere to go', async () => {
   answers[0]([{ start: 0, end: 7, replacement: 'receive' }])
   await new Promise((resolve) => setTimeout(resolve))
   expect(document.querySelector('.spell-field')).toBeNull()
+})
+
+test('an answer does not change the option already selected', async () => {
+  const answers: ((answer: SpellingSuggestion[] | null) => void)[] = []
+  serve({ answer: () => new Promise((resolve) => answers.push(resolve)) })
+  const input = field('recieve')
+  const button = await aiReady(input)
+  open(input)
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  const chosen = menu(input).querySelector('[aria-selected="true"]')?.textContent
+
+  button.click()
+  await vi.waitFor(() => expect(answers).toHaveLength(1))
+  answers[0]([{ start: 0, end: 7, replacement: 'receive' }])
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  // The same suggestion, even if the answer moved its row.
+  expect(menu(input).querySelector('[aria-selected="true"]')?.textContent).toBe(chosen)
+})
+
+test('the Ignore row stays selected when the answer arrives', async () => {
+  const answers: ((answer: SpellingSuggestion[] | null) => void)[] = []
+  serve({ answer: () => new Promise((resolve) => answers.push(resolve)) })
+  const input = field('recieve')
+  const button = await aiReady(input)
+  open(input)
+  // Up from the first suggestion wraps to the trailing Ignore row.
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+  expect(menu(input).querySelector('[aria-selected="true"]')?.textContent).toBe('Ignore')
+
+  button.click()
+  await vi.waitFor(() => expect(answers).toHaveLength(1))
+  answers[0]([{ start: 0, end: 7, replacement: 'receive' }])
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  expect(menu(input).querySelector('[aria-selected="true"]')?.textContent).toBe('Ignore')
 })
