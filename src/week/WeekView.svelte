@@ -379,7 +379,7 @@
   const calendarUnit = $derived(sync.planned === 1 ? 'Calendar' : 'Calendars')
   const syncLabel = $derived(
     sync.planned !== null && sync.planned > 0
-      ? `${sync.completed} of ${sync.planned} done`
+      ? `${sync.completed} of ${sync.planned} finished`
       : 'Syncing…',
   )
   // The visible label is short; assistive technology hears what it counts.
@@ -4342,7 +4342,8 @@
     height: 7px;
     border-radius: 50%;
     background: var(--c);
-    margin-right: 6px;
+    /* The legend row's 4px gap makes up the rest of the 6px name offset. */
+    margin-right: 2px;
     vertical-align: 1px;
     padding: 0;
   }
