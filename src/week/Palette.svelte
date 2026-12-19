@@ -134,7 +134,7 @@
       >
         <span class="name">
           {#if command.icon}<span aria-hidden="true">{command.icon}</span>{/if}
-          {command.label}
+          <span class="label">{command.label}</span>
         </span>
         {#if command.key}<kbd>{command.key}</kbd>{/if}
       </li>
@@ -197,6 +197,12 @@
     align-items: center;
     gap: 7px;
     min-width: 0;
+  }
+  .label {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
   .empty {
     color: var(--muted);
