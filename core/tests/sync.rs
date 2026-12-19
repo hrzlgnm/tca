@@ -234,6 +234,13 @@ fn a_run_reports_its_plan_and_brackets_each_calendars_work() {
     assert!(error.is_none());
 
     let events = observed.0.lock().unwrap();
+    let at = |wanted: &Recorded| {
+        events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| (event == wanted).then_some(index))
+            .collect::<Vec<_>>()
+    };
     assert!(
         matches!(events.first(), Some(Recorded::Plan(_))),
         "the plan comes before any Calendar work"
@@ -248,43 +255,56 @@ fn a_run_reports_its_plan_and_brackets_each_calendars_work() {
         })
         .expect("a plan is reported");
     assert!(planned.contains(&scratch.cal));
-    for calendar in planned {
-        let at = |wanted: &Recorded| {
-            events
-                .iter()
-                .enumerate()
-                .filter_map(|(index, event)| (event == wanted).then_some(index))
-                .collect::<Vec<_>>()
-        };
+    // Every Calendar that was ever started is bracketed, even one a re-list
+    // dropped from the final plan.
+    let mut started_calendars: Vec<CalendarId> = events
+        .iter()
+        .filter_map(|event| match event {
+            Recorded::Started(calendar) => Some(*calendar),
+            _ => None,
+        })
+        .collect();
+    started_calendars.sort_by_key(|calendar| calendar.raw());
+    started_calendars.dedup();
+    for calendar in &started_calendars {
         let started = at(&Recorded::Started(*calendar));
         let finished = at(&Recorded::Finished(*calendar));
-        assert_eq!(started.len(), 1, "one start per planned Calendar");
-        assert_eq!(finished.len(), 1, "one finish per planned Calendar");
+        assert_eq!(started.len(), 1, "one start per started Calendar");
+        assert_eq!(finished.len(), 1, "one finish per started Calendar");
         assert!(
             started[0] < finished[0],
             "work is bracketed, not just started"
         );
     }
+    for calendar in planned {
+        assert!(
+            started_calendars.contains(calendar),
+            "every finally-planned Calendar is started"
+        );
+    }
     assert_eq!(
         reports.len(),
-        events
-            .iter()
-            .filter(|event| matches!(event, Recorded::Started(_)))
-            .count(),
+        started_calendars.len(),
         "every started Calendar reported exactly once"
     );
     // A re-list can drop a Calendar after it started: a start must follow
-    // some plan that named it, not merely a plan reported later.
+    // the plan in force at that moment, not merely any plan that ever named it.
     let planned_before = |index: usize, calendar: CalendarId| {
         events[..index]
             .iter()
-            .any(|event| matches!(event, Recorded::Plan(plan) if plan.contains(&calendar)))
+            .rev()
+            .find_map(|event| match event {
+                Recorded::Plan(plan) => Some(plan.contains(&calendar)),
+                Recorded::PlanUnknown => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false)
     };
     assert!(
         events.iter().enumerate().all(
             |(index, event)| !matches!(event, Recorded::Started(c) if !planned_before(index, *c))
         ),
-        "a Calendar starts only after a plan names it"
+        "a Calendar starts only under a plan that names it"
     );
 }
 
