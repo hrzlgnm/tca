@@ -273,11 +273,18 @@ fn a_run_reports_its_plan_and_brackets_each_calendars_work() {
             .count(),
         "every started Calendar reported exactly once"
     );
+    // A re-list can drop a Calendar after it started: check starts against
+    // every plan reported, not just the final one.
+    let planned_somewhere = |calendar: CalendarId| {
+        events
+            .iter()
+            .any(|event| matches!(event, Recorded::Plan(plan) if plan.contains(&calendar)))
+    };
     assert!(
         events
             .iter()
-            .all(|event| !matches!(event, Recorded::Started(c) if !planned.contains(c))),
-        "nothing outside the plan is reported"
+            .all(|event| !matches!(event, Recorded::Started(c) if !planned_somewhere(*c))),
+        "nothing outside a plan is reported"
     );
 }
 
