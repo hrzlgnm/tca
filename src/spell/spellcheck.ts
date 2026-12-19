@@ -83,13 +83,17 @@ function ensureStyles(): void {
   border: 1px solid var(--line2); background: var(--surface); color: var(--fg);
   font: inherit; line-height: 1; cursor: pointer;
 }
-.spell-ai:hover { border-color: var(--accent); }
+.spell-ai:hover:not([aria-disabled='true']) { border-color: var(--accent); }
 .spell-ai:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.spell-ai[aria-disabled='true']:not([aria-busy='true']) { opacity: 0.5; cursor: default; }
+.spell-ai::after {
+  content: ''; display: inline-block; box-sizing: border-box; width: 12px; height: 12px;
+  margin-left: 6px; border: 2px solid transparent; border-radius: 50%; vertical-align: -1px;
+}
 .spell-ai[aria-busy='true'] { opacity: 0.6; cursor: progress; }
 .spell-ai[aria-busy='true']::after {
-  content: ''; display: inline-block; width: 8px; height: 8px; margin-left: 6px;
-  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
-  vertical-align: -1px; animation: spell-ai-spin 0.8s linear infinite;
+  border-color: currentColor; border-right-color: transparent;
+  animation: spell-ai-spin 0.8s linear infinite;
 }
 @keyframes spell-ai-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
