@@ -61,6 +61,8 @@ pub trait SyncActivityObserver {
     /// The eligible Calendars this run is working through. Called when the
     /// run's plan first becomes known and again when discovery changes it.
     fn plan(&self, calendars: &[CalendarId]);
+    /// The plan is no longer known: a re-list is about to change it.
+    fn plan_unknown(&self) {}
     /// Per-Calendar work is about to start.
     fn calendar_started(&self, calendar: CalendarId);
     /// Per-Calendar work ended, however it ended.
@@ -361,7 +363,7 @@ impl Sync {
         if let Err(err) = self.refresh_discovery(store, creds, &base) {
             return (Vec::new(), Some(err));
         }
-        let calendars = match lock(store).calendars(creds.account) {
+        let mut calendars = match lock(store).calendars(creds.account) {
             Ok(calendars) => calendars,
             Err(err) => return (Vec::new(), Some(err.into())),
         };
@@ -369,9 +371,14 @@ impl Sync {
         let mut reports = Vec::with_capacity(calendars.len());
         let started = std::time::Instant::now();
         let mut refresh_checked = false;
-        for calendar in &calendars {
-            // Dormant Calendars sync nothing and report nothing.
-            if calendar.gone || calendar.disabled {
+        let mut done: HashSet<CalendarId> = HashSet::new();
+        let mut index = 0;
+        while index < calendars.len() {
+            let calendar = calendars[index].clone();
+            index += 1;
+            // Dormant Calendars sync nothing and report nothing. A re-list
+            // may repeat one already worked in this run: skip it too.
+            if calendar.gone || calendar.disabled || !done.insert(calendar.id) {
                 continue;
             }
             // Push first, then pull (issue #7): the pull's fresh copies are
@@ -438,7 +445,7 @@ impl Sync {
                     if probe.read_only {
                         revert_calendar(store, calendar.id)?;
                     } else {
-                        let pushed = self.push_calendar(store, creds, calendar, now)?;
+                        let pushed = self.push_calendar(store, creds, &calendar, now)?;
                         // A write that landed (or may have: deferred includes an
                         // uncertain attempt) moved the ctag. The stored one must
                         // include this run's own writes, or the next sync
@@ -447,7 +454,7 @@ impl Sync {
                             ctag = dav::calendar_probe(&self.client, &url, &login(creds))?.ctag;
                         }
                     }
-                    self.sync_calendar(store, creds, &url, calendar, ctag, now, force_reconcile)
+                    self.sync_calendar(store, creds, &url, &calendar, ctag, now, force_reconcile)
                 })
             };
             match report {
@@ -455,18 +462,26 @@ impl Sync {
                 Err(SyncError::NotFound) if !refresh_checked => {
                     refresh_checked = true;
                     // The collection disappeared after discovery. Re-list once;
-                    // a contradiction (still listed) is a passing failure.
+                    // a contradiction (still listed) is a passing failure. The
+                    // re-list is Account-level work: the Calendar plan is
+                    // unknown until it answers.
+                    observer.plan_unknown();
                     match self.refresh_account(store, creds) {
                         Ok(report) => {
                             let still_listed = match lock(store).calendars(creds.account) {
-                                Ok(calendars) => {
-                                    // The re-list may have changed the plan:
-                                    // report it before the remaining
-                                    // Calendars run.
-                                    observer.plan(&eligible_calendars(&calendars));
-                                    calendars
+                                Ok(fresh) => {
+                                    let still_listed = fresh
                                         .iter()
-                                        .any(|current| current.id == calendar.id && !current.gone)
+                                        .any(|current| current.id == calendar.id && !current.gone);
+                                    // Scan the fresh list from the start:
+                                    // newly discovered Calendars join this
+                                    // run, and dropped ones no longer run.
+                                    // Already worked ones are skipped through
+                                    // `done`.
+                                    calendars = fresh;
+                                    index = 0;
+                                    observer.plan(&eligible_calendars(&calendars));
+                                    still_listed
                                 }
                                 Err(err) => return (reports, Some(err.into())),
                             };

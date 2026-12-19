@@ -143,6 +143,13 @@ impl Activity {
         run.plan_known = true;
     }
 
+    /// A re-list is in flight: the old total is no longer the plan.
+    fn plan_unknown(&mut self, account: AccountId) {
+        if let Some(run) = self.runs.get_mut(&account) {
+            run.plan_known = false;
+        }
+    }
+
     fn calendar_started(&mut self, calendar: CalendarId) {
         *self.calendars.entry(calendar.raw()).or_default() += 1;
     }
@@ -215,6 +222,11 @@ impl SyncActivityObserver for RunObserver<'_> {
     fn plan(&self, calendars: &[CalendarId]) {
         self.sync
             .activity(|activity| activity.plan(self.account, calendars));
+    }
+
+    fn plan_unknown(&self) {
+        self.sync
+            .activity(|activity| activity.plan_unknown(self.account));
     }
 
     fn calendar_started(&self, calendar: CalendarId) {
@@ -904,6 +916,12 @@ mod tests {
         assert!(activity.snapshot().calendar_ids.is_empty());
 
         // A re-list that drops a Calendar also drops its completion.
+        activity.plan_unknown(account);
+        assert_eq!(
+            activity.snapshot().planned,
+            None,
+            "a re-list has no denominator"
+        );
         activity.plan(account, &[second]);
         let snapshot = activity.snapshot();
         assert_eq!(snapshot.planned, Some(1));

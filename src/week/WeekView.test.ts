@@ -1288,7 +1288,7 @@ test('the header keeps a live status region for sync, empty while idle', async (
   })
   await screen.findByRole('button', { name: /W51/ })
   expect(within(header).getByRole('status')).toBe(status)
-  expect(status.textContent).toBe('')
+  expect(status.textContent).toBe('Syncing finished')
 })
 
 test('a view mounting mid-sync asks for the current activity', async () => {
@@ -1320,9 +1320,9 @@ test('a known plan shows the approximate Calendar count in the header', async ()
 
   const header = screen.getByRole('banner')
   expect(await within(header).findByText('2 of 5 Calendars')).toBeTruthy()
-  expect(within(header).getByRole('status').textContent).toBe(
-    'Approximately 2 of 5 Calendars synced',
-  )
+  expect(within(header).getByText('Approximately 2 of 5 Calendars finished')).toBeTruthy()
+  // The live region stays brief: the count is not announced on every edge.
+  expect(within(header).getByRole('status').textContent).toBe('Syncing')
 })
 
 test('a syncing Calendar is described as syncing beside its legend entry', async () => {

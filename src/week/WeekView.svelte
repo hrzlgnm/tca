@@ -382,11 +382,20 @@
       : 'Syncing…',
   )
   // The visible label is short; assistive technology hears what it counts.
-  const syncStatusText = $derived(
+  // A unit is finished however its work ended, so this never claims success.
+  const syncCountText = $derived(
     sync.planned !== null && sync.planned > 0
-      ? `Approximately ${sync.completed} of ${sync.planned} Calendars synced`
-      : 'Syncing',
+      ? `Approximately ${sync.completed} of ${sync.planned} Calendars finished`
+      : '',
   )
+  // The live region speaks only start and finish: a count that changed with
+  // every Calendar would interrupt assistive-technology speech each time.
+  let syncAnnouncement = $state('')
+  function applySync(next: SyncActivity) {
+    if (next.active && !sync.active) syncAnnouncement = 'Syncing'
+    else if (!next.active && sync.active) syncAnnouncement = 'Syncing finished'
+    sync = next
+  }
   let outcomeStatus = $state<string | null>(null)
   let outcomeTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -3395,14 +3404,14 @@
       })
     const stopSync = onCoreEvent<SyncActivity>(CoreEvent.syncStatusChanged, (activity) => {
       syncEventSeen = true
-      sync = activity
+      applySync(activity)
     })
     // Only ask once the listener is actually registered: a fetch answered
     // earlier could read active work and then miss its ending edge.
     void stopSync
       .then(() => getSyncActivity())
       .then((activity) => {
-        if (!syncEventSeen) sync = activity
+        if (!syncEventSeen) applySync(activity)
       })
       .catch(() => {})
     return () => {
@@ -3538,9 +3547,10 @@
     <span class="syncing">
       {#if syncing}
         <Spinner size="12px" />
-        <span aria-hidden="true">{syncLabel}</span>
+        <span class="label" aria-hidden="true">{syncLabel}</span>
+        {#if syncCountText}<span class="sronly">{syncCountText}</span>{/if}
       {/if}
-      <span class="sronly" role="status">{syncing ? syncStatusText : ''}</span>
+      <span class="sronly" role="status">{syncAnnouncement}</span>
     </span>
     {#if tracker}
       <span class="viewswitch" role="group" aria-label="Week view" bind:this={viewSwitch}>
@@ -4385,11 +4395,17 @@
     /* Room for the spinner and "12 of 12 Calendars" even while empty, so the
        legend never reflows; it only shrinks once the legend has none left. */
     flex: 0 1 9em;
+    min-width: 0;
     overflow: hidden;
     text-align: end;
     white-space: nowrap;
     color: var(--muted);
     font-size: 12px;
+  }
+  .syncing .label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /* An indicator's slot, kept even while idle so transitions never reflow. */
