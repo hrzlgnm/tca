@@ -1374,6 +1374,34 @@ test('an invalid custom Reminder does not stop the default following the Calenda
   )
 })
 
+test('an invalid All-day custom time does not mark the Reminders as touched', async () => {
+  serve([], {
+    list_calendars: () => [
+      { ...calendars[0], defaultReminder: 900 },
+      { ...calendars[1], defaultReminder: 60 },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  await fireEvent.click(within(popover).getByRole('checkbox', { name: 'All day' }))
+  // A day count without a clock time adds nothing.
+  await fireEvent.input(within(popover).getByLabelText('Custom reminder time'), {
+    target: { value: '' },
+  })
+  await fireEvent.input(within(popover).getByLabelText('Custom reminder days before'), {
+    target: { value: '2' },
+  })
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Add custom' }))
+  await chooseCalendar(popover, 'Home')
+  expect(
+    within(popover)
+      .getByRole('button', { name: '1 day before, 23:00' })
+      .getAttribute('aria-pressed'),
+  ).toBe('true')
+})
+
 test('quick create carries the Calendar Default Reminder', async () => {
   const sent = serve([], {
     list_calendars: () => [{ ...calendars[0], defaultReminder: 20 }, { ...calendars[1] }],

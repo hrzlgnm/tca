@@ -486,18 +486,21 @@
                     </form>
                   </div>
                   <form
-                    class="row"
+                    class="row reminder-default"
                     onsubmit={(e) => (e.preventDefault(), saveDefaultReminder(calendar))}
                   >
                     <input
                       type="number"
                       aria-label={`Default Reminder for ${calendar.name}`}
+                      aria-describedby={`default-reminder-summary-${calendar.id}`}
                       placeholder="No default"
                       value={defaultReminders[calendar.id] ?? ''}
                       oninput={(event) =>
                         (defaultReminders[calendar.id] = event.currentTarget.value)}
                     />
-                    <span>{reminderSummary(defaultReminders[calendar.id] ?? '')}</span>
+                    <span id={`default-reminder-summary-${calendar.id}`}>
+                      {reminderSummary(defaultReminders[calendar.id] ?? '')}
+                    </span>
                     <button type="submit">Save reminder</button>
                     {#if calendar.defaultReminder !== null}
                       <button type="button" onclick={() => clearDefaultReminder(calendar)}>
@@ -917,6 +920,11 @@
   }
   .accounts.compact .calendar form.row {
     flex: 1;
+  }
+  /* Four items (field, summary, Save, Clear) do not fit one compact line:
+     wrapping keeps the field readable instead of squeezing it to nothing. */
+  .accounts.compact .calendar form.reminder-default {
+    flex-wrap: wrap;
   }
   .accounts.compact .calendar form.row input {
     min-width: 0;

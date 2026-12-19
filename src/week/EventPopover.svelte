@@ -762,13 +762,14 @@
     if (customReminder === '') return
     const count = Number(customReminder)
     if (!Number.isInteger(count) || count < 0) return
-    remindersTouched = true
     let minutes = count
     if (allDay) {
       const [hours, mins] = customReminderTime.split(':').map(Number)
       if (!Number.isInteger(hours) || !Number.isInteger(mins)) return
       minutes = count * 1440 - (hours * 60 + mins)
     }
+    // Only a Reminder that was actually added is the user's choice.
+    remindersTouched = true
     reminderOffsets = [...new Set([...reminderOffsets, minutes])].sort((a, b) => b - a)
     customReminder = ''
   }
