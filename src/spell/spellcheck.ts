@@ -408,6 +408,10 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     // No session dismissal: the Known set suppresses the word everywhere,
     // and Clear must be able to bring it back in this very field.
     for (const part of flag.word.split('-')) rememberKnownWord(part)
+    // The model's cached flag for this span is answered: drop it, or the
+    // re-render would show it again (the whole span is not itself Known).
+    fromModel =
+      fromModel?.filter((cached) => cached.start !== flag.start || cached.end !== flag.end) ?? null
     close()
     render()
   }

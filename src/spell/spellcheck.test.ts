@@ -430,6 +430,8 @@ test('ignoring a model compound stores the parts checking compares', async () =>
   const ignore = [...menu(input).querySelectorAll('[role="option"]')].at(-1) as HTMLElement
   expect(ignore.textContent).toBe('Ignore')
   ignore.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  // The cached model flag must not come back on the re-render.
+  expect(flags(input)).toEqual([])
   // The parts, not the compound, must be stored: a fresh field checks parts.
   forgetKnownWords()
   expect(isKnownWord('Qwertzuiop')).toBe(true)
