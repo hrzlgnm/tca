@@ -1247,14 +1247,15 @@
     tracking = { target: { kind: 'manual', span }, anchor }
   }
   /** A Calendar-view booking read is in flight: repeats (key auto-repeat,
-   * the command again) start no second read (#218 review). */
-  let bookingManual = false
+   * the command again) start no second read, and the week shows it busy
+   * (#218 review). */
+  let bookingManual = $state(false)
   /** The palette/shortcut span: the selected day (else today's, else the
    * first shown) at the current time for one hour (#126). Offered in every
    * view mode: booking needs no Time-entry lane to be visible (#218). */
   async function bookManualNow() {
+    if (bookingManual) return
     if (view === 'calendar' && tracker && !tracker.needsLogin) {
-      if (bookingManual) return
       bookingManual = true
       try {
         // Calendar skips the periodic Clockodo refresh (#134): read the shown
@@ -1287,6 +1288,9 @@
       } finally {
         bookingManual = false
       }
+      // A dialog opened while the read ran owns the screen: do not stack
+      // another on top of it (#218 review).
+      if (tracking) return
     }
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
     const selectedSpan = selected ? span(selected) : null
@@ -3587,11 +3591,13 @@
     <!-- Kept mounted so the live region announces reliably; the chip only
          shows while the newest read is in flight. -->
     <div class="weekloading" role="status">
-      {#if weekLoading}
-        <span class="chip"><Spinner size="0.9rem" />Loading week…</span>
+      {#if weekLoading || bookingManual}
+        <span class="chip">
+          <Spinner size="0.9rem" />{bookingManual ? 'Reading Clockodo…' : 'Loading week…'}
+        </span>
       {/if}
     </div>
-    <div class="body" aria-busy={weekLoading}>
+    <div class="body" aria-busy={weekLoading || bookingManual}>
       <div class="gutter hours" aria-hidden="true">
         {#each { length: 24 } as _, hour (hour)}
           <span style="top:{hour * HOUR}px">{hour ? clockText(hour) : ''}</span>

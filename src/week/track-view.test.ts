@@ -993,11 +993,14 @@ test('navigating during the Calendar refresh re-reads the shown week (#218)', as
   let release!: () => void
   served.refreshGate = new Promise<void>((resolve) => (release = resolve))
   await fireEvent.keyDown(window, { key: 'b' })
+  // The palette is gone but the read is still running: the week says so.
+  expect(await screen.findByText('Reading Clockodo…')).toBeTruthy()
   // The read is in flight: move to the next week before it answers.
   await fireEvent.keyDown(window, { key: 'l' })
   release()
 
   expect(await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeTruthy()
+  expect(screen.queryByText('Reading Clockodo…')).toBeNull()
   expect(calls.filter(([cmd]) => cmd === 'refresh_time_entries')).toHaveLength(2)
 })
 
