@@ -260,6 +260,9 @@
   let calendars = $state<CalendarView[]>([])
   /** Until the first load lands, no Calendars means "not known yet", not "no Account". */
   let calendarsLoaded = $state(false)
+  /** The Calendar list has loaded and holds none: the week is the Time
+   * tracker's alone, and calendar-only actions would do nothing. */
+  const noCalendars = $derived(calendarsLoaded && calendars.length === 0)
   const writableCalendars = $derived(
     calendars.filter((calendar) => !calendar.gone && !calendar.readOnly && !calendar.disabled),
   )
@@ -359,8 +362,12 @@
   }
   // Without a connected tracker the stored view is kept but the week
   // behaves as Calendar (#134); a tracker that needs login still counts
-  // as connected, so its Time-entry views stay.
-  const view = $derived<WeekViewMode>(tracker ? storedView : 'calendar')
+  // as connected, so its Time-entry views stay. With no Calendar at all,
+  // a stored Calendar view falls back to the Time entries but is not
+  // overwritten: it applies again once a Calendar appears (#280).
+  const view = $derived<WeekViewMode>(
+    tracker ? (noCalendars && storedView === 'calendar' ? 'combined' : storedView) : 'calendar',
+  )
   const laneShare = $derived(view === 'entries' ? 1 : LANE_SHARE)
   let laneOpen = $state<{ run: LaneRun; anchor: Element } | null>(null)
   let error = $state<string | null>(null)
@@ -688,8 +695,14 @@
       viewSwitch?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus()
     }
   }
-  const cycleView = () =>
-    setView(view === 'calendar' ? 'combined' : view === 'combined' ? 'entries' : 'calendar')
+  // With no Calendar, `w` cycles only the Time-entry views: never onto an
+  // empty grid (#280).
+  const cycleView = () => {
+    const order: WeekViewMode[] = noCalendars
+      ? ['combined', 'entries']
+      : ['combined', 'entries', 'calendar']
+    setView(order[(order.indexOf(view) + 1) % order.length])
+  }
 
   /** An open popover follows a reload's read-only state; its draft stays.
    * A Calendar that turns Disabled closes the popover and the tracking
@@ -2920,7 +2933,9 @@
     },
     ...(tracker
       ? [
-          { label: 'View: Calendar', run: () => setView('calendar') },
+          // Still listed with no Calendar, so the switcher stays
+          // predictable, but it would open an empty grid (#280).
+          { label: 'View: Calendar', disabled: noCalendars, run: () => setView('calendar') },
           { label: 'View: Calendar + Time entries', run: () => setView('combined') },
           { label: 'View: Time entries', run: () => setView('entries') },
         ]
@@ -2957,12 +2972,17 @@
           },
         ]
       : []),
-    {
-      label: 'Sync now',
-      // Fire-and-forget (ADR 0007): outcomes arrive as events, and the
-      // syncing note is the feedback.
-      run: () => void syncNow(),
-    },
+    // Nothing to sync without a Calendar (#280).
+    ...(noCalendars
+      ? []
+      : [
+          {
+            label: 'Sync now',
+            // Fire-and-forget (ADR 0007): outcomes arrive as events, and the
+            // syncing note is the feedback.
+            run: () => void syncNow(),
+          },
+        ]),
     ...(onaccounts
       ? [{ label: 'Accounts…', run: () => onaccounts?.(commandsButton ?? null) }]
       : []),
@@ -3454,7 +3474,11 @@
     <span class="syncing" role="status">{syncing ? 'Syncing…' : ''}</span>
     {#if tracker}
       <span class="viewswitch" role="group" aria-label="Week view" bind:this={viewSwitch}>
-        <button aria-pressed={view === 'calendar'} onclick={() => setView('calendar')}>
+        <button
+          aria-pressed={view === 'calendar'}
+          disabled={noCalendars}
+          onclick={() => setView('calendar')}
+        >
           Calendar
         </button>
         <button aria-pressed={view === 'combined'} onclick={() => setView('combined')}>
@@ -3478,7 +3502,14 @@
       {hiddenOnly.length === 1 ? 'Occurrence' : 'Occurrences'} on the hidden weekend, show weekend
     </button>
   {/if}
-  {#if allDisabled}
+  {#if noCalendars}
+    <p class="allhidden">
+      No Calendars
+      {#if onaccounts}
+        <button onclick={() => onaccounts?.(commandsButton ?? null)}>Add a Calendar</button>
+      {/if}
+    </p>
+  {:else if allDisabled}
     <p class="allhidden">All Calendars disabled — enable one in Accounts</p>
   {:else if allHidden}
     <p class="allhidden">

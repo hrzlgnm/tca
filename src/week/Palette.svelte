@@ -12,6 +12,8 @@
     key?: string
     /** Runs without closing, so the palette can swap in a second list. */
     stayOpen?: boolean
+    /** Listed but not runnable: the action exists but has nothing to act on. */
+    disabled?: boolean
     run: () => void
   }
 </script>
@@ -52,6 +54,7 @@
   ])
 
   function run(command: Command) {
+    if (command.disabled) return
     if (command.stayOpen) {
       chosen = 0
       command.run()
@@ -121,7 +124,9 @@
         id="palette-{i}"
         role="option"
         aria-selected={i === chosen}
+        aria-disabled={command.disabled || undefined}
         class:chosen={i === chosen}
+        class:disabled={command.disabled}
         onmouseenter={() => (chosen = i)}
         onclick={(event) => {
           event.stopPropagation()
@@ -188,6 +193,10 @@
   }
   li.chosen {
     background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  li.disabled {
+    color: var(--muted);
+    cursor: default;
   }
   .label {
     min-width: 0;

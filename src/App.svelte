@@ -3,12 +3,13 @@
   import Accounts from './Accounts.svelte'
   import AccountsLoading from './AccountsLoading.svelte'
   import TimeTracker from './TimeTracker.svelte'
-  import { displayZone, listAccounts } from './api'
+  import { displayZone, getClockodoStatus, listAccounts } from './api'
   import Popover from './week/Popover.svelte'
   import WeekView from './week/WeekView.svelte'
 
-  // Account setup is the first screen until an Account exists; then the
-  // week view owns the window, and Accounts open over it from the palette.
+  // Setup is the first screen until there is something to show: an Account
+  // or a connected Time tracker. Then the week view owns the window, and
+  // Accounts open over it from the palette.
   let screen = $state<'loading' | 'setup' | 'week'>('loading')
   let accountsOpen = $state(false)
   // Something in Accounts is still running: leaving would hide its answer.
@@ -28,19 +29,24 @@
     return () => clearInterval(tick)
   })
 
+  /** The startup decision, run once: the week view whenever there is
+   * something to show, an Account or a Time tracker (one that needs login
+   * again still counts as connected). A failed Time tracker read is no
+   * Time tracker; a failed Account read keeps setup first, which says what
+   * is wrong with the store. */
   async function decide() {
-    try {
-      const accounts = await listAccounts()
-      // A lookup, add or login started meanwhile keeps setup open.
-      if (accountsWorking) return
-      screen = accounts.length ? 'week' : 'setup'
-    } catch {
-      if (accountsWorking) return
-      // Account setup says what is wrong with the store.
+    const [accounts, tracker] = await Promise.allSettled([listAccounts(), getClockodoStatus()])
+    if (accounts.status === 'rejected') {
       screen = 'setup'
+      return
     }
+    const connected = tracker.status === 'fulfilled' && tracker.value !== null
+    screen = accounts.value.length || connected ? 'week' : 'setup'
   }
   decide()
+
+  /** Setup is an option, not a gate: the week view opens regardless. */
+  const openWeek = () => (screen = 'week')
 
   let calendar = $state<HTMLElement>()
 
@@ -48,7 +54,6 @@
     if (accountsWorking || trackerWorking) return
     accountsOpen = false
     accountsAnchor = null
-    decide()
     // Back on a control that stays: whatever opened Accounts (the palette)
     // is gone. Once the calendar is no longer inert.
     await tick()
@@ -97,12 +102,16 @@
 <main>
   {#if screen === 'loading'}
     <div class="startup">
-      <AccountsLoading />
+      <AccountsLoading label="Loading…" />
     </div>
   {:else if screen === 'setup'}
     <Accounts bind:working={accountsWorking} />
+    <p class="next">Clockodo alone is enough: the calendar is optional.</p>
+    <TimeTracker bind:working={trackerWorking} />
     <p class="next">
-      <button onclick={decide} disabled={accountsWorking}>Open the calendar</button>
+      <button onclick={openWeek} disabled={accountsWorking || trackerWorking}>
+        Open the week view
+      </button>
     </p>
   {:else if screen === 'week'}
     <div class="calendar" inert={accountsOpen} bind:this={calendar}>
