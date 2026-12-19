@@ -129,7 +129,8 @@
         }}
         onkeydown={() => {}}
       >
-        {command.label}{#if command.key}<kbd>{command.key}</kbd>{/if}
+        <span class="label">{command.label}</span>
+        {#if command.key}<kbd>{command.key}</kbd>{/if}
       </li>
     {:else}
       <li class="empty">No matching command</li>
@@ -187,6 +188,12 @@
   }
   li.chosen {
     background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  .label {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
   .empty {
     color: var(--muted);

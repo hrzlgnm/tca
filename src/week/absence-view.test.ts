@@ -310,6 +310,28 @@ test('a day header opens the form on that day, and Esc books nothing', async () 
   expect(calls.map(([cmd]) => cmd)).not.toContain('book_absence')
 })
 
+test('the day header wears the airplane, and the palette still runs the Absence form', async () => {
+  serve({ tracker: ada })
+  render(WeekView, { zone: 'UTC' })
+  const button = await screen.findByRole('button', { name: 'Absence starting Monday' })
+  // The glyph is decoration: the accessible name still names the day.
+  expect(button.textContent?.trim()).toBe('✈️')
+  await fireEvent.click(button)
+  const dialog = await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+  await fireEvent.keyDown(dialog, { key: 'Escape' })
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeNull(),
+  )
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'absence' } })
+  expect(screen.getByRole('option', { name: /^Book an Absence in Clockodo/ })).toBeTruthy()
+  // Running it still opens the form.
+  await fireEvent.keyDown(input, { key: 'Enter' })
+  await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
+})
+
 test('half-day, hours and sick-note fields follow the chosen type and dates', async () => {
   serve({ tracker: ada })
   render(WeekView, { zone: 'UTC' })

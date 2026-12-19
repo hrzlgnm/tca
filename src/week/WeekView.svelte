@@ -1246,10 +1246,58 @@
     }
     tracking = { target: { kind: 'manual', span }, anchor }
   }
+  /** A Calendar-view booking read is in flight: repeats (key auto-repeat,
+   * the command again) start no second read, and the week shows it busy
+   * (#218 review). */
+  let bookingManual = $state(false)
+  /** Whether another surface owns the screen while the Calendar read runs:
+   * the booking dialog must never open over or behind one (#218 review). */
+  const anotherSurfaceOpen = () =>
+    !!(tracking || bookingAbsence || editing || palette || laneOpen || absenceOpen || asking)
   /** The palette/shortcut span: the selected day (else today's, else the
-   * first shown) at the current time for one hour (#126). */
-  function bookManualNow() {
-    if (view === 'calendar') return
+   * first shown) at the current time for one hour (#126). Offered in every
+   * view mode: booking needs no Time-entry lane to be visible (#218). */
+  async function bookManualNow() {
+    if (bookingManual) return
+    if (view === 'calendar' && tracker && !tracker.needsLogin) {
+      bookingManual = true
+      try {
+        // Calendar skips the periodic Clockodo refresh (#134): read the shown
+        // week and the rolling edit lock before the booking gates below, as
+        // resync does, so the dialog never opens on a stale cache (#218).
+        // Navigating during a read moves the shown week: repeat until it stays.
+        // The week is captured right before the refresh: a move during the
+        // tracker read is part of the week read, not a reason to exit early.
+        while (true) {
+          await readTracker()
+          const week = `${days[0]}/${days[6]}`
+          try {
+            await refreshTimeEntries(days[0], days[6], zone)
+          } catch (err) {
+            // No dialog on an unverified cache: saying why beats booking blind.
+            fail(err)
+            return
+          }
+          await reload()
+          if (week === `${days[0]}/${days[6]}`) break
+        }
+        // The refresh can lose the connection: say why nothing opens instead
+        // of discarding the command silently (#218 review).
+        if (!tracker) {
+          sayError('No Time tracker is connected: connect Clockodo to book a Time entry.')
+          return
+        }
+        if (tracker.needsLogin) {
+          sayError('Clockodo needs login: reconnect before booking a Time entry.')
+          return
+        }
+      } finally {
+        bookingManual = false
+      }
+      // A surface opened while the read ran owns the screen: do not stack
+      // another on top of it (#218 review).
+      if (anotherSurfaceOpen()) return
+    }
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
     const selectedSpan = selected ? span(selected) : null
     // An All-day Event's start is its date itself (#126 review).
@@ -2877,11 +2925,11 @@
           { label: 'View: Time entries', run: () => setView('entries') },
         ]
       : []),
+    ...(tracker && !tracker.needsLogin
+      ? [{ label: 'New Time entry', key: 'b', run: bookManualNow }]
+      : []),
     ...(tracker && !tracker.needsLogin && view !== 'calendar'
-      ? [
-          { label: 'Book a Time entry in Clockodo', key: 'b', run: bookManualNow },
-          { label: 'Book an Absence in Clockodo', key: 'a', run: bookAbsenceNow },
-        ]
+      ? [{ label: 'Book an Absence in Clockodo', key: 'a', run: bookAbsenceNow }]
       : []),
     {
       label: weekendDrawn ? 'Hide weekend' : 'Show weekend',
@@ -3471,7 +3519,7 @@
               title="Book an Absence"
               onclick={(event) => bookAbsenceFrom(column.day, event.currentTarget)}
             >
-              +
+              <span aria-hidden="true">✈️</span>
             </button>
           {/if}
         </div>
@@ -3479,7 +3527,7 @@
     </div>
   </div>
 
-  <div class="allday" aria-busy={weekLoading}>
+  <div class="allday" aria-busy={weekLoading || bookingManual}>
     <div class="gutter"></div>
     <div
       class="adrow"
@@ -3549,11 +3597,13 @@
     <!-- Kept mounted so the live region announces reliably; the chip only
          shows while the newest read is in flight. -->
     <div class="weekloading" role="status">
-      {#if weekLoading}
-        <span class="chip"><Spinner size="0.9rem" />Loading week…</span>
+      {#if weekLoading || bookingManual}
+        <span class="chip">
+          <Spinner size="0.9rem" />{bookingManual ? 'Reading Clockodo…' : 'Loading week…'}
+        </span>
       {/if}
     </div>
-    <div class="body" aria-busy={weekLoading}>
+    <div class="body" aria-busy={weekLoading || bookingManual}>
       <div class="gutter hours" aria-hidden="true">
         {#each { length: 24 } as _, hour (hour)}
           <span style="top:{hour * HOUR}px">{hour ? clockText(hour) : ''}</span>
@@ -4782,8 +4832,8 @@
     pointer-events: auto;
     cursor: pointer;
   }
-  /* Booking an Absence from a day's header (#128): a compact + that fits
-   * a narrow column, its aria-label naming the day. */
+  /* Booking an Absence from a day's header (#128): a compact airplane that
+   * fits a narrow column, its aria-label naming the day. */
   .book-absence {
     flex: none;
     align-self: center;
