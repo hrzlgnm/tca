@@ -86,7 +86,7 @@
       Key path
       <input
         bind:value={key}
-        placeholder="spell.knownWords"
+        placeholder="spellcheck_ignore_words"
         autocomplete="off"
         spellcheck="false"
       />
