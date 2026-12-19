@@ -9,10 +9,10 @@
 //! derived from them, and an edit yields new bytes that differ from the old
 //! only in the lines it touches.
 
-use std::{borrow::Cow, fmt, ops::Range};
+use std::{borrow::Cow, collections::HashMap, fmt, ops::Range};
 
 use ical::{
-    alarm::IcalAlarms,
+    alarm::{IcalAlarmFiring, IcalAlarms},
     component::{IcalComponent, IcalComponentKind, IcalComponentName},
     prop::{
         IcalPropKind, IcalPropName, description::DESCRIPTION, location::LOCATION,
@@ -1028,48 +1028,158 @@ impl EventResource {
                 floating.as_ref(),
             )
             .into_iter()
+            .filter_map(|firing| reminder_of(&firing, &summaries, moz_ack))
+            .collect()
+    }
+
+    /// [`EventResource::reminders`], each with the wall clock it was told on
+    /// when it follows a Floating or All-day Occurrence: the projection stores
+    /// that instead of a zone-bound instant, so a Display-zone change needs no
+    /// rebuild (#328). A firing on a fixed clock keeps an instant and carries
+    /// `None`.
+    pub fn reminders_clocked(
+        &self,
+        window: Range<Timestamp>,
+        display: &TimeZone,
+    ) -> Vec<ClockedReminder> {
+        let cal = self.cst.decode();
+        let through = through_year(&window);
+        let zones = tzdb::zones(&cal.components, through);
+        let timeline = IcalRecurTimeline::of_uid(&cal.components, &self.uid, &zones);
+        let summaries = Summaries::of(&cal.components, &timeline, &zones);
+        let floating = display
+            .iana_name()
+            .and_then(|name| tzdb::zone(name, through));
+
+        // Two readings of the same firings: placed in the Display zone, and
+        // as if on UTC, where the crate leaves a Floating or All-day time at
+        // its written wall clock. The second gives the wall value of any
+        // firing the first dates, even in a DST gap where converting back
+        // from the instant would not round-trip.
+        let slack = CLOCK_SLACK.as_secs();
+        let wide_from = window.start.as_second().saturating_sub(2 * slack);
+        let wide_to = window.end.as_second().saturating_add(2 * slack);
+        let alarms = IcalAlarms::of_uid(&cal.components, &self.uid, &zones);
+        let real = alarms.firings(wide_from, wide_to, floating.as_ref());
+        let walled: HashMap<FiringKey, i64> = alarms
+            .firings(wide_from, wide_to, None)
+            .into_iter()
+            .map(|firing| (FiringKey::of(&firing), firing.instant))
+            .collect();
+
+        let moz_ack = moz_lastack(&self.to_bytes());
+        real.into_iter()
+            .filter(|firing| {
+                (window.start.as_second()..window.end.as_second()).contains(&firing.instant)
+            })
             .filter_map(|firing| {
-                if firing.repeat != 0 {
-                    return None;
-                }
-                if firing.action.as_deref().is_some_and(|action| {
-                    !action.eq_ignore_ascii_case("DISPLAY") && !action.eq_ignore_ascii_case("AUDIO")
-                }) {
-                    return None;
-                }
-                if firing.acknowledged.is_some_and(|ack| ack >= firing.instant) {
-                    return None;
-                }
-                if moz_ack.is_some_and(|ack| ack >= firing.instant) {
-                    return None;
-                }
-                let recurrence_id = firing.occurrence.map(|occurrence| {
-                    if occurrence.hour == 0 && occurrence.minute == 0 && occurrence.second == 0 {
-                        format!(
-                            "{:04}{:02}{:02}",
-                            occurrence.year, occurrence.month, occurrence.day
-                        )
-                    } else {
-                        format!(
-                            "{:04}{:02}{:02}T{:02}{:02}{:02}",
-                            occurrence.year,
-                            occurrence.month,
-                            occurrence.day,
-                            occurrence.hour,
-                            occurrence.minute,
-                            occurrence.second
-                        )
-                    }
-                });
-                Some(Reminder {
-                    at: timestamp(firing.instant)?,
-                    summary: summaries.summary(firing.over),
-                    recurrence_id,
-                    acknowledged: firing.acknowledged.and_then(timestamp),
-                })
+                let reminder = reminder_of(&firing, &summaries, moz_ack)?;
+                let wall = self
+                    .occurrence_is_wall(firing.over)
+                    .then(|| walled.get(&FiringKey::of(&firing)).copied())
+                    .flatten();
+                Some(ClockedReminder { reminder, wall })
             })
             .collect()
     }
+
+    /// Whether a firing's Occurrence is told on a wall clock: its VEVENT's
+    /// DTSTART is Floating or a date (no TZID, no trailing `Z`). `over` is the
+    /// Override holding the alarm, on the Series' clock.
+    fn occurrence_is_wall(&self, over: Option<IcalRecurDateTime>) -> bool {
+        let identity = over.map(|at| {
+            format!(
+                "{:04}{:02}{:02}T{:02}{:02}{:02}",
+                at.year, at.month, at.day, at.hour, at.minute, at.second
+            )
+        });
+        let component = self.vevents().find(|event| {
+            let written = prop_line(event, "RECURRENCE-ID")
+                .map(|line| line.raw_value_str().trim_end_matches('Z').to_owned());
+            written == identity
+        });
+        let Some(start) = component.and_then(|event| prop_line(event, "DTSTART")) else {
+            return false;
+        };
+        !start.raw_value_str().ends_with('Z') && start.param::<TZID>().is_none()
+    }
+}
+
+/// One firing of a Reminder with the wall clock it follows, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClockedReminder {
+    pub reminder: Reminder,
+    /// The wall-clock seconds (as if on UTC) of a firing that follows a
+    /// Floating or All-day Occurrence; `None` for a fixed instant.
+    pub wall: Option<i64>,
+}
+
+/// What identifies the same firing between two readings of the calendar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct FiringKey {
+    alarm: usize,
+    repeat: u32,
+    over: Option<i64>,
+    occurrence: Option<i64>,
+}
+
+impl FiringKey {
+    fn of(firing: &IcalAlarmFiring) -> Self {
+        Self {
+            alarm: firing.alarm,
+            repeat: firing.repeat,
+            over: firing.over.map(|at| at.seconds()),
+            occurrence: firing.occurrence.map(|at| at.seconds()),
+        }
+    }
+}
+
+/// One alarm firing as a Reminder, filtered as the app has always filtered:
+/// repetitions past the first, non-display actions and acknowledged alarms
+/// produce none.
+fn reminder_of(
+    firing: &IcalAlarmFiring,
+    summaries: &Summaries,
+    moz_ack: Option<i64>,
+) -> Option<Reminder> {
+    if firing.repeat != 0 {
+        return None;
+    }
+    if firing.action.as_deref().is_some_and(|action| {
+        !action.eq_ignore_ascii_case("DISPLAY") && !action.eq_ignore_ascii_case("AUDIO")
+    }) {
+        return None;
+    }
+    if firing.acknowledged.is_some_and(|ack| ack >= firing.instant) {
+        return None;
+    }
+    if moz_ack.is_some_and(|ack| ack >= firing.instant) {
+        return None;
+    }
+    let recurrence_id = firing.occurrence.map(|occurrence| {
+        if occurrence.hour == 0 && occurrence.minute == 0 && occurrence.second == 0 {
+            format!(
+                "{:04}{:02}{:02}",
+                occurrence.year, occurrence.month, occurrence.day
+            )
+        } else {
+            format!(
+                "{:04}{:02}{:02}T{:02}{:02}{:02}",
+                occurrence.year,
+                occurrence.month,
+                occurrence.day,
+                occurrence.hour,
+                occurrence.minute,
+                occurrence.second
+            )
+        }
+    });
+    Some(Reminder {
+        at: timestamp(firing.instant)?,
+        summary: summaries.summary(firing.over),
+        recurrence_id,
+        acknowledged: firing.acknowledged.and_then(timestamp),
+    })
 }
 
 fn utc_ical_datetime(at: i64) -> String {
