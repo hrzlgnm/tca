@@ -1349,6 +1349,31 @@ test('a new Series carries the Calendar Default Reminder on its Primary', async 
   )
 })
 
+test('an invalid custom Reminder does not stop the default following the Calendar', async () => {
+  serve([], {
+    list_calendars: () => [
+      { ...calendars[0], defaultReminder: 15 },
+      { ...calendars[1], defaultReminder: 30 },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await drag(sizeGrid(), point(3, 13), point(3, 14))
+  const popover = await screen.findByRole('dialog', { name: 'New Event' })
+  const input = within(popover).getByLabelText('Custom reminder minutes')
+  await fireEvent.input(input, { target: { value: '-5' } })
+  await fireEvent.click(within(popover).getByRole('button', { name: 'Add custom' }))
+  // The entry was refused, so it is no choice of the user's.
+  expect(within(popover).queryByRole('button', { name: '5 min after start' })).toBeNull()
+  await chooseCalendar(popover, 'Home')
+  expect(within(popover).getByRole('button', { name: '30 min' }).getAttribute('aria-pressed')).toBe(
+    'true',
+  )
+  expect(within(popover).getByRole('button', { name: '15 min' }).getAttribute('aria-pressed')).toBe(
+    'false',
+  )
+})
+
 test('quick create carries the Calendar Default Reminder', async () => {
   const sent = serve([], {
     list_calendars: () => [{ ...calendars[0], defaultReminder: 20 }, { ...calendars[1] }],

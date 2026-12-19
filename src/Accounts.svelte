@@ -497,7 +497,7 @@
                       oninput={(event) =>
                         (defaultReminders[calendar.id] = event.currentTarget.value)}
                     />
-                    <span class="meta">{reminderSummary(defaultReminders[calendar.id] ?? '')}</span>
+                    <span>{reminderSummary(defaultReminders[calendar.id] ?? '')}</span>
                     <button type="submit">Save reminder</button>
                     {#if calendar.defaultReminder !== null}
                       <button type="button" onclick={() => clearDefaultReminder(calendar)}>
