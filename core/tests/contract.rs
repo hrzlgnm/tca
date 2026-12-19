@@ -6372,3 +6372,19 @@ fn import_ics_refuses_a_read_only_calendar_and_an_unreadable_file() {
     assert_eq!(err.kind, ErrorKind::Validation);
     assert!(f.store.pending_changes().unwrap().is_empty());
 }
+
+#[test]
+fn import_ics_previews_a_floating_time_as_its_wall_clock() {
+    let file = ics("BEGIN:VEVENT\r\n\
+         UID:floating@example.org\r\n\
+         DTSTAMP:20260101T000000Z\r\n\
+         DTSTART:20261218T100000\r\n\
+         DTEND:20261218T110000\r\n\
+         SUMMARY:Floating\r\n\
+         END:VEVENT\r\n");
+    // Floating 10:00 is 10:00 everywhere: shown as written, not shifted
+    // into the Display zone.
+    let preview = json_of(contract::preview_ics_import(file.as_bytes(), "Europe/Berlin").unwrap());
+    assert_eq!(preview["events"][0]["start"], "2026-12-18T10:00");
+    assert_eq!(preview["events"][0]["end"], "2026-12-18T11:00");
+}

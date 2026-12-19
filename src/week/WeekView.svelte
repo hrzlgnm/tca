@@ -4234,6 +4234,7 @@
   {#if importFile && calendars.length}
     {#key importFile}
       <ImportDialog
+        beside={commandsButton ?? null}
         file={importFile}
         calendars={writableCalendars}
         defaultCalendarId={defaultCalendars[0]?.id ?? null}

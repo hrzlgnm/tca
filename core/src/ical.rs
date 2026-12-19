@@ -3152,6 +3152,22 @@ impl EventResource {
             .is_some_and(|line| !line.raw_value_str().contains(['T', 't']))
     }
 
+    /// The first Occurrence the Event has, as the week view would place it:
+    /// the recurrence set's earliest in time, Overrides and exclusions
+    /// included. Searched outward from DTSTART, so a normal Event costs one
+    /// narrow window and a pathological rule stays bounded.
+    pub fn first_occurrence(&self, display: &TimeZone) -> Option<When> {
+        let (start, _) = self.times()?;
+        for reach in [2 * 3_600_i64, 2 * 86_400, 366 * 86_400] {
+            let from = Timestamp::from_second(start.saturating_sub(reach)).ok()?;
+            let to = Timestamp::from_second(start.saturating_add(reach)).ok()?;
+            if let Some(placed) = self.placed(from..to, display).into_iter().next() {
+                return Some(placed.occurrence.when);
+            }
+        }
+        None
+    }
+
     /// The Primary's start and end as instants (Unix seconds), read on
     /// each line's own clock: what an [`Edit::Update`] of times wrote.
     pub fn times(&self) -> Option<(i64, i64)> {
@@ -3522,22 +3538,6 @@ pub fn is_task_only(raw: &[u8]) -> bool {
         && !has_kind(|kind| matches!(kind, IcalComponentKind::VEvent))
 }
 
-/// One Event a calendar file holds, ready to import: its resource, exactly
-/// as a synced copy would be parsed, and what a preview shows of it.
-#[derive(Debug)]
-pub struct ImportableEvent {
-    pub resource: EventResource,
-    /// The Primary's SUMMARY, `""` when the file has none.
-    pub summary: String,
-    pub all_day: bool,
-    /// Whether its Primary repeats (a Series with its Overrides).
-    pub series: bool,
-    /// The first Occurrence's start and end, Unix seconds; All-day times
-    /// are midnights on the UTC clock, as the crate reads dates.
-    pub start: i64,
-    pub end: i64,
-}
-
 /// Something a calendar file held that importing leaves out, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportSkip {
@@ -3551,7 +3551,8 @@ pub struct ImportSkip {
 /// per UID, each with its Overrides) and what could not be imported.
 #[derive(Debug, Default)]
 pub struct CalendarImport {
-    pub events: Vec<ImportableEvent>,
+    /// One resource per UID, each already parsed as a synced copy is.
+    pub events: Vec<EventResource>,
     pub skipped: Vec<ImportSkip>,
 }
 
@@ -3595,7 +3596,23 @@ fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
 /// `skipped`, never silently lost.
 pub fn import_calendar(raw: &[u8]) -> Result<CalendarImport, ParseError> {
     let text = calendar_text(raw)?;
-    let cst = IcalCst::parse(text.as_bytes()).map_err(|err| ParseError(err.to_string()))?;
+    let cst = match IcalCst::parse(text.as_bytes()) {
+        Ok(cst) => cst,
+        // One unreadable line must not cost the file's other Events: recover,
+        // but only take the recovered calendar when it holds an Event at all,
+        // so garbage text is still refused. The broken group fails its own
+        // EventResource::parse later and is reported there.
+        Err(err) => {
+            let recovered = IcalCst::parse_recovering(text.as_bytes())
+                .calendars
+                .into_iter()
+                .next();
+            match recovered {
+                Some(cst) if cst.items.iter().any(holds_vevent) => cst,
+                _ => return Err(ParseError(err.to_string())),
+            }
+        }
+    };
     let cal = cst.decode();
     let method = cal.props.iter().find_map(|prop| {
         if !prop.name.eq_ignore_ascii_case("METHOD") {
@@ -3714,20 +3731,17 @@ pub fn import_calendar(raw: &[u8]) -> Result<CalendarImport, ParseError> {
                 .push(IcalItem::Component(Box::new((*component).clone())));
         }
         match EventResource::parse(split.to_bytes()) {
-            Ok(resource) => match resource.times() {
-                Some((start, end)) => events.push(ImportableEvent {
-                    summary: resource.summary().unwrap_or_default(),
-                    all_day: resource.is_all_day(),
-                    series: resource.is_series(),
-                    start,
-                    end,
-                    resource,
-                }),
-                None => skipped.push(ImportSkip {
-                    summary: resource.summary(),
-                    reason: "this Event has no readable start".into(),
-                }),
-            },
+            // An Event with no readable start cannot be placed in a calendar.
+            Ok(resource) => {
+                if resource.times().is_some() {
+                    events.push(resource);
+                } else {
+                    skipped.push(ImportSkip {
+                        summary: resource.summary(),
+                        reason: "this Event has no readable start".into(),
+                    });
+                }
+            }
             Err(err) => skipped.push(ImportSkip {
                 summary: raw_summary(components[0]),
                 reason: format!("this Event can't be read: {err}"),
@@ -3735,6 +3749,12 @@ pub fn import_calendar(raw: &[u8]) -> Result<CalendarImport, ParseError> {
         }
     }
     Ok(CalendarImport { events, skipped })
+}
+
+/// Whether a calendar-level item is a VEVENT component.
+fn holds_vevent(item: &IcalItem<'_>) -> bool {
+    matches!(item, IcalItem::Component(child)
+        if child.begin.as_ref().is_some_and(|begin| begin.raw_value_str().eq_ignore_ascii_case("VEVENT")))
 }
 
 /// A component's SUMMARY as written, trimmed, if it has one.
@@ -5581,10 +5601,10 @@ END:VEVENT\r\n",
         let uids: Vec<_> = import
             .events
             .iter()
-            .map(|event| event.resource.uid().to_owned())
+            .map(|event| event.uid().to_owned())
             .collect();
         assert_eq!(uids, ["one@tca", "two@tca"]);
-        assert_eq!(import.events[0].summary, "One");
+        assert_eq!(import.events[0].summary().as_deref(), Some("One"));
     }
 
     #[test]
@@ -5601,11 +5621,11 @@ END:VEVENT\r\n",
         assert!(import.skipped.is_empty());
         assert_eq!(import.events.len(), 1);
         let event = &import.events[0];
-        assert!(event.series);
-        assert!(!event.all_day);
+        assert!(event.is_series());
+        assert!(!event.is_all_day());
         // The Series' own DTSTART is the first Occurrence.
-        assert_eq!(event.start, 1_797_242_400);
-        let placed = event.resource.placed(
+        assert_eq!(event.times().unwrap().0, 1_797_242_400);
+        let placed = event.placed(
             "2026-12-14T00:00:00Z".parse().unwrap().."2026-12-22T00:00:00Z".parse().unwrap(),
             &jiff::tz::TimeZone::UTC,
         );
@@ -5628,13 +5648,13 @@ END:VEVENT\r\n",
         let import = super::import_calendar(file.as_bytes()).unwrap();
         assert!(import.skipped.is_empty());
         let event = &import.events[0];
-        let bytes = String::from_utf8(event.resource.to_bytes()).unwrap();
+        let bytes = String::from_utf8(event.to_bytes()).unwrap();
         assert!(bytes.contains("BEGIN:VTIMEZONE"));
         assert!(bytes.contains("TZID:Custom/Zone"));
         assert!(!bytes.contains("METHOD"));
         assert!(bytes.contains("PRODID:-//tca//tests//EN"));
         // 10:00 at +02:00 is 08:00Z.
-        assert_eq!(event.start, 1_797_580_800);
+        assert_eq!(event.times().unwrap().0, 1_797_580_800);
     }
 
     #[test]
@@ -5660,7 +5680,7 @@ END:VEVENT\r\n",
             );
             let import = super::import_calendar(file.as_bytes()).unwrap();
             assert_eq!(import.events.len(), 1, "{method}");
-            let bytes = String::from_utf8(import.events[0].resource.to_bytes()).unwrap();
+            let bytes = String::from_utf8(import.events[0].to_bytes()).unwrap();
             assert!(!bytes.contains("METHOD"), "{method}");
         }
     }
@@ -5691,7 +5711,7 @@ END:VEVENT\r\n",
         );
         let import = super::import_calendar(file.as_bytes()).unwrap();
         assert_eq!(import.events.len(), 1);
-        assert_eq!(import.events[0].resource.uid(), "fine@tca");
+        assert_eq!(import.events[0].uid(), "fine@tca");
         assert_eq!(import.skipped.len(), 1);
         assert!(import.skipped[0].reason.contains("can't be read"));
     }
@@ -5745,6 +5765,45 @@ END:VEVENT\r\n",
     }
 
     #[test]
+    fn one_unreadable_event_does_not_cost_the_others() {
+        let file = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                    BEGIN:VEVENT\r\nUID:good@tca\r\nDTSTAMP:20260101T000000Z\r\n\
+                    DTSTART:20261218T100000Z\r\nDTEND:20261218T110000Z\r\nEND:VEVENT\r\n\
+                    BEGIN:VEVENT\r\nUID:broken@tca\r\nDTSTAMP:20260101T000000Z\r\n\
+                    this line has no colon\r\nDTSTART:20261219T100000Z\r\nEND:VEVENT\r\n\
+                    END:VCALENDAR\r\n";
+        let import = super::import_calendar(file.as_bytes()).unwrap();
+        assert_eq!(import.events.len(), 1);
+        assert_eq!(import.events[0].uid(), "good@tca");
+        assert!(
+            import
+                .skipped
+                .iter()
+                .any(|skip| skip.reason.contains("can't be read"))
+        );
+        // Garbage is still refused, not recovered into an empty calendar.
+        assert!(super::import_calendar(b"not a calendar").is_err());
+    }
+
+    #[test]
+    fn the_first_occurrence_skips_an_excluded_start() {
+        let event = event(
+            "BEGIN:VEVENT\r\n\
+             UID:x@tca\r\n\
+             DTSTAMP:20260101T000000Z\r\n\
+             DTSTART:20261214T100000Z\r\n\
+             DTEND:20261214T110000Z\r\n\
+             RRULE:FREQ=DAILY;COUNT=3\r\n\
+             EXDATE:20261214T100000Z\r\n\
+             END:VEVENT\r\n",
+        );
+        match event.first_occurrence(&jiff::tz::TimeZone::UTC) {
+            Some(super::When::Timed { start, .. }) => assert_eq!(start.as_second(), 1_797_328_800),
+            other => panic!("unexpected first occurrence: {other:?}"),
+        }
+    }
+
+    #[test]
     fn only_the_first_calendar_is_read() {
         let file = format!(
             "{}{}",
@@ -5759,7 +5818,7 @@ END:VEVENT\r\n",
         );
         let import = super::import_calendar(file.as_bytes()).unwrap();
         assert_eq!(import.events.len(), 1);
-        assert_eq!(import.events[0].resource.uid(), "first@tca");
+        assert_eq!(import.events[0].uid(), "first@tca");
     }
 
     #[test]
@@ -5769,9 +5828,10 @@ END:VEVENT\r\n",
              DTSTART;VALUE=DATE:20261218\r\nDTEND;VALUE=DATE:20261219\r\nEND:VEVENT\r\n",
         );
         let import = super::import_calendar(file.as_bytes()).unwrap();
-        assert!(import.events[0].all_day);
-        assert!(!import.events[0].series);
-        assert_eq!(import.events[0].start, 1_797_552_000);
-        assert_eq!(import.events[0].end, 1_797_638_400);
+        assert!(import.events[0].is_all_day());
+        assert!(!import.events[0].is_series());
+        let (start, end) = import.events[0].times().unwrap();
+        assert_eq!(start, 1_797_552_000);
+        assert_eq!(end, 1_797_638_400);
     }
 }

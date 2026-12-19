@@ -1751,11 +1751,18 @@ pub fn preview_ics_import(content: &[u8], display_zone: &str) -> Result<ImportPr
     let display = self::display_zone(display_zone)?;
     let import = crate::ical::import_calendar(content)
         .map_err(|err| ApiError::validation(err.to_string()))?;
-    let text = |at: i64, all_day: bool| -> Result<String, ApiError> {
+    let text = |at: i64, all_day: bool, floating: bool| -> Result<String, ApiError> {
         let timestamp = Timestamp::from_second(at)
             .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?;
         Ok(if all_day {
             TimeZone::UTC.to_datetime(timestamp).date().to_string()
+        } else if floating {
+            // Floating times are the written wall clock, meant for the
+            // Display zone; the crate carries them on the UTC clock.
+            TimeZone::UTC
+                .to_datetime(timestamp)
+                .strftime("%Y-%m-%dT%H:%M")
+                .to_string()
         } else {
             timestamp
                 .to_zoned_datetime(display.clone())
@@ -1768,14 +1775,37 @@ pub fn preview_ics_import(content: &[u8], display_zone: &str) -> Result<ImportPr
             .events
             .iter()
             .map(|event| {
-                Ok(ImportPreviewEvent {
-                    uid: event.resource.uid().to_owned(),
-                    summary: event.summary.clone(),
-                    all_day: event.all_day,
-                    series: event.series,
-                    start: text(event.start, event.all_day)?,
-                    end: text(event.end, event.all_day)?,
-                })
+                let mut shown = ImportPreviewEvent {
+                    uid: event.uid().to_owned(),
+                    summary: event.summary().unwrap_or_default(),
+                    all_day: false,
+                    series: event.is_series(),
+                    start: String::new(),
+                    end: String::new(),
+                };
+                // The first Occurrence, as the week would place it: dates for
+                // an All-day one, the Display zone's wall clock otherwise.
+                match event.first_occurrence(&display) {
+                    Some(When::AllDay { start, end }) => {
+                        shown.all_day = true;
+                        shown.start = start.to_string();
+                        shown.end = end.to_string();
+                    }
+                    Some(When::Timed { start, end }) => {
+                        shown.start = text(start.as_second(), false, false)?;
+                        shown.end = text(end.as_second(), false, false)?;
+                    }
+                    // Nothing occurs near DTSTART: its own span stands in.
+                    None => {
+                        let (start, end) = event.times().ok_or_else(|| {
+                            ApiError::new(ErrorKind::Internal, "an imported Event has no times")
+                        })?;
+                        shown.all_day = event.is_all_day();
+                        shown.start = text(start, shown.all_day, event.is_floating())?;
+                        shown.end = text(end, shown.all_day, event.is_floating())?;
+                    }
+                }
+                Ok(shown)
             })
             .collect::<Result<_, ApiError>>()?,
         skipped: import.skipped.into_iter().map(skipped_view).collect(),
@@ -1799,9 +1829,7 @@ pub fn import_ics(
     let import = crate::ical::import_calendar(content)
         .map_err(|err| ApiError::validation(err.to_string()))?;
     let calendar = store
-        .all_calendars()?
-        .into_iter()
-        .find(|calendar| calendar.id.raw() == calendar_id)
+        .calendar(CalendarId::from_raw(calendar_id))?
         .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
     writable(&calendar)?;
     let mut report = ImportReport {
@@ -1809,22 +1837,33 @@ pub fn import_ics(
         skipped: import.skipped.into_iter().map(skipped_view).collect(),
     };
     for event in import.events {
-        let uid = event.resource.uid().to_owned();
-        if store.local_event(calendar.id, &uid)?.is_some() {
-            report.skipped.push(ImportSkipped {
-                summary: Some(event.summary),
+        let uid = event.uid().to_owned();
+        let summary = event.summary().unwrap_or_default();
+        let queued = (|| -> Result<Option<String>, ApiError> {
+            if store.local_event(calendar.id, &uid)?.is_some() {
+                return Ok(None);
+            }
+            let href = free_href_in(store, calendar.id, &fresh_name())?;
+            pending::queue_create(store, calendar.id, &href, &event.to_bytes())
+                .map_err(pending_error)?;
+            Ok(Some(href))
+        })();
+        match queued {
+            Ok(Some(href)) => report.imported.push(ImportedEvent { uid, summary, href }),
+            Ok(None) => report.skipped.push(ImportSkipped {
+                summary: Some(summary),
                 reason: "already in this Calendar".into(),
-            });
-            continue;
+            }),
+            Err(err) => {
+                // What was queued stays queued and syncs; the report says
+                // what landed and why the rest did not.
+                report.skipped.push(ImportSkipped {
+                    summary: Some(summary),
+                    reason: format!("the import stopped: {}", err.message),
+                });
+                break;
+            }
         }
-        let href = free_href_in(store, calendar.id, &fresh_name())?;
-        pending::queue_create(store, calendar.id, &href, &event.resource.to_bytes())
-            .map_err(pending_error)?;
-        report.imported.push(ImportedEvent {
-            uid,
-            summary: event.summary,
-            href,
-        });
     }
     Ok(report)
 }

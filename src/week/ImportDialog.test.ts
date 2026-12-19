@@ -79,6 +79,7 @@ const file = { name: 'invite.ics', bytes: [66, 69], problem: null }
 test('the preview lists each Event, its skips, and preselects the default Calendar', async () => {
   const calls = serve()
   render(ImportDialog, {
+    beside: null,
     file,
     calendars,
     defaultCalendarId: 2,
@@ -105,6 +106,7 @@ test('the preview lists each Event, its skips, and preselects the default Calend
 test('another Calendar can be chosen before importing', async () => {
   const calls = serve()
   render(ImportDialog, {
+    beside: null,
     file,
     calendars,
     defaultCalendarId: 2,
@@ -123,6 +125,7 @@ test('Cancel and Escape close and write nothing', async () => {
   const calls = serve()
   const closed = vi.fn()
   render(ImportDialog, {
+    beside: null,
     file,
     calendars,
     defaultCalendarId: null,
@@ -140,6 +143,7 @@ test('Cancel and Escape close and write nothing', async () => {
 test('a file that cannot be read says why, with only Close', async () => {
   const calls = serve()
   render(ImportDialog, {
+    beside: null,
     file: { name: 'broken.ics', bytes: null, problem: 'The file can’t be read: gone' },
     calendars,
     defaultCalendarId: null,
@@ -155,6 +159,7 @@ test('a file that cannot be read says why, with only Close', async () => {
 test('a file with nothing importable explains instead of showing an empty list', async () => {
   serve({ events: [], skipped: [{ summary: null, reason: 'The file holds no Events' }] })
   render(ImportDialog, {
+    beside: null,
     file,
     calendars,
     defaultCalendarId: null,
@@ -173,6 +178,7 @@ test('an unreadable preview is an error message, not a crash', async () => {
     throw new Error(`unexpected command ${cmd}`)
   })
   render(ImportDialog, {
+    beside: null,
     file,
     calendars,
     defaultCalendarId: null,
@@ -190,6 +196,7 @@ test('a failed import keeps the preview and shows the reason', async () => {
     throw new Error(`unexpected command ${cmd}`)
   })
   render(ImportDialog, {
+    beside: null,
     file,
     calendars,
     defaultCalendarId: 1,

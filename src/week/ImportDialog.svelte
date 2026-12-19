@@ -17,14 +17,18 @@
   } from '../api'
   import Spinner from '../Spinner.svelte'
   import ListPicker from './ListPicker.svelte'
+  import Popover from './Popover.svelte'
   import type { Choice } from './choice'
   let {
+    beside,
     file,
     calendars,
     defaultCalendarId,
     zone,
     onclose,
   }: {
+    /** What the dialog is anchored beside, as Accounts is anchored. */
+    beside: Element | null
     /** The opened file: its name, bytes, or why they could not be read. */
     file: OpenedIcs
     /** The Calendars an import may write to. */
@@ -103,20 +107,20 @@
     }
   }
 
-  const focus = (element: HTMLElement) => element.focus()
   /** `2026-12-18T13:00` as `2026-12-18 13:00`, a date alone unchanged. */
   const shown = (text: string) => text.replace('T', ' ')
 </script>
 
-<div class="scrim" onclick={close} role="presentation"></div>
-<div
-  class="dialog"
-  role="dialog"
-  aria-modal="true"
-  aria-label="Import {file.name}"
-  tabindex="-1"
-  {@attach focus}
+<Popover
+  anchor={beside}
+  label="Import {file.name}"
+  width={560}
+  onclose={close}
+  closeOnOutsidePointer={false}
+  modal={true}
+  initialFocus={true}
   {onkeydown}
+  className="import"
 >
   <h2>Import “{file.name}”</h2>
 
@@ -199,7 +203,7 @@
       </section>
     {/if}
     <div class="field">
-      <span class="label" id="import-calendar">Calendar</span>
+      <span class="label">Calendar</span>
       {#if choices.length}
         <ListPicker {choices} bind:value={calendarId} label="Calendar" />
       {:else}
@@ -220,34 +224,11 @@
       <button onclick={close}>Cancel</button>
     </div>
   {/if}
-</div>
+</Popover>
 
 <style>
-  .scrim {
-    position: fixed;
-    inset: 0;
-    background: rgb(0 0 0 / 0.25);
-    backdrop-filter: blur(2px);
-    z-index: 100;
-  }
-  .dialog {
-    position: fixed;
-    top: 12vh;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 101;
-    box-sizing: border-box;
-    width: min(560px, calc(100vw - 32px));
-    max-height: 76vh;
-    overflow-y: auto;
+  :global(.pop.import) {
     padding: 18px 20px 16px;
-    background: var(--surface);
-    border: 1px solid var(--fg);
-    border-radius: 16px;
-    box-shadow: 0 30px 80px rgb(0 0 0 / 0.35);
-  }
-  .dialog:focus {
-    outline: none;
   }
   h2 {
     margin: 0 0 12px;
@@ -258,7 +239,6 @@
     margin: 0 0 6px;
     font-size: 12px;
     font-weight: 600;
-    color: var(--muted);
     text-transform: uppercase;
     letter-spacing: 0.04em;
   }
@@ -288,17 +268,12 @@
     white-space: nowrap;
     text-overflow: ellipsis;
   }
-  .skipped .reason,
-  .quiet {
-    color: var(--muted);
-  }
   .skipped .reason {
     font-size: 12px;
   }
   .time {
     margin-left: auto;
     flex: none;
-    color: var(--muted);
     font-variant-numeric: tabular-nums;
     font-size: 12px;
   }
@@ -308,7 +283,6 @@
     border-radius: 999px;
     border: 1px solid var(--line2);
     font-size: 11px;
-    color: var(--muted);
   }
   .field {
     margin-top: 16px;
@@ -318,11 +292,10 @@
   }
   .label {
     font-size: 12px;
-    color: var(--muted);
   }
   .problem {
     margin: 0;
-    color: var(--danger, #b3261e);
+    color: var(--danger);
   }
   .actions {
     margin-top: 16px;
