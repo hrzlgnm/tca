@@ -14,6 +14,7 @@ import {
   type TimeEntryView,
   type TimeTrackerStatus,
 } from '../api'
+import { forgetSpellModelAvailability } from '../spell/spellcheck'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
 
@@ -141,6 +142,10 @@ interface Served {
   updateGate?: Promise<unknown>
   /** Holds `refresh_time_entries` answers until resolved. */
   refreshGate?: Promise<void>
+  /** Whether a local spell-check model is configured (#339). */
+  spellModel?: boolean
+  /** What `check_spelling` answers for a text (#339). */
+  spellAnswer?: (text: string) => unknown
 }
 
 function serve(served: Served) {
@@ -163,6 +168,10 @@ function serve(served: Served) {
           return false
         case 'get_autostart':
           return false
+        case 'spell_model_enabled':
+          return served.spellModel ?? false
+        case 'check_spelling':
+          return served.spellAnswer?.((args as { text: string }).text) ?? null
         case 'get_category_colors':
           return []
         case 'sync_outcomes':
@@ -307,6 +316,8 @@ afterEach(async () => {
   cleanup()
   await new Promise((resolve) => setTimeout(resolve))
   clearMocks()
+  // The availability answer is shared per app run: each test is a new one.
+  forgetSpellModelAvailability()
   vi.useRealTimers()
 })
 
@@ -2960,4 +2971,50 @@ test('a lane drop drops the cached choices (#243)', async () => {
   await fireEvent.click(reopened)
   await screen.findByRole('button', { name: /^Save/ })
   expect(calls.filter(([cmd]) => cmd === 'get_clockodo_pickers')).toHaveLength(2)
+})
+
+test('the Time entry text checks with the model only when its AI button is pressed (#339)', async () => {
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    pickers: entryPickers,
+    spellModel: true,
+    spellAnswer: () => [{ start: 0, end: 7, replacement: 'Meeting' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  // Copying shows the text field in its confirm step, unlike a plain edit.
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  const from = await lanePoint(8.5)
+  const to = await lanePoint(12)
+  await fireEvent.pointerDown(run, { ...from, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(run, { ...to, pointerId: 1 })
+  await fireEvent.pointerUp(run, { ...to, ctrlKey: true, shiftKey: true, pointerId: 1 })
+  const dialog = await screen.findByRole('dialog', { name: 'Copy a Time entry in Clockodo' })
+  const description = (await within(dialog).findByRole('textbox', {
+    name: 'Description',
+  })) as HTMLInputElement
+  // Typing alone never asks the model. The fake clock runs past the old
+  // debounce, so a reintroduced one would show.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  await fireEvent.input(description, { target: { value: 'Meating' } })
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(calls.filter(([cmd]) => cmd === 'check_spelling')).toEqual([])
+  vi.useRealTimers()
+
+  const field = description.closest('.spell-field') as HTMLElement
+  const button = await within(field).findByRole('button', {
+    name: 'Check Description spelling with AI',
+  })
+  await fireEvent.click(button)
+  await waitFor(() =>
+    expect(calls.filter(([cmd]) => cmd === 'check_spelling')).toEqual([
+      ['check_spelling', { text: 'Meating' }],
+    ]),
+  )
+
+  await fireEvent.click(description)
+  const menu = field.querySelector('.spell-menu') as HTMLElement
+  await fireEvent.click(await within(menu).findByRole('option', { name: 'Meeting' }))
+  expect(description.value).toBe('Meeting')
 })
