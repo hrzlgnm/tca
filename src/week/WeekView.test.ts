@@ -1272,6 +1272,26 @@ test('a calendarChanged event re-pulls the week', async () => {
   await vi.waitFor(() => expect(queries).toHaveLength(4))
 })
 
+test('calendarChanged updates Calendars even when the week read fails', async () => {
+  let listed = [{ ...calendars[0] }, { ...calendars[1] }]
+  let broken = false
+  serve(
+    () => {
+      if (broken) throw new Error('range boom')
+      return []
+    },
+    { list_calendars: () => listed },
+  )
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  broken = true
+  listed = [{ ...calendars[0], name: 'Renamed' }, { ...calendars[1] }]
+  await emit('calendarChanged', { calendarIds: [1] })
+  // The range read fails, but the Calendar preference still lands.
+  expect(await screen.findByRole('button', { name: 'Renamed' })).toBeTruthy()
+})
+
 test('a rejected gone-Calendar removal shows a message', async () => {
   serve(() => [], {
     list_calendars: () => [{ id: 1, accountId: 1, name: 'Work', gone: true, color: '#6e56cf' }],

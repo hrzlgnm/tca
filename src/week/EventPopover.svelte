@@ -760,9 +760,9 @@
 
   function addCustomReminder() {
     if (customReminder === '') return
-    remindersTouched = true
     const count = Number(customReminder)
     if (!Number.isInteger(count) || count < 0) return
+    remindersTouched = true
     let minutes = count
     if (allDay) {
       const [hours, mins] = customReminderTime.split(':').map(Number)

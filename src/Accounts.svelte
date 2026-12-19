@@ -274,11 +274,14 @@
       try {
         await setCalendarDefaultReminder(calendar.id, minutes)
       } catch (err) {
-        // A refusal leaves the store as it was: put its value back unless
-        // typing continued meanwhile.
+        // A refusal leaves the store as it was, but an overlapping save may
+        // have stored a newer value than this row was captured with: read
+        // the list again before putting its value back, unless typing
+        // continued meanwhile.
+        await refresh()
         if ((defaultReminders[calendar.id] ?? '').trim() === raw) {
-          defaultReminders[calendar.id] =
-            calendar.defaultReminder === null ? '' : String(calendar.defaultReminder)
+          const stored = calendars.find((one) => one.id === calendar.id)?.defaultReminder
+          defaultReminders[calendar.id] = stored == null ? '' : String(stored)
         }
         throw err
       }
@@ -288,12 +291,16 @@
       await refresh()
     })
 
-  const clearDefaultReminder = (calendar: CalendarView) =>
-    run(async () => {
+  const clearDefaultReminder = (calendar: CalendarView) => {
+    // What the field held when Clear was pressed: typing that starts while
+    // the command runs is newer and stays.
+    const submitted = defaultReminders[calendar.id] ?? ''
+    return run(async () => {
       await setCalendarDefaultReminder(calendar.id, null)
-      defaultReminders[calendar.id] = ''
+      if ((defaultReminders[calendar.id] ?? '') === submitted) defaultReminders[calendar.id] = ''
       await refresh()
     })
+  }
 
   // One default Calendar for new Events (#238), shared by every Account's
   // list: choosing another replaces it. Disabled, read-only or hidden

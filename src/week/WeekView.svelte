@@ -556,8 +556,9 @@
       return
     }
     weekLoading = true
+    let listed: CalendarView[] | null = null
     try {
-      const listed = await listCalendars()
+      listed = await listCalendars()
       const range = await getRange({
         fromDate: week[0],
         toDate: week[6],
@@ -571,6 +572,13 @@
       paint(range)
       void preloadMonth(anchor)
     } catch (err) {
+      // The Calendars still land when the range read fails: a preference
+      // saved in Accounts must reach the next new Event, not wait for a
+      // successful week query.
+      if (listed && current === loads && epoch === loginEpoch) {
+        calendars = listed
+        calendarsLoaded = true
+      }
       if (current === loads) error = apiError(err).message
     } finally {
       // Only the newest read owns the indicator: an overtaken answer must

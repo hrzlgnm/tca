@@ -666,6 +666,70 @@ test('a Default Reminder the core refuses is reported', async () => {
   await vi.waitFor(() => expect(field.value).toBe(''))
 })
 
+test('typing that starts while Clear is pending is kept', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  let calendars = [calendarRow({ defaultReminder: 15 })]
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => calendars,
+    set_calendar_default_reminder: async (args) => {
+      await gate
+      calendars = calendars.map((calendar) =>
+        calendar.id === 1
+          ? { ...calendar, defaultReminder: (args as Args).defaultReminder as number | null }
+          : calendar,
+      )
+      return null
+    },
+  })
+  render(Accounts)
+
+  const field = (await screen.findByLabelText('Default Reminder for Work')) as HTMLInputElement
+  await fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+  await fireEvent.input(field, { target: { value: '90' } })
+  release()
+  // The settled Clear does not erase what was typed after it was pressed.
+  await vi.waitFor(() => expect(field.value).toBe('90'))
+})
+
+test('a refused save restores the value an overlapping save stored', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  let calendars = [calendarRow({ defaultReminder: 15 })]
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => calendars,
+    set_calendar_default_reminder: async (args) => {
+      const value = (args as Args).defaultReminder as number | null
+      if (value === 999999) {
+        throw { kind: 'validation', message: 'too far from the start', tried: [] }
+      }
+      // The core stores before its answer settles.
+      calendars = calendars.map((calendar) =>
+        calendar.id === 1 ? { ...calendar, defaultReminder: value } : calendar,
+      )
+      await gate
+      return null
+    },
+  })
+  render(Accounts)
+
+  const field = (await screen.findByLabelText('Default Reminder for Work')) as HTMLInputElement
+  await fireEvent.input(field, { target: { value: '90' } })
+  await fireEvent.click(
+    within(field.closest('form')!).getByRole('button', { name: 'Save reminder' }),
+  )
+  await fireEvent.input(field, { target: { value: '999999' } })
+  await fireEvent.click(
+    within(field.closest('form')!).getByRole('button', { name: 'Save reminder' }),
+  )
+  await screen.findByRole('alert')
+  // Not the stale 15 this row was captured with: the first save's 90.
+  await vi.waitFor(() => expect(field.value).toBe('90'))
+  release()
+})
+
 test('the default Calendar radio reflects the list and choosing another replaces it across Accounts', async () => {
   let calendars = [
     calendarRow({ id: 1, accountId: 7, name: 'Work', isDefault: true }),
