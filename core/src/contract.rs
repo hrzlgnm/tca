@@ -53,6 +53,7 @@ pub mod events {
     pub const OPEN_OCCURRENCE: &str = "openOccurrence";
     pub const OPEN_PALETTE: &str = "openPalette";
     pub const DISPLAY_ZONE_CHANGED: &str = "displayZoneChanged";
+    pub const ICS_OPENED: &str = "icsOpened";
 }
 
 /// `calendarChanged`'s payload: the Calendars whose Occurrences changed.
@@ -503,6 +504,56 @@ pub struct MutationResult {
     /// Occurrences gone; a `null` `recurrenceId` means every Occurrence
     /// of that Event.
     pub removed: Vec<OccurrenceId>,
+}
+
+/// [`preview_ics_import`]'s answer: what an `.ics` file holds, before
+/// anything is written.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreview {
+    pub events: Vec<ImportPreviewEvent>,
+    pub skipped: Vec<ImportSkipped>,
+}
+
+/// One importable Event in a preview.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreviewEvent {
+    pub uid: String,
+    /// `""` when the file has no summary.
+    pub summary: String,
+    pub all_day: bool,
+    /// Whether its Primary repeats: a Series with its Overrides.
+    pub series: bool,
+    /// `YYYY-MM-DD` for an All-day Event, else `YYYY-MM-DDTHH:MM` wall
+    /// clock in the Display zone.
+    pub start: String,
+    pub end: String,
+}
+
+/// Something a file held that an import leaves out, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSkipped {
+    pub summary: Option<String>,
+    pub reason: String,
+}
+
+/// [`import_ics`]'s answer: what landed as Pending Creates and what did not.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReport {
+    pub imported: Vec<ImportedEvent>,
+    pub skipped: Vec<ImportSkipped>,
+}
+
+/// One Event an import queued.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedEvent {
+    pub uid: String,
+    pub summary: String,
+    pub href: String,
 }
 
 /// A Calendar, as the UI lists it.
@@ -1691,6 +1742,98 @@ pub fn create_event(
         upserted,
         removed: vec![],
     })
+}
+
+/// Reads an `.ics` file and answers what it would import, writing nothing:
+/// each Event's identity, title, kind and first Occurrence, and why anything
+/// else is left out.
+pub fn preview_ics_import(content: &[u8], display_zone: &str) -> Result<ImportPreview, ApiError> {
+    let display = self::display_zone(display_zone)?;
+    let import = crate::ical::import_calendar(content)
+        .map_err(|err| ApiError::validation(err.to_string()))?;
+    let text = |at: i64, all_day: bool| -> Result<String, ApiError> {
+        let timestamp = Timestamp::from_second(at)
+            .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?;
+        Ok(if all_day {
+            TimeZone::UTC.to_datetime(timestamp).date().to_string()
+        } else {
+            timestamp
+                .to_zoned_datetime(display.clone())
+                .strftime("%Y-%m-%dT%H:%M")
+                .to_string()
+        })
+    };
+    Ok(ImportPreview {
+        events: import
+            .events
+            .iter()
+            .map(|event| {
+                Ok(ImportPreviewEvent {
+                    uid: event.resource.uid().to_owned(),
+                    summary: event.summary.clone(),
+                    all_day: event.all_day,
+                    series: event.series,
+                    start: text(event.start, event.all_day)?,
+                    end: text(event.end, event.all_day)?,
+                })
+            })
+            .collect::<Result<_, ApiError>>()?,
+        skipped: import.skipped.into_iter().map(skipped_view).collect(),
+    })
+}
+
+/// Imports an `.ics` file's Events into one Calendar, each as an ordinary
+/// Pending Create that keeps its UID, and answers what was queued and what
+/// was left out. The bytes are read again: a preview is never trusted state.
+/// An Event whose UID is already live in the Calendar is skipped, not
+/// duplicated.
+pub fn import_ics(
+    store: &mut Store,
+    calendar_id: i64,
+    content: &[u8],
+    display_zone: &str,
+) -> Result<ImportReport, ApiError> {
+    // The file's own times are kept as written: the Display zone only
+    // formats a preview, so here it is validated and nothing more.
+    self::display_zone(display_zone)?;
+    let import = crate::ical::import_calendar(content)
+        .map_err(|err| ApiError::validation(err.to_string()))?;
+    let calendar = store
+        .all_calendars()?
+        .into_iter()
+        .find(|calendar| calendar.id.raw() == calendar_id)
+        .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
+    writable(&calendar)?;
+    let mut report = ImportReport {
+        imported: Vec::new(),
+        skipped: import.skipped.into_iter().map(skipped_view).collect(),
+    };
+    for event in import.events {
+        let uid = event.resource.uid().to_owned();
+        if store.local_event(calendar.id, &uid)?.is_some() {
+            report.skipped.push(ImportSkipped {
+                summary: Some(event.summary),
+                reason: "already in this Calendar".into(),
+            });
+            continue;
+        }
+        let href = free_href_in(store, calendar.id, &fresh_name())?;
+        pending::queue_create(store, calendar.id, &href, &event.resource.to_bytes())
+            .map_err(pending_error)?;
+        report.imported.push(ImportedEvent {
+            uid,
+            summary: event.summary,
+            href,
+        });
+    }
+    Ok(report)
+}
+
+fn skipped_view(skip: crate::ical::ImportSkip) -> ImportSkipped {
+    ImportSkipped {
+        summary: skip.summary,
+        reason: skip.reason,
+    }
 }
 
 /// Changes an Event's title, location or times, at the asked scope

@@ -10,6 +10,9 @@ import {
   deleteEvent,
   getOccurrence,
   getRange,
+  importIcs,
+  previewIcsImport,
+  takeOpenedIcs,
   createEvent,
   updateEvent,
   spellModelEnabled,
@@ -142,4 +145,16 @@ test('the AI availability ask answers only a boolean, carrying nothing', async (
   const calls = record(true)
   expect(await spellModelEnabled()).toBe(true)
   expect(calls).toEqual([['spell_model_enabled', {}]])
+})
+
+test('import commands send the file bytes and the target Calendar', async () => {
+  const calls = record({ imported: [], skipped: [] })
+  await previewIcsImport([66, 69], 'Europe/Berlin')
+  await importIcs(7, [66, 69], 'Europe/Berlin')
+  await takeOpenedIcs()
+  expect(calls).toEqual([
+    ['preview_ics_import', { content: [66, 69], displayZone: 'Europe/Berlin' }],
+    ['import_ics', { calendarId: 7, content: [66, 69], displayZone: 'Europe/Berlin' }],
+    ['take_opened_ics', {}],
+  ])
 })

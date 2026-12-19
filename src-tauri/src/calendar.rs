@@ -19,10 +19,10 @@ use tca_core::{
 
 use crate::accounts::Accounts;
 
-type Shared<'a> = State<'a, Arc<Accounts>>;
+pub(crate) type Shared<'a> = State<'a, Arc<Accounts>>;
 
 /// Runs blocking store work off the async runtime, with the store locked.
-async fn with_store<T: Send + 'static>(
+pub(crate) async fn with_store<T: Send + 'static>(
     accounts: &Shared<'_>,
     work: impl FnOnce(&mut Store) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {

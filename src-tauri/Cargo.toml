@@ -21,3 +21,6 @@ serde = { version = "1", features = ["derive"] }
 tca-core = { path = "../core" }
 tauri-plugin-notification = "2.8.1"
 jiff = "=1.1.1"
+
+[dev-dependencies]
+tempfile = "=3.27.0"

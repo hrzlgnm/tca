@@ -43,6 +43,7 @@
     setAutostart,
     setCalendarHidden,
     syncNow,
+    takeOpenedIcs,
     timeEntrySnapshot,
     updateTimeEntry,
     updateEvent,
@@ -55,6 +56,7 @@
     type OccurrenceDetail,
     type OccurrenceId,
     type OccurrenceView,
+    type OpenedIcs,
     type Partstat,
     type RangeView,
     type Scope,
@@ -128,6 +130,7 @@
   import { startingReminders } from './default-reminder'
   import { CLASS_LABEL, CLASS_SYMBOL, classMark } from './event-class'
   import ScopePrompt from './ScopePrompt.svelte'
+  import ImportDialog from './ImportDialog.svelte'
   import Spinner from '../Spinner.svelte'
   import {
     bookedText,
@@ -279,6 +282,47 @@
     if (at > 0) shown.unshift(...shown.splice(at, 1))
     return shown
   })
+
+  /** .ics files opened by the desktop or picked in the palette, waiting for
+   * their dialog: one at a time, oldest first. */
+  let importQueue = $state<OpenedIcs[]>([])
+  const importFile = $derived(importQueue[0] ?? null)
+  let icsInput = $state<HTMLInputElement>()
+  let drainingIcs = false
+  /** Reads the files the shell queued, once there is a Calendar to import
+   * into: before that they wait, so a fresh install does not drop them. */
+  async function drainOpenedIcs() {
+    if (drainingIcs || !calendarsLoaded || calendars.length === 0) return
+    drainingIcs = true
+    try {
+      const opened = await takeOpenedIcs()
+      if (opened.length) importQueue = [...importQueue, ...opened]
+    } catch {
+      // The queue could not be read: nothing to import this time.
+    } finally {
+      drainingIcs = false
+    }
+  }
+  // A file arriving before the webview listened is kept by the shell's
+  // queue: drain whenever the Calendar list changes, once it is ready.
+  $effect(() => {
+    if (calendarsLoaded && calendars.length) void drainOpenedIcs()
+  })
+  function closeImport() {
+    importQueue = importQueue.slice(1)
+  }
+  function pickIcs() {
+    if (!icsInput) return
+    icsInput.value = ''
+    icsInput.click()
+  }
+  async function icsPicked(event: Event) {
+    const input = event.currentTarget as HTMLInputElement
+    const file = input.files?.[0]
+    if (!file) return
+    const bytes = Array.from(new Uint8Array(await file.arrayBuffer()))
+    importQueue = [...importQueue, { name: file.name, bytes, problem: null }]
+  }
   let occurrences = $state<OccurrenceView[]>([])
   let timeEntries = $state<TimeEntryView[]>([])
   /** The signed-in login's Absences (#128), read with the lane. */
@@ -2983,6 +3027,12 @@
         ]
       : []),
     { label: 'New Event', shortcut: keyPress('n'), run: openPalette },
+    // Nothing to import into without a writable Calendar (#280's rule).
+    {
+      label: 'Import .ics…',
+      disabled: writableCalendars.length === 0,
+      run: pickIcs,
+    },
     { label: 'Go to today', shortcut: keyPress('t'), run: goToday },
     { label: 'Next week', shortcut: keyPress('l'), run: () => go(1) },
     { label: 'Previous week', shortcut: keyPress('h'), run: () => go(-1) },
@@ -3108,6 +3158,11 @@
     }
     if (absenceOpen) {
       if (event.key === 'Escape') absenceOpen = null
+      return
+    }
+    if (importFile) {
+      // The dialog takes its own keys; Escape there cancels the import.
+      if (event.key === 'Escape') closeImport()
       return
     }
     // A focused run or bookable "not tracked" span keeps a button's own
@@ -3302,6 +3357,7 @@
       void openPopover(target)
     })
     const stopPalette = onCoreEvent(CoreEvent.openPalette, openPalette)
+    const stopIcs = onCoreEvent(CoreEvent.icsOpened, () => void drainOpenedIcs())
     const stopJoin = onCoreEvent<string>(CoreEvent.joinMeeting, (url) => {
       window.open(url, '_blank', 'noopener,noreferrer')
     })
@@ -3439,6 +3495,7 @@
       system?.removeEventListener?.('change', followSystem)
       stopOpen.then((unlisten) => unlisten())
       stopPalette.then((unlisten) => unlisten())
+      stopIcs.then((unlisten) => unlisten())
       stopJoin.then((unlisten) => unlisten())
       stopCopy.then((unlisten) => unlisten())
       stopCalendar.then((unlisten) => unlisten())
@@ -4173,6 +4230,28 @@
       onclose={closePalette}
     />
   {/if}
+
+  {#if importFile && calendars.length}
+    {#key importFile}
+      <ImportDialog
+        file={importFile}
+        calendars={writableCalendars}
+        defaultCalendarId={defaultCalendars[0]?.id ?? null}
+        {zone}
+        onclose={closeImport}
+      />
+    {/key}
+  {/if}
+
+  <input
+    class="icsinput"
+    bind:this={icsInput}
+    type="file"
+    accept=".ics,.ical,text/calendar"
+    onchange={icsPicked}
+    tabindex="-1"
+    aria-hidden="true"
+  />
 </div>
 
 <style>
@@ -4181,6 +4260,10 @@
     display: flex;
     flex-direction: column;
     position: relative;
+  }
+  /* The palette's file chooser: a hidden input, no extra plugin. */
+  .icsinput {
+    display: none;
   }
   button {
     all: unset;
