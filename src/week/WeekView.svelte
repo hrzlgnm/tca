@@ -1262,10 +1262,11 @@
         // week and the rolling edit lock before the booking gates below, as
         // resync does, so the dialog never opens on a stale cache (#218).
         // Navigating during a read moves the shown week: repeat until it stays.
-        let refreshedWeek = ''
-        while (refreshedWeek !== `${days[0]}/${days[6]}`) {
-          refreshedWeek = `${days[0]}/${days[6]}`
+        // The week is captured right before the refresh: a move during the
+        // tracker read is part of the week read, not a reason to exit early.
+        while (true) {
           await readTracker()
+          const week = `${days[0]}/${days[6]}`
           try {
             await refreshTimeEntries(days[0], days[6], zone)
           } catch (err) {
@@ -1274,6 +1275,7 @@
             return
           }
           await reload()
+          if (week === `${days[0]}/${days[6]}`) break
         }
         // The refresh can lose the connection: say why nothing opens instead
         // of discarding the command silently (#218 review).
@@ -1290,7 +1292,7 @@
       }
       // A dialog opened while the read ran owns the screen: do not stack
       // another on top of it (#218 review).
-      if (tracking) return
+      if (tracking || bookingAbsence) return
     }
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
     const selectedSpan = selected ? span(selected) : null
@@ -3521,7 +3523,7 @@
     </div>
   </div>
 
-  <div class="allday" aria-busy={weekLoading}>
+  <div class="allday" aria-busy={weekLoading || bookingManual}>
     <div class="gutter"></div>
     <div
       class="adrow"

@@ -1004,6 +1004,26 @@ test('navigating during the Calendar refresh re-reads the shown week (#218)', as
   expect(calls.filter(([cmd]) => cmd === 'refresh_time_entries')).toHaveLength(2)
 })
 
+test('an Absence dialog opened during the Calendar read is not stacked on (#218)', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  const served: Served = { tracker: ada }
+  serve(served)
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: 'Time entries' })
+
+  let release!: () => void
+  served.refreshGate = new Promise<void>((resolve) => (release = resolve))
+  await fireEvent.keyDown(window, { key: 'b' })
+  // Leave Calendar and open the Absence form while the read is pending.
+  await fireEvent.keyDown(window, { key: 'w' })
+  await fireEvent.keyDown(window, { key: 'a' })
+  expect(await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeTruthy()
+
+  release()
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.queryByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeNull()
+})
+
 test.each([
   [null, /No Time tracker is connected/],
   [{ ...ada, needsLogin: true }, /Clockodo needs login/],
