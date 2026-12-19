@@ -1238,37 +1238,14 @@ pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiErro
     let window = range_window(&query.from_date, &query.to_date, &query.display_zone)?;
 
     let context = Context::of(store)?;
-    // Every Event expands independently, and each expansion can walk its
-    // whole Series: spread them over the available cores. The final sort
-    // keeps the answer in time order whatever the chunking.
     let events: Vec<LocalEvent> = store
         .local_events_in(window.clone())?
         .into_iter()
         .filter(|local| query.calendar_ids.contains(&local.calendar.raw()))
         .collect();
-    let workers = std::thread::available_parallelism()
-        .map(|count| count.get())
-        .unwrap_or(1)
-        .min(events.len());
-    let mut placed: Vec<(Timestamp, OccurrenceView)> = if workers <= 1 {
-        expand_events(&events, &context, &window, &display)
-    } else {
-        let chunk = events.len().div_ceil(workers);
-        std::thread::scope(|scope| {
-            events
-                .chunks(chunk)
-                .map(|part| {
-                    let window = window.clone();
-                    let context = &context;
-                    let display = &display;
-                    scope.spawn(move || expand_events(part, context, &window, display))
-                })
-                .collect::<Vec<_>>()
-                .into_iter()
-                .flat_map(|handle| handle.join().expect("Event expansion panicked"))
-                .collect()
-        })
-    };
+    // The final sort keeps the answer in time order.
+    let mut placed: Vec<(Timestamp, OccurrenceView)> =
+        expand_events(&events, &context, &window, &display);
     placed.sort_by_key(|(at, _)| *at);
     let time_entries = if query.include_time_entries {
         Some(time_entries(store, &window)?)
