@@ -845,6 +845,26 @@ test('the palette names w for Next view, and w and W stay distinct', async () =>
   expect(columns()).toBe(5)
 })
 
+test('week shortcuts do not run while the palette is open', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const columns = () => screen.getAllByRole('columnheader').length
+  const before = columns()
+
+  // W would hide the weekend and l would step the week: the palette keeps both.
+  await fireEvent.keyDown(screen.getByRole('combobox', { name: 'Command' }), {
+    key: 'W',
+    shiftKey: true,
+  })
+  await fireEvent.keyDown(window, { key: 'l' })
+  expect(columns()).toBe(before)
+  expect(screen.getByRole('button', { name: /W51/ })).toBeTruthy()
+  expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
+})
+
 test('the palette example reads as a description, not an “Event:” prefix to type', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })

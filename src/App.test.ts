@@ -461,8 +461,11 @@ test.each([
   render(App)
   await screen.findByRole('button', { name: /Commands/ })
 
-  // A plain comma is no chord.
+  // A plain comma is no chord...
   await fireEvent.keyDown(window, { key: ',' })
+  expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
+  // ...and neither is one with Alt on top.
+  await fireEvent.keyDown(window, { key: ',', altKey: true, ...chord })
   expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
 
   await fireEvent.keyDown(window, { key: ',', ...chord })
