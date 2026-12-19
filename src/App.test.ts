@@ -464,7 +464,10 @@ test.each([
   // A plain comma is no chord...
   await fireEvent.keyDown(window, { key: ',' })
   expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
-  // ...and neither is one with Alt on top.
+  // ...Alt alone is no chord...
+  await fireEvent.keyDown(window, { key: ',', altKey: true })
+  expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
+  // ...and neither is the chord with Alt on top.
   await fireEvent.keyDown(window, { key: ',', altKey: true, ...chord })
   expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull()
 
