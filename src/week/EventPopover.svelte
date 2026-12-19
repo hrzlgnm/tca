@@ -1684,9 +1684,11 @@
     gap: 4px;
   }
   /* One pill for every app-drawn inline control (ADR 0013): weekdays, Replies,
-   * Reminders and the Add custom action share it instead of each spelling it again. */
+   * Reminders and the Add custom action share it instead of each spelling it again.
+   * --muted, not --line2: the border identifies the control, so ADR 0014 wants
+   * 3:1 non-text contrast; it measures 4.7:1 (light) and 4.2:1 (dark) on --surface. */
   .pill {
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 999px;
     background: transparent;
     color: var(--fg);
