@@ -843,7 +843,9 @@ test('the Calendar view has no tracking actions, but keeps the tracked check (#1
   expect(screen.getByText('View: Calendar')).toBeTruthy()
   await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'track' } })
   expect(screen.queryByText(/Track “Planning”/)).toBeNull()
-  expect(screen.queryByText(/Book a Time entry/)).toBeNull()
+  // Booking a Time entry needs no lane: the command stays offered (#218).
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'new time' } })
+  expect(screen.getByText('New Time entry')).toBeTruthy()
 })
 
 test('without a tracker a stored Time-entries view behaves as Calendar, with no switch (#134)', async () => {

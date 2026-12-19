@@ -1247,9 +1247,9 @@
     tracking = { target: { kind: 'manual', span }, anchor }
   }
   /** The palette/shortcut span: the selected day (else today's, else the
-   * first shown) at the current time for one hour (#126). */
+   * first shown) at the current time for one hour (#126). Offered in every
+   * view mode: booking needs no Time-entry lane to be visible (#218). */
   function bookManualNow() {
-    if (view === 'calendar') return
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
     const selectedSpan = selected ? span(selected) : null
     // An All-day Event's start is its date itself (#126 review).
@@ -2877,11 +2877,11 @@
           { label: 'View: Time entries', run: () => setView('entries') },
         ]
       : []),
+    ...(tracker && !tracker.needsLogin
+      ? [{ label: 'New Time entry', key: 'b', run: bookManualNow }]
+      : []),
     ...(tracker && !tracker.needsLogin && view !== 'calendar'
-      ? [
-          { label: 'Book a Time entry in Clockodo', key: 'b', run: bookManualNow },
-          { label: 'Book an Absence in Clockodo', key: 'a', run: bookAbsenceNow },
-        ]
+      ? [{ label: 'Book an Absence in Clockodo', key: 'a', run: bookAbsenceNow }]
       : []),
     {
       label: weekendDrawn ? 'Hide weekend' : 'Show weekend',

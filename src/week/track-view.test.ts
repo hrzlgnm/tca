@@ -947,6 +947,61 @@ test('b books a Time entry without an Event, pre-filled from the last-used choic
   expect(await screen.findByText(/Booked 1h/)).toBeTruthy()
 })
 
+test.each(['calendar', 'combined', 'entries'] as const)(
+  'the New Time entry command opens manual booking in the %s view (#218)',
+  async (view) => {
+    localStorage.setItem('tca.weekView', view)
+    const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
+    render(WeekView, { zone: 'UTC' })
+    await screen.findByRole('button', { name: 'Time entries' })
+
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'new time entry' } })
+    await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+
+    // The existing dialog, on today's day at the current time for one hour,
+    // pre-filled from the last-used choice.
+    const dialog = await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })
+    expect(within(dialog).getByText(/10:30–11:30/)).toBeTruthy()
+    await fireEvent.click(within(dialog).getByRole('button', { name: /^Book/ }))
+
+    await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+    const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+    expect(args.booking).toMatchObject({
+      occurrenceId: null,
+      choice: lastUsed,
+      start: '2026-12-16T10:30:00Z',
+      end: '2026-12-16T11:30:00Z',
+    })
+  },
+)
+
+test('b keeps opening manual booking in the Calendar view (#218)', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  serve({ tracker: ada })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: 'Time entries' })
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect(await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeTruthy()
+})
+
+test.each([
+  ['no tracker', null],
+  ['a tracker that needs login', { ...ada, needsLogin: true }],
+] as [string, TimeTrackerStatus | null][])(
+  'the New Time entry command is absent with %s (#218)',
+  async (_name, tracker) => {
+    serve({ tracker })
+    render(WeekView, { zone: 'UTC' })
+    await screen.findByRole('button', { name: /W51/ })
+
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'new time entry' } })
+    expect(screen.queryByText('New Time entry')).toBeNull()
+  },
+)
+
 test('a confirmed Time entry appears before the range reload finishes', async () => {
   const served: Served = { tracker: ada, booked: manualBooked, lastUsed }
   const calls = serve(served)
