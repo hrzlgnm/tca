@@ -20,6 +20,10 @@ _Avoid_: Custom name, alias
 The one **Calendar** new Events start on, marked in Accounts and shared by every Account. A local preference of this installation, never written to the server. A default that is gone, disabled, read-only or hidden from the week view is not used: the first shown writable Calendar takes its place, and an explicit Calendar still wins.
 _Avoid_: Primary calendar, main calendar
 
+**Default Reminder**:
+The optional **Reminder** a **Calendar** gives new Events: one offset in minutes from an Occurrence's start, set locally in Accounts beside colour, Hidden state and Display name. It seeds the new Event's form (and quick create) as a visible, editable choice and is never written to the server; a Calendar with none behaves as before.
+_Avoid_: Default alarm, calendar alarm
+
 **Disabled Calendar**:
 A **Calendar** the user has switched off in Accounts. It stays in the store with its Events and unsynced changes held, but dormant: no sync, display, reminders, search or editing until re-enabled — stronger than merely hidden.
 _Avoid_: Offline calendar, muted calendar, excluded calendar

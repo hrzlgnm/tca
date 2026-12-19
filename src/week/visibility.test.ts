@@ -19,6 +19,7 @@ const calendar = (id: number, name: string, more: Partial<CalendarView> = {}): C
   name,
   serverName: name,
   displayNameOverride: null,
+  defaultReminder: null,
   disabled: false,
   gone: false,
   readOnly: false,

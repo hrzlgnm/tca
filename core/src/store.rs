@@ -460,6 +460,12 @@ CREATE TABLE reminder_projection_state (
 DELETE FROM reminder_firings;
 UPDATE resources SET reminder_known = 0, reminder_has_alarms = 0;
 "#,
+    r#"
+-- A Calendar's Default Reminder for new Events (issue #290): minutes
+-- before an Occurrence's start (negative after it, 0 at the start).
+-- NULL means no default. A local preference, never written to the server.
+ALTER TABLE calendars ADD COLUMN default_reminder INTEGER;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -866,6 +872,9 @@ pub struct StoredCalendar {
     pub disabled: bool,
     /// The locally set Display name; `None` shows the server name.
     pub display_name_override: Option<String>,
+    /// The Reminder offset new Events in this Calendar start with (#290),
+    /// in minutes before the start; `None` means no default.
+    pub default_reminder: Option<i64>,
     /// The one default Calendar for new Events (#238); at most one
     /// Calendar of the whole store has it.
     pub is_default: bool,
@@ -2241,6 +2250,22 @@ impl Store {
             "UPDATE calendars SET display_name_override = ?2
              WHERE id = ?1 AND display_name_override IS NOT ?2",
             params![calendar.0, name],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Sets the Reminder offset new Events in this Calendar start with;
+    /// `None` clears it. A local preference: never written to the server.
+    /// Returns whether it changed.
+    pub fn set_calendar_default_reminder(
+        &self,
+        calendar: CalendarId,
+        default_reminder: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE calendars SET default_reminder = ?2
+             WHERE id = ?1 AND default_reminder IS NOT ?2",
+            params![calendar.0, default_reminder],
         )?;
         Ok(changed == 1)
     }
@@ -4618,7 +4643,7 @@ fn first_unused_color(conn: &Connection) -> Result<&'static str, StoreError> {
 
 /// The Calendar columns `calendar_from_row` reads, the default flag derived
 /// from the singleton row included, so every listing answers the same.
-const CALENDAR_COLUMNS: &str = "id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override,
+const CALENDAR_COLUMNS: &str = "id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override, default_reminder,
      id IN (SELECT calendar_id FROM default_calendar)";
 
 fn calendar_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCalendar> {
@@ -4633,7 +4658,8 @@ fn calendar_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCalendar
         hidden: row.get(7)?,
         disabled: row.get(8)?,
         display_name_override: row.get(9)?,
-        is_default: row.get(10)?,
+        default_reminder: row.get(10)?,
+        is_default: row.get(11)?,
     })
 }
 
@@ -4827,6 +4853,26 @@ mod tests {
             store.time_customer_colors().unwrap()[0].override_color,
             Some(0x1123456)
         );
+    }
+
+    #[test]
+    fn upgrading_gives_existing_calendars_no_default_reminder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        {
+            let store = Store::open_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
+            let account = add_account_at(&store, "me@example.org");
+            store
+                .conn
+                .execute(
+                    "INSERT INTO calendars (account_id, href, display_name)
+                     VALUES (?1, '/cal/', 'Work')",
+                    params![account.0],
+                )
+                .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.all_calendars().unwrap()[0].default_reminder, None);
     }
 
     #[test]
@@ -5451,7 +5497,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
     }
 
     #[test]
-    fn a_reminder_projection_migration_keeps_raw_changes_actions_and_answers() {
+    fn a_reminder_projection_rebuild_keeps_raw_changes_actions_and_answers() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tca.db");
         let raw = alarm_event();
@@ -5474,7 +5520,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             .unwrap()
         };
         let before = {
-            let store = Store::open_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
+            let store = Store::open(&path).unwrap();
             let account = add_account_at(&store, "me@example.org");
             let cal = store.add_calendar(account, "/cal/", "Work").unwrap();
             store
@@ -5502,7 +5548,15 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
                     Some(to.as_second()),
                 )
                 .unwrap();
-            // The old schema has no projection: this answers by expansion.
+            // The projection is a cache: emptied, this answers by expansion.
+            store
+                .conn
+                .execute("DELETE FROM reminder_firings", [])
+                .unwrap();
+            store
+                .conn
+                .execute("UPDATE resources SET reminder_known = 0", [])
+                .unwrap();
             window(&store)
         };
         let store = Store::open(&path).unwrap();

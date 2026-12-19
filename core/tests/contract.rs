@@ -1936,6 +1936,51 @@ fn a_display_name_is_allowed_on_disabled_and_read_only_but_not_gone() {
 }
 
 #[test]
+fn a_default_reminder_is_a_local_preference_allowed_on_read_only_hidden_and_disabled_but_not_gone()
+{
+    let mut f = fixture();
+    contract::set_calendar_default_reminder(&f.store, f.cal.raw(), Some(15)).unwrap();
+    let calendars = json_of(contract::list_calendars(&f.store).unwrap());
+    assert_eq!(calendars[0]["defaultReminder"], 15);
+
+    // Read-only, Hidden and Disabled Calendars keep their local preference.
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_default_reminder(&f.store, f.cal.raw(), Some(-30)).unwrap();
+    contract::set_calendar_hidden(&f.store, f.cal.raw(), true).unwrap();
+    contract::set_calendar_default_reminder(&f.store, f.cal.raw(), Some(5)).unwrap();
+    contract::set_calendar_disabled(&f.store, f.cal.raw(), true).unwrap();
+    contract::set_calendar_default_reminder(&f.store, f.cal.raw(), Some(0)).unwrap();
+    assert_eq!(
+        contract::list_calendars(&f.store).unwrap()[0].default_reminder,
+        Some(0)
+    );
+
+    // A year either side is the span; anything beyond is refused.
+    let span = 366 * 24 * 60;
+    contract::set_calendar_default_reminder(&f.store, f.cal.raw(), Some(span)).unwrap();
+    contract::set_calendar_default_reminder(&f.store, f.cal.raw(), Some(-span)).unwrap();
+    let err =
+        contract::set_calendar_default_reminder(&f.store, f.cal.raw(), Some(span + 1)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    let err = contract::set_calendar_default_reminder(&f.store, f.cal.raw(), Some(-span - 1))
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+
+    // Clearing is always in range.
+    contract::set_calendar_default_reminder(&f.store, f.cal.raw(), None).unwrap();
+    assert_eq!(
+        contract::list_calendars(&f.store).unwrap()[0].default_reminder,
+        None
+    );
+
+    f.store.mark_calendar_gone(f.cal).unwrap();
+    let err = contract::set_calendar_default_reminder(&f.store, f.cal.raw(), Some(5)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::ReadOnly);
+    let err = contract::set_calendar_default_reminder(&f.store, 9999, Some(5)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+}
+
+#[test]
 fn setting_a_default_calendar_reports_it_on_exactly_one_and_replaces_it() {
     let f = fixture();
     let other_account = f

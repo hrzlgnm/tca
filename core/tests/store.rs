@@ -540,9 +540,50 @@ fn calendars_lists_the_calendars_of_one_account_only() {
             hidden: false,
             disabled: false,
             display_name_override: None,
+            default_reminder: None,
             is_default: false,
         }]
     );
+}
+
+#[test]
+fn a_default_reminder_round_trips_and_reports_whether_it_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tca.db")).unwrap();
+    let calendar = calendar(&store);
+    assert_eq!(
+        store.calendar(calendar).unwrap().unwrap().default_reminder,
+        None
+    );
+
+    assert!(
+        store
+            .set_calendar_default_reminder(calendar, Some(15))
+            .unwrap()
+    );
+    assert_eq!(
+        store.calendar(calendar).unwrap().unwrap().default_reminder,
+        Some(15)
+    );
+    // The same value again changes nothing.
+    assert!(
+        !store
+            .set_calendar_default_reminder(calendar, Some(15))
+            .unwrap()
+    );
+    assert!(
+        store
+            .set_calendar_default_reminder(calendar, Some(-30))
+            .unwrap()
+    );
+    assert_eq!(
+        store.all_calendars().unwrap()[0].default_reminder,
+        Some(-30)
+    );
+
+    assert!(store.set_calendar_default_reminder(calendar, None).unwrap());
+    assert_eq!(store.all_calendars().unwrap()[0].default_reminder, None);
+    assert!(!store.set_calendar_default_reminder(calendar, None).unwrap());
 }
 
 #[test]

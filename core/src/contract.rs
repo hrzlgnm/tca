@@ -505,6 +505,9 @@ pub struct CalendarView {
     pub server_name: String,
     /// The locally set Display name, or `null` to show the server name.
     pub display_name_override: Option<String>,
+    /// The Reminder offset new Events start with, in minutes before the
+    /// start (`null`: no default). A local preference, never on the server.
+    pub default_reminder: Option<i64>,
     pub gone: bool,
     /// Switched off: dormant, with Events and unsynced changes held.
     pub disabled: bool,
@@ -2858,6 +2861,31 @@ pub fn set_calendar_display_name(
     Ok(())
 }
 
+/// Sets the Reminder offset new Events in a Calendar start with (#290), in
+/// minutes before the start; `None` clears it. A local preference, never
+/// written to the server, and allowed on Disabled and Read-only Calendars.
+/// The offset may lie within 366 days of the start, either side.
+pub fn set_calendar_default_reminder(
+    store: &Store,
+    calendar_id: i64,
+    default_reminder: Option<i64>,
+) -> Result<(), ApiError> {
+    let calendar = live_calendar(store, calendar_id)?;
+    if let Some(minutes) = default_reminder
+        && !(-MAX_REMINDER_MINUTES..=MAX_REMINDER_MINUTES).contains(&minutes)
+    {
+        return Err(ApiError::validation(
+            "a Default Reminder must be within 366 days of the start",
+        ));
+    }
+    store.set_calendar_default_reminder(calendar, default_reminder)?;
+    Ok(())
+}
+
+/// The furthest a Default Reminder may sit from an Occurrence's start:
+/// the span the app plans and quick-creates over, 366 days.
+const MAX_REMINDER_MINUTES: i64 = 366 * 24 * 60;
+
 /// Marks one Calendar as the default for new Events (#238), replacing any
 /// previous one. A local preference for the whole installation, never
 /// written to the server; a gone Calendar can't become the default.
@@ -2908,6 +2936,7 @@ pub fn list_calendars(store: &Store) -> Result<Vec<CalendarView>, ApiError> {
             name: calendar.effective_name().to_owned(),
             server_name: calendar.display_name,
             display_name_override: calendar.display_name_override,
+            default_reminder: calendar.default_reminder,
             gone: calendar.gone,
             disabled: calendar.disabled,
             read_only: calendar.read_only,

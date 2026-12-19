@@ -431,6 +431,7 @@ const calendarRow = (over: Partial<CalendarView> = {}): CalendarView => ({
   name: 'Work',
   serverName: 'Work',
   displayNameOverride: null,
+  defaultReminder: null,
   gone: false,
   disabled: false,
   readOnly: false,
@@ -486,6 +487,7 @@ test('a Calendar row shows badges, the differing server name, and toggles Disabl
   expect(screen.queryByLabelText('Enable Old')).toBeNull()
   expect(screen.queryByLabelText('Display name for Old')).toBeNull()
   expect(screen.queryByLabelText('Default for new Events: Old')).toBeNull()
+  expect(screen.queryByLabelText('Default Reminder for Old')).toBeNull()
 
   const toggle = screen.getByLabelText('Enable My Work') as HTMLInputElement
   expect(toggle.checked).toBe(true)
@@ -590,6 +592,163 @@ test('saving a Display name sends it for that Calendar; blank clears it server-s
       { calendarId: 1, displayName: 'Mine' },
     ]),
   )
+})
+
+test('a Default Reminder saves for its Calendar and Clear sends none', async () => {
+  let calendars = [calendarRow({ defaultReminder: 15 })]
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => calendars,
+    set_calendar_default_reminder: (args) => {
+      const { calendarId, defaultReminder } = args as Args
+      calendars = calendars.map((calendar) =>
+        calendar.id === calendarId
+          ? { ...calendar, defaultReminder: defaultReminder as number | null }
+          : calendar,
+      )
+      return null
+    },
+  })
+  render(Accounts)
+
+  const field = (await screen.findByLabelText('Default Reminder for Work')) as HTMLInputElement
+  expect(field.value).toBe('15')
+  expect(screen.getByText('15 min before start')).toBeTruthy()
+
+  await fireEvent.input(field, { target: { value: '90' } })
+  expect(screen.getByText('1 h 30 min before start')).toBeTruthy()
+  await fireEvent.click(
+    within(field.closest('form')!).getByRole('button', { name: 'Save Default Reminder for Work' }),
+  )
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_calendar_default_reminder',
+      { calendarId: 1, defaultReminder: 90 },
+    ]),
+  )
+
+  const clear = await screen.findByRole('button', { name: 'Clear Default Reminder for Work' })
+  await fireEvent.click(clear)
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_calendar_default_reminder',
+      { calendarId: 1, defaultReminder: null },
+    ]),
+  )
+  await vi.waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Clear Default Reminder for Work' })).toBeNull(),
+  )
+  // The button unmounted: focus stays in the field it belonged to.
+  await vi.waitFor(() => expect(document.activeElement).toBe(field))
+})
+
+test('a refused Clear restores the stored Default Reminder', async () => {
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [calendarRow({ defaultReminder: 15 })],
+    set_calendar_default_reminder: () => {
+      throw { kind: 'readOnly', message: 'that Calendar is gone', tried: [] }
+    },
+  })
+  render(Accounts)
+
+  const field = (await screen.findByLabelText('Default Reminder for Work')) as HTMLInputElement
+  expect(field.value).toBe('15')
+  await fireEvent.click(screen.getByRole('button', { name: 'Clear Default Reminder for Work' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('gone')
+  await vi.waitFor(() => expect(field.value).toBe('15'))
+})
+
+test('a Default Reminder the core refuses is reported', async () => {
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [calendarRow()],
+    set_calendar_default_reminder: () => {
+      throw {
+        kind: 'validation',
+        message: 'a Default Reminder must be within 366 days of the start',
+        tried: [],
+      }
+    },
+  })
+  render(Accounts)
+
+  const field = (await screen.findByLabelText('Default Reminder for Work')) as HTMLInputElement
+  await fireEvent.input(field, { target: { value: '999999' } })
+  await fireEvent.click(
+    within(field.closest('form')!).getByRole('button', { name: 'Save Default Reminder for Work' }),
+  )
+  expect(calls).toContainEqual([
+    'set_calendar_default_reminder',
+    { calendarId: 1, defaultReminder: 999999 },
+  ])
+  expect((await screen.findByRole('alert')).textContent).toContain('within 366 days')
+  // The refused draft gives way to the value still stored.
+  await vi.waitFor(() => expect(field.value).toBe(''))
+})
+
+test('typing that starts while Clear is pending is kept', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  let calendars = [calendarRow({ defaultReminder: 15 })]
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => calendars,
+    set_calendar_default_reminder: async (args) => {
+      await gate
+      calendars = calendars.map((calendar) =>
+        calendar.id === 1
+          ? { ...calendar, defaultReminder: (args as Args).defaultReminder as number | null }
+          : calendar,
+      )
+      return null
+    },
+  })
+  render(Accounts)
+
+  const field = (await screen.findByLabelText('Default Reminder for Work')) as HTMLInputElement
+  await fireEvent.click(screen.getByRole('button', { name: 'Clear Default Reminder for Work' }))
+  await fireEvent.input(field, { target: { value: '90' } })
+  release()
+  // The settled Clear does not erase what was typed after it was pressed.
+  await vi.waitFor(() => expect(field.value).toBe('90'))
+})
+
+test('a refused save restores the value an overlapping save stored', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  let calendars = [calendarRow({ defaultReminder: 15 })]
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => calendars,
+    set_calendar_default_reminder: async (args) => {
+      const value = (args as Args).defaultReminder as number | null
+      if (value === 999999) {
+        throw { kind: 'validation', message: 'too far from the start', tried: [] }
+      }
+      // The core stores before its answer settles.
+      calendars = calendars.map((calendar) =>
+        calendar.id === 1 ? { ...calendar, defaultReminder: value } : calendar,
+      )
+      await gate
+      return null
+    },
+  })
+  render(Accounts)
+
+  const field = (await screen.findByLabelText('Default Reminder for Work')) as HTMLInputElement
+  await fireEvent.input(field, { target: { value: '90' } })
+  await fireEvent.click(
+    within(field.closest('form')!).getByRole('button', { name: 'Save Default Reminder for Work' }),
+  )
+  await fireEvent.input(field, { target: { value: '999999' } })
+  await fireEvent.click(
+    within(field.closest('form')!).getByRole('button', { name: 'Save Default Reminder for Work' }),
+  )
+  await screen.findByRole('alert')
+  // Not the stale 15 this row was captured with: the first save's 90.
+  await vi.waitFor(() => expect(field.value).toBe('90'))
+  release()
 })
 
 test('the default Calendar radio reflects the list and choosing another replaces it across Accounts', async () => {
