@@ -14,6 +14,7 @@ import {
   type TimeEntryView,
   type TimeTrackerStatus,
 } from '../api'
+import { forgetSpellModelAvailability } from '../spell/spellcheck'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
 
@@ -315,6 +316,8 @@ afterEach(async () => {
   cleanup()
   await new Promise((resolve) => setTimeout(resolve))
   clearMocks()
+  // The availability answer is shared per app run: each test is a new one.
+  forgetSpellModelAvailability()
   vi.useRealTimers()
 })
 
@@ -2997,7 +3000,9 @@ test('the Time entry text checks with the model only when its AI button is press
   expect(calls.filter(([cmd]) => cmd === 'check_spelling')).toEqual([])
 
   const field = description.closest('.spell-field') as HTMLElement
-  const button = await within(field).findByRole('button', { name: 'Check spelling with AI' })
+  const button = await within(field).findByRole('button', {
+    name: 'Check Description spelling with AI',
+  })
   await fireEvent.click(button)
   await waitFor(() =>
     expect(calls.filter(([cmd]) => cmd === 'check_spelling')).toEqual([

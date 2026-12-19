@@ -4,7 +4,7 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { SpellingSuggestion } from '../api'
-import { spellcheck } from './spellcheck'
+import { forgetSpellModelAvailability, spellcheck } from './spellcheck'
 
 const cleanups: (() => void)[] = []
 
@@ -12,13 +12,15 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
   document.body.innerHTML = ''
   clearMocks()
+  // The availability answer is shared per app run: each test is a new one.
+  forgetSpellModelAvailability()
 })
 
 type TextField = HTMLInputElement | HTMLTextAreaElement
 
-function field(value = '', tag: 'input' | 'textarea' = 'input'): TextField {
+function field(value = '', tag: 'input' | 'textarea' = 'input', name = 'Text'): TextField {
   const input = document.createElement(tag) as TextField
-  input.setAttribute('aria-label', 'Text')
+  input.setAttribute('aria-label', name)
   input.value = value
   document.body.append(input)
   const cleanup = spellcheck(input) as () => void
@@ -67,6 +69,9 @@ const ai = (input: TextField) => fieldOf(input).querySelector<HTMLButtonElement>
 
 /** Whether a press would be refused: `aria-disabled`, which keeps focus. */
 const busy = (button: HTMLButtonElement) => button.getAttribute('aria-disabled') === 'true'
+
+/** The test field is named "Text", so its button says which field it checks. */
+const aiName = (checking = false) => `${checking ? 'Checking' : 'Check'} Text spelling with AI`
 
 /** The AI button appears after the availability answer: wait for it. */
 async function aiReady(input: TextField): Promise<HTMLButtonElement> {
@@ -201,7 +206,7 @@ test('the AI button is named in words, its sparkle decorative', async () => {
   const sparkle = button.querySelector('span')!
   expect(sparkle.textContent).toBe('✨')
   expect(sparkle.getAttribute('aria-hidden')).toBe('true')
-  expect(button.getAttribute('aria-label')).toBe('Check spelling with AI')
+  expect(button.getAttribute('aria-label')).toBe(aiName())
   // The emoji is never the accessible name.
   expect(button.getAttribute('aria-label')).not.toContain('✨')
 })
@@ -248,12 +253,12 @@ test('pressing sends the whole field text once, and the answer is busy until it 
   await vi.waitFor(() => expect(checks).toEqual(['Das recieve Haus']))
   expect(busy(button)).toBe(true)
   expect(button.getAttribute('aria-busy')).toBe('true')
-  expect(button.getAttribute('aria-label')).toBe('Checking spelling with AI')
+  expect(button.getAttribute('aria-label')).toBe(aiName(true))
 
   answers[0]([{ start: 4, end: 11, replacement: 'receive' }])
   await vi.waitFor(() => expect(busy(button)).toBe(false))
   expect(button.hasAttribute('aria-busy')).toBe(false)
-  expect(button.getAttribute('aria-label')).toBe('Check spelling with AI')
+  expect(button.getAttribute('aria-label')).toBe(aiName())
 })
 
 test('a press after the answer asks again with the current text', async () => {
@@ -464,4 +469,23 @@ test('the Ignore row stays selected when the answer arrives', async () => {
   answers[0]([{ start: 0, end: 7, replacement: 'receive' }])
   await vi.waitFor(() => expect(busy(button)).toBe(false))
   expect(menu(input).querySelector('[aria-selected="true"]')?.textContent).toBe('Ignore')
+})
+
+test('each field names its own AI button', async () => {
+  serve()
+  const title = field('recieve', 'input', 'Title')
+  const location = field('helo', 'input', 'Location')
+  expect((await aiReady(title)).getAttribute('aria-label')).toBe('Check Title spelling with AI')
+  expect((await aiReady(location)).getAttribute('aria-label')).toBe(
+    'Check Location spelling with AI',
+  )
+})
+
+test('model availability is asked once for every field', async () => {
+  const { asks } = serve()
+  const first = field('recieve')
+  const second = field('helo')
+  await aiReady(first)
+  await aiReady(second)
+  expect(asks()).toBe(1)
 })

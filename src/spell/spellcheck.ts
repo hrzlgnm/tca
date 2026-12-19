@@ -32,6 +32,33 @@ interface Flag {
 
 let optionIds = 0
 
+/** The model settings are read once at startup, so one answer serves every
+ * field: the ask is shared, never repeated per attachment. */
+let availability: Promise<boolean> | undefined
+
+function spellModelAvailable(): Promise<boolean> {
+  availability ??= Promise.resolve()
+    .then(spellModelEnabled)
+    .catch(() => false)
+  return availability
+}
+
+/** Drops the remembered answer. Only tests change the mocked configuration. */
+export function forgetSpellModelAvailability(): void {
+  availability = undefined
+}
+
+/** The field's own name, so its AI button is told apart from its siblings'. */
+function fieldName(input: HTMLInputElement | HTMLTextAreaElement): string {
+  const labelled = input.getAttribute('aria-label')?.trim()
+  if (labelled) return labelled
+  for (const label of input.labels ?? []) {
+    const name = label.textContent?.trim()
+    if (name) return name
+  }
+  return ''
+}
+
 /** Styles the overlay, menu and AI button once per document. */
 function ensureStyles(): void {
   if (document.querySelector('style[data-spellcheck]')) return
@@ -54,6 +81,15 @@ function ensureStyles(): void {
 .spell-ai:hover { border-color: var(--accent); }
 .spell-ai:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .spell-ai[aria-busy='true'] { opacity: 0.6; cursor: progress; }
+.spell-ai[aria-busy='true']::after {
+  content: ''; display: inline-block; width: 8px; height: 8px; margin-left: 6px;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+  vertical-align: -1px; animation: spell-ai-spin 0.8s linear infinite;
+}
+@keyframes spell-ai-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .spell-ai[aria-busy='true']::after { animation: none; border-right-color: currentColor; opacity: 0.5; }
+}
 .spell-menu {
   position: absolute; z-index: 2; margin: 0; padding: 4px; list-style: none;
   min-width: 120px; max-width: 280px; overflow: auto; max-height: 180px;
@@ -124,6 +160,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   }
 
   // Session state: dismissals last as long as this field's attachment.
+  const name = fieldName(input)
   const dismissed = new Set<string>()
   /** The model's flags for the current text, or null while it has none. */
   let fromModel: Flag[] | null = null
@@ -401,12 +438,18 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     close()
   }
 
+  /** The button's name in words: which field it checks, and what it is doing. */
+  function aiLabel(busy: boolean): string {
+    const action = busy ? 'Checking' : 'Check'
+    return name ? `${action} ${name} spelling with AI` : `${action} spelling with AI`
+  }
+
   /** Shows the button's request state in words, not just in looks. */
   function setBusy(button: HTMLButtonElement, busy: boolean): void {
     // Never the `disabled` attribute: disabling a focused button drops focus
     // back to the page, losing a keyboard user's place. The in-flight guard
     // is what keeps one request per field, and `aria-disabled` says so.
-    button.setAttribute('aria-label', busy ? 'Checking spelling with AI' : 'Check spelling with AI')
+    button.setAttribute('aria-label', aiLabel(busy))
     if (busy) {
       button.setAttribute('aria-disabled', 'true')
       button.setAttribute('aria-busy', 'true')
@@ -463,7 +506,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     const button = document.createElement('button')
     button.type = 'button'
     button.className = 'spell-ai'
-    button.setAttribute('aria-label', 'Check spelling with AI')
+    button.setAttribute('aria-label', aiLabel(false))
     const sparkle = document.createElement('span')
     sparkle.setAttribute('aria-hidden', 'true')
     sparkle.textContent = '✨'
@@ -472,14 +515,10 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     return button
   }
 
-  // A synchronous throw (no Tauri) becomes a rejection like any other.
-  Promise.resolve()
-    .then(spellModelEnabled)
-    .then((enabled) => {
-      if (!enabled || destroyed) return
-      field.insertBefore(aiButton(), menu)
-    })
-    .catch(() => {})
+  void spellModelAvailable().then((enabled) => {
+    if (!enabled || destroyed) return
+    field.insertBefore(aiButton(), menu)
+  })
 
   const onResize = () => styleMirror()
 

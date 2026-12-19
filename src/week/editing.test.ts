@@ -9,6 +9,7 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { EventFields, MutationResult, OccurrenceDetail, OccurrenceView } from '../api'
+import { forgetSpellModelAvailability } from '../spell/spellcheck'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
 
@@ -147,6 +148,8 @@ afterEach(async () => {
   vi.useRealTimers()
   await new Promise((resolve) => setTimeout(resolve))
   clearMocks()
+  // The availability answer is shared per app run: each test is a new one.
+  forgetSpellModelAvailability()
 })
 
 test.each([
@@ -3982,7 +3985,7 @@ test('the Event editor offers no AI spelling button without a local model', asyn
   const popover = await openFirst('Standup')
   // The availability ask resolves in a microtask: let it, then look.
   await new Promise((resolve) => setTimeout(resolve))
-  expect(within(popover).queryByRole('button', { name: 'Check spelling with AI' })).toBeNull()
+  expect(within(popover).queryByRole('button', { name: /spelling with AI/ })).toBeNull()
 })
 
 test('the Event editor checks a field with the model only when its AI button is pressed', async () => {
@@ -3996,10 +3999,13 @@ test('the Event editor checks a field with the model only when its AI button is 
   const popover = await openFirst('Standup')
   const title = within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement
   await waitFor(() => expect(title.value).toBe('Standup'))
-  // Title, location and description: one button each.
-  expect(
-    await within(popover).findAllByRole('button', { name: 'Check spelling with AI' }),
-  ).toHaveLength(3)
+  // Title, location and description: one button each, each named for its field.
+  const buttons = await within(popover).findAllByRole('button', { name: /spelling with AI/ })
+  expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
+    'Check Title spelling with AI',
+    'Check Location spelling with AI',
+    'Check Description spelling with AI',
+  ])
 
   await fireEvent.input(title, { target: { value: 'Meating' } })
   // Typing alone never asks: no debounce, no background request.
@@ -4007,7 +4013,7 @@ test('the Event editor checks a field with the model only when its AI button is 
   expect(sent.filter(([cmd]) => cmd === 'check_spelling')).toEqual([])
 
   const field = title.closest('.spell-field') as HTMLElement
-  await fireEvent.click(within(field).getByRole('button', { name: 'Check spelling with AI' }))
+  await fireEvent.click(within(field).getByRole('button', { name: 'Check Title spelling with AI' }))
   await waitFor(() =>
     expect(sent.filter(([cmd]) => cmd === 'check_spelling')).toEqual([
       ['check_spelling', { text: 'Meating' }],
@@ -4039,7 +4045,7 @@ test('the Event editor discards a late AI answer for text that has changed', asy
   await fireEvent.input(title, { target: { value: 'Meating' } })
 
   const field = title.closest('.spell-field') as HTMLElement
-  const button = await within(field).findByRole('button', { name: 'Check spelling with AI' })
+  const button = await within(field).findByRole('button', { name: 'Check Title spelling with AI' })
   await fireEvent.click(button)
   await waitFor(() => expect(answers).toHaveLength(1))
 
@@ -4070,7 +4076,7 @@ test('the Event editor keeps its dictionary flags when the model does not answer
   await fireEvent.input(title, { target: { value: 'Meating' } })
 
   const field = title.closest('.spell-field') as HTMLElement
-  const button = await within(field).findByRole('button', { name: 'Check spelling with AI' })
+  const button = await within(field).findByRole('button', { name: 'Check Title spelling with AI' })
   await fireEvent.click(button)
   await waitFor(() => expect(button.getAttribute('aria-busy')).toBeNull())
   // The dictionary's underline is still there, with no error shown.
