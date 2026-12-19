@@ -80,7 +80,7 @@
   >
     <label>
       HOCON file
-      <input type="file" accept=".conf,.json,text/plain" onchange={pick} />
+      <input type="file" accept=".conf,text/plain" onchange={pick} />
     </label>
     <label>
       Key path
@@ -106,7 +106,7 @@
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 
-  <button type="button" class="quiet" onclick={clear} disabled={!words.length && !last}>
+  <button type="button" onclick={clear} disabled={!words.length && !last}>
     Clear Known words
   </button>
 </section>
@@ -127,16 +127,18 @@
     display: grid;
     gap: 0.25rem;
   }
+  /* Native text and file fields, dressed (ADR 0013): an identifying border
+     on --muted, which meets the non-text contrast ADR 0014 asks for. */
   input {
     font: inherit;
     color: var(--fg);
     background: var(--surface);
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 8px;
     padding: 6px 8px;
   }
   input:focus-visible,
-  button:focus-visible {
+  .known-words button:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
@@ -147,7 +149,7 @@
     font: inherit;
     color: var(--fg);
     background: var(--surface);
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 6px;
     padding: 4px 8px;
     margin-right: 8px;
@@ -156,34 +158,19 @@
   input[type='file']::file-selector-button:hover {
     border-color: var(--accent);
   }
-  button {
-    font: inherit;
-    color: var(--fg);
-    background: var(--surface);
-    border: 1px solid var(--line2);
-    border-radius: 8px;
-    padding: 6px 10px;
-    cursor: pointer;
-    justify-self: start;
-  }
-  button:hover:not(:disabled) {
-    border-color: var(--accent);
-  }
-  button:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
+  /* Readable at a small size: --fg, not --muted, which misses AA on the
+     dark surface (ADR 0014). */
   .summary,
   .meta {
-    color: var(--muted);
+    color: var(--fg);
+  }
+  .meta {
+    font-size: 12.5px;
   }
   .summary {
     margin: 0.75rem 0 0.5rem;
   }
   .error {
     color: var(--accent);
-  }
-  .quiet {
-    color: var(--muted);
   }
 </style>

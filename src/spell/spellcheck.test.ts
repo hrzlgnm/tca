@@ -189,13 +189,24 @@ test('a dismissed word stays as written for the session', () => {
 test('an ignored word stays ignored in the next field and after a restart', () => {
   const first = field('recieve')
   open(first)
-  first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  const ignore = [...menu(first).querySelectorAll('[role="option"]')].at(-1) as HTMLElement
+  expect(ignore.textContent).toBe('Ignore')
+  ignore.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   expect(flags(first)).toEqual([])
   // A fresh attachment is a new field, and forgetting the in-memory copy
   // stands in for a restart: the stored set answers both.
   forgetKnownWords()
   const second = field('recieve')
   expect(flags(second)).toEqual([])
+})
+
+test('closing the menu with Escape is not an Ignore', () => {
+  const first = field('recieve')
+  open(first)
+  first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  expect(flags(first)).toEqual([])
+  const second = field('recieve')
+  expect(flags(second)).toEqual(['recieve'])
 })
 
 test('no AI button without a configured model', async () => {

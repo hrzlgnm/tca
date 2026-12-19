@@ -376,7 +376,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   function choose(index: number): void {
     if (!opened) return
     if (index >= (opened.suggestions ?? []).length) {
-      dismiss(opened)
+      ignore(opened)
       return
     }
     const replacement = (opened.suggestions ?? [])[index]
@@ -389,10 +389,18 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     input.focus()
   }
 
+  /** Closes the menu for this field only: Escape is a dismissal, not a
+   * decision about the word, so it lasts as long as the attachment. */
   function dismiss(flag: Flag): void {
     dismissed.add(flag.word.toLocaleLowerCase())
-    // Ignore is now persistent: the word joins the one Known words set, so
-    // it stays ignored in every field and after a restart.
+    close()
+    render()
+  }
+
+  /** The menu's Ignore: a decision about the word, so it joins the one Known
+   * words set and stays ignored in every field and after a restart. */
+  function ignore(flag: Flag): void {
+    dismissed.add(flag.word.toLocaleLowerCase())
     rememberKnownWord(flag.word)
     close()
     render()

@@ -30,9 +30,11 @@ let stored: Stored | undefined
 let folded: Set<string> | undefined
 
 /** How a word is compared: composed, trimmed, lowercased. Unicode-aware
- * lowercasing folds German capitalization and umlauts (`MÜLLER` -> `müller`). */
-export function foldKnownWord(word: string): string {
-  return word.normalize('NFC').trim().toLowerCase()
+ * lowercasing folds German capitalization and umlauts (`MÜLLER` -> `müller`);
+ * the sharp s is the one German fold it misses, so it expands to `ss` and
+ * `Straße` and `STRASSE` match. */
+function foldKnownWord(word: string): string {
+  return word.normalize('NFC').trim().toLowerCase().replaceAll('ß', 'ss')
 }
 
 function read(): Stored {

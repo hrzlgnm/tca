@@ -1,9 +1,11 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-//! Spell-check commands (ADR 0009): the optional local-model check. The
-//! dictionary path lives in the UI; this only asks a model the user hosts
-//! themselves, and never surfaces an error.
+//! Spell-check commands (ADR 0009): the optional local-model check, and the
+//! Known words import. The dictionary path lives in the UI; the model check
+//! only asks a model the user hosts themselves, and never surfaces an error,
+//! while the import parses a picked HOCON document in core and returns its
+//! refusal as a message for the settings surface.
 
 use tauri::State;
 use tca_core::{contract::SpellingSuggestion, known_words, spell};
@@ -84,7 +86,7 @@ pub async fn check_spelling(
 /// changes nothing there.
 #[tauri::command]
 pub fn import_known_words(contents: String, key: String) -> Result<Vec<String>, Failure> {
-    known_words::import(&contents, &key).map_err(|err| Failure::new("knownWords", err.to_string()))
+    known_words::import(&contents, &key).map_err(|err| Failure::new("validation", err.to_string()))
 }
 
 #[cfg(test)]

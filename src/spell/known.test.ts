@@ -27,6 +27,12 @@ test('an ignored word is known in every casing, and survives a restart', () => {
   expect(knownWords()).toEqual(['Müller'])
 })
 
+test('German sharp s folds like full case folding', () => {
+  rememberKnownWord('Straße')
+  expect(isKnownWord('straße')).toBe(true)
+  expect(isKnownWord('STRASSE')).toBe(true)
+})
+
 test('an import merges: new words are added, old words and their casing stay', () => {
   rememberKnownWord('Ada')
   const last = mergeKnownWords(['ada', 'Grace'], { file: 'app.conf', key: 'spell.words' })

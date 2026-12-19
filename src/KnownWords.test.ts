@@ -3,7 +3,7 @@
 
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, test } from 'vitest'
 import KnownWords from './KnownWords.svelte'
 import { forgetKnownWords, rememberKnownWord } from './spell/known'
 
