@@ -112,6 +112,23 @@ pub(crate) fn warm_picker_cache(app: AppHandle, accounts: Arc<Accounts>) {
             if !connected {
                 return;
             }
+            // The edit lock may have changed in Clockodo since the connect
+            // (#333): reconcile it once per start, before the picker warm-up.
+            // Best effort: a failed read keeps the stored lock and is silent.
+            match accounts.tracker.refresh_edit_lock(store) {
+                Ok(Refresh::Changed) => {
+                    let _ = app.emit(events::CLOCKODO_CHANGED, ());
+                }
+                Ok(Refresh::LoggedOut) => {
+                    let _ = app.emit(events::CLOCKODO_CHANGED, ());
+                    // A refused key fails the picker fetch too: don't ask twice.
+                    return;
+                }
+                Ok(Refresh::Unchanged | Refresh::Skipped) => {}
+                Err(err) => {
+                    eprintln!("tca: Clockodo edit lock unavailable; keeping the stored one: {err}")
+                }
+            }
             match accounts.tracker.prefetch_pickers(store) {
                 Ok(()) => {}
                 Err(TrackerError::NeedsLogin) => {
