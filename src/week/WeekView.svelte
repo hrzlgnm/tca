@@ -1249,12 +1249,15 @@
   /** The palette/shortcut span: the selected day (else today's, else the
    * first shown) at the current time for one hour (#126). Offered in every
    * view mode: booking needs no Time-entry lane to be visible (#218). */
-  function bookManualNow() {
+  async function bookManualNow() {
     if (view === 'calendar' && tracker && !tracker.needsLogin) {
       // Calendar skips the periodic Clockodo refresh (#134): read the shown
-      // week once so the dialog's overlap and Absence checks are not stale.
-      // The answer arrives as timeEntriesChanged, which reloads the view.
-      refreshTimeEntries(days[0], days[6], zone).catch(() => {})
+      // week and the rolling edit lock before the booking gates below, as
+      // resync does, so the dialog never opens on a stale cache (#218).
+      await readTracker()
+      await refreshTimeEntries(days[0], days[6], zone).catch(() => {})
+      await reload()
+      if (!tracker || tracker.needsLogin) return
     }
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
     const selectedSpan = selected ? span(selected) : null

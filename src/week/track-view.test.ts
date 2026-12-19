@@ -962,7 +962,7 @@ test.each(['calendar', 'combined', 'entries'] as const)(
     // The existing dialog, on today's day at the current time for one hour,
     // pre-filled from the last-used choice.
     const dialog = await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })
-    expect(within(dialog).getByText(/10:30–11:30/)).toBeTruthy()
+    expect(await within(dialog).findByText(/10:30–11:30/)).toBeTruthy()
     // The shown week was re-read from Clockodo (Calendar skips that otherwise).
     expect(calls.map(([cmd]) => cmd)).toContain('refresh_time_entries')
 
