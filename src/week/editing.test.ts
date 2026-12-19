@@ -4048,6 +4048,9 @@ test('the Event editor discards a late AI answer for text that has changed', asy
   answers[0]([{ start: 0, end: 7, replacement: 'Old' }])
   await waitFor(() => expect(button.getAttribute('aria-busy')).toBeNull())
 
+  // Put the caret inside the stale span (0–7): a click elsewhere would open
+  // no menu at all, and the assertion would pass even if `Old` was kept.
+  title.setSelectionRange(4, 4)
   await fireEvent.click(title)
   const menu = field.querySelector('.spell-menu') as HTMLElement
   expect(within(menu).queryByRole('option', { name: 'Old' })).toBeNull()
