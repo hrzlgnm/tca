@@ -618,7 +618,7 @@ test('a Default Reminder saves for its Calendar and Clear sends none', async () 
   await fireEvent.input(field, { target: { value: '90' } })
   expect(screen.getByText('1 h 30 min before start')).toBeTruthy()
   await fireEvent.click(
-    within(field.closest('form')!).getByRole('button', { name: 'Save reminder' }),
+    within(field.closest('form')!).getByRole('button', { name: 'Save Default Reminder for Work' }),
   )
   await vi.waitFor(() =>
     expect(calls).toContainEqual([
@@ -627,7 +627,7 @@ test('a Default Reminder saves for its Calendar and Clear sends none', async () 
     ]),
   )
 
-  const clear = await screen.findByRole('button', { name: 'Clear' })
+  const clear = await screen.findByRole('button', { name: 'Clear Default Reminder for Work' })
   await fireEvent.click(clear)
   await vi.waitFor(() =>
     expect(calls).toContainEqual([
@@ -635,7 +635,9 @@ test('a Default Reminder saves for its Calendar and Clear sends none', async () 
       { calendarId: 1, defaultReminder: null },
     ]),
   )
-  await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull())
+  await vi.waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Clear Default Reminder for Work' })).toBeNull(),
+  )
 })
 
 test('a Default Reminder the core refuses is reported', async () => {
@@ -655,7 +657,7 @@ test('a Default Reminder the core refuses is reported', async () => {
   const field = (await screen.findByLabelText('Default Reminder for Work')) as HTMLInputElement
   await fireEvent.input(field, { target: { value: '999999' } })
   await fireEvent.click(
-    within(field.closest('form')!).getByRole('button', { name: 'Save reminder' }),
+    within(field.closest('form')!).getByRole('button', { name: 'Save Default Reminder for Work' }),
   )
   expect(calls).toContainEqual([
     'set_calendar_default_reminder',
@@ -686,7 +688,7 @@ test('typing that starts while Clear is pending is kept', async () => {
   render(Accounts)
 
   const field = (await screen.findByLabelText('Default Reminder for Work')) as HTMLInputElement
-  await fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Clear Default Reminder for Work' }))
   await fireEvent.input(field, { target: { value: '90' } })
   release()
   // The settled Clear does not erase what was typed after it was pressed.
@@ -718,11 +720,11 @@ test('a refused save restores the value an overlapping save stored', async () =>
   const field = (await screen.findByLabelText('Default Reminder for Work')) as HTMLInputElement
   await fireEvent.input(field, { target: { value: '90' } })
   await fireEvent.click(
-    within(field.closest('form')!).getByRole('button', { name: 'Save reminder' }),
+    within(field.closest('form')!).getByRole('button', { name: 'Save Default Reminder for Work' }),
   )
   await fireEvent.input(field, { target: { value: '999999' } })
   await fireEvent.click(
-    within(field.closest('form')!).getByRole('button', { name: 'Save reminder' }),
+    within(field.closest('form')!).getByRole('button', { name: 'Save Default Reminder for Work' }),
   )
   await screen.findByRole('alert')
   // Not the stale 15 this row was captured with: the first save's 90.

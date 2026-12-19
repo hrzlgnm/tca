@@ -501,9 +501,15 @@
                     <span id={`default-reminder-summary-${calendar.id}`}>
                       {reminderSummary(defaultReminders[calendar.id] ?? '')}
                     </span>
-                    <button type="submit">Save reminder</button>
+                    <button type="submit" aria-label={`Save Default Reminder for ${calendar.name}`}>
+                      Save reminder
+                    </button>
                     {#if calendar.defaultReminder !== null}
-                      <button type="button" onclick={() => clearDefaultReminder(calendar)}>
+                      <button
+                        type="button"
+                        aria-label={`Clear Default Reminder for ${calendar.name}`}
+                        onclick={() => clearDefaultReminder(calendar)}
+                      >
                         Clear
                       </button>
                     {/if}
