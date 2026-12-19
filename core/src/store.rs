@@ -452,6 +452,14 @@ CREATE TABLE reminder_projection_state (
     built_at  INTEGER NOT NULL
 ) STRICT;
 "#,
+    r#"
+-- Reminder expansion now keeps an Override quiet when the Primary's current
+-- rule no longer generates its identity, so firings built by the old
+-- expansion may name an Occurrence the calendar hides. The projection is a
+-- derived cache (ADR 0015): drop it and let the next query rebuild.
+DELETE FROM reminder_firings;
+UPDATE resources SET reminder_known = 0, reminder_has_alarms = 0;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an

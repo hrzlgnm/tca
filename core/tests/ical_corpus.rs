@@ -240,6 +240,35 @@ fn reminders_fire_before_each_occurrence_and_follow_overrides() {
 }
 
 #[test]
+fn a_reminder_on_an_override_the_rule_no_longer_generates_stays_quiet() {
+    // The weekly rule generates March 1, 8 and 15. The Override at March 2
+    // is retained in the resource but hidden from the calendar, so its alarm
+    // (which would fire at 07:45Z on March 2) stays quiet, while the Override
+    // the rule does generate still fires.
+    let series = fixture("reminder-series-stale-override.ics");
+    let window = ts("2027-03-01T00:00Z")..ts("2027-04-01T00:00Z");
+    // The Override is retained in the resource, only hidden from the grid.
+    assert!(
+        String::from_utf8_lossy(&series.to_bytes()).contains("Ghost standup"),
+        "the Override is retained, not dropped"
+    );
+    assert!(
+        series
+            .placed(window.clone(), &zone("Europe/Berlin"))
+            .iter()
+            .all(|placed| placed.recurrence_id.as_deref() != Some("20270302T090000"))
+    );
+    assert_eq!(
+        series.reminders(window, &zone("Europe/Berlin")),
+        vec![
+            recurring_reminder("2027-03-01T07:45Z", "Standup", "20270301T090000"),
+            recurring_reminder("2027-03-08T13:55Z", "Moved standup", "20270308T090000"),
+            recurring_reminder("2027-03-15T07:45Z", "Standup", "20270315T090000"),
+        ]
+    );
+}
+
+#[test]
 fn reminders_outside_the_window_are_left_out() {
     let series = fixture("reminder-series-db-zone.ics");
     let window = ts("2027-03-07T00:00Z")..ts("2027-03-15T07:45Z");

@@ -1008,6 +1008,11 @@ impl EventResource {
     /// All-day Occurrences count from their clock time in `display`, the
     /// Display zone.
     ///
+    /// An Override the Primary's current rule no longer generates is hidden
+    /// from the calendar (see [`placed`](Self::placed)), and it fires no
+    /// Reminder either: a Reminder must not name an Occurrence nobody can
+    /// see.
+    ///
     /// A Display zone without an IANA name (a bare offset) cannot be handed
     /// to the crate, so such Occurrences then count as if on UTC.
     pub fn reminders(&self, window: Range<Timestamp>, display: &TimeZone) -> Vec<Reminder> {
@@ -1065,7 +1070,26 @@ impl EventResource {
         });
 
         let moz_ack = moz_lastack(&self.to_bytes());
+        // Reminders follow the grid's visibility: an Override the Primary's
+        // current rule no longer generates is hidden from the calendar (see
+        // `placed`), so it fires no Reminder either rather than notify for an
+        // Occurrence nobody can see. The identities are tested together in
+        // one expansion of the stripped Series, so a tick pays for the
+        // window, not for every firing.
+        let identity = |firing: &IcalAlarmFiring| firing.occurrence.or(firing.over);
+        let series = self.is_series();
+        let wanted: Vec<_> = if series {
+            real.iter().filter_map(identity).collect()
+        } else {
+            Vec::new()
+        };
+        let generated = self.generated_among(&wanted);
         real.into_iter()
+            .filter(|firing| {
+                !series
+                    || identity(firing)
+                        .is_none_or(|identity| generated.binary_search(&identity).is_ok())
+            })
             .filter(|firing| {
                 (window.start.as_second()..window.end.as_second()).contains(&firing.instant)
             })
@@ -1568,15 +1592,53 @@ impl EventResource {
     /// a literal instance to the crate whether or not a rule makes it, but
     /// it shows only when one does. Unreadable copies keep it.
     fn generated_by_rules(&self, identity: IcalRecurDateTime) -> bool {
-        let Ok(clock) = self.clock_through(Some(identity.year)) else {
-            return true;
+        self.generated_among(&[identity])
+            .binary_search(&identity)
+            .is_ok()
+    }
+
+    /// The identities among `wanted` the Primary's rules generate, the
+    /// Overrides left out: [`generated_by_rules`](Self::generated_by_rules)
+    /// for many identities at once. The resource is stripped and the set
+    /// walked once, from the first identity to the last, instead of once per
+    /// identity. Answers sorted by identity. Unreadable copies keep every
+    /// identity.
+    fn generated_among(&self, wanted: &[IcalRecurDateTime]) -> Vec<IcalRecurDateTime> {
+        let mut wanted = wanted.to_vec();
+        wanted.sort_unstable();
+        let Some(through) = wanted.last().copied() else {
+            return Vec::new();
+        };
+        let Ok(clock) = self.clock_through(Some(through.year)) else {
+            return wanted;
         };
         let mut stripped = self.clone();
         drop_overrides(&mut stripped.cst, &clock, |_| false);
         // Generation ignores exclusion: an EXDATE'd identity is generated,
         // just excluded, and the Override beside it is what shows.
         remove_prop(stripped.primary_mut(), "EXDATE");
-        stripped.walk_to(identity).is_ok_and(|walk| walk.cut_is)
+        let cal = stripped.cst.decode();
+        let zones = tzdb::zones(&cal.components, through.year + 1);
+        let set = IcalRecurSet::of_uid_in(&cal.components, &stripped.uid, &zones);
+        let series_zone = match &set.zone {
+            ical::recur::set::IcalRecurZone::Tz(id) => zones.iter().find(|zone| &zone.id == id),
+            _ => None,
+        };
+        let mut visible = match series_zone {
+            Some(zone) => set.expand_in_zone(zone),
+            None => set.expand(),
+        };
+        visible.skip_to(wanted[0]);
+        let mut generated = Vec::new();
+        for occurrence in visible {
+            if occurrence.id > through {
+                break;
+            }
+            if wanted.binary_search(&occurrence.id).is_ok() {
+                generated.push(occurrence.id);
+            }
+        }
+        generated
     }
 
     /// Whether any EXDATE/RDATE identity or Override RECURRENCE-ID no
