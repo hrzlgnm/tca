@@ -1724,7 +1724,7 @@
     max-width: 100%;
     min-width: 0;
     overflow-wrap: anywhere;
-    border: 1px solid var(--muted);
+    border: 1px solid var(--line2);
     border-radius: 999px;
     padding: 2px 7px;
     font-size: 12px;
@@ -1744,6 +1744,9 @@
   .suggestions .chip {
     min-height: 24px;
     cursor: pointer;
+    /* Only these chips are clickable: the border identifies the control, so
+     * ADR 0014 wants 3:1. Static category tags keep the decorative --line2. */
+    border-color: var(--muted);
   }
   .suggestions .chip.active {
     border-color: var(--accent);
