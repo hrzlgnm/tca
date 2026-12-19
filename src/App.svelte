@@ -38,9 +38,9 @@
 
   /** Resolves once the initial Reminder catch-up has been planned: the
    * event for a webview listening in time, the command for one that started
-   * late. A failed query counts as ready, so a broken signal degrades to
-   * the old startup instead of hanging it. */
-  function remindersReady(): Promise<void> {
+   * late. A failed registration or query counts as settled, so a broken
+   * signal degrades to the old startup instead of hanging it. */
+  function remindersSettled(): Promise<void> {
     return new Promise((resolve) => {
       let unlisten: (() => void) | undefined
       let done = false
@@ -53,14 +53,22 @@
       const stop = onCoreEvent(CoreEvent.startupRemindersReady, settle)
       // Register, then query: a readiness landing in the gap is read by the
       // command instead of missed by the listener.
-      void stop.then((unlistenEvent) => {
-        unlisten = unlistenEvent
-        if (done) return unlistenEvent()
-        startupRemindersReady().then(
-          (ready) => ready && settle(),
-          () => settle(),
+      void stop
+        .then(
+          (unlistenEvent) => (unlisten = unlistenEvent),
+          // No listener, no gap to cover: the query alone decides.
+          () => {},
         )
-      })
+        .then(() => {
+          if (done) {
+            unlisten?.()
+            return
+          }
+          startupRemindersReady().then(
+            (ready) => ready && settle(),
+            () => settle(),
+          )
+        })
     })
   }
 
@@ -76,7 +84,7 @@
     const trackerRead = getClockodoStatus().catch(() => null)
     // The initial Reminder catch-up runs behind this screen: leave it only
     // once that plan has settled too, whatever settles first.
-    const reminders = remindersReady()
+    const reminders = remindersSettled()
     let accounts
     try {
       accounts = await listAccounts()
