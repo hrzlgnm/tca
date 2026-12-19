@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 // Inline spelling suggestions for a text input or textarea (ADR 0009):
-// dictionary suggestions immediately, an optional local model's when it
-// answers, painted as underlines in a mirrored-text overlay beneath the
-// (transparent-text) input. It is an attachment so callers keep their own
-// input markup, styling and bindings; accepting a suggestion only edits the
-// input's value and fires its normal input event.
+// dictionary suggestions immediately, an optional local model's only when
+// the field's AI button asks for them, painted as underlines in a mirrored-text
+// overlay beneath the (transparent-text) input. It is an attachment so callers
+// keep their own input markup, styling and bindings; accepting a suggestion
+// only edits the input's value and fires its normal input event.
 
 import type { Attachment } from 'svelte/attachments'
-import { checkSpelling, type SpellingSuggestion } from '../api'
+import { checkSpelling, spellModelEnabled, type SpellingSuggestion } from '../api'
 import {
   checkText,
   codePointLength,
@@ -20,9 +20,6 @@ import {
   spanIsSkipped,
   suggestFor,
 } from './check'
-
-/** How long typing settles before the optional model is asked. */
-const MODEL_DEBOUNCE_MS = 400
 
 interface Flag {
   /** Character (code point) indices, like the core's. */
@@ -35,19 +32,28 @@ interface Flag {
 
 let optionIds = 0
 
-/** Styles the overlay and menu once per document. */
+/** Styles the overlay, menu and AI button once per document. */
 function ensureStyles(): void {
   if (document.querySelector('style[data-spellcheck]')) return
   const style = document.createElement('style')
   style.dataset.spellcheck = ''
   style.textContent = `
-.spell-field { position: relative; display: block; width: 100%; }
-.spell-field > :is(input, textarea) { position: relative; z-index: 1; width: 100%; }
+.spell-field { position: relative; display: flex; align-items: flex-start; gap: 4px; width: 100%; }
+.spell-text { position: relative; display: block; flex: 1; min-width: 0; }
+.spell-text > :is(input, textarea) { position: relative; z-index: 1; width: 100%; }
 .spell-mirror {
   position: absolute; inset: 0; z-index: 0; overflow: hidden;
   pointer-events: none; white-space: pre; color: transparent;
 }
 .spell-mirror .spell-flag { text-decoration: underline wavy var(--danger); text-underline-offset: 2px; }
+.spell-ai {
+  flex: none; align-self: flex-start; padding: 6px 8px; border-radius: 8px;
+  border: 1px solid var(--line2); background: var(--surface); color: var(--fg);
+  font: inherit; line-height: 1; cursor: pointer;
+}
+.spell-ai:hover { border-color: var(--accent); }
+.spell-ai:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.spell-ai[aria-busy='true'] { opacity: 0.6; cursor: progress; }
 .spell-menu {
   position: absolute; z-index: 2; margin: 0; padding: 4px; list-style: none;
   min-width: 120px; max-width: 280px; overflow: auto; max-height: 180px;
@@ -89,6 +95,8 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
 
   const field = document.createElement('span')
   field.className = 'spell-field'
+  const text = document.createElement('span')
+  text.className = 'spell-text'
   const mirror = document.createElement('span')
   mirror.className = 'spell-mirror'
   mirror.setAttribute('aria-hidden', 'true')
@@ -108,7 +116,8 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   const hadFocus = document.activeElement === input
   const selection: [number | null, number | null] = [input.selectionStart, input.selectionEnd]
   input.before(field)
-  field.append(mirror, input, menu)
+  text.append(mirror, input)
+  field.append(text, menu)
   if (hadFocus) {
     input.focus()
     if (selection[0] !== null) input.setSelectionRange(selection[0], selection[1] ?? selection[0])
@@ -120,10 +129,8 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   let fromModel: Flag[] | null = null
   let opened: Flag | null = null
   let active = 0
-  let debounce: ReturnType<typeof setTimeout> | undefined
   let sequence = 0
   let inFlight = false
-  let queued = false
   let destroyed = false
 
   const flags = (): Flag[] => {
@@ -197,7 +204,6 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
         close()
         fromModel = null
         render()
-        if (!destroyed) scheduleModel()
       },
     })
   }
@@ -346,13 +352,10 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   function onInput(): void {
     if (destroyed) return
     // The suggestions were for the old text: an open menu must not accept
-    // its stored span into the new one.
+    // its stored span into the new one, and the model's answer is stale too.
     close()
-    // The model's answer was for older text: back to the dictionary until
-    // the debounced check answers for this one.
     fromModel = null
     render()
-    scheduleModel()
   }
 
   function onScroll(): void {
@@ -399,19 +402,21 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     close()
   }
 
-  function scheduleModel(): void {
-    if (destroyed) return
-    clearTimeout(debounce)
-    debounce = setTimeout(runModel, MODEL_DEBOUNCE_MS)
+  /** Shows the button's request state in words, not just in looks. */
+  function setBusy(button: HTMLButtonElement, busy: boolean): void {
+    button.disabled = busy
+    button.setAttribute('aria-label', busy ? 'Checking spelling with AI' : 'Check spelling with AI')
+    if (busy) button.setAttribute('aria-busy', 'true')
+    else button.removeAttribute('aria-busy')
   }
 
-  async function runModel(): Promise<void> {
-    if (inFlight) {
-      queued = true
-      return
-    }
-    inFlight = true
+  /** Asks the model once for the whole field, only when the user pressed. */
+  async function runModel(button: HTMLButtonElement): Promise<void> {
+    if (destroyed || inFlight) return
     const text = input.value
+    if (!text.trim()) return
+    inFlight = true
+    setBusy(button, true)
     const current = ++sequence
     let answer: SpellingSuggestion[] | null = null
     try {
@@ -421,36 +426,55 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     }
     inFlight = false
     if (destroyed) return
+    setBusy(button, false)
     // Discard answers for text that is no longer current.
-    if (current === sequence && input.value === text) {
-      const modelFlags = answer === null ? null : toFlags(text, answer)
-      // A non-empty answer whose spans are all skipped is no usable answer:
-      // the dictionary's stay. An explicit empty answer adds nothing.
-      const unusable = answer !== null && answer.length > 0 && modelFlags?.length === 0
-      fromModel = unusable ? null : modelFlags
-      render()
-      const stillOpen = opened && flags().find((flag) => flag.start === opened?.start)
-      if (opened) {
-        if (stillOpen) {
-          // The answer may change the options under the open menu, but not
-          // the suggestion the user already picked: keep it by its identity,
-          // or its old index clamped when it is gone.
-          const chosen = menu.querySelector<HTMLElement>('[aria-selected="true"]')?.dataset.choice
-          const chosenIndex = active
-          open(stillOpen)
-          const rows = [...menu.querySelectorAll<HTMLElement>('[role="option"]')]
-          const kept = rows.findIndex((row) => row.dataset.choice === chosen)
-          setActive(kept >= 0 ? kept : Math.min(chosenIndex, rows.length - 1))
-        } else {
-          close()
-        }
+    if (current !== sequence || input.value !== text) return
+    const modelFlags = answer === null ? null : toFlags(text, answer)
+    // A non-empty answer whose spans are all skipped is no usable answer:
+    // the dictionary's stay. An explicit empty answer adds nothing.
+    const unusable = answer !== null && answer.length > 0 && modelFlags?.length === 0
+    fromModel = unusable ? null : modelFlags
+    render()
+    const stillOpen = opened && flags().find((flag) => flag.start === opened?.start)
+    if (opened) {
+      if (stillOpen) {
+        // The answer may change the options under the open menu, but not
+        // the suggestion the user already picked: keep it by its identity,
+        // or its old index clamped when it is gone.
+        const chosen = menu.querySelector<HTMLElement>('[aria-selected="true"]')?.dataset.choice
+        const chosenIndex = active
+        open(stillOpen)
+        const rows = [...menu.querySelectorAll<HTMLElement>('[role="option"]')]
+        const kept = rows.findIndex((row) => row.dataset.choice === chosen)
+        setActive(kept >= 0 ? kept : Math.min(chosenIndex, rows.length - 1))
+      } else {
+        close()
       }
     }
-    if (queued) {
-      queued = false
-      scheduleModel()
-    }
   }
+
+  /** The AI affordance: one per field, only when a model is configured. */
+  function aiButton(): HTMLButtonElement {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'spell-ai'
+    button.setAttribute('aria-label', 'Check spelling with AI')
+    const sparkle = document.createElement('span')
+    sparkle.setAttribute('aria-hidden', 'true')
+    sparkle.textContent = '✨'
+    button.append(sparkle)
+    button.addEventListener('click', () => void runModel(button))
+    return button
+  }
+
+  // A synchronous throw (no Tauri) becomes a rejection like any other.
+  Promise.resolve()
+    .then(spellModelEnabled)
+    .then((enabled) => {
+      if (!enabled || destroyed) return
+      field.insertBefore(aiButton(), menu)
+    })
+    .catch(() => {})
 
   const onResize = () => styleMirror()
 
@@ -465,7 +489,6 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
 
   return () => {
     destroyed = true
-    clearTimeout(debounce)
     sequence++
     input.removeEventListener('input', onInput)
     input.removeEventListener('scroll', onScroll)

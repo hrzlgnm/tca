@@ -19,15 +19,22 @@ pub struct SpellConfig {
 
 impl SpellConfig {
     pub fn from_env() -> Self {
-        let read = |name: &str| {
-            std::env::var(name)
-                .ok()
+        Self::from_parts(
+            std::env::var("TCA_SPELL_ENDPOINT").ok(),
+            std::env::var("TCA_SPELL_MODEL").ok(),
+        )
+    }
+
+    /// Both settings, trimmed: a blank value counts as unset.
+    fn from_parts(endpoint: Option<String>, model: Option<String>) -> Self {
+        let clean = |value: Option<String>| {
+            value
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty())
         };
         Self {
-            endpoint: read("TCA_SPELL_ENDPOINT"),
-            model: read("TCA_SPELL_MODEL"),
+            endpoint: clean(endpoint),
+            model: clean(model),
         }
     }
 
@@ -37,6 +44,20 @@ impl SpellConfig {
             self.model.clone()?,
         ))
     }
+
+    /// Whether a local model is fully configured. The endpoint and model
+    /// themselves never leave the core.
+    fn enabled(&self) -> bool {
+        self.checker().is_some()
+    }
+}
+
+/// Whether the AI spelling action is available: a local model is configured
+/// with both its endpoint and its model. It answers only that boolean, never
+/// the settings behind it.
+#[tauri::command]
+pub fn spell_model_enabled(config: State<'_, SpellConfig>) -> bool {
+    config.enabled()
 }
 
 /// Checks free text with the optional local model. `null` means no model
@@ -53,4 +74,28 @@ pub async fn check_spelling(
     tauri::async_runtime::spawn_blocking(move || spell::check(&checker, &text))
         .await
         .map_err(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SpellConfig;
+
+    fn parts(endpoint: Option<&str>, model: Option<&str>) -> SpellConfig {
+        SpellConfig::from_parts(endpoint.map(str::to_owned), model.map(str::to_owned))
+    }
+
+    #[test]
+    fn a_model_is_enabled_only_with_both_settings() {
+        assert!(parts(Some("http://127.0.0.1:8080"), Some("m")).enabled());
+        assert!(!parts(None, Some("m")).enabled());
+        assert!(!parts(Some("http://127.0.0.1:8080"), None).enabled());
+        assert!(!parts(None, None).enabled());
+    }
+
+    #[test]
+    fn a_blank_setting_counts_as_unset() {
+        assert!(!parts(Some("  "), Some("m")).enabled());
+        assert!(!parts(Some("http://127.0.0.1:8080"), Some(" \t")).enabled());
+        assert!(parts(Some(" http://127.0.0.1:8080 "), Some(" m ")).enabled());
+    }
 }

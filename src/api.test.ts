@@ -12,6 +12,7 @@ import {
   getRange,
   createEvent,
   updateEvent,
+  spellModelEnabled,
   type AbsenceBooking,
   type OccurrenceId,
 } from './api'
@@ -135,4 +136,10 @@ test('the spelling check sends only the text, and takes the model answer as is',
 test('no model answer reads as null', async () => {
   record(null)
   expect(await checkSpelling('Das Haus')).toBeNull()
+})
+
+test('the AI availability ask answers only a boolean, carrying nothing', async () => {
+  const calls = record(true)
+  expect(await spellModelEnabled()).toBe(true)
+  expect(calls).toEqual([['spell_model_enabled', {}]])
 })

@@ -91,6 +91,8 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
         return more.acknowledge_sync_outcome?.(args as Args) ?? true
       // No Time tracker: these tests are about Events.
       if (cmd === 'get_clockodo_status') return null
+      // No local spell-check model unless a test configures one.
+      if (cmd === 'spell_model_enabled') return more.spell_model_enabled?.(args as Args) ?? false
       if (cmd === 'get_occurrence') {
         const { id } = args as { id: OccurrenceView['id'] }
         const found = occurrences.find((one) => one.id.uid === id.uid)!
@@ -3969,4 +3971,55 @@ test('an end date before a split tail keeps the popover open', async () => {
     "The repeat can't end before it starts",
   )
   expect(sent).toEqual([])
+})
+
+// ── On-demand AI spelling (#339) ─────────────────────────────────────────
+
+test('the Event editor offers no AI spelling button without a local model', async () => {
+  serve([standup()])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  // The availability ask resolves in a microtask: let it, then look.
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(within(popover).queryByRole('button', { name: 'Check spelling with AI' })).toBeNull()
+})
+
+test('the Event editor checks a field with the model only when its AI button is pressed', async () => {
+  const sent = serve([standup()], {
+    spell_model_enabled: () => true,
+    check_spelling: () => [{ start: 0, end: 7, replacement: 'Meeting' }],
+    get_occurrence: () => detailOf(standup(), { location: 'Room 1' }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const title = within(popover).getByRole('textbox', { name: 'Title' }) as HTMLInputElement
+  await waitFor(() => expect(title.value).toBe('Standup'))
+  // Title, location and description: one button each.
+  expect(
+    await within(popover).findAllByRole('button', { name: 'Check spelling with AI' }),
+  ).toHaveLength(3)
+
+  await fireEvent.input(title, { target: { value: 'Meating' } })
+  // Typing alone never asks: no debounce, no background request.
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(sent.filter(([cmd]) => cmd === 'check_spelling')).toEqual([])
+
+  const field = title.closest('.spell-field') as HTMLElement
+  await fireEvent.click(within(field).getByRole('button', { name: 'Check spelling with AI' }))
+  await waitFor(() =>
+    expect(sent.filter(([cmd]) => cmd === 'check_spelling')).toEqual([
+      ['check_spelling', { text: 'Meating' }],
+    ]),
+  )
+
+  // The model's suggestion joins the menu and replaces exactly its span.
+  await fireEvent.click(title)
+  const menu = field.querySelector('.spell-menu') as HTMLElement
+  const option = await within(menu).findByRole('option', { name: 'Meeting' })
+  await fireEvent.click(option)
+  expect(title.value).toBe('Meeting')
+  // Accepting only edits the field: nothing was saved or booked.
+  expect(sent.filter(([cmd]) => cmd !== 'check_spelling')).toEqual([])
 })

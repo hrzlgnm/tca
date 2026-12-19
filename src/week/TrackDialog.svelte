@@ -1151,16 +1151,19 @@
 {/snippet}
 
 {#snippet descriptionField()}
-  <label class="description">
-    Description
+  <!-- The label does not wrap the field: the spelling attachment puts the AI
+       button beside it, and a button inside a label would join its name. -->
+  <div class="description">
+    <label for="track-description">Description</label>
     <input
+      id="track-description"
       bind:this={descriptionInput}
       bind:value={text}
       placeholder="What did you work on?"
       {@attach focusIfIdle}
       {@attach spellcheck}
     />
-  </label>
+  </div>
 {/snippet}
 
 <!-- Everything tca already knows about the span, editable while Clockodo
