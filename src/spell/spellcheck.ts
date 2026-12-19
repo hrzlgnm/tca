@@ -80,7 +80,7 @@ function ensureStyles(): void {
 .spell-mirror .spell-flag { text-decoration: underline wavy var(--danger); text-underline-offset: 2px; }
 .spell-ai {
   flex: none; align-self: flex-start; padding: 6px 8px; border-radius: 8px;
-  border: 1px solid var(--line2); background: var(--surface); color: var(--fg);
+  border: 1px solid var(--muted); background: var(--surface); color: var(--fg);
   font: inherit; line-height: 1; cursor: pointer;
 }
 .spell-ai:hover:not([aria-disabled='true']) { border-color: var(--accent); }
@@ -103,7 +103,7 @@ function ensureStyles(): void {
   position: absolute; z-index: 2; margin: 0; padding: 4px; list-style: none;
   min-width: 120px; max-width: 280px; overflow: auto; max-height: 180px;
   background: var(--surface); color: var(--fg);
-  border: 1px solid var(--line2); border-radius: 8px;
+  border: 1px solid var(--muted); border-radius: 8px;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
 }
 .spell-menu [role='option'] {

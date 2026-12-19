@@ -7,7 +7,7 @@ tca's text and the parts of the UI that carry meaning must meet WCAG 2.2 AA cont
 ## Consequences
 
 - Adding a text or UI colour means checking the pairing against its surface in both themes, with a contrast checker; a token that passes on one surface may fail on another.
-- A field border that identifies the field is non-text UI. `--line2` does not reach 3:1 on either theme's surface; the pill's border now uses `--muted`, which does, and the other field borders still need a stronger token, a separate change, not a reason to weaken this rule.
+- A field border that identifies the field is non-text UI. `--line2` does not reach 3:1 on either theme's surface, so identifying field and control borders use `--muted`, which does (4.7:1 light, 4.2:1 dark on `--surface`); a popover whose exterior is the scrim uses `--fg`, because `--muted` misses 3:1 against the scrim; decorative dividers, fills and keycaps stay on `--line2`.
 - Reviews treat low-contrast text as a defect, like a missing label: a hint that cannot be read is not a hint. An existing muted pairing that fails is a bug to fix, not a precedent for new text.
 - Focus indicators are part of the requirement: the outline on focused controls, including any container focused programmatically, is checked as non-text UI against 3:1, not treated as decoration.
 - There is no automated contrast test; the check is a review with a tool, alongside the existing frontend tests for behaviour.

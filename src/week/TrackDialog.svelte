@@ -1398,7 +1398,7 @@
   .chip {
     padding: 2px 8px;
     border-radius: 999px;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     background: transparent;
     color: var(--muted);
     font: inherit;
@@ -1417,7 +1417,7 @@
     box-sizing: border-box;
     padding: 5px 8px;
     border-radius: 8px;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     background: transparent;
     color: var(--fg);
     font: inherit;
@@ -1486,7 +1486,7 @@
   .actions button {
     padding: 5px 10px;
     border-radius: 8px;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     background: transparent;
     color: var(--fg);
     font: inherit;

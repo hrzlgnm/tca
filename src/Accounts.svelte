@@ -850,7 +850,7 @@
     flex: 0 0 auto;
     width: auto;
     padding: 0 8px;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 999px;
     color: var(--fg);
     font: inherit;

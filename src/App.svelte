@@ -153,7 +153,7 @@
   :global(.config-popover button) {
     min-height: 32px;
     box-sizing: border-box;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 8px;
     background: transparent;
     color: var(--fg);
