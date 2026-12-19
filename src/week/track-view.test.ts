@@ -14,6 +14,7 @@ import {
   type TimeEntryView,
   type TimeTrackerStatus,
 } from '../api'
+import { idleSyncActivity } from '../api'
 import { forgetSpellModelAvailability } from '../spell/spellcheck'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
@@ -165,13 +166,7 @@ function serve(served: Served) {
               }))
             : { occurrences: served.occurrences ?? [], timeEntries: live }
         case 'sync_activity':
-          return {
-            active: false,
-            calendarIds: [],
-            timeTracking: false,
-            planned: null,
-            completed: 0,
-          }
+          return idleSyncActivity
         case 'get_autostart':
           return false
         case 'spell_model_enabled':

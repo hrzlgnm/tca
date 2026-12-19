@@ -6,6 +6,7 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { AbsenceView, OccurrenceView, RangeQuery, RangeView, TimeEntryView } from '../api'
+import { idleSyncActivity } from '../api'
 import WeekView from './WeekView.svelte'
 
 type Args = Record<string, unknown>
@@ -65,8 +66,7 @@ function serve(
         return Array.isArray(answer) ? { occurrences: answer } : answer
       }
       if (cmd === 'get_category_colors' && !more[cmd]) return []
-      if (cmd === 'sync_activity' && !more[cmd])
-        return { active: false, calendarIds: [], timeTracking: false, planned: null, completed: 0 }
+      if (cmd === 'sync_activity' && !more[cmd]) return idleSyncActivity
       if (cmd === 'get_autostart' && !more[cmd]) return false
       if (cmd === 'sync_outcomes' && !more[cmd]) return []
       if (cmd === 'acknowledge_sync_outcome' && !more[cmd]) return true

@@ -9,6 +9,7 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { EventFields, MutationResult, OccurrenceDetail, OccurrenceView } from '../api'
+import { idleSyncActivity } from '../api'
 import { forgetSpellModelAvailability } from '../spell/spellcheck'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'
@@ -84,8 +85,7 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
       if (cmd === 'list_calendars') return more.list_calendars?.(args as Args) ?? calendars
       if (cmd === 'get_range') return more.get_range?.(args as Args) ?? { occurrences }
       // The syncing note's mount-time activity ask is not a mutation.
-      if (cmd === 'sync_activity')
-        return { active: false, calendarIds: [], timeTracking: false, planned: null, completed: 0 }
+      if (cmd === 'sync_activity') return idleSyncActivity
       if (cmd === 'get_autostart') return false
       if (cmd === 'get_category_colors') return more.get_category_colors?.(args as Args) ?? []
       if (cmd === 'sync_outcomes') return more.sync_outcomes?.(args as Args) ?? []
