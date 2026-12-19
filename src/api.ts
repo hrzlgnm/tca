@@ -710,6 +710,10 @@ export interface SpellingSuggestion {
 export const checkSpelling = (text: string) =>
   invoke<SpellingSuggestion[] | null>('check_spelling', { text })
 
+/** Whether a local spell-check model is configured (its endpoint and model
+ * both set). Only the boolean: the settings themselves never reach the UI. */
+export const spellModelEnabled = () => invoke<boolean>('spell_model_enabled')
+
 /** The core's events. Each says only what changed; re-pull after it. */
 export const CoreEvent = {
   calendarChanged: 'calendarChanged',

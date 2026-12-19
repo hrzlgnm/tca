@@ -176,6 +176,7 @@ fn main() {
             reminders::snooze_reminder,
             reminders::dismiss_reminder,
             spell::check_spelling,
+            spell::spell_model_enabled,
             autostart::get_autostart,
             autostart::set_autostart,
         ])
