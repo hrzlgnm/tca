@@ -4952,8 +4952,10 @@
   }
   .viewswitch button:disabled,
   .viewswitch button:disabled:hover {
-    color: var(--muted);
-    opacity: 0.5;
+    /* --fg softened by opacity, not --muted: a muted label already fails
+       AA at this size (ADR 0014), and half of it much more. */
+    color: var(--fg);
+    opacity: 0.75;
     cursor: not-allowed;
   }
   .viewswitch button[aria-pressed='true'] {
