@@ -234,21 +234,14 @@ test('connecting the Time tracker on setup then opening the week view keeps it',
 })
 
 test('first-run setup shows loading until the empty Account list arrives', async () => {
-  let first = true
   let reply: ((value: unknown) => void) | undefined
-  serve([], {
-    list_accounts: () => {
-      if (first) {
-        first = false
-        return []
-      }
-      return new Promise((resolve) => (reply = resolve))
-    },
-  })
+  serve([], { list_accounts: () => new Promise((resolve) => (reply = resolve)) })
   render(App)
+  // The startup label waits on this very read (and the tracker's).
   expect(await screen.findByText('Loading…')).toBeTruthy()
   await vi.waitFor(() => expect(reply).toBeDefined())
   reply?.([])
+  expect(await screen.findByRole('heading', { name: 'Accounts' })).toBeTruthy()
   await vi.waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
 })
 
