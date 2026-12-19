@@ -187,7 +187,9 @@
     cursor: pointer;
   }
   :global(.config button:disabled) {
-    opacity: 0.55;
+    /* The same softened foreground as the palette and view switch: 0.55
+       blends below AA in the light theme (ADR 0014). */
+    opacity: 0.75;
     cursor: not-allowed;
   }
   :global(.config .setup button) {
