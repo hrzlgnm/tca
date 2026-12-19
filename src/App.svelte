@@ -56,8 +56,9 @@
       void stop
         .then(
           (unlistenEvent) => (unlisten = unlistenEvent),
-          // No listener, no gap to cover: the query alone decides.
-          () => {},
+          // No listener to learn from later: a broken signal is ready,
+          // never a hang on the loading screen.
+          () => settle(),
         )
         .then(() => {
           if (done) {
