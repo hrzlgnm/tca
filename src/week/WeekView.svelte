@@ -1249,23 +1249,38 @@
   /** The palette/shortcut span: the selected day (else today's, else the
    * first shown) at the current time for one hour (#126). Offered in every
    * view mode: booking needs no Time-entry lane to be visible (#218). */
+  /** A Calendar-view booking read is in flight: repeats (key auto-repeat,
+   * the command again) start no second read (#218 review). */
+  let bookingManual = false
   async function bookManualNow() {
     if (view === 'calendar' && tracker && !tracker.needsLogin) {
-      // Calendar skips the periodic Clockodo refresh (#134): read the shown
-      // week and the rolling edit lock before the booking gates below, as
-      // resync does, so the dialog never opens on a stale cache (#218).
-      await readTracker()
-      await refreshTimeEntries(days[0], days[6], zone).catch(() => {})
-      await reload()
-      // The refresh can lose the connection: say why nothing opens instead
-      // of discarding the command silently (#218 review).
-      if (!tracker) {
-        sayError('No Time tracker is connected: connect Clockodo to book a Time entry.')
-        return
-      }
-      if (tracker.needsLogin) {
-        sayError('Clockodo needs login: reconnect before booking a Time entry.')
-        return
+      if (bookingManual) return
+      bookingManual = true
+      try {
+        // Calendar skips the periodic Clockodo refresh (#134): read the shown
+        // week and the rolling edit lock before the booking gates below, as
+        // resync does, so the dialog never opens on a stale cache (#218).
+        await readTracker()
+        try {
+          await refreshTimeEntries(days[0], days[6], zone)
+        } catch (err) {
+          // No dialog on an unverified cache: saying why beats booking blind.
+          fail(err)
+          return
+        }
+        await reload()
+        // The refresh can lose the connection: say why nothing opens instead
+        // of discarding the command silently (#218 review).
+        if (!tracker) {
+          sayError('No Time tracker is connected: connect Clockodo to book a Time entry.')
+          return
+        }
+        if (tracker.needsLogin) {
+          sayError('Clockodo needs login: reconnect before booking a Time entry.')
+          return
+        }
+      } finally {
+        bookingManual = false
       }
     }
     const clock = splitWall(wallAt(new Date(now).toISOString(), zone))
