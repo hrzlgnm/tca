@@ -1038,13 +1038,15 @@ impl RawEntry {
     }
 }
 
-/// What a [`TimeTracker::refresh`] did.
+/// What a Clockodo read did, shared by [`TimeTracker::refresh`] and
+/// [`TimeTracker::refresh_edit_lock`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refresh {
     /// No tracker, or one that needs login: Clockodo wasn't asked.
     Skipped,
+    /// Clockodo answered with what is already stored.
     Unchanged,
-    /// The cached Time entries or customer colors changed: `timeEntriesChanged`.
+    /// Something stored changed: the caller announces it.
     Changed,
     /// Clockodo refused the key, so the tracker now needs login:
     /// `clockodoChanged`.

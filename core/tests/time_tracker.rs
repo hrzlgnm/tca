@@ -943,6 +943,7 @@ const ME_LOCK_DYN: &str =
     r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org","edit_lock_dyn":3}}"#;
 const ME_LOCK_FIXED: &str = r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org","edit_lock":"2026-12-15"}}"#;
 const ME_LOCK_FIXED_NEW: &str = r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org","edit_lock":"2026-12-17"}}"#;
+const ME_LOCK_BOTH: &str = r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.org","edit_lock":"2026-12-17","edit_lock_dyn":10}}"#;
 
 #[test]
 fn a_startup_refresh_updates_a_changed_rolling_edit_lock() {
@@ -999,6 +1000,17 @@ fn a_startup_refresh_keeps_a_lock_the_reply_does_not_mention() {
         Some(3),
         "an absent field keeps its stored value"
     );
+}
+
+#[test]
+fn a_startup_refresh_writes_both_lock_columns_together() {
+    let (tracker, _dir, store, _requests) =
+        connected_with(ME_LOCK_DYN, vec![("200 OK", ME_LOCK_BOTH)]);
+
+    assert_eq!(tracker.refresh_edit_lock(&store).unwrap(), Refresh::Changed);
+    let tracker = lock(&store).time_tracker().unwrap().unwrap();
+    assert_eq!(tracker.edit_lock.as_deref(), Some("2026-12-17"));
+    assert_eq!(tracker.edit_lock_dyn, Some(10));
 }
 
 #[test]

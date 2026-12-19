@@ -677,10 +677,11 @@ pub struct StoredTimeTracker {
     pub user_name: String,
     /// Clockodo refused the stored API key; the key must be entered again.
     pub needs_login: bool,
-    /// The fixed edit lock (`YYYY-MM-DD`) as last read at connect;
-    /// entries starting before the effective boundary refuse writes.
+    /// The fixed edit lock (`YYYY-MM-DD`) as last read from Clockodo (at
+    /// connect, or reconciled at startup); entries starting before the
+    /// effective boundary refuse writes.
     pub edit_lock: Option<String>,
-    /// The rolling edit lock in days, as last read at connect.
+    /// The rolling edit lock in days, as last read from Clockodo.
     pub edit_lock_dyn: Option<i64>,
 }
 
