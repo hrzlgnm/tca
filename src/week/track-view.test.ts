@@ -947,6 +947,118 @@ test('b books a Time entry without an Event, pre-filled from the last-used choic
   expect(await screen.findByText(/Booked 1h/)).toBeTruthy()
 })
 
+test.each(['calendar', 'combined', 'entries'] as const)(
+  'the New Time entry command opens manual booking in the %s view (#218)',
+  async (view) => {
+    localStorage.setItem('tca.weekView', view)
+    const calls = serve({ tracker: ada, lastUsed })
+    render(WeekView, { zone: 'UTC' })
+    await screen.findByRole('button', { name: 'Time entries' })
+
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'new time entry' } })
+    await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+
+    // The existing dialog, on today's day at the current time for one hour,
+    // pre-filled from the last-used choice.
+    const dialog = await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })
+    expect(await within(dialog).findByText(/10:30–11:30/)).toBeTruthy()
+    // Calendar skips the periodic refresh, so only there is this read booking's.
+    if (view === 'calendar') expect(calls.map(([cmd]) => cmd)).toContain('refresh_time_entries')
+
+    // Cancelling books nothing: the command is wiring, not a new booking path.
+    await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+  },
+)
+
+test('b opens manual booking in the Calendar view (#218)', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  serve({ tracker: ada })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: 'Time entries' })
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  expect(await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeTruthy()
+})
+
+test('navigating during the Calendar refresh re-reads the shown week (#218)', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  const served: Served = { tracker: ada }
+  const calls = serve(served)
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: 'Time entries' })
+
+  let release!: () => void
+  served.refreshGate = new Promise<void>((resolve) => (release = resolve))
+  await fireEvent.keyDown(window, { key: 'b' })
+  // The palette is gone but the read is still running: the week says so.
+  expect(await screen.findByText('Reading Clockodo…')).toBeTruthy()
+  // The read is in flight: move to the next week before it answers.
+  await fireEvent.keyDown(window, { key: 'l' })
+  release()
+
+  expect(await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeTruthy()
+  expect(screen.queryByText('Reading Clockodo…')).toBeNull()
+  expect(calls.filter(([cmd]) => cmd === 'refresh_time_entries')).toHaveLength(2)
+})
+
+test('an Absence dialog opened during the Calendar read is not stacked on (#218)', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  const served: Served = { tracker: ada }
+  serve(served)
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: 'Time entries' })
+
+  let release!: () => void
+  served.refreshGate = new Promise<void>((resolve) => (release = resolve))
+  await fireEvent.keyDown(window, { key: 'b' })
+  // Leave Calendar and open the Absence form while the read is pending.
+  await fireEvent.keyDown(window, { key: 'w' })
+  await fireEvent.keyDown(window, { key: 'a' })
+  expect(await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeTruthy()
+
+  release()
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.queryByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeNull()
+})
+
+test.each([
+  [null, /No Time tracker is connected/],
+  [{ ...ada, needsLogin: true }, /Clockodo needs login/],
+] as [TimeTrackerStatus | null, RegExp][])(
+  'a tracker lost during the Calendar refresh says why booking did not open (#218)',
+  async (lost, message) => {
+    localStorage.setItem('tca.weekView', 'calendar')
+    const served: Served = { tracker: ada }
+    serve(served)
+    render(WeekView, { zone: 'UTC' })
+    await screen.findByRole('button', { name: 'Time entries' })
+
+    // The refresh's status read finds the tracker gone or logged out.
+    served.tracker = lost
+    await fireEvent.keyDown(window, { key: 'b' })
+    expect((await screen.findByRole('alert')).textContent).toMatch(message)
+  },
+)
+
+test.each([
+  ['no tracker', null],
+  ['a tracker that needs login', { ...ada, needsLogin: true }],
+] as [string, TimeTrackerStatus | null][])(
+  'the New Time entry command is absent with %s (#218)',
+  async (_name, tracker) => {
+    serve({ tracker })
+    render(WeekView, { zone: 'UTC' })
+    await screen.findByRole('button', { name: /W51/ })
+
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'new time entry' } })
+    expect(screen.queryByText('New Time entry')).toBeNull()
+  },
+)
+
 test('a confirmed Time entry appears before the range reload finishes', async () => {
   const served: Served = { tracker: ada, booked: manualBooked, lastUsed }
   const calls = serve(served)
