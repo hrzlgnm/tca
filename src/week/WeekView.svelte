@@ -2880,7 +2880,7 @@
     ...(tracker && !tracker.needsLogin && view !== 'calendar'
       ? [
           { label: 'Book a Time entry in Clockodo', key: 'b', run: bookManualNow },
-          { label: 'Book an Absence in Clockodo', key: 'a', icon: '✈️', run: bookAbsenceNow },
+          { label: 'Book an Absence in Clockodo', key: 'a', run: bookAbsenceNow },
         ]
       : []),
     {
