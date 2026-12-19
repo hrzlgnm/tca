@@ -1221,6 +1221,11 @@
   function bookManual(span: { start: string; end: string }, anchor: Element | null) {
     if (!tracker || tracker.needsLogin) return
     if (blockedByAbsence(span.start, span.end)) return
+    const lock = lockFor(splitWall(wallAt(span.start, zone)).day)
+    if (lock) {
+      say(`Entries before ${lock} are locked by the edit lock`)
+      return
+    }
     tracking = { target: { kind: 'manual', span }, anchor }
   }
   /** The palette/shortcut span: the selected day (else today's, else the
@@ -1402,6 +1407,16 @@
     !tracker?.needsLogin && tracker?.editLock && day < tracker.editLock ? tracker.editLock : null
   const entryLock = (entry: TimeEntryView): string | null =>
     lockFor(splitWall(wallAt(entry.start, zone)).day)
+
+  /** Lane days a new Time entry cannot start on, with the lock that refuses
+   * them (#331). The lane's surface there is not-allowed; Time entries drawn
+   * above it stay clickable for their details. */
+  const lockedLane = $derived(
+    [...laneDays].flatMap((day) => {
+      const lock = lockFor(visibleDays[day])
+      return lock ? [{ day, lock }] : []
+    }),
+  )
 
   /** Why a lane entry is read-only here, if it is (#126): shown in the
    * editor, and refused again core-side. Multi-day and type come from
@@ -2235,6 +2250,9 @@
     // A blocked day refuses the gesture itself (#128): its not-allowed
     // overlay is the cursor, and no lane drag starts under it.
     if ((event.target as Element).closest('.absence-block')) return
+    // A day before the edit lock takes no new Time entry (#331): its lane
+    // surface carries the not-allowed cursor too.
+    if ((event.target as Element).closest('.edit-lock')) return
     // A bookable span is a button of its own: its click tracks the Event,
     // never an empty-lane booking (#134 review).
     if ((event.target as Element).closest('button.untracked:not(:disabled)')) return
@@ -3704,6 +3722,14 @@
             </div>
           {/if}
         {/each}
+        {#each lockedLane as { day, lock } (day)}
+          {@const box = laneBox(cols[day], laneShare)}
+          <div
+            class="edit-lock"
+            title="Locked by the edit lock ({lock}): no new Time entries before this day"
+            style="left:{box.left}%; width:{box.width}%"
+          ></div>
+        {/each}
         {#if lanePreview}
           {@const box = laneBox(cols[lanePreview.column], laneShare)}
           <div
@@ -4748,6 +4774,20 @@
     background: repeating-linear-gradient(
       135deg,
       color-mix(in srgb, var(--muted) 9%, transparent) 0 4px,
+      transparent 4px 8px
+    );
+  }
+  /* A day before the edit lock (#331): the lane's not-allowed surface for
+   * new Time entries. Above the hatching and the bookable spans, under the
+   * Time entries, whose parts stay clickable for their details. */
+  .edit-lock {
+    position: absolute;
+    inset-block: 0;
+    z-index: 1;
+    cursor: not-allowed;
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--muted) 7%, transparent) 0 4px,
       transparent 4px 8px
     );
   }

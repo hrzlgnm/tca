@@ -363,6 +363,29 @@ test.each([
   const part = await screen.findByRole('button', { name: /Acme · Website/ })
   expect(part.classList.contains('locked')).toBe(false)
   expect(part.querySelector('[aria-label="Locked by the edit lock"]')).toBeNull()
+  expect(document.querySelector('.edit-lock')).toBeNull()
+})
+
+test('a day before the edit lock locks the lane against new Time entries', async () => {
+  serve({ tracker: { ...ada, editLock: '2026-12-15' }, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const overlay = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>('.edit-lock')
+    expect(found).not.toBeNull()
+    return found!
+  })
+  expect(overlay.title).toContain('2026-12-15')
+  expect(getComputedStyle(overlay).cursor).toBe('not-allowed')
+
+  // A press on the locked surface starts no booking.
+  await fireEvent.pointerDown(overlay, { button: 0, clientX: 10, clientY: 10, pointerId: 1 })
+  await fireEvent.pointerUp(overlay, { button: 0, clientX: 10, clientY: 10, pointerId: 1 })
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  // The Time entry drawn above it still opens its read-only details.
+  await fireEvent.click(screen.getByRole('button', { name: /Acme · Website/ }))
+  expect(await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })).toBeTruthy()
 })
 
 test('a needs-login tracker opens the editor with the login reason, not a stale lock', async () => {
