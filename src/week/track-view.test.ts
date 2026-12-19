@@ -983,6 +983,24 @@ test('b opens manual booking in the Calendar view (#218)', async () => {
   expect(await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeTruthy()
 })
 
+test('navigating during the Calendar refresh re-reads the shown week (#218)', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  const served: Served = { tracker: ada }
+  const calls = serve(served)
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: 'Time entries' })
+
+  let release!: () => void
+  served.refreshGate = new Promise<void>((resolve) => (release = resolve))
+  await fireEvent.keyDown(window, { key: 'b' })
+  // The read is in flight: move to the next week before it answers.
+  await fireEvent.keyDown(window, { key: 'l' })
+  release()
+
+  expect(await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeTruthy()
+  expect(calls.filter(([cmd]) => cmd === 'refresh_time_entries')).toHaveLength(2)
+})
+
 test.each([
   [null, /No Time tracker is connected/],
   [{ ...ada, needsLogin: true }, /Clockodo needs login/],

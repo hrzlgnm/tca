@@ -1246,12 +1246,12 @@
     }
     tracking = { target: { kind: 'manual', span }, anchor }
   }
-  /** The palette/shortcut span: the selected day (else today's, else the
-   * first shown) at the current time for one hour (#126). Offered in every
-   * view mode: booking needs no Time-entry lane to be visible (#218). */
   /** A Calendar-view booking read is in flight: repeats (key auto-repeat,
    * the command again) start no second read (#218 review). */
   let bookingManual = false
+  /** The palette/shortcut span: the selected day (else today's, else the
+   * first shown) at the current time for one hour (#126). Offered in every
+   * view mode: booking needs no Time-entry lane to be visible (#218). */
   async function bookManualNow() {
     if (view === 'calendar' && tracker && !tracker.needsLogin) {
       if (bookingManual) return
@@ -1260,15 +1260,20 @@
         // Calendar skips the periodic Clockodo refresh (#134): read the shown
         // week and the rolling edit lock before the booking gates below, as
         // resync does, so the dialog never opens on a stale cache (#218).
-        await readTracker()
-        try {
-          await refreshTimeEntries(days[0], days[6], zone)
-        } catch (err) {
-          // No dialog on an unverified cache: saying why beats booking blind.
-          fail(err)
-          return
+        // Navigating during a read moves the shown week: repeat until it stays.
+        let refreshedWeek = ''
+        while (refreshedWeek !== `${days[0]}/${days[6]}`) {
+          refreshedWeek = `${days[0]}/${days[6]}`
+          await readTracker()
+          try {
+            await refreshTimeEntries(days[0], days[6], zone)
+          } catch (err) {
+            // No dialog on an unverified cache: saying why beats booking blind.
+            fail(err)
+            return
+          }
+          await reload()
         }
-        await reload()
         // The refresh can lose the connection: say why nothing opens instead
         // of discarding the command silently (#218 review).
         if (!tracker) {
