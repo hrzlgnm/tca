@@ -116,7 +116,7 @@
     padding: 10px;
     border-radius: 14px;
     background: var(--surface);
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     box-shadow: 0 24px 60px rgb(0 0 0 / 0.28);
     max-height: calc(100vh - 24px);
     overflow-y: auto;

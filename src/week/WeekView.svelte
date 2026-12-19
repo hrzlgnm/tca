@@ -4049,7 +4049,7 @@
     gap: 2px;
     padding: 12px;
     background: var(--surface);
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 14px;
     box-shadow: 0 20px 50px rgb(0 0 0 / 0.18);
     transform-origin: top left;
@@ -4176,7 +4176,7 @@
     font-size: 12px;
     padding: 6px 10px;
     border-radius: 9px;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
   }
   .cmd:hover {
     color: var(--fg);
@@ -4791,7 +4791,7 @@
     min-height: 24px;
     margin-left: auto;
     padding: 0 6px;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 6px;
     color: var(--muted);
     font-size: 0.9em;
@@ -4838,7 +4838,7 @@
     display: inline-flex;
     gap: 2px;
     padding: 2px;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 9px;
   }
   .viewswitch button {

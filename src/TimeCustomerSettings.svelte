@@ -598,7 +598,7 @@
   select {
     min-width: 0;
     padding: 0.4rem;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 0.4rem;
     background: var(--bg);
     color: var(--fg);

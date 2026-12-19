@@ -112,7 +112,7 @@
     gap: 6px;
     width: 100%;
     padding: 6px 8px;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 8px;
     background: transparent;
     color: var(--fg);

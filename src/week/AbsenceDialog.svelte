@@ -494,7 +494,7 @@
     font: inherit;
     font-weight: 400;
     padding: 4px 6px;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 6px;
     background: var(--surface);
     color: var(--fg);
@@ -508,7 +508,7 @@
     gap: 6px;
     width: 100%;
     padding: 6px 8px;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 8px;
     background: transparent;
     color: var(--fg);
@@ -661,7 +661,7 @@
    * the accent. */
   .absence .actions button {
     padding: 5px 10px;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 8px;
     background: transparent;
     color: var(--fg);

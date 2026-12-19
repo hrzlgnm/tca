@@ -1578,7 +1578,7 @@
     box-sizing: border-box;
     width: 100%;
     padding: 6px 8px;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 8px;
     background: transparent;
     color: var(--fg);
@@ -1724,7 +1724,7 @@
     max-width: 100%;
     min-width: 0;
     overflow-wrap: anywhere;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 999px;
     padding: 2px 7px;
     font-size: 12px;
@@ -1806,7 +1806,7 @@
   .actions button {
     padding: 5px 10px;
     border-radius: 8px;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     background: transparent;
     color: var(--fg);
     font: inherit;

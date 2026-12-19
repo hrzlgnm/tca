@@ -155,7 +155,7 @@
     padding: 8px;
     box-sizing: border-box;
     background: var(--surface);
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 16px;
     box-shadow: 0 30px 80px rgb(0 0 0 / 0.35);
   }
@@ -166,7 +166,7 @@
     box-sizing: border-box;
     padding: 10px 12px 12px;
     font-size: 15px;
-    border-bottom: 1px solid var(--line2);
+    border-bottom: 1px solid var(--muted);
     margin-bottom: 6px;
   }
   ul {

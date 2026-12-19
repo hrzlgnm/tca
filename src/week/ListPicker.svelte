@@ -312,7 +312,7 @@
     gap: 8px;
     width: 100%;
     padding: 6px 8px;
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 8px;
     background: transparent;
     color: var(--fg);
@@ -322,10 +322,10 @@
     cursor: pointer;
   }
   .field:hover {
-    border-color: color-mix(in srgb, var(--accent) 40%, var(--line2));
+    border-color: color-mix(in srgb, var(--accent) 40%, var(--muted));
   }
   .field:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    outline: 2px solid var(--accent);
     outline-offset: 1px;
   }
   .dot {
@@ -356,7 +356,7 @@
     overflow-y: auto;
     list-style: none;
     background: var(--surface);
-    border: 1px solid var(--line2);
+    border: 1px solid var(--muted);
     border-radius: 10px;
     box-shadow: 0 18px 50px rgb(0 0 0 / 0.3);
   }
