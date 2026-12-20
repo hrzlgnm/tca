@@ -235,29 +235,7 @@ impl From<DavError> for SyncError {
     }
 }
 
-/// A resource as fetched from the server: its exact stored bytes and the
-/// ETag the server sent, if any.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Resource {
-    pub raw: Vec<u8>,
-    pub etag: Option<String>,
-    /// The ETag the PUT that produced this copy answered with, when
-    /// directly confirmed — a validator attributable to that write.
-    pub put_etag: Option<String>,
-    /// Whether that PUT was directly confirmed (see dav::Fetched).
-    pub confirmed: bool,
-}
-
-impl From<dav::Fetched> for Resource {
-    fn from(fetched: dav::Fetched) -> Self {
-        Self {
-            raw: fetched.raw,
-            etag: fetched.etag,
-            put_etag: fetched.put_etag,
-            confirmed: fetched.confirmed,
-        }
-    }
-}
+pub use crate::dav::Resource;
 
 /// A push's claim on one Pending change. Dropped once `settled` (its
 /// outcome recorded — an error after a write still records the attempt),
@@ -2810,7 +2788,7 @@ impl Sync {
         url: &Url,
     ) -> Result<Option<Resource>, SyncError> {
         check_origin(creds, url)?;
-        Ok(dav::get(&self.client, url, Some(&login(creds)))?.map(Resource::from))
+        Ok(dav::get(&self.client, url, Some(&login(creds)))?)
     }
 
     /// PUTs a resource and returns what the server stored: the body is
@@ -2824,7 +2802,13 @@ impl Sync {
         etag: Option<&str>,
     ) -> Result<Resource, SyncError> {
         check_origin(creds, url)?;
-        Ok(dav::put_then_get(&self.client, url, &login(creds), body, etag)?.into())
+        Ok(dav::put_then_get(
+            &self.client,
+            url,
+            &login(creds),
+            body,
+            etag,
+        )?)
     }
 
     /// PUTs a resource without reading it back and reports what the
@@ -2862,7 +2846,12 @@ impl Sync {
         body: &[u8],
     ) -> Result<Resource, SyncError> {
         check_origin(creds, url)?;
-        Ok(dav::create_then_get(&self.client, url, &login(creds), body)?.into())
+        Ok(dav::create_then_get(
+            &self.client,
+            url,
+            &login(creds),
+            body,
+        )?)
     }
 
     /// Deletes a resource and reports what the answer proved: a direct
@@ -3198,7 +3187,7 @@ fn store_fetched(
     store: &Mutex<Store>,
     calendar: CalendarId,
     path: &str,
-    found: &dav::Fetched,
+    found: &Resource,
 ) -> Result<Stored, SyncError> {
     // Ownership is rechecked under the same lock that applies the
     // response: a Create queued at this href while the GET was in
