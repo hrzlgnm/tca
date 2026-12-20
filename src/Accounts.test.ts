@@ -1513,3 +1513,30 @@ test('Remove asks first, saying the Events go and booked Time entries stay', asy
   await vi.waitFor(() => expect(calls).toContainEqual(['remove_subscription', { calendarId: 7 }]))
   await vi.waitFor(() => expect(within(subscriptions()).queryByText('Holidays')).toBeNull())
 })
+
+test('focus follows the Subscription form when Check and Subscribe settle', async () => {
+  serve({
+    list_accounts: () => [],
+    list_calendars: () => [],
+    preview_subscription: () => ({
+      url: 'https://example.org/holidays.ics',
+      kind: 'feed',
+      name: 'Holidays',
+      events: 12,
+    }),
+    add_subscription: () => ({ calendarId: 7, kind: 'feed', name: 'Holidays' }),
+  })
+  render(Accounts)
+  const region = await screen.findByRole('region', { name: 'Subscriptions' })
+  const url = within(region).getByLabelText(/calendar url/i) as HTMLInputElement
+  await fireEvent.input(url, { target: { value: 'https://example.org/holidays.ics' } })
+  const check = within(region).getByRole('button', { name: /^check$/i })
+  check.focus()
+  await fireEvent.click(check)
+  // The Check button is gone: the keyboard lands on what replaced it.
+  const subscribe = await within(region).findByRole('button', { name: /^subscribe$/i })
+  await vi.waitFor(() => expect(document.activeElement).toBe(subscribe))
+  await fireEvent.click(subscribe)
+  // Done: back to the empty URL field for the next one.
+  await vi.waitFor(() => expect(document.activeElement).toBe(url))
+})

@@ -528,6 +528,25 @@ fn remote_http_and_a_url_with_a_password_are_refused_before_any_request() {
 }
 
 #[test]
+fn a_public_caldav_collection_that_refuses_a_plain_get_is_still_detected() {
+    let source = Source::start();
+    let (_dir, store) = new_store();
+    let base = "/dav/public/team/";
+    // Some servers forbid GET on a collection yet answer its PROPFIND.
+    source.on("GET", base, reply(403, "text/plain", "forbidden"));
+    source.on(
+        "PROPFIND",
+        base,
+        reply(207, "application/xml", &collection("Team", "c1")),
+    );
+    let preview = Subscriptions::new()
+        .preview(&store, &source.url(base))
+        .unwrap();
+    assert_eq!(preview.kind.as_str(), "caldav");
+    assert_eq!(preview.name, "Team");
+}
+
+#[test]
 fn a_source_that_wants_a_login_is_sent_to_account_setup() {
     let source = Source::start();
     let (_dir, store) = new_store();

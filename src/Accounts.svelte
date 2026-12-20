@@ -90,6 +90,7 @@
   let subscriptionError = $state<Failure | null>(null)
   let subscriptionNotice = $state('')
   let subscriptionErrors = $state<Record<number, string>>({})
+  let subscriptionForm = $state<HTMLFormElement | null>(null)
   $effect(() => {
     working =
       busy ||
@@ -199,6 +200,15 @@
     } finally {
       subscriptionBusy = false
     }
+    // The disabled fieldset dropped focus, and Check may have become
+    // Subscribe: give the keyboard the next step, unless it moved on.
+    await tick()
+    const active = document.activeElement
+    if (active && active !== document.body && !subscriptionForm?.contains(active)) return
+    const next = subscriptionPreview
+      ? subscriptionForm?.querySelector<HTMLElement>('button[type="submit"]')
+      : document.getElementById('subscription-url')
+    next?.focus()
   }
 
   const checkSubscription = () =>
@@ -801,6 +811,7 @@
     {/if}
     <form
       class="setup"
+      bind:this={subscriptionForm}
       onsubmit={(e) => {
         e.preventDefault()
         if (subscriptionPreview) subscribe()

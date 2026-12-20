@@ -348,6 +348,9 @@ impl Subscriptions {
     /// feed; otherwise a Depth-0 PROPFIND looks for one CalDAV Calendar.
     fn inspect(&self, url: &Url) -> Result<Found, SubscriptionError> {
         let host = host_of(url);
+        // A refused GET still gets the probe: some servers forbid GET on a
+        // public collection yet answer its PROPFIND without a login.
+        let mut refused = false;
         let what = match dav::fetch_feed(&self.client, url, None, None) {
             Ok(FeedAnswer::Body {
                 raw,
@@ -371,7 +374,8 @@ impl Subscriptions {
             },
             Ok(FeedAnswer::NotModified) => "an empty answer".to_owned(),
             Err(DavError::Unauthorized | DavError::Forbidden) => {
-                return Err(SubscriptionError::NeedsLogin { host });
+                refused = true;
+                String::new()
             }
             Err(DavError::NotFound) => "nothing there (404)".to_owned(),
             Err(DavError::Unexpected(status)) => status,
@@ -381,6 +385,9 @@ impl Subscriptions {
             Ok(DavCollection::Calendar { name }) => Ok(Found::CalDav { name }),
             Ok(DavCollection::NotOneCalendar) => Err(SubscriptionError::NotOneCalendar { host }),
             Err(DavError::Unauthorized | DavError::Forbidden) => {
+                Err(SubscriptionError::NeedsLogin { host })
+            }
+            Ok(DavCollection::NotDav) | Err(_) if refused => {
                 Err(SubscriptionError::NeedsLogin { host })
             }
             Ok(DavCollection::NotDav) | Err(_) => {

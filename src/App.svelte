@@ -143,6 +143,8 @@
     event.preventDefault()
     // The same spot the palette's Accounts command points at.
     accountsAnchor = calendar?.querySelector('.cmd') ?? null
+    // A plain opening: no section asked for focus this time.
+    accountsFocus = null
     accountsOpen = true
   }
 
