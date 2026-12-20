@@ -30,9 +30,14 @@
     commands,
     create,
     query = $bindable(''),
+    label = 'Commands',
+    placeholder = 'Type a command, or an Event like “Lunch fri 13-14 @Café”',
     onclose,
   }: {
     commands: Command[]
+    /** What the list is, for assistive technology. */
+    label?: string
+    placeholder?: string
     /** What is typed; bound, so the view can preview it. */
     query?: string
     /** The command creating what `query` describes, if it reads as one. */
@@ -101,7 +106,7 @@
 <div
   class="palette"
   role="dialog"
-  aria-label="Commands"
+  aria-label={label}
   onintrostart={refocus}
   transition:fly={{ x: '-50%', y: -8, duration: motion(160), easing: cubicOut }}
 >
@@ -116,7 +121,7 @@
     aria-expanded="true"
     aria-controls="palette-matches"
     aria-activedescendant={matches[chosen] ? `palette-${chosen}` : undefined}
-    placeholder="Type a command, or an Event like “Lunch fri 13-14 @Café”"
+    {placeholder}
     autocomplete="off"
   />
   <!-- No key on the rows: a label is not an identity (two Calendars can

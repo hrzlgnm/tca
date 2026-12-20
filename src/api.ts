@@ -782,20 +782,20 @@ export const getDueReminders = (fromInstant: string, toInstant: string, zoneName
     toInstant,
     zoneName,
   })
-export const snoozeReminder = (
-  calendarId: number,
-  uid: string,
-  recurrenceId: string | null,
-  triggerAt: string,
-  snoozeUntil: string,
-) =>
+/** Snoozes a Reminder, in every Calendar holding its Event, by the
+ * notification's rule: five minutes, never past the start of an Event
+ * that has not started. */
+export const snoozeReminder = (reminder: ReminderView) =>
   invoke<null>('snooze_reminder', {
-    calendarId,
-    uid,
-    recurrenceId,
-    triggerAt,
-    snoozeUntil,
+    calendarId: reminder.calendarId,
+    uid: reminder.uid,
+    recurrenceId: reminder.recurrenceId,
+    triggerAt: reminder.triggerAt,
+    startAt: reminder.startAt,
   })
+/** The Reminders a tapped summary notification covered (`openReminders`
+ * names it); none once the app no longer keeps it. */
+export const summaryReminders = (id: number) => invoke<ReminderView[]>('summary_reminders', { id })
 export const dismissReminder = (
   calendarId: number,
   uid: string,
@@ -842,7 +842,7 @@ export const CoreEvent = {
   reminderFired: 'reminderFired',
   startupRemindersReady: 'startupRemindersReady',
   openOccurrence: 'openOccurrence',
-  openPalette: 'openPalette',
+  openReminders: 'openReminders',
   joinMeeting: 'joinMeeting',
   copyMeeting: 'copyMeeting',
   displayZoneChanged: 'displayZoneChanged',

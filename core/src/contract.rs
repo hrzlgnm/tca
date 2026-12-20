@@ -15,7 +15,7 @@ use std::{
     fmt,
 };
 
-use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -51,7 +51,8 @@ pub mod events {
     pub const REMINDER_FIRED: &str = "reminderFired";
     pub const STARTUP_REMINDERS_READY: &str = "startupRemindersReady";
     pub const OPEN_OCCURRENCE: &str = "openOccurrence";
-    pub const OPEN_PALETTE: &str = "openPalette";
+    /// A summary notification was tapped: its id, to ask for its Reminders.
+    pub const OPEN_REMINDERS: &str = "openReminders";
     pub const DISPLAY_ZONE_CHANGED: &str = "displayZoneChanged";
     pub const ICS_OPENED: &str = "icsOpened";
 }
@@ -247,6 +248,39 @@ pub struct OccurrenceView {
     pub conflict: bool,
     /// The Time entry booked from it, while that entry is cached.
     pub tracked_entry_id: Option<i64>,
+}
+
+/// What makes two Calendars' Reminders one: the Event's UID, the
+/// Occurrence and the trigger.
+type ReminderKey = (String, Option<String>, i64);
+
+/// The due Reminders found so far, one per [`ReminderKey`] whichever
+/// Calendars hold copies of the Event.
+struct OneCopyEach {
+    found: Vec<ReminderView>,
+    at: HashMap<ReminderKey, usize>,
+    hidden: HashSet<CalendarId>,
+}
+
+impl OneCopyEach {
+    /// Adds `view` unless its Reminder is already found; a copy in a
+    /// visible Calendar replaces one found in a hidden Calendar.
+    fn keep(&mut self, key: ReminderKey, view: ReminderView) {
+        match self.at.get(&key) {
+            Some(&at) => {
+                let hidden = &self.hidden;
+                let is_hidden =
+                    |view: &ReminderView| hidden.contains(&CalendarId::from_raw(view.calendar_id));
+                if is_hidden(&self.found[at]) && !is_hidden(&view) {
+                    self.found[at] = view;
+                }
+            }
+            None => {
+                self.at.insert(key, self.found.len());
+                self.found.push(view);
+            }
+        }
+    }
 }
 
 /// One desktop Reminder due in a wall-clock planning window.
@@ -925,8 +959,20 @@ impl ReminderSource {
             }
         }
 
-        let mut found = Vec::new();
-        let mut seen = HashSet::new();
+        let hidden: HashSet<CalendarId> = self
+            .calendars
+            .iter()
+            .filter(|calendar| calendar.hidden)
+            .map(|calendar| calendar.id)
+            .collect();
+        // One Reminder per Event, Occurrence and trigger, whichever
+        // Calendars hold copies: the copy in a visible Calendar is shown,
+        // and settling it settles them all.
+        let mut found = OneCopyEach {
+            found: Vec::new(),
+            at: HashMap::new(),
+            hidden,
+        };
         let actions = &self.actions;
         for action in actions {
             if action.action != "snooze" {
@@ -979,8 +1025,9 @@ impl ReminderSource {
                 (!action.recurrence_id.is_empty()).then(|| action.recurrence_id.clone()),
                 action.trigger_at,
             );
-            if seen.insert(key) {
-                found.push(ReminderView {
+            found.keep(
+                key,
+                ReminderView {
                     calendar_id: local.calendar.raw(),
                     uid: action.uid.clone(),
                     recurrence_id: (!action.recurrence_id.is_empty())
@@ -995,8 +1042,8 @@ impl ReminderSource {
                     start_at: span
                         .map(|(start, _)| start.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
                     end_at: span.map(|(_, end)| end.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
-                });
-            }
+                },
+            );
         }
         if let Some(projected) = &self.projected {
             // Serializing an Event costs as much as parsing it: once per
@@ -1059,31 +1106,32 @@ impl ReminderSource {
                     (!recurrence_id.is_empty()).then(|| recurrence_id.to_owned()),
                     firing.trigger_at,
                 );
-                if !seen.insert(key) {
-                    continue;
-                }
                 let at = |seconds: Option<i64>| {
                     seconds
                         .and_then(|seconds| Timestamp::from_second(seconds).ok())
                         .map(|at| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
                 };
-                found.push(ReminderView {
-                    calendar_id: firing.calendar.raw(),
-                    uid: firing.uid.clone(),
-                    recurrence_id: (!recurrence_id.is_empty()).then(|| recurrence_id.to_owned()),
-                    trigger_at: Timestamp::from_second(firing.trigger_at)
-                        .ok()
-                        .map(|at| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
-                        .unwrap_or_default(),
-                    title: firing.title.clone(),
-                    location: firing.location.clone(),
-                    meeting_url: meetings
-                        .entry((firing.calendar.raw(), firing.href.as_str()))
-                        .or_insert_with(|| meeting_url(&local.event.to_bytes()))
-                        .clone(),
-                    start_at: at(firing.start_at),
-                    end_at: at(firing.end_at),
-                });
+                found.keep(
+                    key,
+                    ReminderView {
+                        calendar_id: firing.calendar.raw(),
+                        uid: firing.uid.clone(),
+                        recurrence_id: (!recurrence_id.is_empty())
+                            .then(|| recurrence_id.to_owned()),
+                        trigger_at: Timestamp::from_second(firing.trigger_at)
+                            .ok()
+                            .map(|at| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+                            .unwrap_or_default(),
+                        title: firing.title.clone(),
+                        location: firing.location.clone(),
+                        meeting_url: meetings
+                            .entry((firing.calendar.raw(), firing.href.as_str()))
+                            .or_insert_with(|| meeting_url(&local.event.to_bytes()))
+                            .clone(),
+                        start_at: at(firing.start_at),
+                        end_at: at(firing.end_at),
+                    },
+                );
             }
         } else {
             for local in &self.events {
@@ -1146,26 +1194,28 @@ impl ReminderSource {
                         reminder.recurrence_id.clone(),
                         reminder.at.as_second(),
                     );
-                    if !seen.insert(key) {
-                        continue;
-                    }
-                    found.push(ReminderView {
-                        calendar_id: local.calendar.raw(),
-                        uid: local.event.uid().to_owned(),
-                        recurrence_id: reminder.recurrence_id.clone(),
-                        trigger_at: reminder.at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
-                        title: reminder.summary,
-                        location: local.event.location(recurrence_id),
-                        meeting_url: meeting
-                            .get_or_insert_with(|| meeting_url(&local.event.to_bytes()))
-                            .clone(),
-                        start_at: span
-                            .map(|(start, _)| start.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
-                        end_at: span.map(|(_, end)| end.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
-                    });
+                    found.keep(
+                        key,
+                        ReminderView {
+                            calendar_id: local.calendar.raw(),
+                            uid: local.event.uid().to_owned(),
+                            recurrence_id: reminder.recurrence_id.clone(),
+                            trigger_at: reminder.at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                            title: reminder.summary,
+                            location: local.event.location(recurrence_id),
+                            meeting_url: meeting
+                                .get_or_insert_with(|| meeting_url(&local.event.to_bytes()))
+                                .clone(),
+                            start_at: span
+                                .map(|(start, _)| start.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                            end_at: span
+                                .map(|(_, end)| end.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                        },
+                    );
                 }
             }
         }
+        let mut found = found.found;
         found.sort_by(|a, b| a.trigger_at.cmp(&b.trigger_at).then(a.uid.cmp(&b.uid)));
         Ok(found)
     }
@@ -1211,11 +1261,36 @@ impl ReminderSource {
     /// delivered a Snooze: settling it may record the Reminder as fired,
     /// unless the user acted again meanwhile.
     pub fn delivered_snooze(&self, reminder: &ReminderView) -> Option<i64> {
+        self.delivered_snooze_in(CalendarId::from_raw(reminder.calendar_id), reminder)
+    }
+
+    /// Records `reminder` as fired in every Calendar holding its Event,
+    /// each settling the Snooze this source read for that copy: one
+    /// Reminder was shown for them all, so a copy's own later Snooze (set
+    /// before copies were settled together) goes with it rather than
+    /// showing a second time. A Snooze or Dismiss recorded after the
+    /// snapshot is newer and stays.
+    pub fn settle(&self, store: &Store, reminder: &ReminderView) -> Result<(), ApiError> {
+        let shown = CalendarId::from_raw(reminder.calendar_id);
+        for calendar in store.calendars_holding(&reminder.uid, shown)? {
+            mark_fired_in(
+                store,
+                calendar,
+                &reminder.uid,
+                reminder.recurrence_id.as_deref(),
+                &reminder.trigger_at,
+                self.delivered_snooze_in(calendar, reminder),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn delivered_snooze_in(&self, calendar: CalendarId, reminder: &ReminderView) -> Option<i64> {
         let trigger = reminder.trigger_at.parse::<Timestamp>().ok()?.as_second();
         self.actions
             .iter()
             .find(|action| {
-                action.calendar.raw() == reminder.calendar_id
+                action.calendar == calendar
                     && action.uid == reminder.uid
                     && action.recurrence_id == reminder.recurrence_id.as_deref().unwrap_or("")
                     && action.trigger_at == trigger
@@ -1225,7 +1300,18 @@ impl ReminderSource {
     }
 }
 
-/// Snoozes one Reminder locally for five minutes or the requested deadline.
+/// When a Snooze asked for at `now` ends: five minutes later, but never
+/// past the start of an Event that has not started yet.
+pub fn snooze_deadline(start_at: Option<&str>, now: Timestamp) -> Timestamp {
+    let five = now + SignedDuration::from_mins(5);
+    match start_at.and_then(|start| start.parse::<Timestamp>().ok()) {
+        Some(start) if start > now => five.min(start),
+        _ => five,
+    }
+}
+
+/// Snoozes one Reminder locally until `snooze_until`, in every Calendar
+/// holding its Event: the copies are one Reminder.
 pub fn snooze_reminder(
     store: &Store,
     calendar_id: i64,
@@ -1241,7 +1327,7 @@ pub fn snooze_reminder(
         .parse()
         .map_err(|err| ApiError::validation(format!("bad snooze instant: {err}")))?;
     store
-        .set_reminder_action(
+        .set_reminder_action_for_copies(
             CalendarId::from_raw(calendar_id),
             uid,
             recurrence_id.unwrap_or_default(),
@@ -1265,10 +1351,27 @@ pub fn mark_reminder_fired(
     trigger_at: &str,
     delivered_snooze: Option<i64>,
 ) -> Result<(), ApiError> {
+    mark_fired_in(
+        store,
+        CalendarId::from_raw(calendar_id),
+        uid,
+        recurrence_id,
+        trigger_at,
+        delivered_snooze,
+    )
+}
+
+fn mark_fired_in(
+    store: &Store,
+    calendar: CalendarId,
+    uid: &str,
+    recurrence_id: Option<&str>,
+    trigger_at: &str,
+    delivered_snooze: Option<i64>,
+) -> Result<(), ApiError> {
     let trigger: Timestamp = trigger_at
         .parse()
         .map_err(|err| ApiError::validation(format!("bad trigger instant: {err}")))?;
-    let calendar = CalendarId::from_raw(calendar_id);
     let recurrence_id = recurrence_id.unwrap_or_default();
     if let Some(action) =
         store.reminder_action(calendar, uid, recurrence_id, trigger.as_second())?
@@ -1295,7 +1398,8 @@ pub fn mark_reminder_fired(
         .map_err(ApiError::from)
 }
 
-/// Dismisses one Reminder locally; the server VALARM stays untouched.
+/// Dismisses one Reminder locally, in every Calendar holding its Event;
+/// the server VALARM stays untouched.
 pub fn dismiss_reminder(
     store: &Store,
     calendar_id: i64,
@@ -1307,7 +1411,7 @@ pub fn dismiss_reminder(
         .parse()
         .map_err(|err| ApiError::validation(format!("bad trigger instant: {err}")))?;
     store
-        .set_reminder_action(
+        .set_reminder_action_for_copies(
             CalendarId::from_raw(calendar_id),
             uid,
             recurrence_id.unwrap_or_default(),

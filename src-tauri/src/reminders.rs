@@ -30,7 +30,9 @@ struct Identity {
 pub struct ReminderRuntime {
     next_id: Mutex<i32>,
     identities: Mutex<HashMap<i32, Identity>>,
-    summaries: Mutex<HashSet<i32>>,
+    /// The Reminders each recent summary notification covered, listed
+    /// when it is tapped (#370).
+    summaries: Mutex<HashMap<i32, Vec<ReminderView>>>,
     previous: Mutex<Timestamp>,
     retried: Mutex<HashSet<FailedReminder>>,
     ready: Mutex<bool>,
@@ -41,7 +43,7 @@ impl ReminderRuntime {
         Self {
             next_id: Mutex::new(1),
             identities: Mutex::new(HashMap::new()),
-            summaries: Mutex::new(HashSet::new()),
+            summaries: Mutex::new(HashMap::new()),
             previous: Mutex::new(Timestamp::now()),
             retried: Mutex::new(HashSet::new()),
             ready: Mutex::new(false),
@@ -76,12 +78,25 @@ impl ReminderRuntime {
         lock(&self.identities).get(&id).cloned()
     }
 
-    fn remember_summary(&self, id: i32) {
-        lock(&self.summaries).insert(id);
+    /// Keeps the newest [`SUMMARIES_KEPT`] summaries: an older one has
+    /// long been replaced in the notification area.
+    fn remember_summary(&self, id: i32, reminders: Vec<ReminderView>) {
+        let mut summaries = lock(&self.summaries);
+        summaries.insert(id, reminders);
+        while summaries.len() > SUMMARIES_KEPT {
+            let Some(&oldest) = summaries.keys().min() else {
+                break;
+            };
+            summaries.remove(&oldest);
+        }
     }
 
     fn is_summary(&self, id: i32) -> bool {
-        lock(&self.summaries).contains(&id)
+        lock(&self.summaries).contains_key(&id)
+    }
+
+    fn summary(&self, id: i32) -> Vec<ReminderView> {
+        lock(&self.summaries).get(&id).cloned().unwrap_or_default()
     }
 
     /// The window to plan next: from the end of the last plan, clamped to
@@ -155,6 +170,9 @@ fn window(
 /// syncs, clock jumps, resumes and zone changes, so no wake-up source beyond
 /// the next known trigger is needed.
 const REFRESH: Duration = Duration::from_secs(15);
+
+/// How many summary notifications can still list their Reminders.
+const SUMMARIES_KEPT: usize = 8;
 
 /// How long to sleep before the next tick: until `upcoming` when it is
 /// within `cap`, and the full `cap` otherwise. A trigger that is not after
@@ -321,32 +339,26 @@ fn plan(
         Err(_) => reminders,
     };
 
-    // The Snooze this plan delivered, if any, is settled; a Snooze or
-    // Dismiss recorded since the snapshot is newer and stays.
+    // The Snooze this plan delivered, if any, is settled, in every
+    // Calendar holding the Event; a Snooze or Dismiss recorded since the
+    // snapshot is newer and stays.
     let settle = |store: &Store, reminder: &ReminderView| {
-        let _ = contract::mark_reminder_fired(
-            store,
-            reminder.calendar_id,
-            &reminder.uid,
-            reminder.recurrence_id.as_deref(),
-            &reminder.trigger_at,
-            source.delivered_snooze(reminder),
-        );
+        let _ = source.settle(store, reminder);
     };
 
     if reminders.len() > 3 {
         let id = runtime.id();
-        runtime.remember_summary(id);
         let shown = app
             .notification()
             .builder()
             .id(id)
             .title(format!("{} Reminders", reminders.len()))
-            .body("Open the palette")
+            .body("Open to list them")
             .show()
             .is_ok();
         let mut unsettled = Vec::new();
         if shown {
+            let mut listed = Vec::new();
             for (index, reminder) in reminders.iter().enumerate() {
                 let Ok(store) = accounts.store.as_ref() else {
                     unsettled.extend(
@@ -359,8 +371,12 @@ fn plan(
                 let store = lock(store);
                 if still_eligible(&store, reminder.calendar_id) {
                     settle(&store, reminder);
+                    listed.push(reminder.clone());
                 }
             }
+            // Tapping the summary lists exactly the Reminders it settled,
+            // so each can still be opened or snoozed (#370).
+            runtime.remember_summary(id, listed);
         } else {
             unsettled.extend(
                 reminders
@@ -515,13 +531,16 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
             let Some(notification) = action.notification() else {
                 return;
             };
-            if action.action_id() == "tap" && action_runtime.is_summary(notification.id()) {
-                if let Some(window) = action_app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
+            if action_runtime.is_summary(notification.id()) {
+                if action.action_id() == "tap" {
+                    if let Some(window) = action_app.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                    // Scope only (ADR 0007): the view asks for the list.
+                    let _ = action_app.emit(contract::events::OPEN_REMINDERS, notification.id());
                 }
-                let _ = action_app.emit("openPalette", ());
                 return;
             }
             let Some(identity) = action_runtime.identity(notification.id()) else {
@@ -554,16 +573,10 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
                 "snooze" => {
                     if let Ok(store) = action_accounts.store.as_ref() {
                         let store = lock(store);
-                        let now = Timestamp::now();
-                        let five = now + jiff::SignedDuration::from_mins(5);
-                        let until = match identity
-                            .start_at
-                            .as_deref()
-                            .and_then(|start| start.parse().ok())
-                        {
-                            Some(start) if start > now => format_instant(five.min(start)),
-                            _ => format_instant(five),
-                        };
+                        let until = format_instant(contract::snooze_deadline(
+                            identity.start_at.as_deref(),
+                            Timestamp::now(),
+                        ));
                         let _ = contract::snooze_reminder(
                             &store,
                             identity.calendar_id,
@@ -646,6 +659,13 @@ pub fn get_due_reminders(
     contract::get_due_reminders(&store, &from_instant, &to_instant, &zone_name)
 }
 
+/// The Reminders a tapped summary notification covered, to list; none
+/// once it is no longer kept.
+#[tauri::command]
+pub fn summary_reminders(runtime: State<'_, Arc<ReminderRuntime>>, id: i32) -> Vec<ReminderView> {
+    runtime.summary(id)
+}
+
 #[tauri::command]
 pub fn snooze_reminder(
     accounts: State<'_, Arc<Accounts>>,
@@ -653,19 +673,24 @@ pub fn snooze_reminder(
     uid: String,
     recurrence_id: Option<String>,
     trigger_at: String,
-    snooze_until: String,
+    start_at: Option<String>,
 ) -> Result<(), ApiError> {
     let store = accounts
         .store()
         .map_err(|err| ApiError::new(ErrorKind::Internal, err.message))?;
     let store = lock(store);
+    // The notification's Snooze rule, so a listed Reminder snoozes alike.
+    let until = format_instant(contract::snooze_deadline(
+        start_at.as_deref(),
+        Timestamp::now(),
+    ));
     contract::snooze_reminder(
         &store,
         calendar_id,
         &uid,
         recurrence_id.as_deref(),
         &trigger_at,
-        &snooze_until,
+        &until,
     )
 }
 
@@ -694,6 +719,37 @@ pub fn dismiss_reminder(
 mod tests {
     use super::*;
     use tca_core::store::NewAccount;
+
+    fn listed(uid: &str) -> ReminderView {
+        ReminderView {
+            calendar_id: 1,
+            uid: uid.into(),
+            recurrence_id: None,
+            trigger_at: "2026-12-14T09:50:00Z".into(),
+            title: uid.into(),
+            location: None,
+            meeting_url: None,
+            start_at: None,
+            end_at: None,
+        }
+    }
+
+    #[test]
+    fn a_summary_lists_its_reminders_until_newer_summaries_replace_it() {
+        let runtime = ReminderRuntime::new();
+        let first = runtime.id();
+        runtime.remember_summary(first, vec![listed("a"), listed("b")]);
+        assert!(runtime.is_summary(first));
+        assert_eq!(runtime.summary(first), vec![listed("a"), listed("b")]);
+
+        for _ in 0..SUMMARIES_KEPT {
+            let id = runtime.id();
+            runtime.remember_summary(id, vec![listed("later")]);
+        }
+        assert!(!runtime.is_summary(first));
+        assert!(runtime.summary(first).is_empty());
+        assert_eq!(lock(&runtime.summaries).len(), SUMMARIES_KEPT);
+    }
 
     #[test]
     fn only_a_gone_disabled_or_removed_calendar_stops_its_reminders() {

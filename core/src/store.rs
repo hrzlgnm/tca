@@ -2652,6 +2652,57 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Every Calendar holding a live copy of the Event `uid`, `extra`
+    /// included: one Reminder shown for them all is settled in each.
+    pub fn calendars_holding(
+        &self,
+        uid: &str,
+        extra: CalendarId,
+    ) -> Result<Vec<CalendarId>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT ?2 UNION
+             SELECT calendar_id FROM resources WHERE uid = ?1 AND deleted_at IS NULL
+             ORDER BY 1",
+        )?;
+        let rows = stmt.query_map(params![uid, extra.raw()], |row| {
+            Ok(CalendarId::from_raw(row.get(0)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Records `action` for one Reminder in every Calendar holding a live
+    /// copy of its Event, and in `calendar`, in one statement: the copies
+    /// are one Reminder, so none is left behind.
+    pub fn set_reminder_action_for_copies(
+        &self,
+        calendar: CalendarId,
+        uid: &str,
+        recurrence_id: &str,
+        trigger_at: i64,
+        action: &str,
+        snooze_until: Option<i64>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO reminder_actions
+             (calendar_id, uid, recurrence_id, trigger_at, action, snooze_until)
+             SELECT copy, ?2, ?3, ?4, ?5, ?6 FROM (
+                 SELECT ?1 AS copy UNION
+                 SELECT calendar_id FROM resources WHERE uid = ?2 AND deleted_at IS NULL
+             ) WHERE true
+             ON CONFLICT (calendar_id, uid, recurrence_id, trigger_at)
+             DO UPDATE SET action = excluded.action, snooze_until = excluded.snooze_until",
+            params![
+                calendar.raw(),
+                uid,
+                recurrence_id,
+                trigger_at,
+                action,
+                snooze_until,
+            ],
+        )?;
+        Ok(())
+    }
+
     /// The recorded action for one Reminder identity, if any.
     pub fn reminder_action(
         &self,
