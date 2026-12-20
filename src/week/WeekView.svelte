@@ -3606,18 +3606,6 @@
     // before this view mounted turned the note on before we could hear it.
     // An event arriving in between wins over the fetched value.
     let syncEventSeen = false
-    const outcomeKey = (outcome: SyncOutcome) =>
-      outcome.accounts
-        .map(
-          (account) =>
-            `${account.account}:${account.calendars
-              .map(
-                (change) =>
-                  `${change.calendarId}:${change.name}:${change.change}:${change.message ?? ''}`,
-              )
-              .join(';')}`,
-        )
-        .join('~')
     const showOutcomes = (outcomes: SyncOutcome[]) => {
       const changes = outcomes.flatMap((outcome) =>
         outcome.accounts.flatMap((account) => account.calendars),
@@ -3653,8 +3641,7 @@
     let drainingOutcomes = true
     let liveDuringDrain: SyncOutcome[] = []
     const stopOutcome = onCoreEvent<SyncOutcome>(CoreEvent.syncOutcome, (outcome) => {
-      const key = outcomeKey(outcome)
-      void acknowledgeSyncOutcome(key).catch(() => {})
+      void acknowledgeSyncOutcome(outcome.id).catch(() => {})
       if (drainingOutcomes) liveDuringDrain.push(outcome)
       showOutcomes([outcome])
     })
@@ -3665,8 +3652,7 @@
       .then(() => getSyncOutcomes())
       .then((outcomes) => {
         const combined = [...outcomes, ...liveDuringDrain].filter(
-          (outcome, index, all) =>
-            all.findIndex((other) => outcomeKey(other) === outcomeKey(outcome)) === index,
+          (outcome, index, all) => all.findIndex((other) => other.id === outcome.id) === index,
         )
         liveDuringDrain = []
         drainingOutcomes = false

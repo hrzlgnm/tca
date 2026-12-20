@@ -778,8 +778,8 @@ export const getSyncActivity = () => invoke<SyncActivity>('sync_activity')
 /** Outcomes missed while the week view was not listening. */
 export const getSyncOutcomes = () => invoke<SyncOutcome[]>('sync_outcomes')
 /** Removes a live outcome from the replay queue. */
-export const acknowledgeSyncOutcome = (key: string) =>
-  invoke<null>('acknowledge_sync_outcome', { key })
+export const acknowledgeSyncOutcome = (id: number) =>
+  invoke<null>('acknowledge_sync_outcome', { id })
 
 /** Whether tca starts at login (into the tray). */
 export const getAutostart = () => invoke<boolean>('get_autostart')
@@ -916,6 +916,8 @@ export const idleSyncActivity: SyncActivity = {
 }
 
 export interface SyncOutcome {
+  /** Opaque, unique per emission; a live event and its queued copy share it. */
+  id: number
   accounts: AccountSyncReport[]
 }
 

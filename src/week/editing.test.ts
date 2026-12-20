@@ -270,6 +270,7 @@ test('a failed Calendar sync outcome uses an error toast', async () => {
   serve([], {
     sync_outcomes: () => [
       {
+        id: 0,
         accounts: [
           {
             account: 1,
