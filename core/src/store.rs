@@ -147,11 +147,12 @@ ALTER TABLE calendars ADD COLUMN color TEXT NOT NULL DEFAULT '';
 "#,
     r#"
 -- Tracking mappings: what an Event books as in the Time tracker, kept per
--- Series (`kind` 'series', `key` its UID) and per exact title (`kind`
--- 'title'). Names are labels as of the last booking; ids are the keys.
+-- Clockodo login and leading Category (ADR 0020), the Category matched
+-- ASCII case-insensitively. Names are labels as of the last booking; ids
+-- are the keys.
 CREATE TABLE tracking_mappings (
-    kind          TEXT NOT NULL CHECK (kind IN ('series', 'title')),
-    key           TEXT NOT NULL,
+    user_id       INTEGER NOT NULL,
+    category      TEXT NOT NULL COLLATE NOCASE,
     customer_id   INTEGER NOT NULL,
     customer      TEXT NOT NULL,
     project_id    INTEGER,
@@ -161,7 +162,7 @@ CREATE TABLE tracking_mappings (
     service_id    INTEGER NOT NULL,
     service       TEXT NOT NULL,
     billable      INTEGER NOT NULL,
-    PRIMARY KEY (kind, key)
+    PRIMARY KEY (user_id, category)
 );
 "#,
     r#"
@@ -517,23 +518,6 @@ ALTER TABLE calendars ADD COLUMN calendar_reminder_all_day INTEGER;
 ALTER TABLE calendars ADD COLUMN source_reminders_silenced INTEGER NOT NULL DEFAULT 0;
 "#,
 ];
-
-/// Where a Tracking mapping is filed: under a Series' UID, or under an
-/// exact Event title. Lookups try the Series first (decision #18).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MappingKey {
-    Series(String),
-    Title(String),
-}
-
-impl MappingKey {
-    fn parts(&self) -> (&'static str, &str) {
-        match self {
-            Self::Series(uid) => ("series", uid),
-            Self::Title(title) => ("title", title),
-        }
-    }
-}
 
 /// A Tracking mapping: the ids to book with, and their names as of the
 /// booking that stored it, to label it once an id is archived or gone.
@@ -1884,14 +1868,15 @@ impl Store {
         Ok(())
     }
 
-    /// Records a booking in one go: the new Time entry in the cache and
-    /// `mapping` under every key in `keys`, replacing what was there
-    /// (decision #18). Every successful booking also becomes the
+    /// Records a booking in one go: the new Time entry in the cache and,
+    /// for an Event booking, `mapping` under the connected login and the
+    /// Event's leading `category`, replacing what was there (ADR 0020).
+    /// Every successful booking also becomes the
     /// last-used Choice a manual booking starts from (#126).
     pub fn record_booking(
         &mut self,
         entry: &StoredTimeEntry,
-        keys: &[MappingKey],
+        category: Option<&str>,
         mapping: &StoredMapping,
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
@@ -1938,16 +1923,15 @@ impl Store {
                 user_id
             ],
         )?;
-        for key in keys {
-            let (kind, key) = key.parts();
+        if let (Some(user_id), Some(category)) = (user_id, category) {
             tx.execute(
                 "INSERT OR REPLACE INTO tracking_mappings
-                     (kind, key, customer_id, customer, project_id, project,
+                     (user_id, category, customer_id, customer, project_id, project,
                       subproject_id, subproject, service_id, service, billable)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
-                    kind,
-                    key,
+                    user_id,
+                    category,
                     mapping.customer_id,
                     mapping.customer,
                     mapping.project_id,
@@ -2008,16 +1992,19 @@ impl Store {
         })
     }
 
-    /// The Tracking mapping stored under `key`, if any.
-    pub fn tracking_mapping(&self, key: &MappingKey) -> Result<Option<StoredMapping>, StoreError> {
-        let (kind, key) = key.parts();
+    /// The connected login's Tracking mapping for `category`, matched
+    /// ASCII case-insensitively; none while nothing is connected.
+    pub fn tracking_mapping(&self, category: &str) -> Result<Option<StoredMapping>, StoreError> {
+        let Some(tracker) = self.time_tracker()? else {
+            return Ok(None);
+        };
         Ok(self
             .conn
             .query_row(
                 "SELECT customer_id, customer, project_id, project, subproject_id, subproject,
                         service_id, service, billable
-                 FROM tracking_mappings WHERE kind = ?1 AND key = ?2",
-                params![kind, key],
+                 FROM tracking_mappings WHERE user_id = ?1 AND category = ?2",
+                params![tracker.user_id, category],
                 choice_row,
             )
             .optional()?
@@ -5434,6 +5421,75 @@ mod tests {
             store.time_customer_colors().unwrap()[0].override_color,
             Some(0x1123456)
         );
+    }
+
+    #[test]
+    fn a_category_mapping_matches_case_insensitively_within_its_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let connect = |store: &mut Store, user_id: i64| {
+            store
+                .set_time_tracker_then::<StoreError>(
+                    &StoredTimeTracker {
+                        email: format!("{user_id}@example.org"),
+                        user_id,
+                        user_name: "Someone".into(),
+                        needs_login: false,
+                        edit_lock: None,
+                        edit_lock_dyn: None,
+                    },
+                    false,
+                    || Ok(()),
+                )
+                .unwrap();
+        };
+        let entry = |id| StoredTimeEntry {
+            id,
+            since: 1,
+            until: 2,
+            customer: "Acme".into(),
+            project: None,
+            service: "Design".into(),
+            text: None,
+            billable: false,
+            customer_id: Some(1),
+            project_id: None,
+            subproject_id: None,
+            service_id: Some(5),
+        };
+        let mapping = |customer_id| StoredMapping {
+            customer_id,
+            customer: "Acme".into(),
+            project_id: None,
+            project: None,
+            subproject_id: None,
+            subproject: None,
+            service_id: 5,
+            service: "Design".into(),
+            billable: true,
+        };
+        assert_eq!(store.tracking_mapping("Work").unwrap(), None);
+
+        connect(&mut store, 42);
+        store
+            .record_booking(&entry(1), Some("Work"), &mapping(1))
+            .unwrap();
+        assert_eq!(store.tracking_mapping("work").unwrap(), Some(mapping(1)));
+        // One Category however it is spelled: the later booking replaces it.
+        store
+            .record_booking(&entry(2), Some("WORK"), &mapping(2))
+            .unwrap();
+        assert_eq!(store.tracking_mapping("Work").unwrap(), Some(mapping(2)));
+        // A manual booking writes no mapping.
+        store.record_booking(&entry(3), None, &mapping(3)).unwrap();
+        assert_eq!(store.tracking_mapping("Work").unwrap(), Some(mapping(2)));
+
+        connect(&mut store, 43);
+        assert_eq!(store.tracking_mapping("Work").unwrap(), None);
+        connect(&mut store, 42);
+        assert_eq!(store.tracking_mapping("Work").unwrap(), Some(mapping(2)));
+        store.remove_time_tracker().unwrap();
+        assert_eq!(store.tracking_mapping("Work").unwrap(), None);
     }
 
     #[test]

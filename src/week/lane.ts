@@ -8,7 +8,7 @@
 import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
 import { absenceBlocksWork, absenceCovers } from './absence'
 import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from './layout'
-import { calendarEntry } from './trackable'
+import { trackable } from './trackable'
 
 /** The lane's share of a day that has Time entries, on its right. */
 export const LANE_SHARE = 0.36
@@ -109,24 +109,26 @@ const length = (spans: Span[]) => spans.reduce((sum, [start, end]) => sum + end 
 
 const entrySpan = (entry: TimeEntryView): Span => [Date.parse(entry.start), Date.parse(entry.end)]
 
-/** A timed, not declined Occurrence's instants: planned time. */
+/** A timed, not declined, Trackable Occurrence's instants: planned
+ * time. An untrackable one plans nothing, so its time reads as bookable
+ * (ADR 0020). */
 function planned(occurrence: OccurrenceView): Span | null {
   const { start, end } = occurrence
-  if (occurrence.allDay || occurrence.declined) return null
+  if (occurrence.allDay || occurrence.declined || !trackable(occurrence)) return null
   if (typeof start === 'string' || typeof end === 'string') return null
   return [Date.parse(start.instantUtc), Date.parse(end.instantUtc)]
 }
 
 /** Whether the lane's entries fully cover `occurrence`'s planned span,
- * alone or together (ADR 0019). An All-day or declined Occurrence is never
- * covered, nor one that is not public. */
+ * alone or together (ADR 0019). An All-day, declined or untrackable
+ * Occurrence is never covered. */
 export function covered(
   occurrence: OccurrenceView,
   entries: TimeEntryView[],
   clip?: [number, number],
 ): boolean {
   const span = planned(occurrence)
-  if (!span || !calendarEntry(occurrence).trackable()) return false
+  if (!span) return false
   // A range read clips Time entries to itself, so only the part of the
   // Occurrence inside that range can be established from them.
   const start = clip ? Math.max(span[0], clip[0]) : span[0]

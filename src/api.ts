@@ -183,14 +183,14 @@ export interface Choice {
   billable: boolean
 }
 
-/** An Event's stored Tracking mapping, with its names as last booked. */
+/** The Tracking mapping of an Event's leading Category, for the connected
+ * Clockodo login, with its names as last booked. */
 export interface Suggestion {
   choice: Choice
   customer: string
   project: string | null
   subproject: string | null
   service: string
-  via: 'series' | 'title'
 }
 
 export interface Booking {

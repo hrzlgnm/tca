@@ -135,7 +135,7 @@
   import { parseQuick } from './quick'
   import { startingReminders } from './default-reminder'
   import { CLASS_LABEL, CLASS_SYMBOL, classMark } from './event-class'
-  import { calendarEntry } from './trackable'
+  import { trackable } from './trackable'
   import ScopePrompt from './ScopePrompt.svelte'
   import ImportDialog from './ImportDialog.svelte'
   import Spinner from '../Spinner.svelte'
@@ -876,10 +876,10 @@
     const trackedTarget = tracking?.target
     if (trackedTarget?.kind === 'event') {
       const tracked = fresh.find((one) => key(one) === key(trackedTarget.occurrence))
-      // A Calendar that turns Disabled, or an Event that stops being public,
-      // takes the tracking offer away: dormant means not shown, and a
-      // non-public title must not travel to the Time tracker.
-      if (tracked?.calendarDisabled || (tracked && !calendarEntry(tracked).trackable())) {
+      // A Calendar that turns Disabled, or an Event that stops being
+      // Trackable, takes the tracking offer away: dormant means not shown,
+      // and a non-public title must not travel to the Time tracker.
+      if (tracked?.calendarDisabled || (tracked && !trackable(tracked))) {
         tracking = null
       }
     }
@@ -1594,11 +1594,11 @@
   // A non-working Absence takes the tracking offer away (#128), and so
   // does coverage: an already tracked Occurrence would only book twice.
   // `c` books from an Event; it never opens an entry (ADR 0019).
-  const trackable = (occurrence: OccurrenceView) =>
+  const offersTracking = (occurrence: OccurrenceView) =>
     view !== 'calendar' &&
     !!tracker &&
     !tracker.needsLogin &&
-    calendarEntry(occurrence).trackable() &&
+    trackable(occurrence) &&
     !occurrence.allDay &&
     !isGhost(occurrence) &&
     !isTracked(occurrence) &&
@@ -1607,7 +1607,7 @@
   /** Opens the booking dialog. `anchor` is the "not tracked" span in the
    * Time entries view, where no card is drawn to anchor at (#134). */
   async function track(occurrence: OccurrenceView, anchor?: Element) {
-    if (!trackable(occurrence)) return
+    if (!offersTracking(occurrence)) return
     if (view !== 'entries') select(occurrence)
     closePopover()
     const lock = occurrenceLock(occurrence)
@@ -1783,7 +1783,7 @@
         card.day === span.day &&
         card.start < span.end &&
         card.end > span.start &&
-        trackable(card.occurrence),
+        offersTracking(card.occurrence),
     )?.occurrence
   }
 
@@ -3087,7 +3087,7 @@
             : []),
         ]
       : []),
-    ...(selected && trackable(selected)
+    ...(selected && offersTracking(selected)
       ? [
           {
             label: `Track “${selected.title}” in Clockodo`,
@@ -4277,7 +4277,7 @@
         {#if movable(selected)}<kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length{/if}
         <kbd>Enter</kbd> edit <kbd>Del</kbd> delete
       {/if}
-      {#if trackable(selected)}
+      {#if offersTracking(selected)}
         <kbd>c</kbd> track
       {/if}
       <kbd>Esc</kbd> deselect
@@ -4378,7 +4378,7 @@
         onsave={saveEdit}
         ondelete={() => editing?.occurrence && remove(editing.occurrence)}
         onclose={closePopover}
-        ontrack={editing.occurrence && trackable(editing.occurrence)
+        ontrack={editing.occurrence && offersTracking(editing.occurrence)
           ? () => editing?.occurrence && track(editing.occurrence)
           : undefined}
         onreply={editing.occurrence?.isInvitation

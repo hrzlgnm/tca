@@ -28,7 +28,8 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
     description: null,
-    categories: [],
+    // Trackable by default: public, with a leading Category (ADR 0020).
+    categories: ['Work'],
     class: 'public',
     allDay: false,
     start: at(startUtc),

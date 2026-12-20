@@ -35,7 +35,8 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
     description: null,
-    categories: [],
+    // Trackable by default: public, with a leading Category (ADR 0020).
+    categories: ['Work'],
     class: 'public',
     allDay: false,
     start: at(startUtc),
@@ -512,7 +513,6 @@ test('a Customer hidden from the picker in an Event mapping is explained and not
       project: null,
       subproject: null,
       service: 'Meetings',
-      via: 'title',
     },
     preferences: [
       {
@@ -737,7 +737,6 @@ test('revealing hidden Customers suppresses the hidden remembered Customer warni
       project: null,
       subproject: null,
       service: 'Meetings',
-      via: 'title',
     },
     preferences: [hiddenAcme],
     bookingPickers: bookingLists,
@@ -862,7 +861,6 @@ test('a seeded Customer does not apply its Service default after choosing a repl
       project: 'Archived project',
       subproject: null,
       service: 'Meetings',
-      via: 'title',
     },
     preferences: [
       {
@@ -2358,7 +2356,6 @@ test('a multi-day Event keeps its seeded end day when booked (#126 review)', asy
       project: null,
       subproject: null,
       service: 'Meetings',
-      via: 'series',
     },
   })
   render(WeekView, { zone: 'UTC' })
@@ -2513,7 +2510,6 @@ test('a deselected remembered service is replaced by the singleton, keeping the 
       project: null,
       subproject: null,
       service: 'Retired',
-      via: 'series',
     },
   })
   render(WeekView, { zone: 'UTC' })
@@ -2624,6 +2620,50 @@ test('an Event opened from a hidden Calendar is judged covered too', async () =>
   expect(within(popover).queryByRole('button', { name: 'Track in Clockodo' })).toBeNull()
 })
 
+test('an uncategorised Event is never tracked nor offered for booking (ADR 0020)', async () => {
+  serve({
+    tracker: ada,
+    occurrences: [
+      {
+        ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
+        categories: [],
+      },
+    ],
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const card = await screen.findByRole('article', { name: /Planning/ })
+  expect(within(card).queryByTitle('Tracked in Clockodo')).toBeNull()
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('booking from an Event seeds its text from Summary and Description (ADR 0020)', async () => {
+  serve({
+    tracker: ada,
+    occurrences: [
+      {
+        ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
+        description: 'Sprint goals\nand risks',
+      },
+    ],
+    // Held, so the dialog stays on its first step with the text field.
+    pickersGate: new Promise<void>(() => {}),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await screen.findByRole('dialog', { name: /Track “Planning”/ })
+  expect(await screen.findByRole('textbox', { name: 'Description' })).toHaveProperty(
+    'value',
+    'Planning. Sprint goals and risks',
+  )
+})
+
 test('an open Event that turns private loses its marker on refresh', async () => {
   const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
   const occurrences = [planning]
@@ -2666,7 +2706,6 @@ test('an unconfirmed booking keeps the confirm line and can’t be booked again 
       project: null,
       subproject: null,
       service: 'Meetings',
-      via: 'title',
     },
     bookError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
   })
@@ -2678,7 +2717,7 @@ test('an unconfirmed booking keeps the confirm line and can’t be booked again 
   await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
 
   expect((await screen.findByRole('alert')).textContent).toContain('Clockodo did not answer')
-  expect(screen.getByText(/Mapping from same title/)).toBeTruthy()
+  expect(screen.getByText(/Mapping from Category Work/)).toBeTruthy()
   expect(screen.getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', true)
 })
 
@@ -3071,7 +3110,6 @@ test('a late Tracking suggestion keeps the stepper the user is in (#243)', async
       project: null,
       subproject: null,
       service: 'Meetings',
-      via: 'title',
     },
   })
   render(WeekView, { zone: 'UTC' })
@@ -3086,7 +3124,7 @@ test('a late Tracking suggestion keeps the stepper the user is in (#243)', async
   expect(await screen.findByRole('button', { name: /^Start/ })).toBeTruthy()
 
   release()
-  await screen.findByText(/Mapping from same title/)
+  await screen.findByText(/Mapping from Category Work/)
   // The late suggestion does not switch to the one-line confirm.
   expect(screen.getByRole('button', { name: /^Start/ })).toBeTruthy()
 })

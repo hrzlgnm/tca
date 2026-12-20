@@ -20,9 +20,9 @@ use crate::{
     contract::{
         self, AbsenceView, ApiError, ErrorKind, OccurrenceId, TimeEntrySnapshot, TimeEntryView,
     },
+    ical::{EventClass, EventResource},
     store::{
-        MappingKey, Store, StoredAbsence, StoredCustomerBookingPreference, StoredMapping,
-        StoredTimeEntry,
+        Store, StoredAbsence, StoredCustomerBookingPreference, StoredMapping, StoredTimeEntry,
     },
 };
 
@@ -88,14 +88,6 @@ pub struct Booked {
     pub entry: TimeEntryView,
 }
 
-/// Where a suggestion came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Via {
-    Series,
-    Title,
-}
-
 /// The stored Tracking mapping for an Event, with its names as of the
 /// booking that stored it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -106,7 +98,6 @@ pub struct Suggestion {
     pub project: Option<String>,
     pub subproject: Option<String>,
     pub service: String,
-    pub via: Via,
 }
 
 /// Locally configured customer defaults and booking visibility.
@@ -394,40 +385,54 @@ fn ensure_same_tracker(
     Ok(())
 }
 
-/// The Tracking mapping to pre-fill the dialog with: the Series' first,
-/// then the exact title's.
+/// Whether the Occurrence `id` names is Trackable (ADR 0020), and if so
+/// its leading Category: the first of its effective Categories, when its
+/// effective class is public. `Err` says why it is not Trackable.
+fn trackable_category(event: &EventResource, id: &OccurrenceId) -> Result<String, &'static str> {
+    // An identity the Series cannot map is read as given, never as the
+    // primary component, so an Override's class and Categories still apply.
+    let written = id
+        .recurrence_id
+        .as_deref()
+        .map(|identity| {
+            event
+                .written_recurrence_id(identity)
+                .unwrap_or_else(|| identity.to_owned())
+        })
+        .unwrap_or_default();
+    if event.class(&written) != EventClass::Public {
+        return Err("only public Events can be tracked");
+    }
+    event
+        .categories(&written)
+        .into_iter()
+        .next()
+        .ok_or("only Events with a Category can be tracked")
+}
+
+/// The Tracking mapping to pre-fill the dialog with: the connected
+/// login's for the Occurrence's leading Category. None for an Occurrence
+/// that is not Trackable, or while nothing is connected.
 pub fn suggestion(store: &Store, id: &OccurrenceId) -> Result<Option<Suggestion>, ApiError> {
     let local = contract::find_event(store, id)?;
-    let series = local.event.is_series().then(|| {
-        (
-            MappingKey::Series(local.event.uid().to_owned()),
-            Via::Series,
-        )
-    });
-    let title = local
-        .event
-        .summary()
-        .filter(|title| !title.is_empty())
-        .map(|title| (MappingKey::Title(title), Via::Title));
-    for (key, via) in series.into_iter().chain(title) {
-        if let Some(mapping) = store.tracking_mapping(&key)? {
-            return Ok(Some(Suggestion {
-                choice: Choice {
-                    customer_id: mapping.customer_id,
-                    project_id: mapping.project_id,
-                    subproject_id: mapping.subproject_id,
-                    service_id: mapping.service_id,
-                    billable: mapping.billable,
-                },
-                customer: mapping.customer,
-                project: mapping.project,
-                subproject: mapping.subproject,
-                service: mapping.service,
-                via,
-            }));
-        }
-    }
-    Ok(None)
+    let Ok(category) = trackable_category(&local.event, id) else {
+        return Ok(None);
+    };
+    Ok(store
+        .tracking_mapping(&category)?
+        .map(|mapping| Suggestion {
+            choice: Choice {
+                customer_id: mapping.customer_id,
+                project_id: mapping.project_id,
+                subproject_id: mapping.subproject_id,
+                service_id: mapping.service_id,
+                billable: mapping.billable,
+            },
+            customer: mapping.customer,
+            project: mapping.project,
+            subproject: mapping.subproject,
+            service: mapping.service,
+        }))
 }
 
 /// The Choice of the most recent successful booking — manual or from an
@@ -457,11 +462,19 @@ pub fn book(
     let _one_at_a_time = lock(&tracker.refreshing);
     let (since, until) = span_of(&booking.start, &booking.end)?;
     // An Event holds the booking together: the double-booking guard and
-    // the Tracking mapping keys. Without one (#126) neither applies.
-    let keys = match &booking.occurrence_id {
+    // the Tracking mapping's Category. Without one (#126) neither applies.
+    let category = match &booking.occurrence_id {
         Some(id) => {
             let store = lock(store);
             let local = contract::find_event(&store, id)?;
+            // Only a Trackable Event may be booked: its text and mapping
+            // travel to the Time tracker, so the rule is rechecked here, not
+            // only in the popover that offered it.
+            let category = trackable_category(&local.event, id).map_err(ApiError::validation)?;
+            // Read once, here: a CalDAV refresh can change the class or
+            // Categories while the Clockodo call runs (the sync path does not
+            // take `refreshing`), so this narrows the window without closing
+            // it.
             let overlapping =
                 store.time_entries_overlapping(since.as_second(), until.as_second())?;
             if covered(&overlapping, since.as_second(), until.as_second()) {
@@ -473,16 +486,9 @@ pub fn book(
                     ),
                 ));
             }
-            let mut keys = Vec::new();
-            if local.event.is_series() {
-                keys.push(MappingKey::Series(local.event.uid().to_owned()));
-            }
-            if let Some(title) = local.event.summary().filter(|title| !title.is_empty()) {
-                keys.push(MappingKey::Title(title));
-            }
-            keys
+            Some(category)
         }
-        None => Vec::new(),
+        None => None,
     };
     // A manual Time entry is single-day: never created into a span of
     // a day or more (#126). An Event's own overnight span books as it
@@ -570,7 +576,7 @@ pub fn book(
                  check its Time entries in Clockodo",
             ));
         }
-        store.record_booking(&entry, &keys, &mapping)
+        store.record_booking(&entry, category.as_deref(), &mapping)
     };
     if recorded.is_err() {
         // Reconnected meanwhile: adopt and the retry would run under
@@ -594,7 +600,7 @@ pub fn book(
         let to = until.checked_add(widen).unwrap_or(Timestamp::MAX);
         let _ = tracker.adopt(store, from, to);
         lock(store)
-            .record_booking(&entry, &keys, &mapping)
+            .record_booking(&entry, category.as_deref(), &mapping)
             .map_err(|_| {
                 ApiError::new(
                     ErrorKind::BookingUncertain,

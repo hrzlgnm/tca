@@ -395,8 +395,8 @@ pub async fn set_time_customer_color(
     Ok(())
 }
 
-/// The stored Tracking mapping for an Occurrence's Event: its Series'
-/// first, then its exact title's.
+/// The connected login's Tracking mapping for an Occurrence's Leading
+/// Category; none when the Occurrence is not Trackable (ADR 0020).
 #[tauri::command]
 pub async fn get_tracking_suggestion(
     app: AppHandle,

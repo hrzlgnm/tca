@@ -49,7 +49,8 @@ function event(start: string, end: string, more: Partial<OccurrenceView> = {}): 
     id: { calendarId: 1, uid: `${start}@tca`, recurrenceId: null },
     title: 'Planned',
     description: null,
-    categories: [],
+    // Trackable by default: public, with a leading Category (ADR 0020).
+    categories: ['Work'],
     class: 'public',
     allDay: false,
     start: { local: start, zoneId: 'UTC', instantUtc: start },

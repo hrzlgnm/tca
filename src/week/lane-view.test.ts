@@ -30,7 +30,8 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
     description: null,
-    categories: [],
+    // Trackable by default: public, with a leading Category (ADR 0020).
+    categories: ['Work'],
     class: 'public',
     allDay: false,
     start: at(startUtc),
@@ -783,6 +784,30 @@ test('the Time entries view draws the lane full width on every day, with hatchin
   expect(screen.getAllByText('not tracked')).toHaveLength(2)
   const tuesday = screen.getAllByRole('columnheader')[1]
   expect(within(tuesday).getByTitle('Tracked 0m, planned 1h').textContent).toContain('0m / 1h')
+})
+
+test('untrackable Events plan no time: no hatch and no planned total (ADR 0020)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    occurrences: [
+      { ...timed('Private', '2026-12-14T12:00:00Z', '2026-12-14T13:00:00Z'), class: 'private' },
+      {
+        ...timed('Uncategorised', '2026-12-15T10:00:00Z', '2026-12-15T11:00:00Z'),
+        categories: [],
+      },
+      timed('Planning', '2026-12-16T10:00:00Z', '2026-12-16T11:00:00Z'),
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Acme · Website/ })
+  // Only Wednesday's Trackable Planning hatches and plans time.
+  expect(screen.getAllByText('not tracked')).toHaveLength(1)
+  const [, tuesday, wednesday] = screen.getAllByRole('columnheader')
+  expect(within(tuesday).queryByTitle(/planned 1h/)).toBeNull()
+  expect(within(wednesday).getByTitle('Tracked 0m, planned 1h')).toBeTruthy()
 })
 
 test('a press in the Time entries view books a Time entry, never an Event (#134, #126)', async () => {

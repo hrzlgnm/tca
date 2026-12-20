@@ -63,6 +63,7 @@
     type Step,
     type TrackTarget,
   } from './track'
+  import { leadingCategory, seedText } from './trackable'
 
   let {
     anchor,
@@ -191,7 +192,11 @@
           : target.span.end,
       zone,
     ),
-    title: occurrence?.title ?? entryTarget?.entry.text ?? '',
+    // An Event seeds Summary and Description; an entry keeps its own
+    // text; a manual booking starts empty (ADR 0020).
+    title: occurrence
+      ? seedText(occurrence.title, occurrence.description)
+      : (entryTarget?.entry.text ?? ''),
   }))
   const { startWall, endWall } = seed
   // An entry's seed end-to-start is its elapsed length, not its wall
@@ -657,13 +662,13 @@
   const confirmOnly = $derived(
     !userPicked && !!(suggestion ?? lastUsed ?? entryChoice) && !changing,
   )
+  /** Where a suggestion came from: the Event's leading Category. */
+  const mappingNote = `Mapping from Category ${occurrence ? leadingCategory(occurrence) : ''}`
   /** The confirm line's note under the choice: why this service, if the
    * suggestion or last-used choice named a different one. */
   const confirmNote = $derived.by(() => {
     if (suggestion) {
-      return serviceId !== suggestion.choice.serviceId
-        ? 'Only available service'
-        : `Mapping from ${suggestion.via === 'series' ? 'this series' : 'same title'}`
+      return serviceId !== suggestion.choice.serviceId ? 'Only available service' : mappingNote
     }
     if (lastUsed && serviceId !== lastUsed.serviceId) return 'Only available service'
     return null
@@ -1332,9 +1337,7 @@
         {@render whenFields()}
         {#if suggestion}
           <p class="muted">
-            {changed
-              ? 'Updates the stored mapping'
-              : `Mapping from ${suggestion.via === 'series' ? 'this series' : 'same title'}`}
+            {changed ? 'Updates the stored mapping' : mappingNote}
           </p>
         {/if}
         {#if entryTarget?.reason && entryTarget.apply === 'create'}<p class="warn" role="note">

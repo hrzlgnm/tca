@@ -49,23 +49,24 @@ const PICKERS: [(&str, &str); 5] = [
     ("200 OK", NOTHING),
 ];
 
-/// A one-off Event in Berlin time: Dec 14, 09:00–09:15 CET.
+/// A one-off Event in Berlin time: Dec 14, 09:00–09:15 CET, in Meetings.
 const STANDUP: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:standup@tca\r\nDTSTAMP:20261201T000000Z\r\n\
 DTSTART;TZID=Europe/Berlin:20261214T090000\r\nDTEND;TZID=Europe/Berlin:20261214T091500\r\n\
-SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+CATEGORIES:Meetings\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
-/// A weekly UTC Series from Dec 15.
+/// A weekly UTC Series from Dec 15, led by Development.
 const SERIES: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:weekly@tca\r\nDTSTAMP:20261201T000000Z\r\n\
 DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\n\
-SUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+CATEGORIES:Development,Meetings\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
-/// Another one-off Event titled like the Standup, on Dec 16.
+/// Another one-off Event titled like the Standup, on Dec 16, in the same
+/// Category spelled in lower case.
 const STANDUP_AGAIN: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:standup-2@tca\r\nDTSTAMP:20261201T000000Z\r\n\
 DTSTART:20261216T080000Z\r\nDTEND:20261216T081500Z\r\n\
-SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+CATEGORIES:meetings\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
 /// Answers each request in turn with `(status, body)`, handing each raw
 /// request (headers and body) back. An Absences GET is answered out of
@@ -1188,17 +1189,29 @@ fn a_partially_covered_span_still_books() {
     assert_eq!(booked.entry.id, 900);
 }
 
+/// The Standup as a Private Event: its title must not travel to Clockodo.
+const STANDUP_PRIVATE: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:standup@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART;TZID=Europe/Berlin:20261214T090000\r\nDTEND;TZID=Europe/Berlin:20261214T091500\r\n\
+CLASS:PRIVATE\r\nCATEGORIES:Meetings\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// The Standup without a Category: not Trackable.
+const STANDUP_UNCATEGORISED: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:standup@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART;TZID=Europe/Berlin:20261214T090000\r\nDTEND;TZID=Europe/Berlin:20261214T091500\r\n\
+SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
 /// The Standup as a daily Series of two: the same Primary, now repeating.
 const STANDUP_DAILY: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:standup@tca\r\nDTSTAMP:20261201T000000Z\r\n\
 DTSTART;TZID=Europe/Berlin:20261214T090000\r\nDTEND;TZID=Europe/Berlin:20261214T091500\r\n\
-RRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+RRULE:FREQ=DAILY;COUNT=2\r\nCATEGORIES:Meetings\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
 /// The weekly Series with its rule removed: a one-off on Dec 15.
 const SERIES_UNREPEATED: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:weekly@tca\r\nDTSTAMP:20261201T000000Z\r\n\
 DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
-SUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+CATEGORIES:Development,Meetings\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
 /// Replaces an Event's server copy, as a sync bringing someone's edit would.
 fn replace_event(f: &Fixture, href: &str, raw: &str) {
@@ -1324,8 +1337,20 @@ fn a_later_occurrences_entry_does_not_cover_the_primary_when_the_recurrence_rule
     .unwrap();
 }
 
+/// The Standup's namesake, another one-off Event in `meetings`.
+fn namesake(cal: CalendarId) -> OccurrenceId {
+    OccurrenceId {
+        calendar_id: cal.raw(),
+        uid: "standup-2@tca".into(),
+        recurrence_id: None,
+    }
+}
+
+/// A booking from an Event becomes the mapping of its leading Category,
+/// shared by every Event in that Category whatever its spelling; an Event
+/// led by another Category does not see it (ADR 0020).
 #[test]
-fn a_booking_becomes_the_mapping_suggested_by_series_first_then_by_title() {
+fn a_booking_becomes_the_mapping_of_its_leading_category() {
     let weekly_created: &str = r#"{"entry":{"id":901,"billable":1}}"#;
     let f = fixture(
         [
@@ -1336,35 +1361,35 @@ fn a_booking_becomes_the_mapping_suggested_by_series_first_then_by_title() {
         ]
         .concat(),
     );
-    let namesake = OccurrenceId {
-        calendar_id: f.cal.raw(),
-        uid: "standup-2@tca".into(),
-        recurrence_id: None,
-    };
     assert_eq!(
-        tracking::suggestion(&f.store.lock().unwrap(), &namesake).unwrap(),
+        tracking::suggestion(&f.store.lock().unwrap(), &namesake(f.cal)).unwrap(),
         None
     );
 
     tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
-    // Same title, another Event: the title's mapping, names and all.
+    // `Meetings` and `meetings` are one Category: the mapping, names and
+    // all, and nothing says where it came from.
     assert_eq!(
-        json_of(tracking::suggestion(&f.store.lock().unwrap(), &namesake).unwrap()),
+        json_of(tracking::suggestion(&f.store.lock().unwrap(), &namesake(f.cal)).unwrap()),
         json!({
             "choice": {
                 "customerId": 1, "projectId": 10, "subprojectId": null,
                 "serviceId": 5, "billable": true,
             },
             "customer": "Acme", "project": "tca", "subproject": null,
-            "service": "Meetings", "via": "title",
+            "service": "Meetings",
         })
     );
 
-    // A Series Occurrence booked as Globex › Development is suggested for
-    // every Occurrence of that Series.
+    // The weekly Series is led by Development: Meetings, its second
+    // Category, does not decide.
     let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
     let weekly: OccurrenceId =
         serde_json::from_value(occurrence(&range, "Weekly", "2026-12-15")["id"].clone()).unwrap();
+    assert_eq!(
+        tracking::suggestion(&f.store.lock().unwrap(), &weekly).unwrap(),
+        None
+    );
     tracking::book(
         &f.tracker,
         &f.store,
@@ -1391,10 +1416,114 @@ fn a_booking_becomes_the_mapping_suggested_by_series_first_then_by_title() {
     let suggested = tracking::suggestion(&f.store.lock().unwrap(), &next_week)
         .unwrap()
         .unwrap();
-    assert_eq!(json_of(suggested.via), json!("series"));
     assert_eq!(
         (suggested.customer.as_str(), suggested.service.as_str()),
         ("Globex", "Development")
+    );
+    // Meetings keeps its own mapping.
+    let standup_suggested = tracking::suggestion(&f.store.lock().unwrap(), &standup(f.cal))
+        .unwrap()
+        .unwrap();
+    assert_eq!(standup_suggested.customer, "Acme");
+}
+
+/// Booking another Event in the same Category with another choice
+/// replaces the Category's mapping for every Event in it.
+#[test]
+fn a_changed_choice_overwrites_the_category_mapping() {
+    let created_again: &str = r#"{"entry":{"id":901,"billable":0}}"#;
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED)],
+            PICKERS.to_vec(),
+            vec![("200 OK", created_again)],
+        ]
+        .concat(),
+    );
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    tracking::book(
+        &f.tracker,
+        &f.store,
+        &Booking {
+            occurrence_id: Some(namesake(f.cal)),
+            choice: Choice {
+                customer_id: 2,
+                project_id: None,
+                subproject_id: None,
+                service_id: 6,
+                billable: false,
+            },
+            start: "2026-12-16T08:00:00Z".into(),
+            end: "2026-12-16T08:15:00Z".into(),
+            text: "Standup".into(),
+            zone: "UTC".into(),
+        },
+    )
+    .unwrap();
+
+    let suggested = tracking::suggestion(&f.store.lock().unwrap(), &standup(f.cal))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (suggested.customer.as_str(), suggested.service.as_str()),
+        ("Globex", "Development")
+    );
+}
+
+/// A Category mapping belongs to the Clockodo login that booked it:
+/// another login sees none, the first sees it again on reconnecting,
+/// and nothing is suggested while nothing is connected.
+#[test]
+fn category_mappings_do_not_cross_clockodo_accounts() {
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED), ("200 OK", ME_OTHER), ("200 OK", ME)],
+        ]
+        .concat(),
+    );
+    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    let suggested = || tracking::suggestion(&f.store.lock().unwrap(), &standup(f.cal)).unwrap();
+    assert!(suggested().is_some());
+
+    f.tracker
+        .connect(&f.store, "bob@example.org", "other-key")
+        .unwrap();
+    assert_eq!(suggested(), None);
+
+    f.tracker
+        .connect(&f.store, "ada@example.org", "secret-key")
+        .unwrap();
+    assert_eq!(suggested().unwrap().customer, "Acme");
+
+    f.tracker.disconnect(&f.store).unwrap();
+    assert_eq!(suggested(), None);
+}
+
+/// An Event without a Category is not Trackable: nothing is suggested,
+/// and a booking from it is refused before Clockodo is asked.
+#[test]
+fn an_uncategorised_event_is_not_booked() {
+    let f = fixture(vec![]);
+    replace_event(
+        &f,
+        "/dav/calendars/me/work/standup.ics",
+        STANDUP_UNCATEGORISED,
+    );
+
+    assert_eq!(
+        tracking::suggestion(&f.store.lock().unwrap(), &standup(f.cal)).unwrap(),
+        None
+    );
+    let (kind, message) =
+        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+    assert!(message.contains("Category"), "{message}");
+    assert!(
+        f.requests
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err()
     );
 }
 
