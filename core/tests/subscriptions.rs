@@ -4,16 +4,17 @@
 //! Subscriptions (issue #366) through the core contract, against a local
 //! HTTP server that plays the public source and records what it is asked.
 
+mod support;
+
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Read, Write},
-    net::TcpListener,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    thread,
 };
+
+use support::http::{Handle, Http, Reply as HttpReply};
 
 use jiff::Timestamp;
 use serde_json::json;
@@ -55,6 +56,7 @@ struct Source {
     replies: Arc<Mutex<HashMap<(String, String), Reply>>>,
     seen: Arc<Mutex<Vec<Seen>>>,
     hooks: Arc<Mutex<HashMap<(String, String), Hook>>>,
+    _server: Handle,
 }
 
 /// Runs while the source holds a request, before it answers.
@@ -62,48 +64,24 @@ type Hook = Arc<dyn Fn() + Send + Sync>;
 
 impl Source {
     fn start() -> Self {
-        let server = TcpListener::bind("127.0.0.1:0").unwrap();
-        let source = Source {
-            url: format!("http://{}", server.local_addr().unwrap()),
-            replies: Arc::default(),
-            seen: Arc::default(),
-            hooks: Arc::default(),
-        };
-        let this = source.clone();
-        thread::spawn(move || {
-            for conn in server.incoming() {
-                let Ok(mut conn) = conn else { continue };
-                let mut reader = BufReader::new(conn.try_clone().unwrap());
-                let mut line = String::new();
-                if reader.read_line(&mut line).is_err() {
-                    continue;
-                }
-                let mut parts = line.split_whitespace();
-                let method = parts.next().unwrap_or_default().to_owned();
-                let path = parts.next().unwrap_or_default().to_owned();
-                let mut headers = HashMap::new();
-                loop {
-                    let mut header = String::new();
-                    if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
-                        break;
-                    }
-                    if let Some((name, value)) = header.split_once(':') {
-                        headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
-                    }
-                }
-                let length: usize = headers
-                    .get("content-length")
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(0);
-                let mut body = vec![0; length];
-                let _ = reader.read_exact(&mut body);
-                this.seen.lock().unwrap().push(Seen {
+        let replies: Arc<Mutex<HashMap<(String, String), Reply>>> = Arc::default();
+        let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+        let hooks: Arc<Mutex<HashMap<(String, String), Hook>>> = Arc::default();
+        let server = Http::serve_with({
+            let replies = Arc::clone(&replies);
+            let seen = Arc::clone(&seen);
+            let hooks = Arc::clone(&hooks);
+            move |exchange| {
+                let request = exchange.request();
+                let method = request.method().to_owned();
+                let path = request.path().to_owned();
+                let headers = request.headers().clone();
+                seen.lock().unwrap().push(Seen {
                     method: method.clone(),
                     path: path.clone(),
                     headers: headers.clone(),
                 });
-                let found = this
-                    .replies
+                let found = replies
                     .lock()
                     .unwrap()
                     .get(&(method.clone(), path.clone()))
@@ -122,8 +100,7 @@ impl Source {
                 } else {
                     (found.status, found.body.clone())
                 };
-                let hook = this
-                    .hooks
+                let hook = hooks
                     .lock()
                     .unwrap()
                     .get(&(method.clone(), path.clone()))
@@ -131,19 +108,20 @@ impl Source {
                 if let Some(hook) = hook {
                     hook();
                 }
-                let mut response = format!(
-                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n",
-                    body.len()
-                );
+                let mut answer = HttpReply::new(status, body);
                 for (name, value) in &found.headers {
-                    response.push_str(&format!("{name}: {value}\r\n"));
+                    answer = answer.header(name.clone(), value.clone());
                 }
-                response.push_str("\r\n");
-                response.push_str(&body);
-                let _ = conn.write_all(response.as_bytes());
+                Some(answer)
             }
         });
-        source
+        Source {
+            url: server.url().trim_end_matches('/').to_owned(),
+            replies,
+            seen,
+            hooks,
+            _server: server,
+        }
     }
 
     fn on(&self, method: &str, path: &str, reply: Reply) {

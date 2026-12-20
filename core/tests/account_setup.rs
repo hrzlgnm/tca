@@ -4,12 +4,11 @@
 //! Account setup (decision #13) against the hermetic Radicale rig
 //! (`docker compose up -d --wait radicale`), with an in-memory keyring.
 
-use std::{
-    io::{Read, Write},
-    net::TcpListener,
-    sync::{Arc, Mutex},
-    thread,
-};
+mod support;
+
+use std::sync::{Arc, Mutex};
+
+use support::http::{Handle, Http, Reply};
 
 use keyring_core::{CredentialStore, mock};
 use tca_core::account::{AccountSetup, SetupError, SetupForm, Via};
@@ -71,23 +70,9 @@ fn listed(setup: &AccountSetup, store: &Mutex<Store>) -> Vec<StoredAccount> {
 
 /// A local DAV server answering every request with `body` as a 207
 /// multistatus, at the URL it returns. Any login is accepted.
-fn serve(body: &'static str) -> String {
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/", server.local_addr().unwrap());
-    thread::spawn(move || {
-        for conn in server.incoming() {
-            let mut conn = conn.unwrap();
-            let mut request = [0; 8192];
-            let _ = conn.read(&mut request);
-            let response = format!(
-                "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = conn.write_all(response.as_bytes());
-        }
-    });
-    url
+fn serve(body: &'static str) -> (String, Handle) {
+    let server = Http::serve_with(move |_| Some(Reply::xml(body)));
+    (server.url(), server)
 }
 
 /// A plain WebDAV server: no calendars for Events.
@@ -370,7 +355,7 @@ fn add_logs_in_at_the_previewed_url_without_discovering_again() {
 
 #[test]
 fn a_server_without_event_calendars_is_not_added() {
-    let url = serve(NO_CALENDARS);
+    let (url, _server) = serve(NO_CALENDARS);
     let (setup, _dir, store) = setup();
     assert!(matches!(
         setup.add(&store, &email_form(), &url, "pw"),
@@ -381,7 +366,7 @@ fn a_server_without_event_calendars_is_not_added() {
 
 #[test]
 fn a_url_address_with_an_email_user_name_stores_the_user_name() {
-    let url = serve(ONE_CALENDAR);
+    let (url, _server) = serve(ONE_CALENDAR);
     let (setup, _dir, store) = setup();
     let form = SetupForm {
         address: url.clone(),
@@ -397,7 +382,7 @@ fn a_url_address_with_an_email_user_name_stores_the_user_name() {
 
 #[test]
 fn the_typed_email_address_wins_over_the_user_name() {
-    let url = serve(ONE_CALENDAR);
+    let (url, _server) = serve(ONE_CALENDAR);
     let (setup, _dir, store) = setup();
     let form = SetupForm {
         address: "typed@example.org".into(),
