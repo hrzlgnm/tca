@@ -374,16 +374,22 @@ fn plan(
         let mut listed = Vec::new();
         let mut settled = Vec::new();
         let mut unsettled = Vec::new();
-        for (index, reminder) in reminders.iter().enumerate() {
-            let Ok(store) = accounts.store.as_ref() else {
-                unsettled.extend(
-                    reminders[index..]
+        let Ok(store) = accounts.store.as_ref() else {
+            return Tick {
+                next: source.upcoming(to, ahead).ok().flatten(),
+                unsettled: Some(
+                    reminders
                         .iter()
-                        .filter_map(|reminder| failed(reminder, &source)),
-                );
-                break;
+                        .filter_map(|reminder| failed(reminder, &source))
+                        .collect(),
+                ),
             };
-            let store = lock(store);
+        };
+        // Held across the checks, the settles and the dispatch, as for a
+        // single Reminder: a Calendar disabled or removed meanwhile must not
+        // still be counted in the summary.
+        let store = lock(store);
+        for reminder in &reminders {
             if !still_eligible(&store, reminder.calendar_id) {
                 continue;
             }
@@ -414,11 +420,8 @@ fn plan(
             } else {
                 // Never shown: nothing can tap it, and none was shown.
                 runtime.forget_summary(id);
-                if let Ok(store) = accounts.store.as_ref() {
-                    let store = lock(store);
-                    for (reminder, receipt) in listed.iter().zip(&settled) {
-                        undo_settle(&store, reminder, receipt);
-                    }
+                for (reminder, receipt) in listed.iter().zip(&settled) {
+                    undo_settle(&store, reminder, receipt);
                 }
                 unsettled.extend(
                     listed

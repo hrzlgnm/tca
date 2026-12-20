@@ -1460,34 +1460,44 @@ pub struct Settled {
 impl Settled {
     /// Puts back what the settle replaced: no record, or the Snooze it
     /// delivered. A Snooze or Dismiss recorded since the settle is newer
-    /// than the failed show and stays.
+    /// than the failed show and stays. A Calendar that fails does not stop
+    /// the rest; the first error is returned.
     pub fn undo(&self, store: &Store) -> Result<(), ApiError> {
+        let mut first_err = None;
         for (calendar, before) in &self.replaced {
-            let now = store.reminder_action(
-                *calendar,
+            if let Err(err) = self.undo_in(store, *calendar, before.as_ref()) {
+                first_err.get_or_insert(err);
+            }
+        }
+        first_err.map_or(Ok(()), Err)
+    }
+
+    fn undo_in(
+        &self,
+        store: &Store,
+        calendar: CalendarId,
+        before: Option<&StoredReminderAction>,
+    ) -> Result<(), ApiError> {
+        let now =
+            store.reminder_action(calendar, &self.uid, &self.recurrence_id, self.trigger_at)?;
+        if now.is_none_or(|action| action.action != "fired") {
+            return Ok(());
+        }
+        match before {
+            Some(action) => store.set_reminder_action(
+                calendar,
                 &self.uid,
                 &self.recurrence_id,
                 self.trigger_at,
-            )?;
-            if now.is_none_or(|action| action.action != "fired") {
-                continue;
-            }
-            match before {
-                Some(action) => store.set_reminder_action(
-                    *calendar,
-                    &self.uid,
-                    &self.recurrence_id,
-                    self.trigger_at,
-                    &action.action,
-                    action.snooze_until,
-                )?,
-                None => store.clear_reminder_action(
-                    *calendar,
-                    &self.uid,
-                    &self.recurrence_id,
-                    self.trigger_at,
-                )?,
-            }
+                &action.action,
+                action.snooze_until,
+            )?,
+            None => store.clear_reminder_action(
+                calendar,
+                &self.uid,
+                &self.recurrence_id,
+                self.trigger_at,
+            )?,
         }
         Ok(())
     }
