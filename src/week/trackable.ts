@@ -8,17 +8,17 @@
 
 import type { OccurrenceView } from '../api'
 
-type Classified = Pick<OccurrenceView, 'class' | 'categories'>
+type TrackingFacts = Pick<OccurrenceView, 'class' | 'categories'>
 
-/** An Occurrence's leading Category: the first in written order (the
+/** An Occurrence's Leading Category: the first in written order (the
  * read already trimmed them and dropped duplicates), or null. */
-export const leadingCategory = (occurrence: Classified): string | null =>
+export const leadingCategory = (occurrence: TrackingFacts): string | null =>
   occurrence.categories[0] ?? null
 
 /** Whether an Occurrence may be booked from: public, with a leading
  * Category. A Private or Confidential Event never reaches the Time
  * tracker, and an uncategorised one has no mapping to book by. */
-export const trackable = (occurrence: Classified): boolean =>
+export const trackable = (occurrence: TrackingFacts): boolean =>
   occurrence.class === 'public' && leadingCategory(occurrence) !== null
 
 /** Clockodo's entry-text limit (`maxLength` of an entry's `text` in its

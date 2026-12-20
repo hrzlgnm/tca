@@ -49,7 +49,7 @@ function event(start: string, end: string, more: Partial<OccurrenceView> = {}): 
     id: { calendarId: 1, uid: `${start}@tca`, recurrenceId: null },
     title: 'Planned',
     description: null,
-    // Trackable by default: public, with a leading Category (ADR 0020).
+    // Trackable by default: public, with a Leading Category (ADR 0020).
     categories: ['Work'],
     class: 'public',
     allDay: false,

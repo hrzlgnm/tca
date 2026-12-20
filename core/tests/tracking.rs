@@ -1346,7 +1346,7 @@ fn namesake(cal: CalendarId) -> OccurrenceId {
     }
 }
 
-/// A booking from an Event becomes the mapping of its leading Category,
+/// A booking from an Event becomes the mapping of its Leading Category,
 /// shared by every Event in that Category whatever its spelling; an Event
 /// led by another Category does not see it (ADR 0020).
 #[test]
@@ -1475,7 +1475,7 @@ fn a_changed_choice_overwrites_the_category_mapping() {
 /// another login sees none, the first sees it again on reconnecting,
 /// and nothing is suggested while nothing is connected.
 #[test]
-fn category_mappings_do_not_cross_clockodo_accounts() {
+fn category_mappings_do_not_cross_clockodo_logins() {
     let f = fixture(
         [
             PICKERS.to_vec(),

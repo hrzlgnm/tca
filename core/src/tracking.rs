@@ -386,7 +386,7 @@ fn ensure_same_tracker(
 }
 
 /// Whether the Occurrence `id` names is Trackable (ADR 0020), and if so
-/// its leading Category: the first of its effective Categories, when its
+/// its Leading Category: the first of its effective Categories, when its
 /// effective class is public. `Err` says why it is not Trackable.
 fn trackable_category(event: &EventResource, id: &OccurrenceId) -> Result<String, &'static str> {
     // An identity the Series cannot map is read as given, never as the
@@ -411,7 +411,7 @@ fn trackable_category(event: &EventResource, id: &OccurrenceId) -> Result<String
 }
 
 /// The Tracking mapping to pre-fill the dialog with: the connected
-/// login's for the Occurrence's leading Category. None for an Occurrence
+/// login's for the Occurrence's Leading Category. None for an Occurrence
 /// that is not Trackable, or while nothing is connected.
 pub fn suggestion(store: &Store, id: &OccurrenceId) -> Result<Option<Suggestion>, ApiError> {
     let local = contract::find_event(store, id)?;
@@ -580,17 +580,22 @@ pub fn book(
     };
     if recorded.is_err() {
         // Reconnected meanwhile: adopt and the retry would run under
-        // the new login and cache the old user's entry there — surface
-        // the uncertain outcome instead, naming the created entry.
-        if lock(store).time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
-            return Err(ApiError::new(
+        // the new login and cache the old user's entry, and file its
+        // Category mapping, there — surface the uncertain outcome
+        // instead, naming the created entry. Checked before adopting and
+        // again under the lock the retry writes in.
+        let switched = || {
+            ApiError::new(
                 ErrorKind::BookingUncertain,
                 format!(
                     "Clockodo created entry #{} but the account changed before it could be \
                      recorded locally; refresh the lane instead of booking again",
                     created.id
                 ),
-            ));
+            )
+        };
+        if lock(store).time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+            return Err(switched());
         }
         // Clockodo confirmed the entry but the local write failed:
         // resync the span into the cache and record once more — never
@@ -599,7 +604,11 @@ pub fn book(
         let from = since.checked_sub(widen).unwrap_or(Timestamp::MIN);
         let to = until.checked_add(widen).unwrap_or(Timestamp::MAX);
         let _ = tracker.adopt(store, from, to);
-        lock(store)
+        let mut store = lock(store);
+        if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+            return Err(switched());
+        }
+        store
             .record_booking(&entry, category.as_deref(), &mapping)
             .map_err(|_| {
                 ApiError::new(

@@ -147,7 +147,7 @@ ALTER TABLE calendars ADD COLUMN color TEXT NOT NULL DEFAULT '';
 "#,
     r#"
 -- Tracking mappings: what an Event books as in the Time tracker, kept per
--- Clockodo login and leading Category (ADR 0020), the Category matched
+-- Clockodo login and Leading Category (ADR 0020), the Category matched
 -- ASCII case-insensitively. Names are labels as of the last booking; ids
 -- are the keys.
 CREATE TABLE tracking_mappings (
@@ -1870,7 +1870,7 @@ impl Store {
 
     /// Records a booking in one go: the new Time entry in the cache and,
     /// for an Event booking, `mapping` under the connected login and the
-    /// Event's leading `category`, replacing what was there (ADR 0020).
+    /// Event's Leading Category `category`, replacing what was there (ADR 0020).
     /// Every successful booking also becomes the
     /// last-used Choice a manual booking starts from (#126).
     pub fn record_booking(

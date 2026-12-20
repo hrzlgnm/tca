@@ -662,7 +662,7 @@
   const confirmOnly = $derived(
     !userPicked && !!(suggestion ?? lastUsed ?? entryChoice) && !changing,
   )
-  /** Where a suggestion came from: the Event's leading Category. */
+  /** Where a suggestion came from: the Event's Leading Category. */
   const mappingNote = `Mapping from Category ${occurrence ? leadingCategory(occurrence) : ''}`
   /** The confirm line's note under the choice: why this service, if the
    * suggestion or last-used choice named a different one. */

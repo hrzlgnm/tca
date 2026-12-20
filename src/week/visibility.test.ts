@@ -39,7 +39,7 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId: numb
     id: { calendarId, uid: title, recurrenceId: null },
     title,
     description: null,
-    // Trackable by default: public, with a leading Category (ADR 0020).
+    // Trackable by default: public, with a Leading Category (ADR 0020).
     categories: ['Work'],
     class: 'public',
     allDay: false,
