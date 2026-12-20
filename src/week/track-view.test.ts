@@ -2583,6 +2583,26 @@ test('a partially covered Event still offers booking, not the entry', async () =
   expect(await screen.findByRole('dialog', { name: /Track “Planning”/ })).toBeTruthy()
 })
 
+test('a non-public Event is never tracked nor offered for booking', async () => {
+  serve({
+    tracker: ada,
+    occurrences: [
+      {
+        ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
+        class: 'private',
+      },
+    ],
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const card = await screen.findByRole('article', { name: /Planning/ })
+  expect(within(card).queryByTitle('Tracked in Clockodo')).toBeNull()
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
 test('an unconfirmed booking keeps the confirm line and can’t be booked again from it', async () => {
   serve({
     tracker: ada,

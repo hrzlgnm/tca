@@ -7,6 +7,7 @@
 
 import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
 import { absenceBlocksWork, absenceCovers } from './absence'
+import { trackableClass } from './event-class'
 import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from './layout'
 
 /** The lane's share of a day that has Time entries, on its right. */
@@ -119,10 +120,11 @@ function planned(occurrence: OccurrenceView): Span | null {
 /** The id of the Time entry that covers `occurrence`'s planned span, or
  * `null` when the lane's entries do not fully cover it. Several entries
  * may cover together: the answer is then the one covering its start.
- * An All-day or declined Occurrence is never covered. */
+ * An All-day or declined Occurrence is never covered, nor one that is not
+ * public. */
 export function coveringEntry(occurrence: OccurrenceView, entries: TimeEntryView[]): number | null {
   const span = planned(occurrence)
-  if (!span) return null
+  if (!span || !trackableClass(occurrence.class)) return null
   const [start, end] = span
   const covering = entries
     .map((entry) => ({ id: entry.id, span: entrySpan(entry) }))

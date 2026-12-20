@@ -134,7 +134,7 @@
   import Popover from './Popover.svelte'
   import { parseQuick } from './quick'
   import { startingReminders } from './default-reminder'
-  import { CLASS_LABEL, CLASS_SYMBOL, classMark } from './event-class'
+  import { CLASS_LABEL, CLASS_SYMBOL, classMark, trackableClass } from './event-class'
   import ScopePrompt from './ScopePrompt.svelte'
   import ImportDialog from './ImportDialog.svelte'
   import Spinner from '../Spinner.svelte'
@@ -1566,6 +1566,7 @@
     view !== 'calendar' &&
     !!tracker &&
     !tracker.needsLogin &&
+    trackableClass(occurrence.class) &&
     !occurrence.allDay &&
     !isGhost(occurrence) &&
     (trackedEntryOf(occurrence) !== null || !absenceBlocks(occurrence))

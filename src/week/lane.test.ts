@@ -309,6 +309,14 @@ test('several entries covering the start answer the same one in any order', () =
   expect(coveringEntry(span, [narrow, wide])).toBe(answer)
 })
 
+test('a non-public Occurrence is never covered', () => {
+  const covered = entry('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z')
+  const span = ['2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z'] as const
+  expect(coveringEntry(event(...span, { class: 'private' }), [covered])).toBeNull()
+  expect(coveringEntry(event(...span, { class: 'confidential' }), [covered])).toBeNull()
+  expect(coveringEntry(event(...span), [covered])).toBe(covered.id)
+})
+
 test('an all-day or declined Occurrence is never covered', () => {
   const covered = entry('2026-12-14T00:00:00Z', '2026-12-15T00:00:00Z')
   expect(
