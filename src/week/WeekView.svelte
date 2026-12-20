@@ -1580,8 +1580,7 @@
   }
 
   /** Whether an Occurrence's span overlaps a non-working Absence (#128):
-   * tracking is then not offered, though an entry already booked stays
-   * reachable. */
+   * tracking is then not offered. */
   const absenceBlocks = (occurrence: OccurrenceView): boolean => {
     if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string') return false
     return (
