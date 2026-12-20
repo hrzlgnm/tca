@@ -41,7 +41,7 @@ A **Calendar** the user has switched off in Accounts. It stays in the store with
 _Avoid_: Offline calendar, muted calendar, excluded calendar
 
 **Read-only Calendar**:
-A Calendar the server doesn't let the user write to, by its `current-user-privilege-set`; tca shows it and refuses every change to its Events. A **Subscription**'s Calendar is always read-only, by being one. Local display preferences (its colour, visibility or Display name) are not changes to it and stay allowed.
+A Calendar the server doesn't let the user write to, by its `current-user-privilege-set`; tca shows it and refuses every change to its Events. A **Subscription**'s Calendar is always read-only, by being one. Local preferences (its colour, visibility, Display name, Disabled state or **Calendar Reminder**) are not changes to it and stay allowed.
 _Avoid_: Locked calendar, shared calendar
 
 **Event**:

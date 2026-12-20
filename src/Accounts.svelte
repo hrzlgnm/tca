@@ -10,6 +10,11 @@
   import ListPicker from './week/ListPicker.svelte'
   import type { Choice } from './week/choice'
   import {
+    ALL_DAY_REMINDER_OFFSETS,
+    TIMED_REMINDER_OFFSETS,
+    reminderOffsetLabel,
+  } from './week/reminder-offsets'
+  import {
     addAccount,
     addSubscription,
     CALENDAR_COLORS,
@@ -74,8 +79,6 @@
     silenced: boolean
   }
   let reminderDrafts = $state<Record<number, ReminderDraft>>({})
-  const TIMED_REMINDERS = [0, 5, 10, 15, 30, 60, 1440]
-  const ALL_DAY_REMINDERS = [-540, 900, 9540]
   let address = $state('')
   let username = $state('')
   let usernameEdited = $state(false)
@@ -152,10 +155,10 @@
         }
         if (!(calendar.id in reminderDrafts)) {
           reminderDrafts[calendar.id] = {
-            timed: seedReminder(calendar.calendarReminderTimed, TIMED_REMINDERS),
-            timedCustom: seedCustom(calendar.calendarReminderTimed, TIMED_REMINDERS),
-            allDay: seedReminder(calendar.calendarReminderAllDay, ALL_DAY_REMINDERS),
-            allDayCustom: seedCustom(calendar.calendarReminderAllDay, ALL_DAY_REMINDERS),
+            timed: seedReminder(calendar.calendarReminderTimed, TIMED_REMINDER_OFFSETS),
+            timedCustom: seedCustom(calendar.calendarReminderTimed, TIMED_REMINDER_OFFSETS),
+            allDay: seedReminder(calendar.calendarReminderAllDay, ALL_DAY_REMINDER_OFFSETS),
+            allDayCustom: seedCustom(calendar.calendarReminderAllDay, ALL_DAY_REMINDER_OFFSETS),
             silenced: calendar.sourceRemindersSilenced,
           }
         }
@@ -414,36 +417,19 @@
       await refresh()
     })
 
-  /** How a Calendar Reminder offset reads in the picker, by kind. */
-  function reminderChoiceLabel(minutes: number, allDay: boolean): string {
-    if (!allDay) {
-      if (minutes === 0) return 'At start'
-      if (minutes === 60) return '1 h'
-      if (minutes === 1440) return '1 day'
-      return minutes < 0 ? `${-minutes} min after start` : `${minutes} min`
-    }
-    const days = Math.ceil(minutes / 1440) || 0
-    const clock = (((days * 1440 - minutes) % 1440) + 1440) % 1440
-    const at = `${String(Math.floor(clock / 60)).padStart(2, '0')}:${String(clock % 60).padStart(2, '0')}`
-    if (days === 0) return `On the day, ${at}`
-    if (days === 7) return `1 week before, ${at}`
-    return days > 0
-      ? `${days} ${days === 1 ? 'day' : 'days'} before, ${at}`
-      : `${-days} ${days === -1 ? 'day' : 'days'} after start, ${at}`
-  }
   const timedReminderChoices: Choice<string>[] = [
     { value: 'off', label: 'Off' },
-    ...TIMED_REMINDERS.map((minutes) => ({
+    ...TIMED_REMINDER_OFFSETS.map((minutes) => ({
       value: String(minutes),
-      label: reminderChoiceLabel(minutes, false),
+      label: reminderOffsetLabel(minutes, false),
     })),
     { value: 'custom', label: 'Custom…' },
   ]
   const allDayReminderChoices: Choice<string>[] = [
     { value: 'off', label: 'Off' },
-    ...ALL_DAY_REMINDERS.map((minutes) => ({
+    ...ALL_DAY_REMINDER_OFFSETS.map((minutes) => ({
       value: String(minutes),
-      label: reminderChoiceLabel(minutes, true),
+      label: reminderOffsetLabel(minutes, true),
     })),
     { value: 'custom', label: 'Custom…' },
   ]
@@ -806,23 +792,23 @@
               </button>
             {/if}
           </form>
-          <label class="row">
-            <input
-              type="radio"
-              name="default-calendar"
-              checked={calendar.isDefault}
-              aria-disabled={busy}
-              aria-label={`Default for new Events: ${calendar.name}`}
-              onclick={(event) => {
-                // Stay focusable and keep arrow-key movement alive:
-                // cancel the activation instead of disabling it.
-                if (busy) event.preventDefault()
-                else makeDefault(calendar)
-              }}
-            />
-            Default for new Events
-          </label>
         {/if}
+        <label class="row">
+          <input
+            type="radio"
+            name="default-calendar"
+            checked={calendar.isDefault}
+            aria-disabled={busy}
+            aria-label={`Default for new Events: ${calendar.name}`}
+            onclick={(event) => {
+              // Stay focusable and keep arrow-key movement alive:
+              // cancel the activation instead of disabling it.
+              if (busy) event.preventDefault()
+              else makeDefault(calendar)
+            }}
+          />
+          Default for new Events
+        </label>
       {:else}
         <label class="row">
           <input

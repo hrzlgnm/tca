@@ -1024,8 +1024,8 @@ impl ReminderSource {
         let calendar_reminders: HashMap<CalendarId, CalendarReminder> = self
             .calendars
             .iter()
-            .filter(|calendar| !calendar.gone && !calendar.disabled && calendar.read_only)
-            .map(|calendar| (calendar.id, calendar.calendar_reminder))
+            .filter(|calendar| !calendar.gone && !calendar.disabled)
+            .map(|calendar| (calendar.id, calendar.reminder_in_effect()))
             .collect();
 
         // One Reminder per Event, Occurrence and trigger, whichever
@@ -1462,8 +1462,7 @@ pub fn recent_reminders(
         let calendar_reminder = calendars
             .iter()
             .find(|calendar| calendar.id == action.calendar)
-            .filter(|calendar| calendar.read_only)
-            .map(|calendar| calendar.calendar_reminder)
+            .map(|calendar| calendar.reminder_in_effect())
             .unwrap_or_default();
         let fires = local
             .event
@@ -1874,35 +1873,29 @@ pub fn get_occurrence(
             .me(me)
             .is_some_and(|party| !asks_client_to_schedule(party));
     // What will actually fire: the Event's own Reminders, or its Read-only
-    // Calendar's when it has none or the source's are silenced (#375).
-    let calendar_reminder = store
-        .calendar(local.calendar)?
-        .filter(|calendar| calendar.read_only)
-        .map(|calendar| calendar.calendar_reminder)
+    // Calendar's when it has none or the source's are silenced (#375). A
+    // Disabled or Gone Calendar fires nothing at all.
+    let stored = store.calendar(local.calendar)?;
+    let active = stored
+        .as_ref()
+        .is_some_and(|calendar| !calendar.disabled && !calendar.gone);
+    let calendar_reminder = stored
+        .map(|calendar| calendar.reminder_in_effect())
         .unwrap_or_default();
     let all_day = matches!(one.occurrence.when, When::AllDay { .. });
-    let mut reminder_plan: Vec<PlannedReminder> = if calendar_reminder.silenced {
-        Vec::new()
-    } else {
+    let reminder_plan: Vec<PlannedReminder> = if active {
         local
             .event
-            .reminder_offsets(&written)
+            .reminder_plan(&written, all_day, calendar_reminder)
             .into_iter()
-            .map(|minutes| PlannedReminder {
-                minutes,
-                from_calendar: false,
+            .map(|one| PlannedReminder {
+                minutes: one.minutes,
+                from_calendar: one.from_calendar,
             })
             .collect()
+    } else {
+        Vec::new()
     };
-    if (calendar_reminder.silenced || !local.event.has_alarms())
-        && let Some(minutes) = calendar_reminder.offset_for(all_day)
-    {
-        reminder_plan.push(PlannedReminder {
-            minutes,
-            from_calendar: true,
-        });
-    }
-    reminder_plan.sort_by_key(|reminder| reminder.minutes);
     Ok(OccurrenceDetail {
         occurrence: view(&local, &one, &facts, &display),
         calendar_name: context
@@ -3513,13 +3506,10 @@ pub fn set_calendar_reminder(
         .calendar(calendar)?
         .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
     if !stored.read_only {
-        return Err(ApiError::new(
-            ErrorKind::ReadOnly,
-            format!(
-                "{} is writable, so it has a Default Reminder instead of a Calendar Reminder",
-                stored.effective_name()
-            ),
-        ));
+        return Err(ApiError::validation(format!(
+            "{} is writable, so it has a Default Reminder instead of a Calendar Reminder",
+            stored.effective_name()
+        )));
     }
     for minutes in [timed, all_day].into_iter().flatten() {
         if !(-MAX_REMINDER_MINUTES..=MAX_REMINDER_MINUTES).contains(&minutes) {

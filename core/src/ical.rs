@@ -179,6 +179,16 @@ pub struct Reminder {
     pub acknowledged: Option<Timestamp>,
 }
 
+/// One Reminder that will fire for an Occurrence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedReminder {
+    /// Minutes before the start, or relative to an All-day Occurrence's
+    /// midnight.
+    pub minutes: i64,
+    /// It comes from the Calendar, not the Event's own VALARM.
+    pub from_calendar: bool,
+}
+
 /// A Read-only Calendar's own Reminder (issue #375): a Reminder kept on this
 /// machine that the Calendar gives its Events, never written to the source.
 /// Offsets are minutes before an Occurrence's start, or relative to an
@@ -203,11 +213,6 @@ impl CalendarReminder {
     /// Whether any offset is set: the only way it can produce a firing.
     pub fn is_set(&self) -> bool {
         self.timed.is_some() || self.all_day.is_some()
-    }
-
-    /// Whether nothing is configured: the source plans exactly as before.
-    pub fn is_off(&self) -> bool {
-        !self.is_set() && !self.silenced
     }
 }
 
@@ -1121,9 +1126,41 @@ impl EventResource {
         if !calendar.is_set() {
             return found;
         }
-        found.extend(self.calendar_reminder_firings(&window, display, calendar));
+        found.extend(self.calendar_reminder_firings(&window, display, calendar, clocks));
         found.sort_by_key(|clocked| clocked.reminder.at);
         found
+    }
+
+    /// What will fire for the Occurrence `recurrence_id` names, in minutes
+    /// and in order: the Event's own Reminders, or its Calendar's when it has
+    /// none (or the source's are silenced). One rule for details and plans.
+    pub fn reminder_plan(
+        &self,
+        recurrence_id: &str,
+        all_day: bool,
+        calendar: CalendarReminder,
+    ) -> Vec<PlannedReminder> {
+        let mut plan = Vec::new();
+        if !calendar.silenced {
+            plan.extend(
+                self.reminder_offsets(recurrence_id)
+                    .into_iter()
+                    .map(|minutes| PlannedReminder {
+                        minutes,
+                        from_calendar: false,
+                    }),
+            );
+        }
+        if (calendar.silenced || !self.has_alarms())
+            && let Some(minutes) = calendar.offset_for(all_day)
+        {
+            plan.push(PlannedReminder {
+                minutes,
+                from_calendar: true,
+            });
+        }
+        plan.sort_by_key(|one| one.minutes);
+        plan
     }
 
     /// One firing per Occurrence in reach of `window`, for the Calendar
@@ -1134,6 +1171,7 @@ impl EventResource {
         window: &Range<Timestamp>,
         display: &TimeZone,
         calendar: CalendarReminder,
+        clocks: bool,
     ) -> Vec<ClockedReminder> {
         let reach = SignedDuration::from_secs(366 * 86_400);
         let span_from = window.start.saturating_sub(reach).unwrap_or(Timestamp::MIN);
@@ -1177,11 +1215,12 @@ impl EventResource {
                     (at, None)
                 }
             };
-            let inside = match wall {
-                Some(_) => (wide_from..wide_to).contains(&at.as_second()),
-                None => {
-                    (window.start.as_second()..window.end.as_second()).contains(&at.as_second())
-                }
+            // Only a projection storing wall clocks keeps them widened: a
+            // plain plan answers exactly the window it was asked for.
+            let inside = if wall.is_some() && clocks {
+                (wide_from..wide_to).contains(&at.as_second())
+            } else {
+                (window.start.as_second()..window.end.as_second()).contains(&at.as_second())
             };
             if !inside {
                 continue;
@@ -1322,14 +1361,14 @@ fn wall_of(display: &TimeZone, at: Timestamp) -> i64 {
 }
 
 /// A civil date's midnight as a wall-clock reading (seconds as if on UTC).
-fn wall_date(date: Date) -> Option<i64> {
+pub(crate) fn wall_date(date: Date) -> Option<i64> {
     date.to_zoned_datetime(TimeZone::UTC)
         .ok()
         .map(|zoned| zoned.timestamp().as_second())
 }
 
 /// A civil date-time as a wall-clock reading (seconds as if on UTC).
-fn wall_seconds(at: DateTime) -> Option<i64> {
+pub(crate) fn wall_seconds(at: DateTime) -> Option<i64> {
     at.to_zoned_datetime(TimeZone::UTC)
         .ok()
         .map(|zoned| zoned.timestamp().as_second())

@@ -1664,4 +1664,16 @@ test('Calendar Reminder choices and Off are sent', async () => {
       { calendarId: 1, timed: null, allDay: null, silenced: false },
     ]),
   )
+
+  const allDay = screen.getByLabelText('Reminder for All-day Events in Work')
+  await fireEvent.click(allDay)
+  await fireEvent.click(screen.getByRole('option', { name: '1 day before, 09:00' }))
+  await fireEvent.click(screen.getByLabelText("Silence the source's Reminders"))
+  await fireEvent.click(screen.getByRole('button', { name: 'Save Reminders for Work' }))
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_calendar_reminder',
+      { calendarId: 1, timed: null, allDay: 900, silenced: true },
+    ]),
+  )
 })

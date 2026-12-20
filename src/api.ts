@@ -473,7 +473,7 @@ export interface OccurrenceDetail {
   reminders?: number[]
   /** The Reminders that will fire for this Occurrence, already resolved by
    * the core: the Event's own, or its Read-only Calendar's. */
-  reminderPlan?: PlannedReminder[]
+  reminderPlan: PlannedReminder[]
   recurrence: RecurrenceView
   meetingUrl?: string | null
 }

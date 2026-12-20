@@ -67,6 +67,7 @@ function detailOf(occurrence: OccurrenceView, more: Partial<OccurrenceDetail> = 
     attendees: [],
     replyState: null,
     replySupported: false,
+    reminderPlan: [],
     recurrence: { editable: null, summary: 'Does not repeat' },
     ...more,
   }
@@ -4321,17 +4322,13 @@ test("a read-only Event lists the Reminders that will fire, marking its Calendar
   serve([occurrence], {
     get_occurrence: () =>
       detailOf(occurrence, {
-        reminderPlan: [
-          { minutes: 15, fromCalendar: false },
-          { minutes: 10, fromCalendar: true },
-        ],
+        reminderPlan: [{ minutes: 10, fromCalendar: true }],
       }),
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
   const popover = await openFirst('Standup')
   const list = await within(popover).findByRole('list', { name: 'Reminders' })
-  expect(within(list).getByText('15 min')).toBeTruthy()
   expect(within(list).getByText('10 min')).toBeTruthy()
   expect(within(list).getByText('from Calendar')).toBeTruthy()
   // Nothing is editable from here.

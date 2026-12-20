@@ -65,6 +65,11 @@
   import Popover from './Popover.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
   import { startingReminders } from './default-reminder'
+  import {
+    ALL_DAY_REMINDER_OFFSETS,
+    TIMED_REMINDER_OFFSETS,
+    reminderOffsetLabel,
+  } from './reminder-offsets'
   import TimeField from './TimeField.svelte'
   import { CLASS_LABEL, CLASS_SYMBOL, EVENT_CLASSES } from './event-class'
   import { spellcheck } from '../spell/spellcheck'
@@ -396,31 +401,15 @@
   // An All-day Event starts at midnight, so its Reminders are offered by
   // day and clock time: on the day, 1 day before, and 1 week before, at
   // 09:00. They stay plain offsets from that midnight in the iCalendar.
-  const allDayReminders = [-540, 900, 9540]
-  const timedReminders = [0, 5, 10, 15, 30, 60, 1440]
+  const reminderLabel = (minutes: number) => reminderOffsetLabel(minutes, allDay)
   const reminderChoices = $derived(
-    [...new Set([...(allDay ? allDayReminders : timedReminders), ...reminderOffsets])].sort(
-      (a, b) => a - b,
-    ),
+    [
+      ...new Set([
+        ...(allDay ? ALL_DAY_REMINDER_OFFSETS : TIMED_REMINDER_OFFSETS),
+        ...reminderOffsets,
+      ]),
+    ].sort((a, b) => a - b),
   )
-  const hhmm = (minutes: number) =>
-    `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
-  /** What a Reminder `minutes` before the start reads as. */
-  function reminderLabel(minutes: number): string {
-    if (allDay) {
-      const days = Math.ceil(minutes / 1440) || 0
-      const at = hhmm(days * 1440 - minutes)
-      if (days === 0) return `On the day, ${at}`
-      if (days === 7) return `1 week before, ${at}`
-      if (days > 0) return `${days} ${days === 1 ? 'day' : 'days'} before, ${at}`
-      return `${-days} ${days === -1 ? 'day' : 'days'} after start, ${at}`
-    }
-    if (minutes === 0) return 'At start'
-    if (minutes < 0) return `${-minutes} min after start`
-    if (minutes === 60) return '1 h'
-    if (minutes === 1440) return '1 day'
-    return `${minutes} min`
-  }
   const originalPass = (wall: WallTime, original: ZonedTime | string | undefined) =>
     typeof original === 'object'
       ? Math.max(0, zonedInstants(wall, zone).indexOf(original.instantUtc))
@@ -1106,10 +1095,10 @@
         </p>
       {/if}
       <p class="muted">{calendarName}</p>
-      {#if detail}
-        {#if detail.reminderPlan?.length}
+      {#if detail && !calendarWritable}
+        {#if detail.reminderPlan.length}
           <ul class="reminders-readonly" aria-label="Reminders">
-            {#each detail.reminderPlan as reminder (reminder.minutes)}
+            {#each detail.reminderPlan as reminder}
               <li class="pill chosen">
                 {reminderLabel(reminder.minutes)}
                 {#if reminder.fromCalendar}<span class="muted">from Calendar</span>{/if}
@@ -1804,10 +1793,16 @@
     align-items: center;
     gap: 6px;
   }
-  .reminders {
+  .reminders,
+  .reminders-readonly {
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
+  }
+  .reminders-readonly {
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
   .custom-reminder {
     width: 5rem;

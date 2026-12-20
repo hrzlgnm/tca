@@ -999,6 +999,16 @@ impl StoredCalendar {
             .filter(|name| !name.is_empty())
             .unwrap_or(&self.display_name)
     }
+
+    /// The Calendar Reminders that apply to its Events: only a Read-only
+    /// Calendar's (a Subscription's included) ever do.
+    pub fn reminder_in_effect(&self) -> CalendarReminder {
+        if self.read_only {
+            self.calendar_reminder
+        } else {
+            CalendarReminder::default()
+        }
+    }
 }
 
 /// Where a Calendar's sync stands: the `sync-collection` token, the last
@@ -3125,8 +3135,7 @@ impl Store {
         // alarms, or replaces them when the source's are silenced (#375).
         let calendar = self
             .calendar(local.calendar)?
-            .filter(|calendar| calendar.read_only)
-            .map(|calendar| calendar.calendar_reminder)
+            .map(|calendar| calendar.reminder_in_effect())
             .unwrap_or_default();
         let has_alarms = local.event.has_alarms();
         // Whether anything can fire: the source's alarms unless silenced,
@@ -3263,7 +3272,7 @@ impl Store {
             "UPDATE resources
                 SET reminder_known = 1, reminder_has_alarms = ?3, reminder_pending = ?4
               WHERE calendar_id = ?1 AND href = ?2",
-            params![local.calendar.0, local.href, i64::from(may_fire), pending,],
+            params![local.calendar.0, local.href, i64::from(has_alarms), pending,],
         )?;
         Ok(())
     }
@@ -4779,14 +4788,9 @@ struct OccurrenceInfo {
 /// The span and clock of one Occurrence, zone-independent for Floating and
 /// All-day times so a Display-zone change rebuilds nothing (#328).
 fn occurrence_info(one: &crate::ical::Placed, display: &TimeZone) -> Option<OccurrenceInfo> {
-    let wall_seconds = |at: jiff::civil::DateTime| {
-        at.to_zoned_datetime(TimeZone::UTC)
-            .ok()
-            .map(|zoned| zoned.timestamp().as_second())
-    };
     match one.occurrence.when {
         When::AllDay { start, end } => Some(OccurrenceInfo {
-            span: Some((wall_date(start)?, wall_date(end)?)),
+            span: Some((crate::ical::wall_date(start)?, crate::ical::wall_date(end)?)),
             wall: 2,
         }),
         // Floating times belong to no zone: their wall clock is what the
@@ -4794,7 +4798,10 @@ fn occurrence_info(one: &crate::ical::Placed, display: &TimeZone) -> Option<Occu
         When::Timed { .. } if one.zone.is_none() => {
             let (start, end) = one.local?;
             Some(OccurrenceInfo {
-                span: Some((wall_seconds(start)?, wall_seconds(end)?)),
+                span: Some((
+                    crate::ical::wall_seconds(start)?,
+                    crate::ical::wall_seconds(end)?,
+                )),
                 wall: 1,
             })
         }
@@ -4803,13 +4810,6 @@ fn occurrence_info(one: &crate::ical::Placed, display: &TimeZone) -> Option<Occu
             wall: 0,
         }),
     }
-}
-
-/// A date's midnight as a wall-clock reading (seconds as if on UTC).
-fn wall_date(date: jiff::civil::Date) -> Option<i64> {
-    date.to_zoned_datetime(TimeZone::UTC)
-        .ok()
-        .map(|zoned| zoned.timestamp().as_second())
 }
 
 /// A projected span in `display`: an instant stays, a wall clock resolves,
@@ -6612,5 +6612,105 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         assert!(store.calendar(id).unwrap().is_none());
         // Its Events, sync state and tracking links go with it.
         assert_eq!(children(&store, id), [0, 0, 0]);
+    }
+
+    #[test]
+    fn a_calendar_reminder_change_or_read_only_flip_invalidates_only_that_calendar() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let mut calendars = Vec::new();
+        for href in ["/cal/one/", "/cal/two/"] {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO calendars (account_id, href, display_name)
+                     VALUES (?1, ?2, 'Calendar')",
+                    params![account.0, href],
+                )
+                .unwrap();
+            let cal = CalendarId(store.conn.last_insert_rowid());
+            store
+                .conn
+                .execute(
+                    "INSERT INTO resources (calendar_id, href, uid, raw, reminder_known)
+                     VALUES (?1, 'e.ics', 'event@tca', x'00', 1)",
+                    [cal.0],
+                )
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO reminder_firings
+                     (calendar_id, href, uid, recurrence_id, trigger_at, title, cancelled)
+                     VALUES (?1, 'e.ics', 'event@tca', '', 0, 'Event', 0)",
+                    [cal.0],
+                )
+                .unwrap();
+            calendars.push(cal);
+        }
+        let known = |cal: CalendarId| -> i64 {
+            store
+                .conn
+                .query_row(
+                    "SELECT reminder_known FROM resources WHERE calendar_id = ?1",
+                    [cal.0],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let firings = |cal: CalendarId| -> i64 {
+            store
+                .conn
+                .query_row(
+                    "SELECT count(*) FROM reminder_firings WHERE calendar_id = ?1",
+                    [cal.0],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+
+        // A setting change re-projects just its Calendar.
+        assert!(
+            store
+                .set_calendar_reminder(
+                    calendars[0],
+                    CalendarReminder {
+                        timed: Some(15),
+                        ..CalendarReminder::default()
+                    }
+                )
+                .unwrap()
+        );
+        assert_eq!(known(calendars[0]), 0);
+        assert_eq!(firings(calendars[0]), 0);
+        assert_eq!(known(calendars[1]), 1);
+        assert_eq!(firings(calendars[1]), 1);
+
+        // A real read-only flip through discovery does the same.
+        store
+            .conn
+            .execute(
+                "UPDATE resources SET reminder_known = 1 WHERE calendar_id = ?1",
+                [calendars[0].0],
+            )
+            .unwrap();
+        store
+            .refresh_calendar(account, "/cal/one/", "Calendar", true)
+            .unwrap();
+        assert_eq!(known(calendars[0]), 0);
+
+        // An unchanged flag invalidates nothing.
+        store
+            .conn
+            .execute(
+                "UPDATE resources SET reminder_known = 1 WHERE calendar_id = ?1",
+                [calendars[0].0],
+            )
+            .unwrap();
+        store
+            .refresh_calendar(account, "/cal/one/", "Renamed", true)
+            .unwrap();
+        assert_eq!(known(calendars[0]), 1);
     }
 }

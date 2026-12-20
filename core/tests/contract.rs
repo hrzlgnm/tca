@@ -9,7 +9,7 @@ use tca_core::{
     contract::{self, ErrorKind, EventFields, NewEvent, OccurrenceId, RangeQuery, Scope},
     ical::{EventClass, Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceFrequency},
     pending,
-    store::{CalendarId, NewAccount, Store, Target},
+    store::{CalendarId, NewAccount, Store, SubscriptionKind, Target},
 };
 
 const STANDUP_HREF: &str = "/dav/calendars/me/work/standup.ics";
@@ -7023,7 +7023,7 @@ fn a_writable_calendar_has_no_calendar_reminder_and_a_read_only_flip_switches_it
     let f = fixture();
     let err =
         contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(10), None, false).unwrap_err();
-    assert_eq!(err.kind, contract::ErrorKind::ReadOnly);
+    assert_eq!(err.kind, contract::ErrorKind::Validation);
 
     let start = from_now(120);
     record(
@@ -7128,4 +7128,99 @@ fn occurrence_detail_lists_what_will_fire_and_marks_the_calendars_own() {
             from_calendar: true
         }]
     );
+}
+
+#[test]
+fn a_calendar_reminder_projects_and_expands_alike() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(10), None, false).unwrap();
+    // An unbounded daily Series with no alarm, running from long ago: the
+    // same Event can be asked about inside the projection and past it.
+    let start = from_now(-400 * 24 * 60);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:daily@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Daily\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 30)),
+    );
+    record(&f, "/dav/calendars/me/work/daily.ics", &raw);
+
+    // Near now the derived projection answers.
+    let near = minutes(from_now(0), -10);
+    assert!(plans(&around(&f, near, "UTC"), "daily@tca", near));
+    // Past the horizon it falls back to expansion: the same firing.
+    let far = minutes(from_now(400 * 24 * 60), -10);
+    assert!(plans(&around(&f, far, "UTC"), "daily@tca", far));
+}
+
+#[test]
+fn a_subscriptions_calendar_reminder_fires_for_its_events() {
+    let mut f = fixture();
+    let subscription = f
+        .store
+        .add_subscription(
+            "https://example.org/holidays.ics",
+            SubscriptionKind::Feed,
+            "Holidays",
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    contract::set_calendar_reminder(&f.store, subscription.raw(), Some(10), None, false).unwrap();
+    let start = from_now(120);
+    f.store
+        .record_server_copy(
+            subscription,
+            "/feed/holiday.ics",
+            None,
+            plain_event("holiday@tca", start, "").as_bytes(),
+        )
+        .unwrap();
+    let at = minutes(start, -10);
+    assert!(plans(&around(&f, at, "UTC"), "holiday@tca", at));
+}
+
+#[test]
+fn the_window_roll_forward_re_projects_calendar_reminders() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(10), None, false).unwrap();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/plain.ics",
+        &plain_event("plain@tca", start, ""),
+    );
+    let at = minutes(start, -10);
+    // Builds the projection window around now.
+    assert!(plans(&around(&f, at, "UTC"), "plain@tca", at));
+
+    // Age the window past its horizon, as a long-running session would:
+    // the next query must roll it forward and re-project this Calendar.
+    let Fixture {
+        _dir,
+        store,
+        cal,
+        account,
+    } = f;
+    let path = _dir.path().join("tca.db");
+    drop(store);
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE reminder_projection_state SET built_at = built_at - ?1 WHERE singleton = 1",
+            [400 * 86_400],
+        )
+        .unwrap();
+    }
+    let f = Fixture {
+        _dir,
+        store: Store::open(&path).unwrap(),
+        cal,
+        account,
+    };
+    assert!(plans(&around(&f, at, "UTC"), "plain@tca", at));
 }
