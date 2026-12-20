@@ -30,7 +30,8 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
     description: null,
-    categories: [],
+    // Trackable by default: public, with a Leading Category (ADR 0020).
+    categories: ['Work'],
     class: 'public',
     allDay: false,
     start: at(startUtc),
@@ -46,7 +47,6 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     declined: false,
     pending: false,
     conflict: false,
-    trackedEntryId: null,
   }
 }
 
@@ -786,6 +786,30 @@ test('the Time entries view draws the lane full width on every day, with hatchin
   expect(within(tuesday).getByTitle('Tracked 0m, planned 1h').textContent).toContain('0m / 1h')
 })
 
+test('a non-public Event plans no time: no hatch and no planned total (ADR 0019)', async () => {
+  localStorage.setItem('tca.weekView', 'entries')
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    occurrences: [
+      { ...timed('Private', '2026-12-15T10:00:00Z', '2026-12-15T11:00:00Z'), class: 'private' },
+      {
+        ...timed('Planning', '2026-12-16T10:00:00Z', '2026-12-16T11:00:00Z'),
+        categories: [],
+      },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('button', { name: /Acme · Website/ })
+  // Only Wednesday's public Planning hatches and plans time, with or
+  // without a Category.
+  expect(screen.getAllByText('not tracked')).toHaveLength(1)
+  const [, tuesday, wednesday] = screen.getAllByRole('columnheader')
+  expect(within(tuesday).queryByTitle(/planned 1h/)).toBeNull()
+  expect(within(wednesday).getByTitle('Tracked 0m, planned 1h')).toBeTruthy()
+})
+
 test('a press in the Time entries view books a Time entry, never an Event (#134, #126)', async () => {
   localStorage.setItem('tca.weekView', 'entries')
   const calls = serve({ tracker: ada, entries: [mockups] })
@@ -835,12 +859,7 @@ test('the Calendar view has no Event tracking actions, but keeps the tracked che
   const calls = serve({
     tracker: ada,
     entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
-    occurrences: [
-      {
-        ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
-        trackedEntryId: 1,
-      },
-    ],
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
   })
   render(WeekView, { zone: 'UTC' })
   const card = await screen.findByRole('article', { name: /Planning/ })
@@ -855,7 +874,6 @@ test('the Calendar view has no Event tracking actions, but keeps the tracked che
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Planning' })
   expect(within(popover).queryByRole('button', { name: /Track in Clockodo/ })).toBeNull()
-  expect(within(popover).queryByRole('button', { name: /show entry/ })).toBeNull()
   await fireEvent.keyDown(within(popover).getByLabelText('Title'), { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 

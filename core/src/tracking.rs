@@ -1,16 +1,13 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-//! Booking Time entries from Events (decisions #17, #18,
-//! #26, #27). Unlike Calendar edits these are awaited remote calls, not
+//! Booking Time entries (decisions #17, #18, #26, #27), and the
+//! Tracking mappings kept per Category. Unlike Calendar edits these are awaited remote calls, not
 //! Pending changes, because Clockodo's POST is not idempotent (ADR 0007).
-//! Tracking mappings and the Occurrence → Time entry links live in the
-//! local store only.
+//! Tracking mappings live in the local store only, and the tracked marker
+//! is derived from the lane's Time entries, never stored (ADR 0019).
 
-use std::{
-    collections::HashMap,
-    sync::{Mutex, MutexGuard},
-};
+use std::sync::{Mutex, MutexGuard};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -20,12 +17,9 @@ use crate::{
         ABSENCE_TYPES, NewAbsence, NewEntry, Pickers, TimeTracker, TrackerError,
         absence_blocks_work, absence_type_label, allows_sick_note, is_hour_based,
     },
-    contract::{
-        self, AbsenceView, ApiError, ErrorKind, OccurrenceId, TimeEntrySnapshot, TimeEntryView,
-    },
+    contract::{self, AbsenceView, ApiError, ErrorKind, TimeEntrySnapshot, TimeEntryView},
     store::{
-        CalendarId, MappingKey, Store, StoredAbsence, StoredCustomerBookingPreference,
-        StoredMapping, StoredTimeEntry, TrackedOccurrence,
+        Store, StoredAbsence, StoredCustomerBookingPreference, StoredMapping, StoredTimeEntry,
     },
 };
 
@@ -41,22 +35,22 @@ pub struct Choice {
     pub billable: bool,
 }
 
-/// One booking from the tracking dialog. Without an Occurrence (#126)
-/// it is a manual Time entry: same fields, no Event link, no Tracking
-/// mapping read or written.
+/// One booking from the tracking dialog: a Time entry, with the Category
+/// whose Tracking mapping it keeps, if any.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Booking {
-    pub occurrence_id: Option<OccurrenceId>,
+    /// The Category the choice is kept under as a Tracking mapping
+    /// (ADR 0020); none keeps no mapping.
+    pub category: Option<String>,
     pub choice: Choice,
-    /// RFC 3339 instants; the Event's own times unless edited.
+    /// RFC 3339 instants.
     pub start: String,
     pub end: String,
-    /// The entry's description; the Event title unless edited, empty
-    /// for a manual booking.
+    /// The entry's description.
     pub text: String,
-    /// The Display zone (`tzdata` name): day boundaries for the lock
-    /// and single-day checks are the user's days, not UTC's (#126 review).
+    /// The Display zone (`tzdata` name): day boundaries for the edit lock
+    /// and the Absence guard are the user's days, not UTC's (#126 review).
     #[serde(default = "utc_zone")]
     pub zone: String,
 }
@@ -66,8 +60,8 @@ fn utc_zone() -> String {
 }
 
 /// One edit to a booked Time entry (#126): the entry's id and its new
-/// fields. Carries no Occurrence — an edit never writes a link, a
-/// Tracking mapping or the last-used choice.
+/// fields. Carries no Category — an edit never writes a Tracking
+/// mapping or the last-used choice.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EntryEdit {
@@ -89,19 +83,10 @@ pub struct EntryEdit {
 #[serde(rename_all = "camelCase")]
 pub struct Booked {
     pub entry: TimeEntryView,
-    pub occurrence_id: Option<OccurrenceId>,
 }
 
-/// Where a suggestion came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Via {
-    Series,
-    Title,
-}
-
-/// The stored Tracking mapping for an Event, with its names as of the
-/// booking that stored it.
+/// A stored Tracking mapping, with its names as of the booking that
+/// stored it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Suggestion {
@@ -110,7 +95,6 @@ pub struct Suggestion {
     pub project: Option<String>,
     pub subproject: Option<String>,
     pub service: String,
-    pub via: Via,
 }
 
 /// Locally configured customer defaults and booking visibility.
@@ -398,44 +382,26 @@ fn ensure_same_tracker(
     Ok(())
 }
 
-/// The Tracking mapping to pre-fill the dialog with: the Series' first,
-/// then the exact title's.
-pub fn suggestion(store: &Store, id: &OccurrenceId) -> Result<Option<Suggestion>, ApiError> {
-    let local = contract::find_event(store, id)?;
-    let series = local.event.is_series().then(|| {
-        (
-            MappingKey::Series(local.event.uid().to_owned()),
-            Via::Series,
-        )
-    });
-    let title = local
-        .event
-        .summary()
-        .filter(|title| !title.is_empty())
-        .map(|title| (MappingKey::Title(title), Via::Title));
-    for (key, via) in series.into_iter().chain(title) {
-        if let Some(mapping) = store.tracking_mapping(&key)? {
-            return Ok(Some(Suggestion {
-                choice: Choice {
-                    customer_id: mapping.customer_id,
-                    project_id: mapping.project_id,
-                    subproject_id: mapping.subproject_id,
-                    service_id: mapping.service_id,
-                    billable: mapping.billable,
-                },
-                customer: mapping.customer,
-                project: mapping.project,
-                subproject: mapping.subproject,
-                service: mapping.service,
-                via,
-            }));
-        }
-    }
-    Ok(None)
+/// The Tracking mapping to pre-fill the dialog with: the connected
+/// login's for `category`; none while nothing is connected.
+pub fn suggestion(store: &Store, category: &str) -> Result<Option<Suggestion>, ApiError> {
+    Ok(store.tracking_mapping(category)?.map(|mapping| Suggestion {
+        choice: Choice {
+            customer_id: mapping.customer_id,
+            project_id: mapping.project_id,
+            subproject_id: mapping.subproject_id,
+            service_id: mapping.service_id,
+            billable: mapping.billable,
+        },
+        customer: mapping.customer,
+        project: mapping.project,
+        subproject: mapping.subproject,
+        service: mapping.service,
+    }))
 }
 
-/// The Choice of the most recent successful booking — manual or from an
-/// Event — pre-filling occurrence-free booking only (#126). Stale ids
+/// The Choice of the most recent successful booking, pre-filling a
+/// booking without a mapping (#126). Stale ids
 /// are the caller's to fall back on, as with a Tracking mapping.
 pub fn last_used_choice(store: &Store) -> Result<Option<Choice>, ApiError> {
     Ok(store.last_used_choice()?.map(|choice| Choice {
@@ -447,76 +413,22 @@ pub fn last_used_choice(store: &Store) -> Result<Option<Choice>, ApiError> {
     }))
 }
 
-/// Books one Time entry, once: from an Occurrence, or manually without
-/// one (#126). A booked Occurrence is refused (`doubleBooking`), and so
-/// is a choice Clockodo no longer offers (`staleMapping`). On success
-/// the entry joins the lane; from an Event it is linked to the
-/// Occurrence and the choice becomes its Tracking mapping, while a
-/// manual entry links to nothing and writes no mapping. Either way the
-/// choice becomes the last-used Choice.
+/// Books one Time entry, once. A choice Clockodo no longer offers is
+/// refused (`staleMapping`). On success the entry joins the lane,
+/// the choice becomes the Tracking mapping of the booking's Category, if
+/// it names one, and the last-used Choice.
 pub fn book(
     tracker: &TimeTracker,
     store: &Mutex<Store>,
     booking: &Booking,
 ) -> Result<Booked, ApiError> {
     let _one_at_a_time = lock(&tracker.refreshing);
-    // An Event holds the booking together: its link, the double-booking
-    // guard and the Tracking mapping keys. Without one (#126) none of
-    // them apply — the entry simply joins the lane unlinked.
-    let (occurrence, keys) = match &booking.occurrence_id {
-        Some(id) => {
-            let occurrence = TrackedOccurrence {
-                calendar: CalendarId::from_raw(id.calendar_id),
-                uid: id.uid.clone(),
-                recurrence_id: id.recurrence_id.clone().unwrap_or_default(),
-            };
-            let store = lock(store);
-            let local = contract::find_event(&store, id)?;
-            let tracked: HashMap<String, i64> = store
-                .tracked_occurrences()?
-                .into_iter()
-                .filter(|(tracked, _)| {
-                    tracked.calendar == occurrence.calendar && tracked.uid == occurrence.uid
-                })
-                .map(|(tracked, entry)| (tracked.recurrence_id, entry))
-                .collect();
-            if contract::tracked_entry_id(&local.event, &tracked, id.recurrence_id.as_deref())
-                .is_some()
-            {
-                return Err(ApiError::new(
-                    ErrorKind::DoubleBooking,
-                    "this Event is already tracked",
-                ));
-            }
-            let mut keys = Vec::new();
-            if local.event.is_series() {
-                keys.push(MappingKey::Series(local.event.uid().to_owned()));
-            }
-            if let Some(title) = local.event.summary().filter(|title| !title.is_empty()) {
-                keys.push(MappingKey::Title(title));
-            }
-            (Some(occurrence), keys)
-        }
-        None => (None, Vec::new()),
-    };
     let (since, until) = span_of(&booking.start, &booking.end)?;
-    // A manual Time entry is single-day: never created into a span of
-    // a day or more (#126). An Event's own overnight span books as it
-    // always has.
-    if booking.occurrence_id.is_none()
-        && spans_days(since.as_second(), until.as_second(), &booking.zone)
-    {
-        return Err(ApiError::validation(
-            "a Time entry cannot span more than a day",
-        ));
-    }
-    // A manual Time entry is single-day: never created into a span of
-    // a day or more (#126 review). An Event's overnight span books as
-    // it always has.
-    if booking.occurrence_id.is_none() && (until - since).as_secs() >= 86_400 {
-        return Err(ApiError::validation(
-            "a Time entry cannot span more than a day",
-        ));
+    // The Category only names the Tracking mapping to keep; a booking
+    // without one keeps none.
+    let category = booking.category.as_deref().map(str::trim);
+    if category == Some("") {
+        return Err(ApiError::validation("the Category must not be empty"));
     }
     // Entries before the edit lock refuse writes before any request
     // goes out (#126); the lock as last read at connect lives in the
@@ -586,21 +498,26 @@ pub fn book(
                  check its Time entries in Clockodo",
             ));
         }
-        store.record_booking(&entry, occurrence.as_ref(), &keys, &mapping)
+        store.record_booking(&entry, category, &mapping)
     };
     if recorded.is_err() {
         // Reconnected meanwhile: adopt and the retry would run under
-        // the new login and cache the old user's entry there — surface
-        // the uncertain outcome instead, naming the created entry.
-        if lock(store).time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
-            return Err(ApiError::new(
+        // the new login and cache the old user's entry, and file its
+        // Category mapping, there — surface the uncertain outcome
+        // instead, naming the created entry. Checked before adopting and
+        // again under the lock the retry writes in.
+        let switched = || {
+            ApiError::new(
                 ErrorKind::BookingUncertain,
                 format!(
                     "Clockodo created entry #{} but the account changed before it could be \
                      recorded locally; refresh the lane instead of booking again",
                     created.id
                 ),
-            ));
+            )
+        };
+        if lock(store).time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+            return Err(switched());
         }
         // Clockodo confirmed the entry but the local write failed:
         // resync the span into the cache and record once more — never
@@ -609,8 +526,12 @@ pub fn book(
         let from = since.checked_sub(widen).unwrap_or(Timestamp::MIN);
         let to = until.checked_add(widen).unwrap_or(Timestamp::MAX);
         let _ = tracker.adopt(store, from, to);
-        lock(store)
-            .record_booking(&entry, occurrence.as_ref(), &keys, &mapping)
+        let mut store = lock(store);
+        if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+            return Err(switched());
+        }
+        store
+            .record_booking(&entry, category, &mapping)
             .map_err(|_| {
                 ApiError::new(
                     ErrorKind::BookingUncertain,
@@ -625,7 +546,6 @@ pub fn book(
     let color = lock(store).effective_time_customer_color(entry.customer_id)?;
     Ok(Booked {
         entry: contract::time_entry_view(entry, i64::MIN..i64::MAX, color)?,
-        occurrence_id: booking.occurrence_id.clone(),
     })
 }
 
@@ -882,24 +802,6 @@ fn editable(entry: &StoredTimeEntry, edit_lock: Option<&str>, zone: &str) -> Res
     Ok(())
 }
 
-/// A store-tracked Occurrence in contract terms.
-fn occurrence_id_of(occurrence: TrackedOccurrence) -> OccurrenceId {
-    OccurrenceId {
-        calendar_id: occurrence.calendar.raw(),
-        uid: occurrence.uid,
-        recurrence_id: Some(occurrence.recurrence_id).filter(|rid| !rid.is_empty()),
-    }
-}
-
-/// The Occurrence tracked into `entry_id`, in contract terms.
-fn occurrence_of(store: &Store, entry_id: i64) -> Result<Option<OccurrenceId>, ApiError> {
-    Ok(store
-        .tracked_occurrences()?
-        .into_iter()
-        .find(|(_, tracked)| *tracked == entry_id)
-        .map(|(occurrence, _)| occurrence_id_of(occurrence)))
-}
-
 /// The cached entry `id`, if the lane holds it.
 fn cached(store: &Mutex<Store>, id: i64) -> Result<Option<StoredTimeEntry>, ApiError> {
     Ok(lock(store)
@@ -910,8 +812,8 @@ fn cached(store: &Mutex<Store>, id: i64) -> Result<Option<StoredTimeEntry>, ApiE
 
 /// Replaces Time entry `entry_id`'s fields in Clockodo, once (#126):
 /// the same recheck, errors and lost-answer resync as booking, but no
-/// Occurrence link, Tracking mapping or last-used choice is written —
-/// editing is not booking.
+/// Tracking mapping or last-used choice is written — editing is not
+/// booking.
 pub fn update_time_entry(
     tracker: &TimeTracker,
     store: &Mutex<Store>,
@@ -1034,11 +936,9 @@ pub fn update_time_entry(
         ));
     }
     store.record_update(&entry)?;
-    let occurrence_id = occurrence_of(&store, edit.entry_id)?;
     let color = store.effective_time_customer_color(entry.customer_id)?;
     Ok(Booked {
         entry: contract::time_entry_view(entry, i64::MIN..i64::MAX, color)?,
-        occurrence_id,
     })
 }
 
@@ -1063,7 +963,7 @@ fn matches_snapshot(
 
 /// Deletes Time entry `entry_id` from the Time tracker and the lane
 /// (#126). Multi-day and locked entries refuse here as they do edits;
-/// deleting removes any Event's tracked marker.
+/// the tracked marker is derived from the lane, so it goes with it.
 pub fn delete_time_entry(
     tracker: &TimeTracker,
     store: &Mutex<Store>,

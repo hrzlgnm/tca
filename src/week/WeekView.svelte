@@ -110,6 +110,7 @@
   import {
     LANE_SHARE,
     clearOfRuns,
+    covered,
     dayTotals,
     duration,
     laneBox,
@@ -134,6 +135,7 @@
   import { parseQuick } from './quick'
   import { startingReminders } from './default-reminder'
   import { CLASS_LABEL, CLASS_SYMBOL, classMark } from './event-class'
+  import { calendarEntry } from './trackable'
   import ScopePrompt from './ScopePrompt.svelte'
   import ImportDialog from './ImportDialog.svelte'
   import Spinner from '../Spinner.svelte'
@@ -388,10 +390,10 @@
       )
     }),
   )
-  const shownTimeEntries = $derived([
-    ...timeEntries.filter((entry) => !deletingEntries.has(entry.id)),
-    ...pendingProjections,
-  ])
+  /** Confirmed entries still in the lane: no pending projection, no entry
+   * whose deletion has started. The tracked marker reads only these. */
+  const confirmedEntries = $derived(timeEntries.filter((entry) => !deletingEntries.has(entry.id)))
+  const shownTimeEntries = $derived([...confirmedEntries, ...pendingProjections])
   /** Entries for offers and advisories (#241 review): a deletion still in
    * flight keeps covering its span, so replacement work is offered only
    * from confirmed absence. */
@@ -831,7 +833,9 @@
     setView(order[(order.indexOf(view) + 1) % order.length])
   }
 
-  /** An open popover follows a reload's read-only state; its draft stays.
+  /** An open popover follows a reload's read-only state, its class (which
+   * decides its tracking offer) and its Categories (which decide the
+   * mapping a booking keeps); its draft stays.
    * A Calendar that turns Disabled closes the popover and the tracking
    * dialog for its Occurrences outright: dormant means not shown. */
   function refreshOpen(fresh: OccurrenceView[]) {
@@ -846,7 +850,9 @@
         closePopover()
       } else if (
         now &&
-        (now.isInvitation !== open.isInvitation ||
+        (now.class !== open.class ||
+          now.categories.join('\u0000') !== open.categories.join('\u0000') ||
+          now.isInvitation !== open.isInvitation ||
           now.readOnly !== open.readOnly ||
           now.calendarReadOnly !== open.calendarReadOnly)
       ) {
@@ -854,18 +860,36 @@
           ...current,
           occurrence: {
             ...open,
+            class: now.class,
+            categories: now.categories,
             isInvitation: now.isInvitation,
             readOnly: now.readOnly,
             calendarReadOnly: now.calendarReadOnly,
             calendarDisabled: now.calendarDisabled,
           },
+          // The badge and the class picker read the class from the details
+          // and the draft; the popover keeps a class the user has picked.
+          detail: current.detail && {
+            ...current.detail,
+            occurrence: { ...current.detail.occurrence, class: now.class },
+          },
+          draft: { ...current.draft, class: now.class },
         }
       }
     }
     const trackedTarget = tracking?.target
     if (trackedTarget?.kind === 'event') {
       const tracked = fresh.find((one) => key(one) === key(trackedTarget.occurrence))
-      if (tracked?.calendarDisabled) tracking = null
+      // A Calendar that turns Disabled, or an Event that stops being
+      // Trackable, takes the tracking offer away: dormant means not shown,
+      // and a non-public title must not travel to the Time tracker.
+      if (tracked?.calendarDisabled || (tracked && !calendarEntry(tracked).trackable())) {
+        // The dialog unmounts under the keyboard: keep its user on a
+        // control that remains, as a view switch does.
+        const focused = document.activeElement as HTMLElement | null
+        tracking = null
+        void keepFocus(focused)
+      }
     }
   }
 
@@ -1048,7 +1072,12 @@
     occurrences
       .filter((occurrence) => !hiddenIds.has(occurrence.id.calendarId))
       .filter((occurrence) => !deletingOccurrences.has(key(occurrence)))
-      .map((occurrence) => moved.get(key(occurrence))?.card ?? occurrence),
+      .map((occurrence) => {
+        const preview = moved.get(key(occurrence))?.card
+        // A preview keeps its dragged times but never a stale class: a
+        // refresh can make the Event private while the move is pending.
+        return preview ? { ...preview, class: occurrence.class } : occurrence
+      }),
   )
 
   const hiddenDaySet = $derived(new Set(days.filter((day) => !visibleDaySet.has(day))))
@@ -1065,6 +1094,31 @@
         }),
   )
   const cards = $derived(placeTimed([...shown, ...ghosts], visibleDays, zone))
+  /** The displayed week as instants: a range read clips Time entries to at
+   * least this, so coverage beyond it can't be established from the lane. */
+  const weekSpan = $derived<[number, number]>([
+    Date.parse(zonedInstant(`${days[0]}T00:00`, zone)),
+    Date.parse(zonedInstant(`${addDays(days[6], 1)}T00:00`, zone)),
+  ])
+  /** Whether confirmed Time entries cover each card's span, keyed like
+   * the cards: the ✓ and the booking offer both read this one derivation. */
+  const trackedByKey = $derived(
+    new Map(
+      // A ghost is a preview of an Event not created yet: no entry covers
+      // it, even one that happens to overlap the dragged span.
+      cards
+        .filter((card) => !isGhost(card.occurrence))
+        .map((card) => [
+          key(card.occurrence),
+          covered(card.occurrence, confirmedEntries, weekSpan),
+        ]),
+    ),
+  )
+  /** An Occurrence with no card (opened from a Reminder on a hidden
+   * Calendar, say) is judged the same way, from the same entries. */
+  const isTracked = (occurrence: OccurrenceView): boolean =>
+    trackedByKey.get(key(occurrence)) ??
+    (!isGhost(occurrence) && covered(occurrence, confirmedEntries, weekSpan))
   // The lane: in the combined view only on days with Time entries, which
   // squeeze their Events; in the Time entries view on every day (#134).
   const runs = $derived(
@@ -1161,7 +1215,6 @@
       declined: false,
       pending: true,
       conflict: false,
-      trackedEntryId: null,
     }
   }
 
@@ -1536,8 +1589,7 @@
   }
 
   /** Whether an Occurrence's span overlaps a non-working Absence (#128):
-   * tracking is then not offered, though an entry already booked stays
-   * reachable. */
+   * tracking is then not offered. */
   const absenceBlocks = (occurrence: OccurrenceView): boolean => {
     if (typeof occurrence.start === 'string' || typeof occurrence.end === 'string') return false
     return (
@@ -1547,32 +1599,26 @@
   }
   // The Calendar view has no tracking actions at all (#134): `c`, the
   // palette's and popover's tracking commands all read this one gate.
-  // A non-working Absence takes the tracking offer away (#128), but an
-  // already tracked Occurrence keeps its way to the entry.
-  const trackable = (occurrence: OccurrenceView) =>
+  // A non-working Absence takes the tracking offer away (#128), and so
+  // does coverage: an already tracked Occurrence would only book twice
+  // (ADR 0019; the core books whatever it is sent).
+  // `c` books from an Event; it never opens an entry (ADR 0019).
+  const offersTracking = (occurrence: OccurrenceView) =>
     view !== 'calendar' &&
     !!tracker &&
     !tracker.needsLogin &&
+    calendarEntry(occurrence).trackable() &&
     !occurrence.allDay &&
     !isGhost(occurrence) &&
-    (occurrence.trackedEntryId !== null || !absenceBlocks(occurrence))
+    !isTracked(occurrence) &&
+    !absenceBlocks(occurrence)
 
-  /** Opens the booking dialog, or the entry an already tracked
-   * Occurrence went into instead of booking twice. `anchor` is the
-   * "not tracked" span in the Time entries view, where no card is drawn
-   * to anchor at (#134). */
+  /** Opens the booking dialog. `anchor` is the "not tracked" span in the
+   * Time entries view, where no card is drawn to anchor at (#134). */
   async function track(occurrence: OccurrenceView, anchor?: Element) {
-    if (!trackable(occurrence)) return
+    if (!offersTracking(occurrence)) return
     if (view !== 'entries') select(occurrence)
     closePopover()
-    const entryId = occurrence.trackedEntryId
-    if (entryId !== null) {
-      await tick()
-      const run = runs.find((one) => one.ids.includes(entryId))
-      if (run) laneOpen = { run, anchor: anchor ?? cardElement(occurrence) ?? document.body }
-      else say('Tracked in Clockodo')
-      return
-    }
     const lock = occurrenceLock(occurrence)
     if (lock) {
       say(`Entries before ${lock} are locked by the edit lock`)
@@ -1746,8 +1792,7 @@
         card.day === span.day &&
         card.start < span.end &&
         card.end > span.start &&
-        card.occurrence.trackedEntryId === null &&
-        trackable(card.occurrence),
+        offersTracking(card.occurrence),
     )?.occurrence
   }
 
@@ -2669,7 +2714,7 @@
           serviceId: choice.serviceId,
         })
         const result = await bookTracking({
-          occurrenceId: null,
+          category: null,
           choice,
           start: span.start,
           end: span.end,
@@ -3051,13 +3096,10 @@
             : []),
         ]
       : []),
-    ...(selected && trackable(selected)
+    ...(selected && offersTracking(selected)
       ? [
           {
-            label:
-              selected.trackedEntryId !== null
-                ? `Show the Time entry of “${selected.title}”`
-                : `Track “${selected.title}” in Clockodo`,
+            label: `Track “${selected.title}” in Clockodo`,
             shortcut: keyPress('c'),
             run: () => selected && track(selected),
           },
@@ -4029,7 +4071,7 @@
                     ? `, ${card.occurrence.categories.join(', ')}`
                     : ''}{classOf ? `, ${classOf}` : ''}{card.occurrence.declined
                     ? ', declined'
-                    : ''}"
+                    : ''}{isTracked(card.occurrence) ? ', tracked' : ''}"
                   title={card.occurrence.conflict
                     ? 'Not synced: a Conflict waits for you'
                     : card.occurrence.pending
@@ -4056,9 +4098,10 @@
                   <div class="t">
                     {@render categoryDots(card.occurrence.categories)}
                     {@render classBadge(card.occurrence.class)}
-                    {#if card.occurrence.trackedEntryId !== null}<span
+                    {#if isTracked(card.occurrence)}<span
                         class="check"
                         title="Tracked in Clockodo"
+                        aria-hidden="true"
                       >
                         ✓
                       </span>{/if}{card.occurrence.title}
@@ -4243,8 +4286,8 @@
         {#if movable(selected)}<kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length{/if}
         <kbd>Enter</kbd> edit <kbd>Del</kbd> delete
       {/if}
-      {#if trackable(selected)}
-        <kbd>c</kbd> {selected.trackedEntryId !== null ? 'Time entry' : 'track'}
+      {#if offersTracking(selected)}
+        <kbd>c</kbd> track
       {/if}
       <kbd>Esc</kbd> deselect
     </p>
@@ -4344,7 +4387,7 @@
         onsave={saveEdit}
         ondelete={() => editing?.occurrence && remove(editing.occurrence)}
         onclose={closePopover}
-        ontrack={editing.occurrence && trackable(editing.occurrence)
+        ontrack={editing.occurrence && offersTracking(editing.occurrence)
           ? () => editing?.occurrence && track(editing.occurrence)
           : undefined}
         onreply={editing.occurrence?.isInvitation

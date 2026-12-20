@@ -61,7 +61,7 @@ A free-text label an Event carries, as the iCalendar CATEGORIES property stores 
 _Avoid_: Tag, label
 
 **Leading Category**:
-The first Category an Event carries, in written order. It decides the Event's Tracking mapping.
+The first Category an Event carries, in written order. It decides the Event's Tracking mapping; an Event without one is booked without a mapping.
 _Avoid_: Primary Category (Primary is a Series' defining component), main Category
 
 **Category colour**:
@@ -177,11 +177,11 @@ One of the active services in the Time tracker's picker lists the connected logi
 _Avoid_: Category, activity
 
 **Trackable**:
-An Occurrence tca may book into a Time entry: its Event is public and has a Leading Category. Only a Trackable Occurrence counts as planned time in the lane; an untrackable one is ignored for tracking.
+An entry tca may book into a Time entry; each kind of entry answers for itself. A calendar entry (an Occurrence) is Trackable when its Event is public. Only a Trackable Occurrence counts as planned time in the lane; an untrackable one is ignored for tracking.
 _Avoid_: Tracked, bookable
 
 **Tracked**:
-An Occurrence covered by cached Time entries, so the week view shows its check mark and `c` opens the covering entry. Derived from time, never stored as a relation.
+An Occurrence covered by cached Time entries, so the week view shows its check mark and offers no booking from it. Derived from time, never stored as a relation.
 _Avoid_: Trackable, booked
 
 **Tracking mapping**:

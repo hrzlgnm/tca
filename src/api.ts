@@ -83,7 +83,7 @@ export const previewSubscription = (url: string) =>
 /** Re-checks the URL and saves the Subscription; a blank name keeps the source's. */
 export const addSubscription = (url: string, name: string | null) =>
   invoke<SubscriptionAdded>('add_subscription', { url, name })
-/** Removes a Subscription with its Calendar, Events and local tracking links. */
+/** Removes a Subscription with its Calendar and Events. */
 export const removeSubscription = (calendarId: number) =>
   invoke<null>('remove_subscription', { calendarId })
 /** Retry: queues a refresh; the outcome arrives as `calendarChanged`. */
@@ -183,19 +183,21 @@ export interface Choice {
   billable: boolean
 }
 
-/** An Event's stored Tracking mapping, with its names as last booked. */
+/** The Tracking mapping of an Event's Leading Category, for the connected
+ * Clockodo login, with its names as last booked. */
 export interface Suggestion {
   choice: Choice
   customer: string
   project: string | null
   subproject: string | null
   service: string
-  via: 'series' | 'title'
 }
 
 export interface Booking {
-  /** Null for a manual Time entry booked without an Event (#126). */
-  occurrenceId: OccurrenceId | null
+  /** The Leading Category of the Trackable Event booked from (ADR 0020);
+   * null for an Event without one, and for a manual Time entry booked
+   * without an Event (#126). */
+  category: string | null
   choice: Choice
   /** RFC 3339 instants. */
   start: string
@@ -208,15 +210,14 @@ export interface Booking {
 /** The Time entry Clockodo stored, billable as it decided. */
 export interface Booked {
   entry: TimeEntryView
-  occurrenceId: OccurrenceId | null
 }
 
 /** These reject with an ApiError. */
 export const getClockodoPickers = () => invoke<Pickers>('get_clockodo_pickers')
 /** The customer list for a new booking, excluding Customers hidden from it locally. */
 export const getClockodoBookingPickers = () => invoke<Pickers>('get_clockodo_booking_pickers')
-export const getTrackingSuggestion = (occurrenceId: OccurrenceId) =>
-  invoke<Suggestion | null>('get_tracking_suggestion', { occurrenceId })
+export const getTrackingSuggestion = (category: string) =>
+  invoke<Suggestion | null>('get_tracking_suggestion', { category })
 /** The most recent successful booking's choice (#126); null before the first. */
 export const getLastUsedChoice = () => invoke<Choice | null>('get_last_used_choice')
 /** Books once; `timeEntriesChanged` follows. */
@@ -340,7 +341,6 @@ export interface OccurrenceView {
   declined: boolean
   pending: boolean
   conflict: boolean
-  trackedEntryId: number | null
 }
 
 /** Dates are in the Display zone, both ends included, at most 366 days. */
@@ -568,7 +568,6 @@ export type ErrorKind =
   | 'readOnly'
   | 'needsLogin'
   | 'network'
-  | 'doubleBooking'
   | 'staleMapping'
   | 'alreadySynced'
   | 'bookingUncertain'

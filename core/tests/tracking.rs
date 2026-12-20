@@ -15,7 +15,7 @@ use keyring_core::{CredentialStore, mock};
 use serde_json::{Value, json};
 use tca_core::{
     clockodo::{NewAbsence, TimeTracker, TrackerError},
-    contract::{self, ErrorKind, OccurrenceId, RangeQuery, TimeEntrySnapshot},
+    contract::{self, ErrorKind, RangeQuery, TimeEntrySnapshot},
     store::{CalendarId, NewAccount, Store, StoredTimeEntry},
     tracking::{self, AbsenceBooking, Booking, Choice, EntryEdit},
 };
@@ -49,23 +49,24 @@ const PICKERS: [(&str, &str); 5] = [
     ("200 OK", NOTHING),
 ];
 
-/// A one-off Event in Berlin time: Dec 14, 09:00–09:15 CET.
+/// A one-off Event in Berlin time: Dec 14, 09:00–09:15 CET, in Meetings.
 const STANDUP: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:standup@tca\r\nDTSTAMP:20261201T000000Z\r\n\
 DTSTART;TZID=Europe/Berlin:20261214T090000\r\nDTEND;TZID=Europe/Berlin:20261214T091500\r\n\
-SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+CATEGORIES:Meetings\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
-/// A weekly UTC Series from Dec 15.
+/// A weekly UTC Series from Dec 15, led by Development.
 const SERIES: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:weekly@tca\r\nDTSTAMP:20261201T000000Z\r\n\
 DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\n\
-SUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+CATEGORIES:Development,Meetings\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
-/// Another one-off Event titled like the Standup, on Dec 16.
+/// Another one-off Event titled like the Standup, on Dec 16, in the same
+/// Category spelled in lower case.
 const STANDUP_AGAIN: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:standup-2@tca\r\nDTSTAMP:20261201T000000Z\r\n\
 DTSTART:20261216T080000Z\r\nDTEND:20261216T081500Z\r\n\
-SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+CATEGORIES:meetings\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
 /// Answers each request in turn with `(status, body)`, handing each raw
 /// request (headers and body) back. An Absences GET is answered out of
@@ -250,18 +251,11 @@ fn fixture_with(
     }
 }
 
-fn standup(cal: CalendarId) -> OccurrenceId {
-    OccurrenceId {
-        calendar_id: cal.raw(),
-        uid: "standup@tca".into(),
-        recurrence_id: None,
-    }
-}
-
-/// Booking the Standup as Acme › tca › Meetings, billable, at its own time.
-fn standup_booking(cal: CalendarId) -> Booking {
+/// Booking the Standup, in Meetings, as Acme › tca › Meetings, billable,
+/// at its own time.
+fn standup_booking() -> Booking {
     Booking {
-        occurrence_id: Some(standup(cal)),
+        category: Some("Meetings".into()),
         choice: Choice {
             customer_id: 1,
             project_id: Some(10),
@@ -288,21 +282,6 @@ fn week(cal: CalendarId) -> RangeQuery {
 
 fn json_of(value: impl serde::Serialize) -> Value {
     serde_json::to_value(value).unwrap()
-}
-
-/// The range's Occurrence titled `title` on `date` (`YYYY-MM-DD`, UTC).
-fn occurrence<'a>(range: &'a Value, title: &str, date: &str) -> &'a Value {
-    range["occurrences"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|o| {
-            o["title"] == title
-                && o["start"]["instantUtc"]
-                    .as_str()
-                    .is_some_and(|at| at.starts_with(date))
-        })
-        .unwrap_or_else(|| panic!("no {title} on {date} in {range}"))
 }
 
 #[test]
@@ -466,7 +445,7 @@ fn a_hidden_customer_still_books() {
     let f = fixture([picker_round, PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
     tracking::set_customer_hidden_from_picker(&f.tracker, &f.store, 1, true).unwrap();
 
-    let booked = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    let booked = tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
     assert_eq!(booked.entry.customer_id, Some(1));
 }
 
@@ -540,10 +519,10 @@ fn a_preference_save_cannot_commit_after_reconnecting_as_the_same_login() {
 }
 
 #[test]
-fn booking_an_event_posts_one_entry_and_marks_the_occurrence_tracked() {
+fn booking_an_event_posts_one_entry_and_caches_it() {
     let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
 
-    let booked = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    let booked = tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
 
     // The picker lists are checked first, active ones only.
     for path in [
@@ -599,34 +578,25 @@ fn booking_an_event_posts_one_entry_and_marks_the_occurrence_tracked() {
                 "subprojectId": Value::Null,
                 "serviceId": 5,
             },
-            "occurrenceId": json_of(standup(f.cal)),
         })
     );
 
-    // The entry is in the lane and the Occurrence knows it, before any
-    // refresh.
+    // The entry is in the lane before any refresh: the tracked marker is
+    // derived from it, not stored.
     let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
-    assert_eq!(
-        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
-        900
-    );
     assert_eq!(range["timeEntries"][0]["id"], 900);
-    // Only that Occurrence: its namesake two days on is not tracked.
-    assert_eq!(
-        occurrence(&range, "Standup", "2026-12-16")["trackedEntryId"],
-        Value::Null
-    );
 }
 
 /// Booking with no Occurrence involved (#126): the entry posts the same
-/// way, lands in the lane, links to nothing and marks no Event — and the
-/// choice becomes the last-used one a manual booking starts from.
+/// way, lands in the lane, writes no Tracking mapping and no Event
+/// relation — and the choice becomes the last-used one a manual booking
+/// starts from.
 #[test]
 fn booking_without_an_event_posts_an_unlinked_entry_and_remembers_the_choice() {
     let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
 
     let manual = Booking {
-        occurrence_id: None,
+        category: None,
         choice: Choice {
             customer_id: 1,
             project_id: Some(10),
@@ -640,19 +610,14 @@ fn booking_without_an_event_posts_an_unlinked_entry_and_remembers_the_choice() {
         zone: "UTC".into(),
     };
     let booked = tracking::book(&f.tracker, &f.store, &manual).unwrap();
-    assert_eq!(booked.occurrence_id, None);
     assert_eq!(booked.entry.id, 900);
 
-    // The entry is in the lane; no Event is marked tracked, and no
-    // Tracking mapping was stored for one.
+    // The entry is in the lane; no Tracking mapping was stored for an
+    // Event.
     let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
     assert_eq!(range["timeEntries"][0]["id"], 900);
     assert_eq!(
-        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
-        Value::Null
-    );
-    assert_eq!(
-        tracking::suggestion(&f.store.lock().unwrap(), &standup(f.cal)).unwrap(),
+        tracking::suggestion(&f.store.lock().unwrap(), "Meetings").unwrap(),
         None
     );
     // The choice is remembered for the next manual booking.
@@ -676,7 +641,7 @@ fn the_last_used_choice_does_not_cross_clockodo_accounts() {
         .concat(),
     );
     let manual = Booking {
-        occurrence_id: None,
+        category: None,
         choice: Choice {
             customer_id: 1,
             project_id: Some(10),
@@ -711,10 +676,10 @@ fn an_event_booking_updates_the_last_used_choice() {
     let none_yet = tracking::last_used_choice(&f.store.lock().unwrap()).unwrap();
     assert_eq!(none_yet, None);
 
-    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
     assert_eq!(
         tracking::last_used_choice(&f.store.lock().unwrap()).unwrap(),
-        Some(standup_booking(f.cal).choice)
+        Some(standup_booking().choice)
     );
 }
 
@@ -818,9 +783,8 @@ fn snapshot(entry: &StoredTimeEntry) -> TimeEntrySnapshot {
     }
 }
 
-/// Editing an entry writes only its fields: the Event keeps its marker
-/// and its Tracking mapping, and the last-used choice does not move
-/// (#126 editing layer).
+/// Editing an entry writes only its fields: the Event keeps its Tracking
+/// mapping, and the last-used choice does not move (#126 editing layer).
 #[test]
 fn editing_a_time_entry_updates_only_its_fields() {
     let picker_lists: Vec<(&str, &str)> = PICKERS[..4].to_vec();
@@ -833,7 +797,7 @@ fn editing_a_time_entry_updates_only_its_fields() {
         ]
         .concat(),
     );
-    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
     while f.requests.try_recv().is_ok() {}
 
     let edited = tracking::update_time_entry(&f.tracker, &f.store, &standup_edit()).unwrap();
@@ -854,26 +818,15 @@ fn editing_a_time_entry_updates_only_its_fields() {
     assert_eq!(entry["start"], "2026-12-14T09:00:00Z");
     assert_eq!(entry["customerId"], 1);
     assert_eq!(entry["billable"], false);
-    // The Event stays tracked, its mapping still suggests the booked
-    // choice, and the last-used choice is the booking's, not the edit's.
-    assert_eq!(
-        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
-        900
-    );
-    let suggested = tracking::suggestion(
-        &f.store.lock().unwrap(),
-        &OccurrenceId {
-            calendar_id: f.cal.raw(),
-            uid: "standup@tca".into(),
-            recurrence_id: None,
-        },
-    )
-    .unwrap()
-    .unwrap();
+    // The mapping still suggests the booked choice, and the last-used
+    // choice is the booking's, not the edit's.
+    let suggested = tracking::suggestion(&f.store.lock().unwrap(), "Meetings")
+        .unwrap()
+        .unwrap();
     assert!(suggested.choice.billable);
     assert_eq!(
         tracking::last_used_choice(&f.store.lock().unwrap()).unwrap(),
-        Some(standup_booking(f.cal).choice)
+        Some(standup_booking().choice)
     );
 }
 
@@ -1004,9 +957,10 @@ fn a_stale_read_does_not_reconcile_into_a_reconnected_users_cache() {
     assert!(!cached[0].billable);
 }
 
-/// Deleting an entry removes it from the lane and its Event's marker.
+/// Deleting an entry removes it from the lane; the tracked marker is
+/// derived from the lane, so nothing else is left behind.
 #[test]
-fn deleting_a_time_entry_removes_it_and_the_marker() {
+fn deleting_a_time_entry_removes_it() {
     let f = fixture(
         [
             PICKERS.to_vec(),
@@ -1014,15 +968,11 @@ fn deleting_a_time_entry_removes_it_and_the_marker() {
         ]
         .concat(),
     );
-    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
 
     tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
     let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
     assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
-    assert_eq!(
-        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
-        Value::Null
-    );
 }
 
 /// A DELETE whose answer is lost resyncs by fetching the entry by id:
@@ -1043,13 +993,10 @@ fn a_lost_delete_answer_resyncs_against_clockodo() {
         ]
         .concat(),
     );
-    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
     tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
     let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
-    assert_eq!(
-        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
-        Value::Null
-    );
+    assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
 }
 
 const ME_ROLLING: &str =
@@ -1124,7 +1071,7 @@ fn an_uncertain_update_resyncs_instead_of_retrying() {
         ]
         .concat(),
     );
-    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
     let edited = tracking::update_time_entry(&f.tracker, &f.store, &standup_edit()).unwrap();
     assert_eq!(edited.entry.text.as_deref(), Some("Standup notes"));
     assert!(!edited.entry.billable);
@@ -1135,216 +1082,54 @@ fn error_of(err: contract::ApiError) -> (ErrorKind, String) {
     (err.kind, err.message)
 }
 
-fn tracked_entry(f: &Fixture, title: &str, date: &str) -> Value {
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
-    occurrence(&range, title, date)["trackedEntryId"].clone()
-}
-
+/// A booking from an Event becomes the mapping of its Category, matched
+/// whatever its spelling; another Category does not see it (ADR 0020).
 #[test]
-fn a_tracked_occurrence_is_not_booked_twice() {
+fn a_booking_becomes_the_mapping_of_its_category() {
     let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
-    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
-    for _ in 0..6 {
-        f.requests.recv().unwrap();
-    }
-
-    let err = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::DoubleBooking);
-    // Clockodo wasn't asked.
-    assert!(
-        f.requests
-            .recv_timeout(std::time::Duration::from_millis(200))
-            .is_err()
-    );
-}
-
-/// The Standup as a daily Series of two: the same Primary, now repeating.
-const STANDUP_DAILY: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
-BEGIN:VEVENT\r\nUID:standup@tca\r\nDTSTAMP:20261201T000000Z\r\n\
-DTSTART;TZID=Europe/Berlin:20261214T090000\r\nDTEND;TZID=Europe/Berlin:20261214T091500\r\n\
-RRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-
-/// The weekly Series with its rule removed: a one-off on Dec 15.
-const SERIES_UNREPEATED: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
-BEGIN:VEVENT\r\nUID:weekly@tca\r\nDTSTAMP:20261201T000000Z\r\n\
-DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
-SUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-
-/// Replaces an Event's server copy, as a sync bringing someone's edit would.
-fn replace_event(f: &Fixture, href: &str, raw: &str) {
-    f.store
-        .lock()
-        .unwrap()
-        .record_server_copy(f.cal, href, Some("\"2\""), raw.as_bytes())
-        .unwrap();
-}
-
-/// The id of `query`'s Occurrence titled `title` on `date`.
-fn occurrence_id_in(f: &Fixture, query: &RangeQuery, title: &str, date: &str) -> OccurrenceId {
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), query).unwrap());
-    serde_json::from_value(occurrence(&range, title, date)["id"].clone()).unwrap()
-}
-
-/// The id of the week's Occurrence titled `title` on `date`.
-fn occurrence_id(f: &Fixture, title: &str, date: &str) -> OccurrenceId {
-    occurrence_id_in(f, &week(f.cal), title, date)
-}
-
-/// Booking `occurrence` at `start`–`end` (UTC) as the Standup's choice.
-fn booking_of(occurrence: OccurrenceId, start: &str, end: &str) -> Booking {
-    let calendar = CalendarId::from_raw(occurrence.calendar_id);
-    Booking {
-        occurrence_id: Some(occurrence),
-        start: start.into(),
-        end: end.into(),
-        ..standup_booking(calendar)
-    }
-}
-
-#[test]
-fn a_tracked_one_off_that_gains_a_recurrence_rule_keeps_its_time_entry_on_the_primary_only() {
-    let f = fixture(
-        [
-            PICKERS.to_vec(),
-            vec![("200 OK", CREATED)],
-            PICKERS.to_vec(),
-            vec![("200 OK", r#"{"entry":{"id":901,"billable":1}}"#)],
-        ]
-        .concat(),
-    );
-    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
-
-    replace_event(&f, "/dav/calendars/me/work/standup.ics", STANDUP_DAILY);
-
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), json!(900));
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-15"), Value::Null);
-    let primary = occurrence_id(&f, "Standup", "2026-12-14");
-    assert!(primary.recurrence_id.is_some());
-    let err = tracking::book(
-        &f.tracker,
-        &f.store,
-        &booking_of(primary, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z"),
-    )
-    .unwrap_err();
-    assert_eq!(err.kind, ErrorKind::DoubleBooking);
-    // The next day is its own Occurrence, still free to book.
-    let next = occurrence_id(&f, "Standup", "2026-12-15");
-    tracking::book(
-        &f.tracker,
-        &f.store,
-        &booking_of(next, "2026-12-15T08:00:00Z", "2026-12-15T08:15:00Z"),
-    )
-    .unwrap();
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-15"), json!(901));
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), json!(900));
-}
-
-#[test]
-fn a_tracked_primary_that_loses_its_recurrence_rule_keeps_its_time_entry() {
-    let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
-    let primary = occurrence_id(&f, "Weekly", "2026-12-15");
-    tracking::book(
-        &f.tracker,
-        &f.store,
-        &booking_of(primary, "2026-12-15T10:00:00Z", "2026-12-15T11:00:00Z"),
-    )
-    .unwrap();
-
-    replace_event(&f, "/dav/calendars/me/work/weekly.ics", SERIES_UNREPEATED);
-
-    assert_eq!(tracked_entry(&f, "Weekly", "2026-12-15"), json!(900));
-    let one_off = occurrence_id(&f, "Weekly", "2026-12-15");
-    assert_eq!(one_off.recurrence_id, None);
-    let err = tracking::book(
-        &f.tracker,
-        &f.store,
-        &booking_of(one_off, "2026-12-15T10:00:00Z", "2026-12-15T11:00:00Z"),
-    )
-    .unwrap_err();
-    assert_eq!(err.kind, ErrorKind::DoubleBooking);
-}
-
-#[test]
-fn a_later_occurrences_time_entry_does_not_move_to_the_primary_when_the_recurrence_rule_goes() {
-    let f = fixture(
-        [
-            PICKERS.to_vec(),
-            vec![("200 OK", CREATED)],
-            PICKERS.to_vec(),
-            vec![("200 OK", r#"{"entry":{"id":901,"billable":1}}"#)],
-        ]
-        .concat(),
-    );
-    let mut later_week = week(f.cal);
-    later_week.from_date = "2026-12-21".into();
-    later_week.to_date = "2026-12-27".into();
-    let later = occurrence_id_in(&f, &later_week, "Weekly", "2026-12-22");
-    tracking::book(
-        &f.tracker,
-        &f.store,
-        &booking_of(later, "2026-12-22T10:00:00Z", "2026-12-22T11:00:00Z"),
-    )
-    .unwrap();
-
-    replace_event(&f, "/dav/calendars/me/work/weekly.ics", SERIES_UNREPEATED);
-
-    assert_eq!(tracked_entry(&f, "Weekly", "2026-12-15"), Value::Null);
-    let one_off = occurrence_id(&f, "Weekly", "2026-12-15");
-    tracking::book(
-        &f.tracker,
-        &f.store,
-        &booking_of(one_off, "2026-12-15T10:00:00Z", "2026-12-15T11:00:00Z"),
-    )
-    .unwrap();
-    assert_eq!(tracked_entry(&f, "Weekly", "2026-12-15"), json!(901));
-}
-
-#[test]
-fn a_booking_becomes_the_mapping_suggested_by_series_first_then_by_title() {
-    let weekly_created: &str = r#"{"entry":{"id":901,"billable":1}}"#;
-    let f = fixture(
-        [
-            PICKERS.to_vec(),
-            vec![("200 OK", CREATED)],
-            PICKERS.to_vec(),
-            vec![("200 OK", weekly_created)],
-        ]
-        .concat(),
-    );
-    let namesake = OccurrenceId {
-        calendar_id: f.cal.raw(),
-        uid: "standup-2@tca".into(),
-        recurrence_id: None,
-    };
     assert_eq!(
-        tracking::suggestion(&f.store.lock().unwrap(), &namesake).unwrap(),
+        tracking::suggestion(&f.store.lock().unwrap(), "meetings").unwrap(),
         None
     );
 
-    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
-    // Same title, another Event: the title's mapping, names and all.
+    tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
+    // `Meetings` and `meetings` are one Category: the mapping, names and
+    // all, and nothing says where it came from.
     assert_eq!(
-        json_of(tracking::suggestion(&f.store.lock().unwrap(), &namesake).unwrap()),
+        json_of(tracking::suggestion(&f.store.lock().unwrap(), "meetings").unwrap()),
         json!({
             "choice": {
                 "customerId": 1, "projectId": 10, "subprojectId": null,
                 "serviceId": 5, "billable": true,
             },
             "customer": "Acme", "project": "tca", "subproject": null,
-            "service": "Meetings", "via": "title",
+            "service": "Meetings",
         })
     );
+    assert_eq!(
+        tracking::suggestion(&f.store.lock().unwrap(), "Development").unwrap(),
+        None
+    );
+}
 
-    // A Series Occurrence booked as Globex › Development is suggested for
-    // every Occurrence of that Series.
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
-    let weekly: OccurrenceId =
-        serde_json::from_value(occurrence(&range, "Weekly", "2026-12-15")["id"].clone()).unwrap();
+#[test]
+fn a_changed_choice_overwrites_the_category_mapping() {
+    let created_again: &str = r#"{"entry":{"id":901,"billable":0}}"#;
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED)],
+            PICKERS.to_vec(),
+            vec![("200 OK", created_again)],
+        ]
+        .concat(),
+    );
+    tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
     tracking::book(
         &f.tracker,
         &f.store,
         &Booking {
-            occurrence_id: Some(weekly.clone()),
+            category: Some("meetings".into()),
             choice: Choice {
                 customer_id: 2,
                 project_id: None,
@@ -1352,27 +1137,51 @@ fn a_booking_becomes_the_mapping_suggested_by_series_first_then_by_title() {
                 service_id: 6,
                 billable: false,
             },
-            start: "2026-12-15T10:00:00Z".into(),
-            end: "2026-12-15T11:00:00Z".into(),
-            text: "Weekly".into(),
+            start: "2026-12-16T08:00:00Z".into(),
+            end: "2026-12-16T08:15:00Z".into(),
+            text: "Standup".into(),
             zone: "UTC".into(),
         },
     )
     .unwrap();
-    let next_week = OccurrenceId {
-        recurrence_id: Some("20261222T100000Z".into()),
-        ..weekly
-    };
-    let suggested = tracking::suggestion(&f.store.lock().unwrap(), &next_week)
+
+    let suggested = tracking::suggestion(&f.store.lock().unwrap(), "Meetings")
         .unwrap()
         .unwrap();
-    assert_eq!(json_of(suggested.via), json!("series"));
     assert_eq!(
         (suggested.customer.as_str(), suggested.service.as_str()),
         ("Globex", "Development")
     );
-    // Only the booked Occurrence is tracked.
-    assert_eq!(tracked_entry(&f, "Weekly", "2026-12-15"), 901);
+}
+
+/// A Category mapping belongs to the Clockodo login that booked it:
+/// another login sees none, the first sees it again on reconnecting,
+/// and nothing is suggested while nothing is connected.
+#[test]
+fn category_mappings_do_not_cross_clockodo_logins() {
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED), ("200 OK", ME_OTHER), ("200 OK", ME)],
+        ]
+        .concat(),
+    );
+    tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
+    let suggested = || tracking::suggestion(&f.store.lock().unwrap(), "Meetings").unwrap();
+    assert!(suggested().is_some());
+
+    f.tracker
+        .connect(&f.store, "bob@example.org", "other-key")
+        .unwrap();
+    assert_eq!(suggested(), None);
+
+    f.tracker
+        .connect(&f.store, "ada@example.org", "secret-key")
+        .unwrap();
+    assert_eq!(suggested().unwrap().customer, "Acme");
+
+    f.tracker.disconnect(&f.store).unwrap();
+    assert_eq!(suggested(), None);
 }
 
 #[test]
@@ -1387,7 +1196,7 @@ fn a_choice_clockodo_no_longer_offers_is_stale_and_not_posted() {
     ]);
 
     let (kind, message) =
-        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+        error_of(tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err());
     assert_eq!(kind, ErrorKind::StaleMapping);
     assert!(message.contains("project"), "{message}");
     for _ in 0..4 {
@@ -1398,7 +1207,6 @@ fn a_choice_clockodo_no_longer_offers_is_stale_and_not_posted() {
             .recv_timeout(std::time::Duration::from_millis(200))
             .is_err()
     );
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
 }
 
 #[test]
@@ -1415,7 +1223,7 @@ fn a_service_deselected_at_project_level_is_stale_and_not_posted() {
     ]);
 
     let (kind, message) =
-        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+        error_of(tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err());
     assert_eq!(kind, ErrorKind::StaleMapping);
     assert!(message.contains("service"), "{message}");
     for _ in 0..4 {
@@ -1426,7 +1234,6 @@ fn a_service_deselected_at_project_level_is_stale_and_not_posted() {
             .recv_timeout(std::time::Duration::from_millis(200))
             .is_err()
     );
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
 }
 
 #[test]
@@ -1436,16 +1243,15 @@ fn clockodo_refusing_a_booking_says_why_and_tracks_nothing() {
     let f = fixture([PICKERS.to_vec(), vec![("403 Forbidden", locked)]].concat());
 
     let (kind, message) =
-        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+        error_of(tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err());
     assert_eq!(kind, ErrorKind::Validation);
     assert_eq!(
         message,
         "The entry is in a period which has been locked for you."
     );
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
     // Nothing is remembered from a refused booking.
     assert_eq!(
-        tracking::suggestion(&f.store.lock().unwrap(), &standup(f.cal)).unwrap(),
+        tracking::suggestion(&f.store.lock().unwrap(), "Meetings").unwrap(),
         None
     );
 }
@@ -1462,7 +1268,7 @@ const NOTHING: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"coun
 fn a_lost_answer_is_checked_by_reading_the_span_back_never_by_posting_again() {
     let f = fixture([PICKERS.to_vec(), vec![("DROP", ""), ("200 OK", FOUND)]].concat());
 
-    let booked = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    let booked = tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
     assert_eq!(booked.entry.id, 900);
     assert!(booked.entry.billable);
     for _ in 0..5 {
@@ -1480,31 +1286,28 @@ fn a_lost_answer_is_checked_by_reading_the_span_back_never_by_posting_again() {
             .unwrap()
             .starts_with("GET /api/v2/entries?")
     );
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), 900);
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    assert_eq!(range["timeEntries"][0]["id"], 900);
 }
 
 #[test]
 fn a_lost_answer_with_no_entry_in_the_span_books_nothing() {
     let f = fixture([PICKERS.to_vec(), vec![("DROP", ""), ("200 OK", NOTHING)]].concat());
 
-    let (kind, _) =
-        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+    let (kind, _) = error_of(tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err());
     assert_eq!(kind, ErrorKind::Network);
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
 }
 
 #[test]
 fn a_lost_answer_that_cant_be_checked_is_uncertain() {
     let f = fixture([PICKERS.to_vec(), vec![("DROP", ""), ("DROP", "")]].concat());
 
-    let (kind, _) =
-        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+    let (kind, _) = error_of(tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err());
     assert_eq!(kind, ErrorKind::BookingUncertain);
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
 }
 
 #[test]
-fn an_entry_deleted_in_clockodo_untracks_its_occurrence_on_the_next_refresh() {
+fn an_entry_deleted_in_clockodo_leaves_the_lane_on_the_next_refresh() {
     let f = fixture(
         [
             PICKERS.to_vec(),
@@ -1516,11 +1319,14 @@ fn an_entry_deleted_in_clockodo_untracks_its_occurrence_on_the_next_refresh() {
         ]
         .concat(),
     );
-    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
 
-    let week = contract::range_window("2026-12-14", "2026-12-20", "Europe/Berlin").unwrap();
-    f.tracker.refresh(&f.store, week.start, week.end).unwrap();
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
+    let window = contract::range_window("2026-12-14", "2026-12-20", "Europe/Berlin").unwrap();
+    f.tracker
+        .refresh(&f.store, window.start, window.end)
+        .unwrap();
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
 }
 
 #[test]
@@ -1536,10 +1342,8 @@ fn a_lost_answer_never_takes_an_entry_that_was_there_before_the_post() {
         ("200 OK", FOUND),
     ]);
 
-    let (kind, _) =
-        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+    let (kind, _) = error_of(tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err());
     assert_eq!(kind, ErrorKind::Network);
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
 }
 
 // ── Absences (#128) ────────────────────────────────────────────────────
@@ -1902,7 +1706,7 @@ fn a_booking_on_a_sick_day_outside_the_shown_week_is_refused_after_a_fresh_read(
         .concat(),
     );
 
-    let err = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err();
+    let err = tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Validation);
     assert!(err.message.contains("Sick day"), "{}", err.message);
     assert!(err.message.contains("Dec 14, 2026"), "{}", err.message);
@@ -1937,7 +1741,7 @@ fn the_absence_read_follows_the_display_zone_at_a_year_boundary() {
     );
     // 09:00 on Jan 1 in Auckland, still Dec 31 in UTC: the Absence's year
     // is the Display zone's, not UTC's.
-    let mut booking = standup_booking(f.cal);
+    let mut booking = standup_booking();
     booking.start = "2026-12-31T20:00:00Z".into();
     booking.end = "2026-12-31T20:30:00Z".into();
     booking.zone = "Pacific/Auckland".into();
@@ -1973,7 +1777,7 @@ fn home_office_and_work_out_of_office_stay_bookable() {
             ]
             .concat(),
         );
-        tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+        tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
     }
 }
 
@@ -1987,12 +1791,7 @@ fn a_half_day_absence_blocks_only_its_morning() {
         ]
         .concat(),
     );
-    let err = tracking::book(
-        &morning.tracker,
-        &morning.store,
-        &standup_booking(morning.cal),
-    )
-    .unwrap_err();
+    let err = tracking::book(&morning.tracker, &morning.store, &standup_booking()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Validation);
     assert!(err.message.contains("Sick day"), "{}", err.message);
 
@@ -2008,7 +1807,7 @@ fn a_half_day_absence_blocks_only_its_morning() {
         ]
         .concat(),
     );
-    let mut booking = standup_booking(afternoon.cal);
+    let mut booking = standup_booking();
     booking.start = "2026-12-14T12:00:00Z".into();
     booking.end = "2026-12-14T13:00:00Z".into();
     tracking::book(&afternoon.tracker, &afternoon.store, &booking).unwrap();
@@ -2029,7 +1828,7 @@ fn a_declined_absence_blocks_nothing() {
         ]
         .concat(),
     );
-    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
 }
 
 #[test]
@@ -2066,7 +1865,7 @@ fn a_copy_onto_the_same_absence_is_refused() {
     // The entry already there is not the one being booked: a copy is new work.
     seed_entry(&f, 900, "2026-12-14T08:00:00Z", "2026-12-14T08:15:00Z");
     let copy = Booking {
-        occurrence_id: None,
+        category: None,
         choice: Choice {
             customer_id: 1,
             project_id: Some(10),
@@ -2088,7 +1887,7 @@ fn a_copy_onto_the_same_absence_is_refused() {
 fn a_booking_without_a_connected_tracker_needs_login() {
     let f = fixture(vec![]);
     f.tracker.disconnect(&f.store).unwrap();
-    let err = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err();
+    let err = tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::NeedsLogin);
 }
 
@@ -2101,7 +1900,7 @@ fn a_booking_with_a_refused_key_needs_login_as_before() {
         ]
         .concat(),
     );
-    let err = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err();
+    let err = tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::NeedsLogin);
 }
 
@@ -2374,7 +2173,7 @@ fn the_picker_lists_are_cached_for_display_but_booking_refetches_them() {
     }
     assert_eq!(tracking::pickers(&f.tracker, &f.store).unwrap(), listed);
 
-    tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
 }
 
 #[test]

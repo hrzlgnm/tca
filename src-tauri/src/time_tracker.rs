@@ -13,9 +13,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
 use tca_core::{
     clockodo::{Pickers, Refresh, TrackerError},
-    contract::{
-        self, AbsenceView, ApiError, ErrorKind, OccurrenceId, TimeCustomerColorView, events,
-    },
+    contract::{self, AbsenceView, ApiError, ErrorKind, TimeCustomerColorView, events},
     store::StoredTimeTracker,
     tracking::{
         self, AbsenceBooking, Booked, Booking, Choice, CustomerBookingPreference, EntryEdit,
@@ -395,18 +393,18 @@ pub async fn set_time_customer_color(
     Ok(())
 }
 
-/// The stored Tracking mapping for an Occurrence's Event: its Series'
-/// first, then its exact title's.
+/// The connected login's Tracking mapping for an Event's Leading
+/// Category (ADR 0020).
 #[tauri::command]
 pub async fn get_tracking_suggestion(
     app: AppHandle,
     accounts: Shared<'_>,
-    occurrence_id: OccurrenceId,
+    category: String,
 ) -> Result<Option<Suggestion>, ApiError> {
     tracking(&app, &accounts, move |a| {
         tracking::suggestion(
             &store_of(a)?.lock().unwrap_or_else(|p| p.into_inner()),
-            &occurrence_id,
+            &category,
         )
     })
     .await
@@ -451,8 +449,8 @@ pub async fn book_tracking(
 }
 
 /// Replaces a Time entry's fields (#126 editing): awaited, with the
-/// same lost-answer resync as booking. No Occurrence link, Tracking
-/// mapping or last-used choice is written.
+/// same lost-answer resync as booking. No Tracking mapping or last-used
+/// choice is written.
 #[tauri::command]
 pub async fn update_time_entry(
     app: AppHandle,

@@ -35,7 +35,8 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
     description: null,
-    categories: [],
+    // Trackable by default: public, with a Leading Category (ADR 0020).
+    categories: ['Work'],
     class: 'public',
     allDay: false,
     start: at(startUtc),
@@ -51,7 +52,6 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     declined: false,
     pending: false,
     conflict: false,
-    trackedEntryId: null,
   }
 }
 
@@ -104,6 +104,9 @@ interface Served {
   landedBeforeAnswer?: TimeEntryView
   /** Holds `delete_time_entry` answers until resolved (#221). */
   deleteGate?: Promise<void>
+  /** Occurrences on a hidden Calendar: left out of the range, but found
+   * by `get_occurrence` (ADR 0007). */
+  hiddenOccurrences?: OccurrenceView[]
   /** What `delete_time_entry` rejects with (#221). */
   deleteError?: unknown
   /** An entry Clockodo really booked despite an uncertain answer (#221):
@@ -189,7 +192,10 @@ function serve(served: Served) {
           return served.refreshGate ? served.refreshGate.then(() => null) : null
         case 'get_occurrence': {
           const { id } = args as { id: OccurrenceView['id'] }
-          const occurrence = (served.occurrences ?? []).find((one) => one.id.uid === id.uid)
+          const occurrence = [
+            ...(served.occurrences ?? []),
+            ...(served.hiddenOccurrences ?? []),
+          ].find((one) => one.id.uid === id.uid)
           return {
             occurrence,
             calendarName: 'Work',
@@ -202,6 +208,8 @@ function serve(served: Served) {
           }
         }
         case 'get_tracking_suggestion':
+          // The dialog asks by the Event's Leading Category (ADR 0020).
+          expect(args).toEqual({ category: 'Work' })
           return served.suggestionGate
             ? served.suggestionGate.then(() => served.suggestion ?? null)
             : (served.suggestion ?? null)
@@ -215,7 +223,7 @@ function serve(served: Served) {
           const apply = () => {
             const target = live.find((one) => one.id === edit.entryId)
             if (target) Object.assign(target, { start: edit.start, end: edit.end, text: edit.text })
-            return { ...booked, occurrenceId: null }
+            return booked
           }
           return served.updateGate ? served.updateGate.then(apply) : apply()
         }
@@ -338,7 +346,6 @@ const booked = {
     subprojectId: null,
     serviceId: 5,
   },
-  occurrenceId: { calendarId: 1, uid: 'Planning', recurrenceId: null },
 }
 
 test('an Event end picked at its start books a quarter hour, not a whole day (#207)', async () => {
@@ -410,7 +417,7 @@ test('c on a selected Event books it through the stepper and reports what Clocko
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
-    occurrenceId: planning.id,
+    category: 'Work',
     choice: { customerId: 1, projectId: null, serviceId: 5 },
     start: '2026-12-14T10:00:00Z',
     end: '2026-12-14T11:00:00Z',
@@ -432,7 +439,7 @@ const lastUsed = {
   billable: true,
 }
 
-const manualBooked = { ...booked, occurrenceId: null }
+const manualBooked = booked
 
 test('selecting a Customer applies its saved Project and Service defaults before confirmation', async () => {
   const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
@@ -507,7 +514,6 @@ test('a Customer hidden from the picker in an Event mapping is explained and not
       project: null,
       subproject: null,
       service: 'Meetings',
-      via: 'title',
     },
     preferences: [
       {
@@ -732,7 +738,6 @@ test('revealing hidden Customers suppresses the hidden remembered Customer warni
       project: null,
       subproject: null,
       service: 'Meetings',
-      via: 'title',
     },
     preferences: [hiddenAcme],
     bookingPickers: bookingLists,
@@ -857,7 +862,6 @@ test('a seeded Customer does not apply its Service default after choosing a repl
       project: 'Archived project',
       subproject: null,
       service: 'Meetings',
-      via: 'title',
     },
     preferences: [
       {
@@ -948,7 +952,7 @@ test('b books a Time entry without an Event, pre-filled from the last-used choic
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
-    occurrenceId: null,
+    category: null,
     choice: lastUsed,
     start: '2026-12-16T10:30:00Z',
     end: '2026-12-16T11:30:00Z',
@@ -1102,7 +1106,7 @@ test('a booking in flight is drawn at once, marked, and replaced by Clockodo’s
   }
   const served: Served = {
     tracker: ada,
-    booked: { entry, occurrenceId: null },
+    booked: { entry },
     lastUsed,
     bookGate: new Promise<void>((resolve) => (releaseBook = resolve)),
   }
@@ -1155,7 +1159,7 @@ test('a range that already lists the booking draws it once, not beside its proje
   const served: Served = {
     tracker: ada,
     lastUsed,
-    booked: { entry, occurrenceId: null },
+    booked: { entry },
     // Clockodo created it, but the answer is still on its way: a range read
     // already lists the real entry.
     landedBeforeAnswer: entry,
@@ -1213,7 +1217,7 @@ test('a pre-existing overlapping entry does not swallow the in-flight projection
     tracker: ada,
     entries: [existing],
     lastUsed,
-    booked: { entry, occurrenceId: null },
+    booked: { entry },
     bookGate: new Promise<void>((resolve) => (releaseBook = resolve)),
   }
   const calls = serve(served)
@@ -1256,7 +1260,7 @@ test("another operation's landing is not this booking's confirmation (#241 revie
   const served: Served = {
     tracker: ada,
     lastUsed,
-    booked: { entry, occurrenceId: null },
+    booked: { entry },
     bookGates: [
       new Promise<void>((resolve) => (releaseA = resolve)),
       new Promise<void>((resolve) => (releaseB = resolve)),
@@ -1388,7 +1392,7 @@ test('a plain click in the empty lane opens a one-hour Time entry from the click
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
-    occurrenceId: null,
+    category: null,
     start: '2026-12-14T12:00:00Z',
     end: '2026-12-14T13:00:00Z',
     text: '',
@@ -1419,7 +1423,7 @@ test('dragging in the empty lane opens a Time entry spanning the drag (#126)', a
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
-    occurrenceId: null,
+    category: null,
     start: '2026-12-14T12:00:00Z',
     end: '2026-12-14T14:00:00Z',
   })
@@ -1766,7 +1770,7 @@ test('Ctrl+dragging a lane entry copies it on drop, unlinked (#126)', async () =
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
-    occurrenceId: null,
+    category: null,
     start: '2026-12-14T11:30:00Z',
     end: '2026-12-14T12:30:00Z',
     text: 'Mockups',
@@ -1809,7 +1813,7 @@ test('Ctrl+Shift+drop lets you edit a copied Time entry description before booki
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
-    occurrenceId: null,
+    category: null,
     start: '2026-12-14T11:30:00Z',
     end: '2026-12-14T12:30:00Z',
     text: 'Reviewed mockups',
@@ -2233,7 +2237,7 @@ test('editing a 23:30 manual span times stays on the same day (#126 review)', as
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
-    occurrenceId: null,
+    category: null,
     start: '2026-12-16T09:00:00Z',
     end: '2026-12-16T10:00:00Z',
   })
@@ -2353,7 +2357,6 @@ test('a multi-day Event keeps its seeded end day when booked (#126 review)', asy
       project: null,
       subproject: null,
       service: 'Meetings',
-      via: 'series',
     },
   })
   render(WeekView, { zone: 'UTC' })
@@ -2508,7 +2511,6 @@ test('a deselected remembered service is replaced by the singleton, keeping the 
       project: null,
       subproject: null,
       service: 'Retired',
-      via: 'series',
     },
   })
   render(WeekView, { zone: 'UTC' })
@@ -2529,10 +2531,9 @@ test('a deselected remembered service is replaced by the singleton, keeping the 
   expect(args.booking.choice).toMatchObject({ serviceId: 5, billable: false })
 })
 
-test('a tracked Event shows its check and c opens its entry instead of booking twice', async () => {
+test('a tracked Event shows its check and offers no booking (ADR 0019)', async () => {
   const planning = {
     ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
-    trackedEntryId: 1,
   }
   const calls = serve({
     tracker: ada,
@@ -2545,9 +2546,8 @@ test('a tracked Event shows its check and c opens its entry instead of booking t
   expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  const entryPopover = await screen.findByRole('dialog', { name: /Time entry: Acme/ })
-  // Billable is a symbol, not a word (#210).
-  expect(within(entryPopover).getByRole('img', { name: 'Billable' }).textContent).toBe('💶')
+  // `c` only books from an Event; a covered one would book twice.
+  expect(screen.queryByRole('dialog')).toBeNull()
   expect(calls.map(([cmd]) => cmd)).not.toContain('get_clockodo_pickers')
 })
 
@@ -2555,7 +2555,6 @@ test('c on a tracked Event does nothing in the Calendar view (#134)', async () =
   localStorage.setItem('tca.weekView', 'calendar')
   const planning = {
     ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
-    trackedEntryId: 1,
   }
   serve({
     tracker: ada,
@@ -2571,6 +2570,155 @@ test('c on a tracked Event does nothing in the Calendar view (#134)', async () =
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
+test('a partially covered Event still offers booking, not the entry', async () => {
+  serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T10:30:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const card = await screen.findByRole('article', { name: /Planning/ })
+  expect(within(card).queryByTitle('Tracked in Clockodo')).toBeNull()
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(await screen.findByRole('dialog', { name: /Track “Planning”/ })).toBeTruthy()
+})
+
+test('a non-public Event is never tracked nor offered for booking', async () => {
+  serve({
+    tracker: ada,
+    occurrences: [
+      {
+        ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
+        class: 'private',
+      },
+    ],
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const card = await screen.findByRole('article', { name: /Planning/ })
+  expect(within(card).queryByTitle('Tracked in Clockodo')).toBeNull()
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('an Event opened from a hidden Calendar is judged covered too', async () => {
+  const quiet = timed('Quiet', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  serve({
+    tracker: ada,
+    hiddenOccurrences: [quiet],
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(screen.queryByRole('article', { name: /Quiet/ })).toBeNull()
+
+  await emit('openOccurrence', quiet.id)
+  const popover = await screen.findByRole('dialog', { name: 'Quiet' })
+  expect(within(popover).queryByRole('button', { name: 'Track in Clockodo' })).toBeNull()
+})
+
+test('an uncategorised public Event is booked without a mapping (ADR 0020)', async () => {
+  const calls = serve({
+    tracker: ada,
+    occurrences: [
+      {
+        ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
+        categories: [],
+      },
+    ],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await screen.findByRole('dialog', { name: /Track “Planning”/ })
+  // No Category, so no mapping to suggest.
+  expect(calls.map(([cmd]) => cmd)).not.toContain('get_tracking_suggestion')
+})
+
+test('booking from an Event seeds its text from Summary and Description (ADR 0020)', async () => {
+  serve({
+    tracker: ada,
+    occurrences: [
+      {
+        ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
+        description: 'Sprint goals\nand risks',
+      },
+    ],
+    // Held, so the dialog stays on its first step with the text field.
+    pickersGate: new Promise<void>(() => {}),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  await screen.findByRole('dialog', { name: /Track “Planning”/ })
+  expect(await screen.findByRole('textbox', { name: 'Description' })).toHaveProperty(
+    'value',
+    'Planning. Sprint goals and risks',
+  )
+})
+
+test('a booking dialog closed by a refresh hands focus to the view switch', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  const occurrences = [planning]
+  serve({ tracker: ada, occurrences })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  const dialog = await screen.findByRole('dialog', { name: /Track “Planning”/ })
+  await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
+
+  occurrences.splice(0, 1, { ...planning, class: 'private' })
+  await emit('timeEntriesChanged', null)
+
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: /Track “Planning”/ })).toBeNull())
+  const modes = screen.getByRole('group', { name: 'Week view' })
+  await waitFor(() =>
+    expect(document.activeElement).toBe(within(modes).getByRole('button', { pressed: true })),
+  )
+})
+
+test('an open Event that turns private loses its marker on refresh', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  const occurrences = [planning]
+  serve({
+    tracker: ada,
+    occurrences,
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const card = await screen.findByRole('article', { name: /^Planning, .*, tracked$/ })
+  expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  await screen.findByRole('dialog', { name: 'Planning' })
+
+  occurrences.splice(0, 1, { ...planning, class: 'private' })
+  await emit('timeEntriesChanged', null)
+
+  await waitFor(() =>
+    expect(
+      screen.getByRole('article', { name: /Planning/ }).getAttribute('aria-label'),
+    ).not.toContain('tracked'),
+  )
+  const refreshed = screen.getByRole('article', { name: /Planning/ })
+  expect(within(refreshed).queryByTitle('Tracked in Clockodo')).toBeNull()
+  const popover = screen.getByRole('dialog', { name: 'Planning' })
+  expect(within(popover).queryByRole('button', { name: 'Track in Clockodo' })).toBeNull()
+  // The class picker follows the new class too, not the loaded one.
+  expect(within(popover).getByRole('combobox', { name: 'Class' }).textContent).toContain('Private')
+})
+
 test('an unconfirmed booking keeps the confirm line and can’t be booked again from it', async () => {
   serve({
     tracker: ada,
@@ -2581,7 +2729,6 @@ test('an unconfirmed booking keeps the confirm line and can’t be booked again 
       project: null,
       subproject: null,
       service: 'Meetings',
-      via: 'title',
     },
     bookError: { kind: 'bookingUncertain', message: 'Clockodo did not answer' },
   })
@@ -2593,29 +2740,8 @@ test('an unconfirmed booking keeps the confirm line and can’t be booked again 
   await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
 
   expect((await screen.findByRole('alert')).textContent).toContain('Clockodo did not answer')
-  expect(screen.getByText(/Mapping from same title/)).toBeTruthy()
+  expect(screen.getByText(/Mapping from Category Work/)).toBeTruthy()
   expect(screen.getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', true)
-})
-
-test('show entry in the Event popover closes it and opens the entry', async () => {
-  const planning = {
-    ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
-    trackedEntryId: 1,
-  }
-  serve({
-    tracker: ada,
-    occurrences: [planning],
-    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
-  })
-  render(WeekView, { zone: 'UTC' })
-
-  await screen.findByRole('article', { name: /Planning/ })
-  await fireEvent.keyDown(window, { key: 'Tab' })
-  await fireEvent.keyDown(window, { key: 'Enter' })
-  await fireEvent.click(await screen.findByRole('button', { name: /show entry/ }))
-
-  expect(await screen.findByRole('dialog', { name: /Time entry: Acme/ })).toBeTruthy()
-  expect(screen.queryByRole('dialog', { name: 'Planning' })).toBeNull()
 })
 
 test('c in the popover tracks from the read-only details, and is only a letter in the edit form', async () => {
@@ -3007,7 +3133,6 @@ test('a late Tracking suggestion keeps the stepper the user is in (#243)', async
       project: null,
       subproject: null,
       service: 'Meetings',
-      via: 'title',
     },
   })
   render(WeekView, { zone: 'UTC' })
@@ -3022,7 +3147,7 @@ test('a late Tracking suggestion keeps the stepper the user is in (#243)', async
   expect(await screen.findByRole('button', { name: /^Start/ })).toBeTruthy()
 
   release()
-  await screen.findByText(/Mapping from same title/)
+  await screen.findByText(/Mapping from Category Work/)
   // The late suggestion does not switch to the one-line confirm.
   expect(screen.getByRole('button', { name: /^Start/ })).toBeTruthy()
 })

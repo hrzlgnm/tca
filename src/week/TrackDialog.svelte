@@ -63,6 +63,7 @@
     type Step,
     type TrackTarget,
   } from './track'
+  import { leadingCategory, seedText } from './trackable'
 
   let {
     anchor,
@@ -106,6 +107,9 @@
 
   // Read once: the dialog is remounted for each booking ({#key}).
   const occurrence = untrack(() => (target.kind === 'event' ? target.occurrence : null))
+  /** The Leading Category the mapping is read and written under; none
+   * for an Event without a Category, which keeps no mapping (ADR 0020). */
+  const category = occurrence ? leadingCategory(occurrence) : null
   const manualSpan = untrack(() => (target.kind === 'manual' ? target.span : null))
   const entryTarget = untrack(() => (target.kind === 'entry' ? target : null))
   /** The entry's own booked choice: the editor pre-fills from the
@@ -191,7 +195,11 @@
           : target.span.end,
       zone,
     ),
-    title: occurrence?.title ?? entryTarget?.entry.text ?? '',
+    // An Event seeds Summary and Description; an entry keeps its own
+    // text; a manual booking starts empty (ADR 0020).
+    title: occurrence
+      ? seedText(occurrence.title, occurrence.description)
+      : (entryTarget?.entry.text ?? ''),
   }))
   const { startWall, endWall } = seed
   // An entry's seed end-to-start is its elapsed length, not its wall
@@ -430,8 +438,8 @@
   function readChoices() {
     if (entryChoice) offerSeed(entryChoice)
     readLists()
-    if (occurrence) {
-      void getTrackingSuggestion(occurrence.id)
+    if (category) {
+      void getTrackingSuggestion(category)
         .then((suggested) => {
           suggestion = suggested
           if (suggested) offerSeed(suggested.choice)
@@ -657,13 +665,13 @@
   const confirmOnly = $derived(
     !userPicked && !!(suggestion ?? lastUsed ?? entryChoice) && !changing,
   )
+  /** Where a suggestion came from: the Event's Leading Category. */
+  const mappingNote = `Mapping from Category ${category}`
   /** The confirm line's note under the choice: why this service, if the
    * suggestion or last-used choice named a different one. */
   const confirmNote = $derived.by(() => {
     if (suggestion) {
-      return serviceId !== suggestion.choice.serviceId
-        ? 'Only available service'
-        : `Mapping from ${suggestion.via === 'series' ? 'this series' : 'same title'}`
+      return serviceId !== suggestion.choice.serviceId ? 'Only available service' : mappingNote
     }
     if (lastUsed && serviceId !== lastUsed.serviceId) return 'Only available service'
     return null
@@ -945,7 +953,7 @@
       } else {
         onbooked(
           await bookTracking({
-            occurrenceId: occurrence?.id ?? null,
+            category,
             choice,
             start: times.start,
             end: times.end,
@@ -1332,9 +1340,7 @@
         {@render whenFields()}
         {#if suggestion}
           <p class="muted">
-            {changed
-              ? 'Updates the stored mapping'
-              : `Mapping from ${suggestion.via === 'series' ? 'this series' : 'same title'}`}
+            {changed ? 'Updates the stored mapping' : mappingNote}
           </p>
         {/if}
         {#if entryTarget?.reason && entryTarget.apply === 'create'}<p class="warn" role="note">

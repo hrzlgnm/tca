@@ -48,7 +48,6 @@ function timed(
     declined: false,
     pending: false,
     conflict: false,
-    trackedEntryId: null,
     ...more,
   }
 }

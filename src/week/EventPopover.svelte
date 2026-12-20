@@ -110,7 +110,7 @@
     onsave: (saved: Saved) => void
     ondelete: () => void
     onclose: () => void
-    /** Books or shows its Time entry; left out when it can't be tracked. */
+    /** Opens the booking dialog; left out when it can't be tracked. */
     ontrack?: () => void
     /** Answers the Invitation; left out when it can't be answered. */
     onreply?: (partstat: Partstat, scope: Scope) => void
@@ -1035,9 +1035,7 @@
 
 {#snippet trackButton(run: () => void)}
   <button type="button" class="track" onclick={run}>
-    {occurrence?.trackedEntryId != null
-      ? '✓ Tracked in Clockodo · show entry'
-      : 'Track in Clockodo'}
+    Track in Clockodo
     {#if readOnly}<kbd>c</kbd>{/if}
   </button>
 {/snippet}

@@ -147,11 +147,12 @@ ALTER TABLE calendars ADD COLUMN color TEXT NOT NULL DEFAULT '';
 "#,
     r#"
 -- Tracking mappings: what an Event books as in the Time tracker, kept per
--- Series (`kind` 'series', `key` its UID) and per exact title (`kind`
--- 'title'). Names are labels as of the last booking; ids are the keys.
+-- Clockodo login and Leading Category (ADR 0020), the Category matched
+-- ASCII case-insensitively. Names are labels as of the last booking; ids
+-- are the keys.
 CREATE TABLE tracking_mappings (
-    kind          TEXT NOT NULL CHECK (kind IN ('series', 'title')),
-    key           TEXT NOT NULL,
+    user_id       INTEGER NOT NULL,
+    category      TEXT NOT NULL COLLATE NOCASE,
     customer_id   INTEGER NOT NULL,
     customer      TEXT NOT NULL,
     project_id    INTEGER,
@@ -161,17 +162,7 @@ CREATE TABLE tracking_mappings (
     service_id    INTEGER NOT NULL,
     service       TEXT NOT NULL,
     billable      INTEGER NOT NULL,
-    PRIMARY KEY (kind, key)
-);
--- The Time entry tca booked from an Occurrence (`recurrence_id` '' for a
--- one-off Event). A link lives as long as its cached entry does: a refresh
--- that no longer finds the entry, or a local deletion, takes the link with it.
-CREATE TABLE tracked_occurrences (
-    calendar_id   INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
-    uid           TEXT NOT NULL,
-    recurrence_id TEXT NOT NULL,
-    entry_id      INTEGER NOT NULL UNIQUE REFERENCES time_entries (id) ON DELETE CASCADE,
-    PRIMARY KEY (calendar_id, uid, recurrence_id)
+    PRIMARY KEY (user_id, category)
 );
 "#,
     r#"
@@ -528,23 +519,6 @@ ALTER TABLE calendars ADD COLUMN source_reminders_silenced INTEGER NOT NULL DEFA
 "#,
 ];
 
-/// Where a Tracking mapping is filed: under a Series' UID, or under an
-/// exact Event title. Lookups try the Series first (decision #18).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MappingKey {
-    Series(String),
-    Title(String),
-}
-
-impl MappingKey {
-    fn parts(&self) -> (&'static str, &str) {
-        match self {
-            Self::Series(uid) => ("series", uid),
-            Self::Title(title) => ("title", title),
-        }
-    }
-}
-
 /// A Tracking mapping: the ids to book with, and their names as of the
 /// booking that stored it, to label it once an id is archived or gone.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -691,15 +665,6 @@ fn upsert_absence(tx: &Transaction<'_>, absence: &StoredAbsence) -> Result<bool,
             absence.count_days
         ],
     )? > 0)
-}
-
-/// An Occurrence booked into a Time entry. `recurrence_id` is empty for a
-/// one-off Event.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct TrackedOccurrence {
-    pub calendar: CalendarId,
-    pub uid: String,
-    pub recurrence_id: String,
 }
 
 /// A cached Time entry (a span of work, never a lump sum). Times are Unix
@@ -1903,16 +1868,15 @@ impl Store {
         Ok(())
     }
 
-    /// Records a booking in one go: the new Time entry in the cache, the
-    /// Occurrence's link to it when the booking came from an Event, and
-    /// `mapping` under every key in `keys`, replacing what was there
-    /// (decision #18). Every successful booking also becomes the
+    /// Records a booking in one go: the new Time entry in the cache and,
+    /// for an Event booking, `mapping` under the connected login and the
+    /// Event's Leading Category `category`, replacing what was there (ADR 0020).
+    /// Every successful booking also becomes the
     /// last-used Choice a manual booking starts from (#126).
     pub fn record_booking(
         &mut self,
         entry: &StoredTimeEntry,
-        occurrence: Option<&TrackedOccurrence>,
-        keys: &[MappingKey],
+        category: Option<&str>,
         mapping: &StoredMapping,
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
@@ -1936,18 +1900,6 @@ impl Store {
                 entry.service_id
             ],
         )?;
-        if let Some(occurrence) = occurrence {
-            tx.execute(
-                "INSERT INTO tracked_occurrences (calendar_id, uid, recurrence_id, entry_id)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    occurrence.calendar.raw(),
-                    occurrence.uid,
-                    occurrence.recurrence_id,
-                    entry.id
-                ],
-            )?;
-        }
         let user_id: Option<i64> = tx
             .query_row("SELECT user_id FROM time_tracker WHERE id = 1", [], |row| {
                 row.get(0)
@@ -1971,16 +1923,15 @@ impl Store {
                 user_id
             ],
         )?;
-        for key in keys {
-            let (kind, key) = key.parts();
+        if let (Some(user_id), Some(category)) = (user_id, category) {
             tx.execute(
                 "INSERT OR REPLACE INTO tracking_mappings
-                     (kind, key, customer_id, customer, project_id, project,
+                     (user_id, category, customer_id, customer, project_id, project,
                       subproject_id, subproject, service_id, service, billable)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
-                    kind,
-                    key,
+                    user_id,
+                    category,
                     mapping.customer_id,
                     mapping.customer,
                     mapping.project_id,
@@ -1997,12 +1948,9 @@ impl Store {
         Ok(())
     }
 
-    /// Records an edited Time entry in the cache (#126). No Occurrence
-    /// link, Tracking mapping or last-used Choice is touched: editing
-    /// is not booking.
+    /// Records an edited Time entry in the cache (#126). No Tracking
+    /// mapping or last-used Choice is touched: editing is not booking.
     pub fn record_update(&mut self, entry: &StoredTimeEntry) -> Result<(), StoreError> {
-        // An upsert, never REPLACE: replacing the row would cascade-
-        // delete the Occurrence tracked into it.
         self.conn.execute(
             "INSERT INTO time_entries
                  (id, since, until, customer, project, service, text, billable,
@@ -2044,16 +1992,19 @@ impl Store {
         })
     }
 
-    /// The Tracking mapping stored under `key`, if any.
-    pub fn tracking_mapping(&self, key: &MappingKey) -> Result<Option<StoredMapping>, StoreError> {
-        let (kind, key) = key.parts();
+    /// The connected login's Tracking mapping for `category`, matched
+    /// ASCII case-insensitively; none while nothing is connected.
+    pub fn tracking_mapping(&self, category: &str) -> Result<Option<StoredMapping>, StoreError> {
+        let Some(tracker) = self.time_tracker()? else {
+            return Ok(None);
+        };
         Ok(self
             .conn
             .query_row(
                 "SELECT customer_id, customer, project_id, project, subproject_id, subproject,
                         service_id, service, billable
-                 FROM tracking_mappings WHERE kind = ?1 AND key = ?2",
-                params![kind, key],
+                 FROM tracking_mappings WHERE user_id = ?1 AND category = ?2",
+                params![tracker.user_id, category],
                 choice_row,
             )
             .optional()?
@@ -2078,48 +2029,11 @@ impl Store {
         })
     }
 
-    /// Every Occurrence booked into a Time entry still cached, with that
-    /// entry's id.
-    pub fn tracked_occurrences(&self) -> Result<Vec<(TrackedOccurrence, i64)>, StoreError> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT calendar_id, uid, recurrence_id, entry_id FROM tracked_occurrences")?;
-        let tracked = statement
-            .query_map([], |row| {
-                Ok((
-                    TrackedOccurrence {
-                        calendar: CalendarId(row.get(0)?),
-                        uid: row.get(1)?,
-                        recurrence_id: row.get(2)?,
-                    },
-                    row.get(3)?,
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(tracked)
-    }
-
-    /// Removes the cached Time entry `id`, and the link to it with it.
-    /// Answers the Occurrence that was booked into it, if one was.
-    pub fn remove_time_entry(&mut self, id: i64) -> Result<Option<TrackedOccurrence>, StoreError> {
-        let tx = self.conn.transaction()?;
-        let occurrence = tx
-            .query_row(
-                "SELECT calendar_id, uid, recurrence_id FROM tracked_occurrences
-                 WHERE entry_id = ?1",
-                [id],
-                |row| {
-                    Ok(TrackedOccurrence {
-                        calendar: CalendarId(row.get(0)?),
-                        uid: row.get(1)?,
-                        recurrence_id: row.get(2)?,
-                    })
-                },
-            )
-            .optional()?;
-        tx.execute("DELETE FROM time_entries WHERE id = ?1", [id])?;
-        tx.commit()?;
-        Ok(occurrence)
+    /// Removes the cached Time entry `id`.
+    pub fn remove_time_entry(&mut self, id: i64) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM time_entries WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     /// Removes an Account with everything stored for it, unsynced changes included.
@@ -2583,9 +2497,8 @@ impl Store {
             .optional()?)
     }
 
-    /// Removes a Subscription: its Calendar, resources, sync state,
-    /// display preferences and tracked-occurrence links, in one statement.
-    /// Whether it existed.
+    /// Removes a Subscription: its Calendar, resources, sync state and
+    /// display preferences, in one statement. Whether it existed.
     pub fn remove_subscription(&mut self, calendar: CalendarId) -> Result<bool, StoreError> {
         let removed = self.conn.execute(
             "DELETE FROM calendars WHERE id = ?1 AND subscription_url IS NOT NULL",
@@ -5511,6 +5424,75 @@ mod tests {
     }
 
     #[test]
+    fn a_category_mapping_matches_case_insensitively_within_its_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let connect = |store: &mut Store, user_id: i64| {
+            store
+                .set_time_tracker_then::<StoreError>(
+                    &StoredTimeTracker {
+                        email: format!("{user_id}@example.org"),
+                        user_id,
+                        user_name: "Someone".into(),
+                        needs_login: false,
+                        edit_lock: None,
+                        edit_lock_dyn: None,
+                    },
+                    false,
+                    || Ok(()),
+                )
+                .unwrap();
+        };
+        let entry = |id| StoredTimeEntry {
+            id,
+            since: 1,
+            until: 2,
+            customer: "Acme".into(),
+            project: None,
+            service: "Design".into(),
+            text: None,
+            billable: false,
+            customer_id: Some(1),
+            project_id: None,
+            subproject_id: None,
+            service_id: Some(5),
+        };
+        let mapping = |customer_id| StoredMapping {
+            customer_id,
+            customer: "Acme".into(),
+            project_id: None,
+            project: None,
+            subproject_id: None,
+            subproject: None,
+            service_id: 5,
+            service: "Design".into(),
+            billable: true,
+        };
+        assert_eq!(store.tracking_mapping("Work").unwrap(), None);
+
+        connect(&mut store, 42);
+        store
+            .record_booking(&entry(1), Some("Work"), &mapping(1))
+            .unwrap();
+        assert_eq!(store.tracking_mapping("work").unwrap(), Some(mapping(1)));
+        // One Category however it is spelled: the later booking replaces it.
+        store
+            .record_booking(&entry(2), Some("WORK"), &mapping(2))
+            .unwrap();
+        assert_eq!(store.tracking_mapping("Work").unwrap(), Some(mapping(2)));
+        // A manual booking writes no mapping.
+        store.record_booking(&entry(3), None, &mapping(3)).unwrap();
+        assert_eq!(store.tracking_mapping("Work").unwrap(), Some(mapping(2)));
+
+        connect(&mut store, 43);
+        assert_eq!(store.tracking_mapping("Work").unwrap(), None);
+        connect(&mut store, 42);
+        assert_eq!(store.tracking_mapping("Work").unwrap(), Some(mapping(2)));
+        store.remove_time_tracker().unwrap();
+        assert_eq!(store.tracking_mapping("Work").unwrap(), None);
+    }
+
+    #[test]
     fn a_refresh_write_that_fails_keeps_the_cache_it_had() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
@@ -6422,8 +6404,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         );
     }
 
-    /// Gives `calendar` a resource, sync state and an Occurrence booked into
-    /// Time entry `entry`.
+    /// Gives `calendar` a resource, sync state and cached Time entry `entry`.
     fn add_children(store: &Store, calendar: CalendarId, entry: i64) {
         store
             .conn
@@ -6432,17 +6413,15 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
                      VALUES ({c}, 'a.ics', 'a', X'00');
                  INSERT INTO calendar_sync (calendar_id, sync_token) VALUES ({c}, 't');
                  INSERT INTO time_entries (id, since, until, customer, service, billable)
-                     VALUES ({entry}, 0, 1, 'Acme', 'Dev', 0);
-                 INSERT INTO tracked_occurrences (calendar_id, uid, recurrence_id, entry_id)
-                     VALUES ({c}, 'a', '', {entry});",
+                     VALUES ({entry}, 0, 1, 'Acme', 'Dev', 0);",
                 c = calendar.0
             ))
             .unwrap();
     }
 
-    /// How many resource, sync-state and tracked-Occurrence rows `calendar` has.
-    fn children(store: &Store, calendar: CalendarId) -> [i64; 3] {
-        ["resources", "calendar_sync", "tracked_occurrences"].map(|table| {
+    /// How many resource and sync-state rows `calendar` has.
+    fn children(store: &Store, calendar: CalendarId) -> [i64; 2] {
+        ["resources", "calendar_sync"].map(|table| {
             store
                 .conn
                 .query_row(
@@ -6473,7 +6452,7 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         }
         let store = Store::open(&path).unwrap();
         let kept = store.all_calendars().unwrap()[0].id;
-        assert_eq!(children(&store, kept), [1, 1, 1], "child rows were lost");
+        assert_eq!(children(&store, kept), [1, 1], "child rows were lost");
         let calendars = store.all_calendars().unwrap();
         assert_eq!(calendars.len(), 1);
         assert_eq!(calendars[0].display_name, "Work");
@@ -6484,6 +6463,9 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         let fresh = store.add_calendar(account, "/cal/new/", "New").unwrap();
         assert!(fresh.0 > calendars[0].id.0 + 1, "a removed id came back");
     }
+
+    /// The Occurrence link is dropped, not its neighbours: the Calendar and
+    /// the cached Time entry survive the upgrade, and reopening is a no-op.
 
     #[test]
     fn a_calendar_has_exactly_one_source() {
@@ -6623,8 +6605,8 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         add_children(&store, id, 1);
         assert!(store.remove_subscription(id).unwrap());
         assert!(store.calendar(id).unwrap().is_none());
-        // Its Events, sync state and tracking links go with it.
-        assert_eq!(children(&store, id), [0, 0, 0]);
+        // Its Events and sync state go with it.
+        assert_eq!(children(&store, id), [0, 0]);
     }
 
     #[test]

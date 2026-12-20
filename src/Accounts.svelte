@@ -266,7 +266,7 @@
 
   async function unsubscribe(calendar: CalendarView) {
     const ok = window.confirm(
-      `Remove ${calendar.name}? Its Events and local tracking links go; booked Time entries stay in Clockodo.`,
+      `Remove ${calendar.name}? Its Events go; booked Time entries stay in Clockodo.`,
     )
     if (!ok) return
     removing++

@@ -39,7 +39,8 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId: numb
     id: { calendarId, uid: title, recurrenceId: null },
     title,
     description: null,
-    categories: [],
+    // Trackable by default: public, with a Leading Category (ADR 0020).
+    categories: ['Work'],
     class: 'public',
     allDay: false,
     start: at(startUtc),
@@ -55,7 +56,6 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId: numb
     declined: false,
     pending: false,
     conflict: false,
-    trackedEntryId: null,
   } satisfies OccurrenceView
 }
 

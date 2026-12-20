@@ -28,7 +28,8 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     id: { calendarId: 1, uid: title, recurrenceId: null },
     title,
     description: null,
-    categories: [],
+    // Trackable by default: public, with a Leading Category (ADR 0020).
+    categories: ['Work'],
     class: 'public',
     allDay: false,
     start: at(startUtc),
@@ -44,7 +45,6 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     declined: false,
     pending: false,
     conflict: false,
-    trackedEntryId: null,
   }
 }
 
@@ -170,7 +170,7 @@ function serve(served: Served) {
         case 'get_last_used_choice':
           return null
         case 'update_time_entry':
-          return { entry: mockups, occurrenceId: null }
+          return { entry: mockups }
         case 'delete_time_entry': {
           if (served.deleteError) throw served.deleteError
           const { entryId } = args as { entryId: number }
@@ -179,7 +179,7 @@ function serve(served: Served) {
           return null
         }
         case 'book_tracking':
-          return { entry: { ...mockups, id: 900 }, occurrenceId: null }
+          return { entry: { ...mockups, id: 900 } }
       }
       throw new Error(`unexpected command ${cmd}`)
     },

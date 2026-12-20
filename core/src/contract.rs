@@ -110,7 +110,6 @@ pub enum ErrorKind {
     ReadOnly,
     NeedsLogin,
     Network,
-    DoubleBooking,
     StaleMapping,
     AlreadySynced,
     BookingUncertain,
@@ -246,8 +245,6 @@ pub struct OccurrenceView {
     pub declined: bool,
     pub pending: bool,
     pub conflict: bool,
-    /// The Time entry booked from it, while that entry is cached.
-    pub tracked_entry_id: Option<i64>,
 }
 
 /// Whether a Reminder firing at its trigger is held back by what was
@@ -3916,9 +3913,6 @@ struct Context {
     scheduling_calendars: HashSet<i64>,
     /// Whether each Calendar's server is known to write `SCHEDULE-STATUS`.
     status_written_by_calendar: HashMap<i64, Option<bool>>,
-    /// Booked Occurrences' Time entries, per Event (Calendar and UID),
-    /// then per recurrence identity (empty for a one-off).
-    tracked: HashMap<(i64, String), HashMap<String, i64>>,
 }
 
 /// An Event's flags, the same for each of its Occurrences.
@@ -3933,9 +3927,6 @@ struct Facts {
     /// The user's addresses in the Event's Calendar, for what differs per
     /// Occurrence.
     me: Vec<String>,
-    /// The Time entry each booked Occurrence went into, by recurrence
-    /// identity (empty for a one-off).
-    tracked: HashMap<String, i64>,
 }
 
 impl Context {
@@ -3958,15 +3949,7 @@ impl Context {
             me_by_calendar: HashMap::new(),
             scheduling_calendars: HashSet::new(),
             status_written_by_calendar: HashMap::new(),
-            tracked: HashMap::new(),
         };
-        for (occurrence, entry) in store.tracked_occurrences()? {
-            context
-                .tracked
-                .entry((occurrence.calendar.raw(), occurrence.uid))
-                .or_default()
-                .insert(occurrence.recurrence_id, entry);
-        }
         for calendar in store.all_calendars()? {
             let me = calendar
                 .account
@@ -4035,11 +4018,6 @@ impl Context {
         let me = self.me(local.calendar);
         let calendar_read_only = self.unwritable_calendars.contains(&local.calendar.raw());
         Facts {
-            tracked: self
-                .tracked
-                .get(&(local.calendar.raw(), local.event.uid().to_owned()))
-                .cloned()
-                .unwrap_or_default(),
             me: me.to_vec(),
             series: local.event.is_series(),
             invitation: self.is_invitation(local),
@@ -4110,35 +4088,7 @@ fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> 
         declined: facts.invitation && declined(local, one, &facts.me),
         pending: local.pending,
         conflict: local.conflict,
-        tracked_entry_id: tracked_entry_id(
-            &local.event,
-            &facts.tracked,
-            one.recurrence_id.as_deref(),
-        ),
     }
-}
-
-/// The Time entry tracked into `event`'s Occurrence `recurrence_id`, from
-/// the Event's tracked keys (`''` for a one-off). The Primary keeps its
-/// entry when a rule is added or removed (#312): its key turns from `''`
-/// into its DTSTART identity, or back, so for the Primary either form
-/// counts. Other Occurrences match their own key only.
-pub(crate) fn tracked_entry_id(
-    event: &EventResource,
-    tracked: &HashMap<String, i64>,
-    recurrence_id: Option<&str>,
-) -> Option<i64> {
-    if let Some(&entry) = tracked.get(recurrence_id.unwrap_or_default()) {
-        return Some(entry);
-    }
-    let names_primary = |key: Option<&str>| key.is_none() || event.is_first_occurrence(key);
-    if tracked.is_empty() || !names_primary(recurrence_id) {
-        return None;
-    }
-    tracked
-        .iter()
-        .find(|(key, _)| names_primary((!key.is_empty()).then_some(key.as_str())))
-        .map(|(_, &entry)| entry)
 }
 
 /// Whether an Occurrence was written on a clock other than the Display
