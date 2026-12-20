@@ -1098,8 +1098,13 @@
         ]),
     ),
   )
-  const trackedEntryOf = (occurrence: OccurrenceView): number | null =>
-    trackedByKey.get(key(occurrence)) ?? null
+  /** An Occurrence with no card (opened from a Reminder on a hidden
+   * Calendar, say) is judged the same way, from the same entries. */
+  const trackedEntryOf = (occurrence: OccurrenceView): number | null => {
+    const drawn = trackedByKey.get(key(occurrence))
+    if (drawn !== undefined) return drawn
+    return isGhost(occurrence) ? null : coveringEntry(occurrence, confirmedEntries, weekSpan)
+  }
   // The lane: in the combined view only on days with Time entries, which
   // squeeze their Events; in the Time entries view on every day (#134).
   const runs = $derived(
@@ -4076,7 +4081,7 @@
                     ? `, ${card.occurrence.categories.join(', ')}`
                     : ''}{classOf ? `, ${classOf}` : ''}{card.occurrence.declined
                     ? ', declined'
-                    : ''}"
+                    : ''}{trackedEntryOf(card.occurrence) !== null ? ', tracked' : ''}"
                   title={card.occurrence.conflict
                     ? 'Not synced: a Conflict waits for you'
                     : card.occurrence.pending
@@ -4106,6 +4111,7 @@
                     {#if trackedEntryOf(card.occurrence) !== null}<span
                         class="check"
                         title="Tracked in Clockodo"
+                        aria-hidden="true"
                       >
                         ✓
                       </span>{/if}{card.occurrence.title}

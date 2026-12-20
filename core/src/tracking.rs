@@ -466,10 +466,17 @@ pub fn book(
             // Only a public Event may be booked: its title and mapping keys
             // travel to the Time tracker, so the class is rechecked here, not
             // only in the popover that offered it.
+            // An identity the Series cannot map is read as given, never as
+            // the primary component, so an Override's class still applies.
             let written = id
                 .recurrence_id
                 .as_deref()
-                .and_then(|identity| local.event.written_recurrence_id(identity))
+                .map(|identity| {
+                    local
+                        .event
+                        .written_recurrence_id(identity)
+                        .unwrap_or_else(|| identity.to_owned())
+                })
                 .unwrap_or_default();
             if local.event.class(&written) != EventClass::Public {
                 return Err(ApiError::validation("only public Events can be tracked"));

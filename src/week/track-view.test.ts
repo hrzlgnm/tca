@@ -103,6 +103,9 @@ interface Served {
   landedBeforeAnswer?: TimeEntryView
   /** Holds `delete_time_entry` answers until resolved (#221). */
   deleteGate?: Promise<void>
+  /** Occurrences on a hidden Calendar: left out of the range, but found
+   * by `get_occurrence` (ADR 0007). */
+  hiddenOccurrences?: OccurrenceView[]
   /** What `delete_time_entry` rejects with (#221). */
   deleteError?: unknown
   /** An entry Clockodo really booked despite an uncertain answer (#221):
@@ -188,7 +191,10 @@ function serve(served: Served) {
           return served.refreshGate ? served.refreshGate.then(() => null) : null
         case 'get_occurrence': {
           const { id } = args as { id: OccurrenceView['id'] }
-          const occurrence = (served.occurrences ?? []).find((one) => one.id.uid === id.uid)
+          const occurrence = [
+            ...(served.occurrences ?? []),
+            ...(served.hiddenOccurrences ?? []),
+          ].find((one) => one.id.uid === id.uid)
           return {
             occurrence,
             calendarName: 'Work',
@@ -2603,6 +2609,23 @@ test('a non-public Event is never tracked nor offered for booking', async () => 
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
+test('an Event opened from a hidden Calendar still reads its covering entry', async () => {
+  const quiet = timed('Quiet', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  serve({
+    tracker: ada,
+    hiddenOccurrences: [quiet],
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Acme · Website/ })
+  expect(screen.queryByRole('article', { name: /Quiet/ })).toBeNull()
+
+  await emit('openOccurrence', quiet.id)
+  const popover = await screen.findByRole('dialog', { name: 'Quiet' })
+  expect(within(popover).getByRole('button', { name: /show entry/ })).toBeTruthy()
+  expect(within(popover).queryByRole('button', { name: 'Track in Clockodo' })).toBeNull()
+})
+
 test('an open Event that turns private loses its marker and booking offer on refresh', async () => {
   const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
   const occurrences = [planning]
@@ -2613,7 +2636,7 @@ test('an open Event that turns private loses its marker and booking offer on ref
   })
   render(WeekView, { zone: 'UTC' })
 
-  const card = await screen.findByRole('article', { name: /Planning/ })
+  const card = await screen.findByRole('article', { name: /^Planning, .*, tracked$/ })
   expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Enter' })
@@ -2633,6 +2656,11 @@ test('an open Event that turns private loses its marker and booking offer on ref
       }),
     ).toBeNull(),
   )
+  const popover = screen.getByRole('dialog', { name: 'Planning' })
+  expect(within(popover).queryByRole('button', { name: 'Track in Clockodo' })).toBeNull()
+  const refreshed = screen.getByRole('article', { name: /Planning/ })
+  expect(refreshed.getAttribute('aria-label')).not.toContain('tracked')
+  expect(within(refreshed).queryByTitle('Tracked in Clockodo')).toBeNull()
 })
 
 test('an unconfirmed booking keeps the confirm line and can’t be booked again from it', async () => {
