@@ -36,7 +36,12 @@ let folded: Set<string> | undefined
 /** How a word is compared: composed, trimmed, lowercased. Unicode-aware
  * lowercasing folds German capitalization and umlauts (`MÜLLER` -> `müller`);
  * the sharp s is the one German fold it misses, so it expands to `ss` and
- * `Straße` and `STRASSE` match. */
+ * `Straße` and `STRASSE` match.
+ *
+ * The core lowercases imported words too, but only as a dedupe key for the
+ * picked list: that is cosmetic (every merge is folded here again), so the
+ * core's rule deliberately need not match this one, which decides whether a
+ * word is flagged. */
 function foldKnownWord(word: string): string {
   return word.normalize('NFC').trim().toLowerCase().replaceAll('ß', 'ss')
 }
