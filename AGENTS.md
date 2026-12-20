@@ -8,6 +8,10 @@ Issues and specs live as GitHub issues in hrzlgnm/tca (gh CLI). See `docs/agents
 
 Single-context: `GLOSSARY.md` at the repo root + `docs/adr/`. See `docs/agents/domain.md`.
 
+### Where things live
+
+`src/` is the Svelte 5 UI, `src-tauri/` the Tauri app, `core/` the Rust core (ADR 0001) with the Radicale rig and fixtures in `core/tests/radicale/`. `research/` holds the research behind the decisions (crates, server capabilities, Tauri on Linux). The throwaway week-view UI prototype stays on the `prototype/week-view` branch and is never merged; the variants it chose are recorded in ADR 0008.
+
 ## Workflow
 
 * Before making any change for a new task, run `git fetch origin`, then
@@ -89,6 +93,12 @@ clippy command, `cargo clippy --workspace --all-targets --locked --
 -D warnings`: `--all-targets` is load-bearing (a plain `cargo clippy`
 skips test code, so lint in tests slips through locally and only
 fails in CI).
+
+## Building and development
+
+Needs Rust, pnpm, Docker and the WebKitGTK 4.1 dev libraries.
+
+Development runs — `pnpm tauri dev` (including `--release`) and binaries built by hand with Cargo, debug or release profile — use the development identifier `com.github.hrzlgnm.tca.dev` instead of the release identifier, so they open a separate, empty Store under the development data directory (on Linux: `~/.local/share/com.github.hrzlgnm.tca.dev/`) and never touch the release Store. On Linux they can run side by side with the release app, and their window title reads “tca (dev)”. Deleting the development data directory resets development state; secrets are filed in the keyring under the effective app identifier, so development passwords and API keys never land where the release app reads them (credentials are entered separately in each). The webview's own cache still follows the configured identifier's directory; that is browser storage, not the Store or any secret. Only a `pnpm tauri build` bundle carries the release identifier. Building by hand with the `custom-protocol` feature enabled (`cargo build --features tauri/custom-protocol`) deliberately re-targets the release Store — do not do that against real data.
 
 ## Testing
 
