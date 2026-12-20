@@ -228,7 +228,7 @@ impl Planner {
     #[allow(clippy::too_many_arguments)]
     fn plan_summary(
         &mut self,
-        store: &Store,
+        store: &Mutex<Store>,
         source: &ReminderSource,
         zone: &str,
         now: Timestamp,
@@ -239,16 +239,21 @@ impl Planner {
         let mut listed = Vec::new();
         let mut entries = Vec::new();
         for reminder in reminders {
-            match still_planned(store, reminder, zone) {
-                Ok(false) => continue,
-                Err(err) => {
-                    log_recheck_error(reminder, &err);
-                    failures.extend(failed(reminder, source));
-                    continue;
+            // One Reminder's check and settle per lock hold, so a long batch
+            // never blocks another store reader for its whole pass.
+            let settled = {
+                let store = lock(store);
+                match still_planned(&store, reminder, zone) {
+                    Ok(true) => source.settle(&store, reminder),
+                    Ok(false) => continue,
+                    Err(err) => {
+                        log_recheck_error(reminder, &err);
+                        failures.extend(failed(reminder, source));
+                        continue;
+                    }
                 }
-                Ok(true) => {}
-            }
-            match source.settle(store, reminder) {
+            };
+            match settled {
                 Ok(settled) => {
                     listed.push(reminder.clone());
                     entries.push(HeldEntry {
@@ -303,7 +308,7 @@ impl Planner {
     #[allow(clippy::too_many_arguments)]
     fn plan_singles(
         &mut self,
-        store: &Store,
+        store: &Mutex<Store>,
         source: &ReminderSource,
         zone: &str,
         now: Timestamp,
@@ -312,16 +317,20 @@ impl Planner {
         failures: &mut Vec<FailedReminder>,
     ) {
         for reminder in reminders {
-            match still_planned(store, reminder, zone) {
-                Ok(false) => continue,
-                Err(err) => {
-                    log_recheck_error(reminder, &err);
-                    failures.extend(failed(reminder, source));
-                    continue;
+            // One Reminder's check and settle per lock hold.
+            let settled = {
+                let store = lock(store);
+                match still_planned(&store, reminder, zone) {
+                    Ok(true) => source.settle(&store, reminder),
+                    Ok(false) => continue,
+                    Err(err) => {
+                        log_recheck_error(reminder, &err);
+                        failures.extend(failed(reminder, source));
+                        continue;
+                    }
                 }
-                Ok(true) => {}
-            }
-            let Ok(settled) = source.settle(store, reminder) else {
+            };
+            let Ok(settled) = settled else {
                 failures.extend(failed(reminder, source));
                 continue;
             };
