@@ -945,6 +945,19 @@ test('day-header Absence buttons are disabled before the edit lock (#361)', asyn
   )
 })
 
+test('the shortcut on a locked day announces the edit lock instead of opening the form (#361)', async () => {
+  serve({ tracker: { ...ada, editLock: '2026-12-18' } })
+  render(WeekView, { zone: 'UTC' })
+  // Today, Wednesday the 16th, is before the Friday lock.
+  await screen.findByRole('button', { name: /Absence starting Wednesday/ })
+
+  await fireEvent.keyDown(window, { key: 'a' })
+
+  expect(screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeNull()
+  const toast = await screen.findByTestId('toast')
+  expect(toast.textContent).toContain('Absences before 2026-12-18 are locked by the edit lock')
+})
+
 test('a failed removal resyncs the lane and keeps the error visible', async () => {
   const calls = serve({
     tracker: ada,

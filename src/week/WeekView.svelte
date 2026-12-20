@@ -1421,6 +1421,11 @@
   const absenceBookable = $derived(!!tracker && !tracker.needsLogin && view !== 'calendar')
   function bookAbsenceFrom(day: IsoDate, anchor: Element | null) {
     if (!absenceBookable) return
+    const lock = lockFor(day)
+    if (lock) {
+      say(`Absences before ${lock} are locked by the edit lock`)
+      return
+    }
     absenceOpen = null
     bookingAbsence = { start: day, anchor, login: tracker?.email ?? null, epoch: loginEpoch }
   }
@@ -5023,10 +5028,12 @@
     color: var(--fg);
   }
   /* A day before the edit lock (#361): the button stays, disabled, so the
-   * refusal is visible rather than silent. */
+   * refusal is visible rather than silent. --fg softened by opacity, not
+   * --muted: a muted label already fails AA at this size (ADR 0014). */
   .book-absence:disabled {
+    color: var(--fg);
+    opacity: 0.75;
     cursor: not-allowed;
-    opacity: 0.45;
   }
   /* A day a non-working Absence blocks (#128): quietly hatched, with the
    * not-allowed cursor saying the refusal before a press. */
