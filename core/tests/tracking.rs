@@ -1137,7 +1137,7 @@ fn error_of(err: contract::ApiError) -> (ErrorKind, String) {
 }
 
 #[test]
-fn a_tracked_occurrence_is_not_booked_twice() {
+fn a_covered_span_is_not_booked_twice() {
     let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
     tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
     for _ in 0..6 {

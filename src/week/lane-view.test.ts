@@ -829,14 +829,16 @@ test('clicking or pressing c on a bookable span in the Time entries view books i
   expect(await screen.findByRole('dialog', { name: /Track “Workshop”/ })).toBeTruthy()
 })
 
-test('the Calendar view has no Event tracking actions, but keeps Time entry booking (#134, #218)', async () => {
+test('the Calendar view has no Event tracking actions, but keeps the tracked check and Time entry booking (#134, #218)', async () => {
   localStorage.setItem('tca.weekView', 'calendar')
   const calls = serve({
     tracker: ada,
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
     occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
   })
   render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('article', { name: /Planning/ })
+  const card = await screen.findByRole('article', { name: /Planning/ })
+  expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
   expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
   expect(refreshes(calls)).toEqual([])
 

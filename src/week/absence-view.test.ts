@@ -169,7 +169,7 @@ function serve(served: Served) {
         case 'get_last_used_choice':
           return null
         case 'update_time_entry':
-          return { entry: mockups, occurrenceId: null }
+          return { entry: mockups }
         case 'delete_time_entry': {
           if (served.deleteError) throw served.deleteError
           const { entryId } = args as { entryId: number }
@@ -178,7 +178,7 @@ function serve(served: Served) {
           return null
         }
         case 'book_tracking':
-          return { entry: { ...mockups, id: 900 }, occurrenceId: null }
+          return { entry: { ...mockups, id: 900 } }
       }
       throw new Error(`unexpected command ${cmd}`)
     },

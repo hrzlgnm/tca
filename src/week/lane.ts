@@ -124,23 +124,15 @@ export function coveringEntry(occurrence: OccurrenceView, entries: TimeEntryView
   const span = planned(occurrence)
   if (!span) return null
   const [start, end] = span
-  const spans = entries
-    .map((entry) => {
-      const [from, to] = entrySpan(entry)
-      return { id: entry.id, from, to }
-    })
-    // Sorted by start, then id: several entries covering together always
-    // answer the same one.
-    .sort((a, b) => a.from - b.from || a.id - b.id)
-  const covering = spans.find(({ from, to }) => from <= start && start < to)
+  const covering = entries
+    .map((entry) => ({ id: entry.id, span: entrySpan(entry) }))
+    .filter(({ span: [from, to] }) => from <= start && start < to)
+    // The entry that has covered the start longest answers, so several
+    // covering entries give the same id in any order.
+    .sort((a, b) => a.span[0] - b.span[0] || a.id - b.id)[0]
   if (!covering) return null
-  let reached = start
-  for (const { from, to } of spans) {
-    if (from > reached) return null
-    reached = Math.max(reached, to)
-    if (reached >= end) return covering.id
-  }
-  return null
+  const whole = union(entries.map(entrySpan)).some(([from, to]) => from <= start && end <= to)
+  return whole ? covering.id : null
 }
 
 /** The lane's runs: each entry cut at midnight, back-to-back pieces of

@@ -1070,7 +1070,11 @@
    * ✓, `c` and the booking offer all read this one derivation. */
   const trackedByKey = $derived(
     new Map(
-      cards.map((card) => [key(card.occurrence), coveringEntry(card.occurrence, shownTimeEntries)]),
+      // A ghost is a preview of an Event not created yet: no entry covers
+      // it, even one that happens to overlap the dragged span.
+      cards
+        .filter((card) => !isGhost(card.occurrence))
+        .map((card) => [key(card.occurrence), coveringEntry(card.occurrence, shownTimeEntries)]),
     ),
   )
   const trackedEntryOf = (occurrence: OccurrenceView): number | null =>

@@ -461,8 +461,9 @@ pub fn book(
     let keys = match &booking.occurrence_id {
         Some(id) => {
             let store = lock(store);
-            let covering = store.time_entries_overlapping(since.as_second(), until.as_second())?;
-            if covered(&covering, since.as_second(), until.as_second()) {
+            let overlapping =
+                store.time_entries_overlapping(since.as_second(), until.as_second())?;
+            if covered(&overlapping, since.as_second(), until.as_second()) {
                 return Err(ApiError::new(
                     ErrorKind::DoubleBooking,
                     format!(

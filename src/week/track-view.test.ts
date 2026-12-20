@@ -431,7 +431,7 @@ const lastUsed = {
   billable: true,
 }
 
-const manualBooked = { ...booked }
+const manualBooked = booked
 
 test('selecting a Customer applies its saved Project and Service defaults before confirmation', async () => {
   const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
