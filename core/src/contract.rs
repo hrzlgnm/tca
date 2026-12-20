@@ -813,7 +813,8 @@ impl ReminderSource {
             Some(firings) => {
                 let enabled: HashSet<i64> = calendars
                     .iter()
-                    .filter(|calendar| !calendar.gone && !calendar.disabled && !calendar.hidden)
+                    // Hidden is view-only (ADR 0007): it still reminds.
+                    .filter(|calendar| !calendar.gone && !calendar.disabled)
                     .map(|calendar| calendar.id.raw())
                     .collect();
                 let mut events = Vec::new();
@@ -912,7 +913,7 @@ impl ReminderSource {
         }
         let mut calendars = HashMap::new();
         for calendar in &self.calendars {
-            if !calendar.gone && !calendar.disabled && !calendar.hidden {
+            if !calendar.gone && !calendar.disabled {
                 calendars.insert(
                     calendar.id,
                     calendar
