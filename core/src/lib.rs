@@ -17,3 +17,4 @@ pub mod store;
 pub mod subscription;
 pub mod sync;
 pub mod tracking;
+mod views;

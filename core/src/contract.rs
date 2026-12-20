@@ -21,23 +21,20 @@ use serde::{Deserialize, Serialize};
 use crate::{
     account::account_addresses,
     ical::{
-        CalendarReminder, Changes, Edit, EditError, EventClass, EventResource, Kind, Placed,
-        Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceView, When,
+        CalendarReminder, Changes, Edit, EditError, EventClass, EventResource, Kind, Recurrence,
+        RecurrenceChange, RecurrenceEnd, RecurrenceView, When,
     },
     pending::{self, PendingError},
     store::{
-        AccountId, CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError,
-        StoredAbsence, StoredAccount, StoredCalendar, StoredReminderAction, StoredReminderFiring,
+        CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError, StoredAbsence,
+        StoredAccount, StoredCalendar, StoredReminderAction, StoredReminderFiring,
         StoredTimeCustomerColor, StoredTimeEntry, Target,
     },
+    views,
 };
 
 /// The longest range [`get_range`] answers, in days: a leap year.
 const MAX_RANGE_DAYS: i32 = 366;
-
-/// How far from its identity an Override may have moved and still be
-/// found by [`get_occurrence`].
-const OVERRIDE_REACH_DAYS: i64 = 400;
 
 /// The named events the core emits. Each carries scope only; the UI
 /// re-pulls what it shows after it.
@@ -1762,7 +1759,7 @@ pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiErro
     let display = display_zone(&query.display_zone)?;
     let window = range_window(&query.from_date, &query.to_date, &query.display_zone)?;
 
-    let context = Context::of(store)?;
+    let context = views::Context::of(store)?;
     let events: Vec<LocalEvent> = store
         .local_events_in(window.clone())?
         .into_iter()
@@ -1770,7 +1767,7 @@ pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiErro
         .collect();
     // The final sort keeps the answer in time order.
     let mut placed: Vec<(Timestamp, OccurrenceView)> =
-        expand_events(&events, &context, &window, &display);
+        views::expand_events(&events, &context, &window, &display);
     placed.sort_by_key(|(at, _)| *at);
     let time_entries = if query.include_time_entries {
         Some(time_entries(store, &window)?)
@@ -1795,24 +1792,6 @@ pub fn get_range(store: &Store, query: &RangeQuery) -> Result<RangeView, ApiErro
         time_entries,
         absences,
     })
-}
-
-/// The Occurrences of `events` overlapping `window`, with the key they sort by.
-fn expand_events(
-    events: &[LocalEvent],
-    context: &Context,
-    window: &std::ops::Range<Timestamp>,
-    display: &TimeZone,
-) -> Vec<(Timestamp, OccurrenceView)> {
-    let mut placed = Vec::new();
-    for local in events {
-        let facts = context.facts(local);
-        for one in local.event.placed(window.clone(), display) {
-            let at = sort_key(&one, display);
-            placed.push((at, view(local, &one, &facts, display)));
-        }
-    }
-    placed
 }
 
 /// The cached Time entries overlapping `window`, clipped to it.
@@ -1923,9 +1902,9 @@ pub fn get_occurrence(
 ) -> Result<OccurrenceDetail, ApiError> {
     let display = self::display_zone(display_zone)?;
     let local = find_event(store, id)?;
-    let one = find_placed(&local, id, &display)
+    let one = views::find_placed(&local, id, &display)
         .ok_or_else(|| ApiError::not_found("that Occurrence no longer exists"))?;
-    let context = Context::of(store)?;
+    let context = views::Context::of(store)?;
     let facts = context.facts(&local);
     let me = context.me(local.calendar);
     let written = one
@@ -1989,12 +1968,8 @@ pub fn get_occurrence(
         Vec::new()
     };
     Ok(OccurrenceDetail {
-        occurrence: view(&local, &one, &facts, &display),
-        calendar_name: context
-            .calendar_names
-            .get(&local.calendar.raw())
-            .cloned()
-            .unwrap_or_default(),
+        occurrence: views::view(&local, &one, &facts, &display),
+        calendar_name: context.calendar_name(local.calendar),
         location: local
             .event
             .location(&written)
@@ -2014,7 +1989,7 @@ pub fn get_occurrence(
             .map(|party| AttendeeView {
                 email: party.email(),
                 name: party.name.clone(),
-                partstat: partstat(party.partstat.as_deref()),
+                partstat: views::partstat(party.partstat.as_deref()),
                 is_me: party.is_me(me),
             })
             .collect(),
@@ -2212,7 +2187,7 @@ pub fn create_event(
         EventResource::compose(&uid, Timestamp::now().as_second(), &changes, display_zone)
     }
     .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?;
-    let context = Context::of(store)?;
+    let context = views::Context::of(store)?;
     pending::queue_create(store, calendar.id, &href, &raw).map_err(pending_error)?;
     let id = OccurrenceId {
         calendar_id: new.calendar_id,
@@ -2225,11 +2200,11 @@ pub fn create_event(
         find_event(store, &id)
             .map(|local| {
                 let around = local.event.times().map(|(start, _)| start).unwrap_or(0);
-                upserted_window(&context, &local, &display, around)
+                views::upserted_window(&context, &local, &display, around)
             })
             .unwrap_or_default()
     } else {
-        upserted(store, &context, &id, &display)
+        views::upserted(store, &context, &id, &display)
     };
     Ok(MutationResult {
         upserted,
@@ -2436,7 +2411,7 @@ pub fn update_event(
         && fields.all_day.is_none()
         && fields.recurrence.is_none()
         && fields.reminders.is_some();
-    let context = Context::of(store)?;
+    let context = views::Context::of(store)?;
     let local = editable(
         store,
         &context,
@@ -2498,7 +2473,7 @@ pub fn update_event(
     // times converted by the same shift), the Occurrence's own for the
     // other two.
     let occurrence_times =
-        find_placed(&local, id, &clock).and_then(|placed| match placed.occurrence.when {
+        views::find_placed(&local, id, &clock).and_then(|placed| match placed.occurrence.when {
             When::Timed { start, end } => Some((start.as_second(), end.as_second())),
             When::AllDay { start, end } => Some((
                 start
@@ -2642,7 +2617,7 @@ pub fn update_event(
     let (removed, upserted) = match scope {
         Scope::ThisAndFollowing => {
             let mut views = find_event(store, id)
-                .map(|head| upserted_window(&context, &head, &display, around))
+                .map(|head| views::upserted_window(&context, &head, &display, around))
                 .unwrap_or_default();
             if let Some((_, tail_uid)) = &tail
                 && let Ok(tail_local) = find_event(
@@ -2654,7 +2629,12 @@ pub fn update_event(
                     },
                 )
             {
-                views.extend(upserted_window(&context, &tail_local, &display, around));
+                views.extend(views::upserted_window(
+                    &context,
+                    &tail_local,
+                    &display,
+                    around,
+                ));
             }
             (vec![whole_id], views)
         }
@@ -2668,30 +2648,13 @@ pub fn update_event(
             (
                 vec![whole_id],
                 find_event(store, id)
-                    .map(|fresh| upserted_window(&context, &fresh, &display, around))
+                    .map(|fresh| views::upserted_window(&context, &fresh, &display, around))
                     .unwrap_or_default(),
             )
         }
-        _ => (vec![], upserted(store, &context, id, &display)),
+        _ => (vec![], views::upserted(store, &context, id, &display)),
     };
     Ok(MutationResult { upserted, removed })
-}
-
-/// The Occurrence `id` names as it now is, if it still shows.
-fn upserted(
-    store: &Store,
-    context: &Context,
-    id: &OccurrenceId,
-    display: &TimeZone,
-) -> Vec<OccurrenceView> {
-    let Ok(local) = find_event(store, id) else {
-        return vec![];
-    };
-    let facts = context.facts(&local);
-    find_placed(&local, id, display)
-        .map(|one| view(&local, &one, &facts, display))
-        .into_iter()
-        .collect()
 }
 
 /// The told start/end with any time shown as it was kept at its instant
@@ -2716,31 +2679,6 @@ fn adjusted_times(
         return Err(ApiError::validation("an Event must end after it starts"));
     }
     Ok((start, end))
-}
-
-/// Every Occurrence of `local` from the week containing `around` (an
-/// instant) onward about a year, as replacement views: the optimistic delta for a Series
-/// mutation whose Occurrence identities moved (an "all" shift, a
-/// Split, a Calendar move) — the range reload still has the last word.
-fn upserted_window(
-    context: &Context,
-    local: &LocalEvent,
-    display: &TimeZone,
-    around: i64,
-) -> Vec<OccurrenceView> {
-    let (Ok(from), Ok(to)) = (
-        Timestamp::from_second(around.saturating_sub(8 * 86_400)),
-        Timestamp::from_second(around.saturating_add(370 * 86_400)),
-    ) else {
-        return vec![];
-    };
-    let facts = context.facts(local);
-    local
-        .event
-        .placed(from..to, display)
-        .iter()
-        .map(|one| view(local, one, &facts, display))
-        .collect()
 }
 
 /// Whether `told` is the wall clock `was` shows on `clock`.
@@ -2819,7 +2757,7 @@ fn free_href_in(store: &Store, calendar: CalendarId, base: &str) -> Result<Strin
 #[allow(clippy::too_many_arguments)]
 fn move_event(
     store: &mut Store,
-    context: &Context,
+    context: &views::Context,
     local: &LocalEvent,
     id: &OccurrenceId,
     target_calendar_id: i64,
@@ -2882,7 +2820,7 @@ fn move_event(
     // the target (their identities need the recurrence ID): return the
     // moved Series' replacements around the Occurrence that was edited.
     let views = find_event(store, &target_id)
-        .map(|fresh| upserted_window(context, &fresh, display, around))
+        .map(|fresh| views::upserted_window(context, &fresh, display, around))
         .unwrap_or_default();
     Ok(MutationResult {
         upserted: views,
@@ -3020,7 +2958,7 @@ pub fn delete_event(
     display_zone: &str,
 ) -> Result<MutationResult, ApiError> {
     let display = self::display_zone(display_zone)?;
-    let context = Context::of(store)?;
+    let context = views::Context::of(store)?;
     let local = editable(store, &context, id, scope, Write::Delete)?;
     let invitation = context.is_invitation(&local);
     if invitation && scope != Scope::All {
@@ -3033,7 +2971,7 @@ pub fn delete_event(
     // A retained Override is deleted as its own component, never as the
     // former Primary beside it.
     let scope = card_scope(&local, id, scope, invitation);
-    let around = find_placed(&local, id, &display)
+    let around = views::find_placed(&local, id, &display)
         .and_then(|placed| match placed.occurrence.when {
             When::Timed { start, .. } => Some(start.as_second()),
             When::AllDay { .. } => None,
@@ -3056,7 +2994,7 @@ pub fn delete_event(
     // earlier Occurrences don't depend on the reload to reappear.
     let upserted = match scope {
         Scope::ThisAndFollowing => find_event(store, id)
-            .map(|fresh| upserted_window(&context, &fresh, &display, around))
+            .map(|fresh| views::upserted_window(&context, &fresh, &display, around))
             .unwrap_or_default(),
         _ => vec![],
     };
@@ -3103,7 +3041,7 @@ pub fn reply_event(
             ));
         }
     };
-    let context = Context::of(store)?;
+    let context = views::Context::of(store)?;
     let local = editable(store, &context, id, scope, Write::Reply)?;
     let me = context.me(local.calendar);
     // The component this answer belongs on: "all" answers the Primary, "this
@@ -3168,7 +3106,7 @@ pub fn reply_event(
         .map_err(|err| ApiError::validation(err.to_string()))?;
     pending::queue_reply(store, &target, &uid, &attendee, answer).map_err(pending_error)?;
     Ok(MutationResult {
-        upserted: upserted(store, &context, id, &display),
+        upserted: views::upserted(store, &context, id, &display),
         removed: vec![],
     })
 }
@@ -3182,7 +3120,7 @@ pub fn retry_reply(
     display_zone: &str,
 ) -> Result<MutationResult, ApiError> {
     let display = self::display_zone(display_zone)?;
-    let context = Context::of(store)?;
+    let context = views::Context::of(store)?;
     let local = editable(store, &context, id, Scope::All, Write::Reply)?;
     let me = context.me(local.calendar);
     let written = id
@@ -3235,7 +3173,7 @@ pub fn retry_reply(
         }
         queue_reply_retry(store, &local, &change.target, &uid, &attendee, &partstat)?;
         return Ok(MutationResult {
-            upserted: upserted(store, &context, id, &display),
+            upserted: views::upserted(store, &context, id, &display),
             removed: vec![],
         });
     }
@@ -3254,7 +3192,7 @@ pub fn retry_reply(
              sync it or give it an email address",
         )
     })?;
-    let answer = match partstat(mine.partstat.as_deref()) {
+    let answer = match views::partstat(mine.partstat.as_deref()) {
         Partstat::Accepted => "ACCEPTED",
         Partstat::Tentative => "TENTATIVE",
         Partstat::Declined => "DECLINED",
@@ -3289,7 +3227,7 @@ pub fn retry_reply(
         answer,
     )?;
     Ok(MutationResult {
-        upserted: upserted(store, &context, id, &display),
+        upserted: views::upserted(store, &context, id, &display),
         removed: vec![],
     })
 }
@@ -3336,7 +3274,7 @@ fn answer_stored(
 /// Whether a party already carries one of the three answers.
 fn answered(party: &crate::ical::Party) -> bool {
     matches!(
-        partstat(party.partstat.as_deref()),
+        views::partstat(party.partstat.as_deref()),
         Partstat::Accepted | Partstat::Tentative | Partstat::Declined
     )
 }
@@ -3685,32 +3623,7 @@ pub fn list_calendars(store: &Store) -> Result<Vec<CalendarView>, ApiError> {
     Ok(store
         .all_calendars()?
         .into_iter()
-        .map(|calendar| CalendarView {
-            id: calendar.id.raw(),
-            account_id: calendar.account.map(AccountId::raw),
-            subscription: calendar
-                .subscription
-                .clone()
-                .map(|subscription| SubscriptionView {
-                    url: subscription.url,
-                    kind: subscription.kind.as_str(),
-                    last_refresh: subscription.last_refresh.map(|at| at.to_string()),
-                    last_error: subscription.last_error,
-                }),
-            name: calendar.effective_name().to_owned(),
-            server_name: calendar.display_name,
-            display_name_override: calendar.display_name_override,
-            default_reminder: calendar.default_reminder,
-            calendar_reminder_timed: calendar.calendar_reminder.timed,
-            calendar_reminder_all_day: calendar.calendar_reminder.all_day,
-            source_reminders_silenced: calendar.calendar_reminder.silenced,
-            gone: calendar.gone,
-            disabled: calendar.disabled,
-            read_only: calendar.read_only,
-            color: calendar.color,
-            hidden: calendar.hidden,
-            is_default: calendar.is_default,
-        })
+        .map(views::calendar_view)
         .collect())
 }
 
@@ -3732,31 +3645,6 @@ pub(crate) fn find_event(store: &Store, id: &OccurrenceId) -> Result<LocalEvent,
         .ok_or_else(|| ApiError::not_found("that Event no longer exists"))
 }
 
-/// The Occurrence `id` names. Its identity bounds where to look; a one-off
-/// Event has only one.
-fn find_placed(local: &LocalEvent, id: &OccurrenceId, display: &TimeZone) -> Option<Placed> {
-    let window = match id.recurrence_id.as_deref() {
-        Some(identity) => {
-            let day: Date = jiff::fmt::strtime::parse("%Y%m%d", identity.get(..8)?)
-                .ok()?
-                .to_date()
-                .ok()?;
-            let at = day.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp();
-            let reach = jiff::SignedDuration::from_hours(24 * OVERRIDE_REACH_DAYS);
-            at.saturating_sub(reach).ok()?..at.saturating_add(reach).ok()?
-        }
-        // Every Occurrence of a Series has an identity; a one-off has a
-        // single Occurrence, wherever get_range found it.
-        None if local.event.is_series() => return None,
-        None => Timestamp::MIN..Timestamp::MAX,
-    };
-    local
-        .event
-        .placed(window, display)
-        .into_iter()
-        .find(|one| one.recurrence_id == id.recurrence_id)
-}
-
 /// What a whole-Event write may change.
 #[derive(Clone, Copy)]
 enum Write {
@@ -3773,7 +3661,7 @@ enum Write {
 /// The Event a whole-Event write may change, or why it may not.
 fn editable(
     store: &Store,
-    context: &Context,
+    context: &views::Context,
     id: &OccurrenceId,
     scope: Scope,
     write: Write,
@@ -3793,7 +3681,7 @@ fn editable(
         .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
     writable(&calendar)?;
     // A stale identity must not reach the whole Event it was part of.
-    if id.recurrence_id.is_some() && find_placed(&local, id, &TimeZone::UTC).is_none() {
+    if id.recurrence_id.is_some() && views::find_placed(&local, id, &TimeZone::UTC).is_none() {
         return Err(ApiError::not_found("that Occurrence no longer exists"));
     }
     // Only an incoming Invitation is the user's to answer.
@@ -3904,239 +3792,6 @@ fn pending_error(err: PendingError) -> ApiError {
     }
 }
 
-/// What the store knows around an Event: whose Calendar it is in.
-struct Context {
-    calendar_names: HashMap<i64, String>,
-    gone_calendars: HashSet<i64>,
-    /// Calendars whose Events can't be edited: Read-only or Disabled.
-    unwritable_calendars: HashSet<i64>,
-    disabled_calendars: HashSet<i64>,
-    /// The user's addresses per Calendar, from its Account.
-    me_by_calendar: HashMap<i64, Vec<String>>,
-    /// Accounts whose principal offers CalDAV scheduling.
-    scheduling_calendars: HashSet<i64>,
-    /// Whether each Calendar's server is known to write `SCHEDULE-STATUS`.
-    status_written_by_calendar: HashMap<i64, Option<bool>>,
-}
-
-/// An Event's flags, the same for each of its Occurrences.
-struct Facts {
-    series: bool,
-    invitation: bool,
-    read_only: bool,
-    /// Its Calendar is Read-only or Disabled, so it can't be edited.
-    calendar_read_only: bool,
-    /// Its Calendar is Disabled (dormant).
-    calendar_disabled: bool,
-    /// The user's addresses in the Event's Calendar, for what differs per
-    /// Occurrence.
-    me: Vec<String>,
-}
-
-impl Context {
-    fn of(store: &Store) -> Result<Self, ApiError> {
-        let accounts = store.accounts()?;
-        let addresses: HashMap<i64, Vec<String>> = accounts
-            .iter()
-            .map(|account| (account.id.raw(), account_addresses(account)))
-            .collect();
-        let scheduling: HashSet<i64> = accounts
-            .iter()
-            .filter(|account| account.scheduling_available)
-            .map(|account| account.id.raw())
-            .collect();
-        let mut context = Self {
-            calendar_names: HashMap::new(),
-            gone_calendars: HashSet::new(),
-            unwritable_calendars: HashSet::new(),
-            disabled_calendars: HashSet::new(),
-            me_by_calendar: HashMap::new(),
-            scheduling_calendars: HashSet::new(),
-            status_written_by_calendar: HashMap::new(),
-        };
-        for calendar in store.all_calendars()? {
-            let me = calendar
-                .account
-                .and_then(|account| addresses.get(&account.raw()))
-                .cloned()
-                .unwrap_or_default();
-            context
-                .calendar_names
-                .insert(calendar.id.raw(), calendar.effective_name().to_owned());
-            if calendar.gone {
-                context.gone_calendars.insert(calendar.id.raw());
-            }
-            if calendar.read_only || calendar.disabled {
-                context.unwritable_calendars.insert(calendar.id.raw());
-            }
-            if calendar.disabled {
-                context.disabled_calendars.insert(calendar.id.raw());
-            }
-            context.me_by_calendar.insert(calendar.id.raw(), me);
-            if calendar
-                .account
-                .is_some_and(|account| scheduling.contains(&account.raw()))
-            {
-                context.scheduling_calendars.insert(calendar.id.raw());
-            }
-            context.status_written_by_calendar.insert(
-                calendar.id.raw(),
-                accounts
-                    .iter()
-                    .find(|account| Some(account.id) == calendar.account)
-                    .and_then(|account| account.schedule_status_written),
-            );
-        }
-        Ok(context)
-    }
-
-    fn me(&self, calendar: CalendarId) -> &[String] {
-        self.me_by_calendar
-            .get(&calendar.raw())
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-    }
-
-    /// Whether the Account behind `calendar` can deliver scheduling messages.
-    fn scheduling(&self, calendar: CalendarId) -> bool {
-        self.scheduling_calendars.contains(&calendar.raw())
-    }
-
-    /// Whether that server is known to write `SCHEDULE-STATUS` (`None`:
-    /// not learned yet).
-    fn status_written(&self, calendar: CalendarId) -> Option<bool> {
-        self.status_written_by_calendar
-            .get(&calendar.raw())
-            .copied()
-            .flatten()
-    }
-
-    /// Whether the Event is an Invitation: organized by someone else and
-    /// naming attendees. Without an address to tell the user by, any
-    /// organized Event with attendees counts as one.
-    fn is_invitation(&self, local: &LocalEvent) -> bool {
-        local.event.is_invitation(self.me(local.calendar))
-    }
-
-    fn facts(&self, local: &LocalEvent) -> Facts {
-        let me = self.me(local.calendar);
-        let calendar_read_only = self.unwritable_calendars.contains(&local.calendar.raw());
-        Facts {
-            me: me.to_vec(),
-            series: local.event.is_series(),
-            invitation: self.is_invitation(local),
-            read_only: local.event.organizer_with_attendees()
-                || self.gone_calendars.contains(&local.calendar.raw())
-                || calendar_read_only,
-            calendar_read_only,
-            calendar_disabled: self.disabled_calendars.contains(&local.calendar.raw()),
-        }
-    }
-}
-
-fn view(local: &LocalEvent, one: &Placed, facts: &Facts, display: &TimeZone) -> OccurrenceView {
-    let (all_day, start, end) = match one.occurrence.when {
-        When::AllDay { start, end } => (
-            true,
-            Moment::Date(start.to_string()),
-            Moment::Date(end.to_string()),
-        ),
-        When::Timed { start, end } => {
-            let moment = |at: Timestamp, written: Option<jiff::civil::DateTime>| {
-                let local =
-                    written.unwrap_or_else(|| at.to_zoned_datetime(display.clone()).datetime());
-                Moment::Timed(ZonedTime {
-                    local: local.strftime("%Y-%m-%dT%H:%M:%S").to_string(),
-                    zone_id: one.zone.clone(),
-                    instant_utc: at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
-                })
-            };
-            (
-                false,
-                moment(start, one.local.map(|(start, _)| start)),
-                moment(end, one.local.map(|(_, end)| end)),
-            )
-        }
-    };
-    let written = one
-        .recurrence_id
-        .as_deref()
-        .and_then(|identity| local.event.written_recurrence_id(identity))
-        .unwrap_or_default();
-    OccurrenceView {
-        id: OccurrenceId {
-            calendar_id: local.calendar.raw(),
-            uid: local.event.uid().to_owned(),
-            recurrence_id: one.recurrence_id.clone(),
-        },
-        title: one.occurrence.summary.clone(),
-        description: local
-            .event
-            .description(&written)
-            .filter(|description| !description.is_empty()),
-        categories: local.event.categories(&written),
-        class: local.event.class(&written),
-        all_day,
-        start,
-        end,
-        is_series: facts.series,
-        is_first: local
-            .event
-            .is_first_occurrence(one.recurrence_id.as_deref()),
-        is_override: one.occurrence.overridden,
-        is_invitation: facts.invitation,
-        foreign_zone: foreign(one, display),
-        read_only: facts.read_only,
-        calendar_read_only: facts.calendar_read_only,
-        calendar_disabled: facts.calendar_disabled,
-        declined: facts.invitation && declined(local, one, &facts.me),
-        pending: local.pending,
-        conflict: local.conflict,
-    }
-}
-
-/// Whether an Occurrence was written on a clock other than the Display
-/// zone's: its written start differs from the same instant in the Display
-/// zone. Told by the clock, never the name, so Exchange TZIDs, custom
-/// VTIMEZONEs and IANA aliases read right. UTC is how an Event was
-/// written, not a zone someone chose, so it is never foreign; Floating
-/// and All-day times belong to no zone.
-fn foreign(one: &Placed, display: &TimeZone) -> bool {
-    let (Some(zone), Some((written, _)), When::Timed { start, .. }) =
-        (one.zone.as_deref(), one.local, one.occurrence.when)
-    else {
-        return false;
-    };
-    zone != "UTC" && start.to_zoned_datetime(display.clone()).datetime() != written
-}
-
-fn sort_key(one: &Placed, display: &TimeZone) -> Timestamp {
-    match one.occurrence.when {
-        When::Timed { start, .. } => start,
-        When::AllDay { start, .. } => start
-            .to_zoned_datetime(display.clone())
-            .map_or(Timestamp::MIN, |zoned| zoned.timestamp()),
-    }
-}
-
-/// Whether the user declined this Occurrence: its Override's attendees
-/// when it has one, the Series' otherwise.
-fn declined(local: &LocalEvent, one: &Placed, me: &[String]) -> bool {
-    let written = one
-        .recurrence_id
-        .as_deref()
-        .and_then(|identity| local.event.written_recurrence_id(identity))
-        .unwrap_or_default();
-    local
-        .event
-        .people(&written)
-        .attendees
-        .iter()
-        .any(|attendee| {
-            attendee.is_me(me) && partstat(attendee.partstat.as_deref()) == Partstat::Declined
-        })
-}
-
 /// Whether a party's line asks the calendar client, not the server, to send
 /// its scheduling messages (RFC 6638 `SCHEDULE-AGENT=CLIENT`).
 fn asks_client_to_schedule(party: &crate::ical::Party) -> bool {
@@ -4157,17 +3812,6 @@ fn organizer_blocks_scheduling(people: &crate::ical::People) -> Option<&'static 
         Some("this Invitation's organizer left scheduling to the client, which tca doesn't do")
     } else {
         None
-    }
-}
-
-fn partstat(written: Option<&str>) -> Partstat {
-    match written.map(str::to_ascii_uppercase).as_deref() {
-        None | Some("NEEDS-ACTION") => Partstat::NeedsAction,
-        Some("ACCEPTED") => Partstat::Accepted,
-        Some("DECLINED") => Partstat::Declined,
-        Some("TENTATIVE") => Partstat::Tentative,
-        Some("DELEGATED") => Partstat::Delegated,
-        Some(_) => Partstat::Unknown,
     }
 }
 
@@ -4214,7 +3858,10 @@ fn reply_state(
     let Some(mine) = people.me(me) else {
         return Ok(None);
     };
-    if matches!(partstat(mine.partstat.as_deref()), Partstat::NeedsAction) {
+    if matches!(
+        views::partstat(mine.partstat.as_deref()),
+        Partstat::NeedsAction
+    ) {
         return Ok(None);
     }
     let status = people
