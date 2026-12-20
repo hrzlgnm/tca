@@ -3158,21 +3158,39 @@ impl EventResource {
     /// narrow window and a pathological rule stays bounded.
     pub fn first_occurrence(&self, display: &TimeZone) -> Option<When> {
         let (start, _) = self.times()?;
-        // An Override, an RDATE or an EXDATE can place an instance before
-        // DTSTART: search a year either way then. Otherwise DTSTART is the
-        // first, and a narrow window around it keeps a frequent rule cheap.
-        let moves = self.vevents().any(has_recurrence_id)
-            || self.primary().is_some_and(|primary| {
-                prop_line(primary, "RDATE").is_some() || prop_line(primary, "EXDATE").is_some()
-            });
-        let reach = if moves { 366 * 86_400 } else { 2 * 3_600 };
-        let from = Timestamp::from_second(start.saturating_sub(reach)).ok()?;
-        let to = Timestamp::from_second(start.saturating_add(reach)).ok()?;
-        // `placed` sorts by start, so this is the earliest in the window.
-        self.placed(from..to, display)
+        // An RDATE or an Override can place an instance before DTSTART, however
+        // far: the earliest civil value the set names is a floor no instant
+        // starts before it by more than a day's zone offset. From there the
+        // search widens in steps, so an ordinary Event pays two hours and an
+        // excluded floor still finds the next Occurrence.
+        let floor = self.earliest_named(start);
+        for reach in [2 * 3_600_i64, 2 * 86_400, 366 * 86_400] {
+            let from = Timestamp::from_second(floor.saturating_sub(2 * 86_400)).ok()?;
+            let to = Timestamp::from_second(floor.saturating_add(reach)).ok()?;
+            // `placed` sorts by start, so this is the earliest in the window.
+            if let Some(placed) = self.placed(from..to, display).into_iter().next() {
+                return Some(placed.occurrence.when);
+            }
+        }
+        None
+    }
+
+    /// The earliest civil second the recurrence set names (DTSTART, RDATEs or
+    /// Override starts), `fallback` when the set can't be read: a lower bound
+    /// for every instant the Event has, up to a zone offset.
+    fn earliest_named(&self, fallback: i64) -> i64 {
+        let Ok(clock) = self.clock_through(None) else {
+            return fallback;
+        };
+        let cal = self.cst.decode();
+        let set = IcalRecurSet::of_uid_in(&cal.components, &self.uid, &clock.zones);
+        set.start
             .into_iter()
-            .next()
-            .map(|placed| placed.occurrence.when)
+            .chain(set.dates.iter().copied())
+            .chain(set.overrides.iter().map(|over| over.start))
+            .map(|at| at.seconds())
+            .min()
+            .unwrap_or(fallback)
     }
 
     /// The Primary's start and end as instants (Unix seconds), read on
@@ -5794,6 +5812,24 @@ END:VEVENT\r\n",
         );
         // Garbage is still refused, not recovered into an empty calendar.
         assert!(super::import_calendar(b"not a calendar").is_err());
+    }
+
+    #[test]
+    fn the_first_occurrence_follows_an_rdate_years_before_dtstart() {
+        let event = event(
+            "BEGIN:VEVENT\r\n\
+             UID:r@tca\r\n\
+             DTSTAMP:20260101T000000Z\r\n\
+             DTSTART:20261214T100000Z\r\n\
+             DTEND:20261214T110000Z\r\n\
+             RDATE:20241214T100000Z\r\n\
+             EXDATE:20261214T100000Z\r\n\
+             END:VEVENT\r\n",
+        );
+        match event.first_occurrence(&jiff::tz::TimeZone::UTC) {
+            Some(super::When::Timed { start, .. }) => assert_eq!(start.as_second(), 1_734_170_400),
+            other => panic!("unexpected first occurrence: {other:?}"),
+        }
     }
 
     #[test]
