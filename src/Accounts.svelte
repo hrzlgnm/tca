@@ -1358,6 +1358,19 @@
   .accounts.compact .calendar form.reminder-calendar {
     flex-wrap: wrap;
   }
+  /* Each kind takes an equal share, and its picker fills it: a long chosen
+     label must not squeeze the other picker. */
+  .reminder-kind {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+  }
+  .reminder-kind :global(.picker) {
+    flex: 1;
+    min-width: 0;
+  }
   .accounts.compact .calendar form.row input {
     min-width: 0;
     flex: 1;

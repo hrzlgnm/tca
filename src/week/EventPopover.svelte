@@ -1804,6 +1804,10 @@
     padding: 0;
     list-style: none;
   }
+  /* Listed, not offered: the shared pill cursor would promise a click. */
+  .reminders-readonly .pill {
+    cursor: default;
+  }
   .custom-reminder {
     width: 5rem;
   }
