@@ -1057,7 +1057,7 @@ test('with no Calendar the chrome says so, hides calendar-only actions, and they
   const opened: unknown[] = []
   render(WeekView, {
     zone: 'UTC',
-    onaccounts: (anchor: Element | null) => opened.push(anchor),
+    onaccounts: (anchor: Element | null, focus?: string) => opened.push(focus ?? 'accounts'),
   })
 
   // The stored Calendar view falls back to the Time entries, unstored-wise.
@@ -1069,8 +1069,10 @@ test('with no Calendar the chrome says so, hides calendar-only actions, and they
 
   // The notice appears once the empty list has loaded, with a way to add one.
   expect((await screen.findByText(/No Calendars/)).closest('p')).toBeTruthy()
-  await fireEvent.click(screen.getByRole('button', { name: 'Add a Calendar' }))
-  expect(opened).toHaveLength(1)
+  await fireEvent.click(screen.getByRole('button', { name: 'Add an Account' }))
+  // A public calendar needs no Account: subscribing is offered beside it.
+  await fireEvent.click(screen.getByRole('button', { name: 'Subscribe to a public calendar' }))
+  expect(opened).toEqual(['accounts', 'subscribe'])
   // The legend stays empty instead of claiming placeholder Calendars.
   expect(screen.getByRole('list', { name: 'Calendars' }).children).toHaveLength(0)
 
@@ -1171,5 +1173,24 @@ test('Tab leaves Commands and the No Calendars action for the next control', asy
     return !press.defaultPrevented
   }
   expect(tabLeaves(screen.getByRole('button', { name: /Commands/ }))).toBe(true)
-  expect(tabLeaves(screen.getByRole('button', { name: 'Add a Calendar' }))).toBe(true)
+  expect(tabLeaves(screen.getByRole('button', { name: 'Add an Account' }))).toBe(true)
+})
+
+test('with only Subscriptions the week shows and New Event says no writable Calendar is available', async () => {
+  localStorage.setItem('tca.weekView', 'calendar')
+  const subscriptionOnly = [
+    { id: 7, accountId: null, name: 'Holidays', gone: false, readOnly: true, color: '#0b8fd6' },
+  ] as unknown as typeof calendars
+  serve({ tracker: null, entries: [], calendars: subscriptionOnly } as unknown as Served)
+  render(WeekView, { zone: 'UTC', onaccounts: () => {} })
+  expect(await screen.findByRole('list', { name: 'Calendars' })).toBeTruthy()
+  await vi.waitFor(() => expect(screen.queryByText(/No Calendars/)).toBeNull())
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const input = screen.getByRole('combobox', { name: 'Command' })
+  await fireEvent.input(input, { target: { value: 'new event' } })
+  const option = screen.getByRole('option', { name: /New Event/ })
+  expect(option.textContent).toContain('no writable Calendar is available')
+  expect(option.getAttribute('aria-disabled')).toBe('true')
+  await fireEvent.input(input, { target: { value: 'subscribe' } })
+  expect(screen.getByRole('option', { name: /Subscribe to a public calendar/ })).toBeTruthy()
 })

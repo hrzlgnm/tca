@@ -1,9 +1,15 @@
+<script lang="ts" module>
+  /** A section of Accounts the keyboard can land in when it opens. */
+  export type AccountsFocus = 'subscribe'
+</script>
+
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import AccountsLoading from './AccountsLoading.svelte'
   import KnownWords from './KnownWords.svelte'
   import {
     addAccount,
+    addSubscription,
     CALENDAR_COLORS,
     CoreEvent,
     failure,
@@ -14,24 +20,34 @@
     logInAgain,
     onCoreEvent,
     previewAccountSetup,
+    previewSubscription,
+    refreshSubscription,
     removeAccount,
+    removeSubscription,
     setCalendarColor,
     setCalendarDefault,
     setCalendarDefaultReminder,
     setCalendarDisabled,
     setCalendarDisplayName,
+    setCalendarHidden,
     setCategoryColor,
     type Account,
     type CalendarView,
     type CategoryColorView,
     type Failure,
     type SetupForm,
+    type SubscriptionPreview,
+    SUBSCRIPTION_KIND_LABELS,
   } from './api'
 
   /** Whether a lookup, add, login or removal is still running: whoever
-   * shows this screen keeps it open until they settle. */
-  let { working = $bindable(false), compact = false }: { working?: boolean; compact?: boolean } =
-    $props()
+   * shows this screen keeps it open until they settle. `focus` puts the
+   * keyboard in a section once the screen opens. */
+  let {
+    working = $bindable(false),
+    compact = false,
+    focus = null,
+  }: { working?: boolean; compact?: boolean; focus?: AccountsFocus | null } = $props()
 
   let accounts = $state<Account[]>([])
   let calendars = $state<CalendarView[]>([])
@@ -65,9 +81,26 @@
   // A Known words import in the settings section below is work too: leaving
   // would hide its answer, so it counts like a running account operation.
   let knownWordsWorking = $state(false)
+  // The Subscription form (#366): a URL and an optional name, checked
+  // before anything is saved.
+  let subscriptionUrl = $state('')
+  let subscriptionName = $state('')
+  let subscriptionPreview = $state<SubscriptionPreview | null>(null)
+  let subscriptionBusy = $state(false)
+  let subscriptionError = $state<Failure | null>(null)
+  let subscriptionNotice = $state('')
+  let subscriptionErrors = $state<Record<number, string>>({})
+  let subscriptionForm = $state<HTMLFormElement | null>(null)
   $effect(() => {
-    working = busy || removing > 0 || Object.values(loggingIn).some(Boolean) || knownWordsWorking
+    working =
+      busy ||
+      removing > 0 ||
+      subscriptionBusy ||
+      Object.values(loggingIn).some(Boolean) ||
+      knownWordsWorking
   })
+  const accountCalendars = $derived(calendars.filter((calendar) => !calendar.subscription))
+  const subscribedCalendars = $derived(calendars.filter((calendar) => calendar.subscription))
 
   const form = (): SetupForm => ({
     address,
@@ -130,6 +163,121 @@
     )
     return () => stopCalendars.then((unlisten) => unlisten())
   })
+
+  onMount(() => {
+    if (focus !== 'subscribe') return
+    // After the dialog placed its own initial focus.
+    requestAnimationFrame(() => {
+      const field = document.getElementById('subscription-url')
+      field?.scrollIntoView?.({ block: 'center' })
+      field?.focus()
+    })
+  })
+
+  /** A URL's host only: a feed URL can be a secret capability, so the
+   * whole of it is never shown. */
+  function hostOf(url: string): string {
+    try {
+      return new URL(url).host
+    } catch {
+      return ''
+    }
+  }
+
+  // A preview belongs to the URL it was checked for.
+  function forgetPreview() {
+    subscriptionPreview = null
+  }
+
+  async function subscriptionRun(step: () => Promise<void>) {
+    subscriptionBusy = true
+    subscriptionError = null
+    subscriptionNotice = ''
+    try {
+      await step()
+    } catch (err) {
+      subscriptionError = failure(err)
+    } finally {
+      subscriptionBusy = false
+    }
+    // The disabled fieldset dropped focus, and Check may have become
+    // Subscribe: give the keyboard the next step, unless it moved on.
+    await tick()
+    const active = document.activeElement
+    if (active && active !== document.body && !subscriptionForm?.contains(active)) return
+    const next = subscriptionPreview
+      ? subscriptionForm?.querySelector<HTMLElement>('button[type="submit"]')
+      : document.getElementById('subscription-url')
+    next?.focus()
+  }
+
+  const checkSubscription = () =>
+    subscriptionRun(async () => {
+      subscriptionPreview = await previewSubscription(subscriptionUrl)
+    })
+
+  const subscribe = () =>
+    subscriptionRun(async () => {
+      if (!subscriptionPreview) return
+      const name = subscriptionName.trim()
+      const added = await addSubscription(subscriptionUrl, name || null)
+      subscriptionNotice = `Subscribed to ${added.name}.`
+      subscriptionUrl = subscriptionName = ''
+      subscriptionPreview = null
+      await refresh()
+    })
+
+  async function retrySubscription(calendar: CalendarView) {
+    subscriptionErrors[calendar.id] = ''
+    try {
+      await refreshSubscription(calendar.id)
+    } catch (err) {
+      subscriptionErrors[calendar.id] = failure(err).message
+    }
+  }
+
+  async function unsubscribe(calendar: CalendarView) {
+    const ok = window.confirm(
+      `Remove ${calendar.name}? Its Events and local tracking links go; booked Time entries stay in Clockodo.`,
+    )
+    if (!ok) return
+    removing++
+    try {
+      await removeSubscription(calendar.id)
+      await refresh()
+      // The focused Remove button left with its row: keep the keyboard
+      // in the section instead of on the page.
+      await tick()
+      if (document.activeElement === document.body) {
+        document.getElementById('subscription-url')?.focus()
+      }
+    } catch (err) {
+      subscriptionErrors[calendar.id] = failure(err).message
+    } finally {
+      removing--
+    }
+  }
+
+  const toggleHidden = (calendar: CalendarView, event: Event) =>
+    run(async () => {
+      const input = event.currentTarget as HTMLInputElement
+      try {
+        await setCalendarHidden(calendar.id, !input.checked)
+      } catch (err) {
+        input.checked = !calendar.hidden
+        throw err
+      } finally {
+        await refresh()
+      }
+    })
+
+  /** When a Subscription last refreshed, in plain words. */
+  function refreshedText(at: string | null): string {
+    if (!at) return 'Not refreshed yet'
+    const when = new Date(at)
+    if (Number.isNaN(when.getTime())) return 'Not refreshed yet'
+    return `Refreshed ${when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`
+  }
 
   // A password belongs to the server it was typed for: forget it with that server.
   function forgetServer() {
@@ -445,6 +593,162 @@
   }
 </script>
 
+{#snippet calendarRow(calendar: CalendarView)}
+  <li class="calendar">
+    <div class="row">
+      <span class="cname">{calendar.name}</span>
+      {#if calendar.serverName !== calendar.name}
+        <span class="meta">
+          {calendar.subscription ? 'Published name' : 'Server name'}: {calendar.serverName}
+        </span>
+      {/if}
+      {#if calendar.gone}<span class="badge">Gone</span>{/if}
+      {#if calendar.disabled}<span class="badge">Disabled</span>{/if}
+      {#if calendar.hidden}<span class="badge">Hidden</span>{/if}
+      {#if calendar.readOnly}<span class="badge">
+          <span aria-hidden="true">👁️</span> Read-only
+        </span>{/if}
+    </div>
+    {#if calendar.subscription}
+      <div class="meta">
+        {SUBSCRIPTION_KIND_LABELS[calendar.subscription.kind]}
+        · {hostOf(calendar.subscription.url)} · {refreshedText(calendar.subscription.lastRefresh)}
+      </div>
+    {/if}
+    {#if !calendar.gone}
+      <div class="row">
+        <label class="row">
+          <input
+            type="checkbox"
+            checked={!calendar.disabled}
+            aria-label={`Enable ${calendar.name}`}
+            onchange={(event) => toggleEnabled(calendar, event)}
+          />
+          Enabled
+        </label>
+        <form class="row" onsubmit={(e) => (e.preventDefault(), saveDisplayName(calendar))}>
+          <input
+            aria-label={`Display name for ${calendar.name}`}
+            placeholder={calendar.serverName}
+            bind:value={displayNames[calendar.id]}
+          />
+          <button type="submit">Save</button>
+        </form>
+      </div>
+      {#if !calendar.subscription}
+        <form
+          class="row reminder-default"
+          onsubmit={(e) => (e.preventDefault(), saveDefaultReminder(calendar))}
+        >
+          <input
+            id={`default-reminder-${calendar.id}`}
+            type="number"
+            aria-label={`Default Reminder for ${calendar.name}`}
+            aria-describedby={`default-reminder-summary-${calendar.id}`}
+            placeholder="No default"
+            value={defaultReminders[calendar.id] ?? ''}
+            oninput={(event) => (defaultReminders[calendar.id] = event.currentTarget.value)}
+          />
+          <span id={`default-reminder-summary-${calendar.id}`}>
+            {reminderSummary(defaultReminders[calendar.id] ?? '')}
+          </span>
+          <button type="submit" aria-label={`Save Default Reminder for ${calendar.name}`}>
+            Save reminder
+          </button>
+          {#if calendar.defaultReminder !== null}
+            <button
+              type="button"
+              aria-label={`Clear Default Reminder for ${calendar.name}`}
+              onclick={() => clearDefaultReminder(calendar)}
+            >
+              Clear
+            </button>
+          {/if}
+        </form>
+        <label class="row">
+          <input
+            type="radio"
+            name="default-calendar"
+            checked={calendar.isDefault}
+            aria-disabled={busy}
+            aria-label={`Default for new Events: ${calendar.name}`}
+            onclick={(event) => {
+              // Stay focusable and keep arrow-key movement alive:
+              // cancel the activation instead of disabling it.
+              if (busy) event.preventDefault()
+              else makeDefault(calendar)
+            }}
+          />
+          Default for new Events
+        </label>
+      {:else}
+        <label class="row">
+          <input
+            type="checkbox"
+            checked={!calendar.hidden}
+            aria-label={`Show ${calendar.name} in the week`}
+            onchange={(event) => toggleHidden(calendar, event)}
+          />
+          Shown in the week
+        </label>
+      {/if}
+      <div class="swatches" role="group" aria-label={`Colour of ${calendar.name}`}>
+        {#each CALENDAR_COLORS as swatch (swatch.hex)}
+          <button
+            type="button"
+            style="--swatch:{swatch.hex}"
+            aria-label={`Use colour ${swatch.name} for ${calendar.name}`}
+            title={swatch.name}
+            aria-pressed={sameColor(calendar.color, swatch.hex)}
+            aria-disabled={colorPending.has(calendar.id)}
+            onclick={() => pickColor(calendar, swatch.hex)}
+          ></button>
+        {/each}
+        <input
+          type="color"
+          class="custom"
+          class:active={!isPreset(calendar.color)}
+          aria-label={`Custom colour for ${calendar.name}`}
+          title="Custom colour"
+          value={calendar.color}
+          aria-current={!isPreset(calendar.color) ? 'true' : undefined}
+          aria-disabled={colorPending.has(calendar.id)}
+          onchange={(event) => pickColor(calendar, event.currentTarget.value, event.currentTarget)}
+        />
+      </div>
+    {/if}
+    {#if calendar.subscription}
+      {@const subscription = calendar.subscription}
+      {#if subscription.lastError}
+        <p class="error" role="alert">{subscription.lastError}</p>
+      {/if}
+      {#if subscriptionErrors[calendar.id]}
+        <p class="error" role="alert">{subscriptionErrors[calendar.id]}</p>
+      {/if}
+      <div class="row">
+        <!-- A Disabled Subscription is not refreshed, so Retry would do nothing. -->
+        {#if subscription.lastError && !calendar.disabled}
+          <button
+            type="button"
+            aria-label={`Retry ${calendar.name}`}
+            onclick={() => retrySubscription(calendar)}
+          >
+            Retry
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="quiet"
+          aria-label={`Remove ${calendar.name}`}
+          onclick={() => unsubscribe(calendar)}
+        >
+          Remove
+        </button>
+      </div>
+    {/if}
+  </li>
+{/snippet}
+
 <section class="accounts" class:compact aria-labelledby="accounts-title">
   <h1 id="accounts-title">Accounts</h1>
 
@@ -466,116 +770,8 @@
             {account.calendars === 1 ? 'Calendar' : 'Calendars'}
           </div>
           <ul class="calendars">
-            {#each calendars.filter((c) => c.accountId === account.id) as calendar (calendar.id)}
-              <li class="calendar">
-                <div class="row">
-                  <span class="cname">{calendar.name}</span>
-                  {#if calendar.serverName !== calendar.name}
-                    <span class="meta">Server name: {calendar.serverName}</span>
-                  {/if}
-                  {#if calendar.gone}<span class="badge">Gone</span>{/if}
-                  {#if calendar.disabled}<span class="badge">Disabled</span>{/if}
-                  {#if calendar.hidden}<span class="badge">Hidden</span>{/if}
-                  {#if calendar.readOnly}<span class="badge">
-                      <span aria-hidden="true">👁️</span> Read-only
-                    </span>{/if}
-                </div>
-                {#if !calendar.gone}
-                  <div class="row">
-                    <label class="row">
-                      <input
-                        type="checkbox"
-                        checked={!calendar.disabled}
-                        aria-label={`Enable ${calendar.name}`}
-                        onchange={(event) => toggleEnabled(calendar, event)}
-                      />
-                      Enabled
-                    </label>
-                    <form
-                      class="row"
-                      onsubmit={(e) => (e.preventDefault(), saveDisplayName(calendar))}
-                    >
-                      <input
-                        aria-label={`Display name for ${calendar.name}`}
-                        placeholder={calendar.serverName}
-                        bind:value={displayNames[calendar.id]}
-                      />
-                      <button type="submit">Save</button>
-                    </form>
-                  </div>
-                  <form
-                    class="row reminder-default"
-                    onsubmit={(e) => (e.preventDefault(), saveDefaultReminder(calendar))}
-                  >
-                    <input
-                      id={`default-reminder-${calendar.id}`}
-                      type="number"
-                      aria-label={`Default Reminder for ${calendar.name}`}
-                      aria-describedby={`default-reminder-summary-${calendar.id}`}
-                      placeholder="No default"
-                      value={defaultReminders[calendar.id] ?? ''}
-                      oninput={(event) =>
-                        (defaultReminders[calendar.id] = event.currentTarget.value)}
-                    />
-                    <span id={`default-reminder-summary-${calendar.id}`}>
-                      {reminderSummary(defaultReminders[calendar.id] ?? '')}
-                    </span>
-                    <button type="submit" aria-label={`Save Default Reminder for ${calendar.name}`}>
-                      Save reminder
-                    </button>
-                    {#if calendar.defaultReminder !== null}
-                      <button
-                        type="button"
-                        aria-label={`Clear Default Reminder for ${calendar.name}`}
-                        onclick={() => clearDefaultReminder(calendar)}
-                      >
-                        Clear
-                      </button>
-                    {/if}
-                  </form>
-                  <label class="row">
-                    <input
-                      type="radio"
-                      name="default-calendar"
-                      checked={calendar.isDefault}
-                      aria-disabled={busy}
-                      aria-label={`Default for new Events: ${calendar.name}`}
-                      onclick={(event) => {
-                        // Stay focusable and keep arrow-key movement alive:
-                        // cancel the activation instead of disabling it.
-                        if (busy) event.preventDefault()
-                        else makeDefault(calendar)
-                      }}
-                    />
-                    Default for new Events
-                  </label>
-                  <div class="swatches" role="group" aria-label={`Colour of ${calendar.name}`}>
-                    {#each CALENDAR_COLORS as swatch (swatch.hex)}
-                      <button
-                        type="button"
-                        style="--swatch:{swatch.hex}"
-                        aria-label={`Use colour ${swatch.name} for ${calendar.name}`}
-                        title={swatch.name}
-                        aria-pressed={sameColor(calendar.color, swatch.hex)}
-                        aria-disabled={colorPending.has(calendar.id)}
-                        onclick={() => pickColor(calendar, swatch.hex)}
-                      ></button>
-                    {/each}
-                    <input
-                      type="color"
-                      class="custom"
-                      class:active={!isPreset(calendar.color)}
-                      aria-label={`Custom colour for ${calendar.name}`}
-                      title="Custom colour"
-                      value={calendar.color}
-                      aria-current={!isPreset(calendar.color) ? 'true' : undefined}
-                      aria-disabled={colorPending.has(calendar.id)}
-                      onchange={(event) =>
-                        pickColor(calendar, event.currentTarget.value, event.currentTarget)}
-                    />
-                  </div>
-                {/if}
-              </li>
+            {#each accountCalendars.filter((c) => c.accountId === account.id) as calendar (calendar.id)}
+              {@render calendarRow(calendar)}
             {/each}
           </ul>
           {#if account.needsLogin}
@@ -606,6 +802,67 @@
       {/each}
     </ul>
   {/if}
+
+  <section class="subscriptions" aria-labelledby="subscriptions-title">
+    <h2 id="subscriptions-title">Subscriptions</h2>
+    <p class="meta">
+      Public calendars followed by URL, such as holidays or a team feed: read-only, refreshed in the
+      background, with no login.
+    </p>
+    {#if subscribedCalendars.length}
+      <ul class="calendars">
+        {#each subscribedCalendars as calendar (calendar.id)}
+          {@render calendarRow(calendar)}
+        {/each}
+      </ul>
+    {/if}
+    <form
+      class="setup"
+      bind:this={subscriptionForm}
+      onsubmit={(e) => {
+        e.preventDefault()
+        if (subscriptionPreview) subscribe()
+        else checkSubscription()
+      }}
+    >
+      <fieldset disabled={subscriptionBusy}>
+        <label>
+          Calendar URL
+          <input
+            id="subscription-url"
+            bind:value={subscriptionUrl}
+            oninput={forgetPreview}
+            type="text"
+            inputmode="url"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="https://example.org/calendar.ics or webcal://…"
+            required
+          />
+        </label>
+        <label>
+          Name (optional)
+          <input bind:value={subscriptionName} placeholder="The calendar's own name" />
+        </label>
+        {#if subscriptionPreview}
+          <p class="resolved" role="status">
+            Found: {SUBSCRIPTION_KIND_LABELS[subscriptionPreview.kind]}
+            <strong>{subscriptionPreview.name}</strong>{subscriptionPreview.events === null
+              ? ''
+              : `, ${subscriptionPreview.events} ${subscriptionPreview.events === 1 ? 'Event' : 'Events'}`}.
+            It will be read-only.
+          </p>
+          <button type="submit">Subscribe</button>
+        {:else}
+          <button type="submit">Check</button>
+        {/if}
+      </fieldset>
+      {#if subscriptionError}
+        <p class="error" role="alert">{subscriptionError.message}</p>
+      {/if}
+      {#if subscriptionNotice}<p role="status">{subscriptionNotice}</p>{/if}
+    </form>
+  </section>
 
   <section class="categories" aria-labelledby="categories-title">
     <h2 id="categories-title">Categories</h2>
@@ -901,9 +1158,11 @@
     opacity: 0.5;
     cursor: default;
   }
-  .categories {
+  .categories,
+  .subscriptions {
     margin-top: 1.5rem;
   }
+  .subscriptions h2,
   .categories h2 {
     margin: 0 0 0.5rem;
     font-size: 1rem;

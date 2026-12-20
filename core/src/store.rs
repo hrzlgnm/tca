@@ -466,6 +466,51 @@ UPDATE resources SET reminder_known = 0, reminder_has_alarms = 0;
 -- NULL means no default. A local preference, never written to the server.
 ALTER TABLE calendars ADD COLUMN default_reminder INTEGER;
 "#,
+    r#"
+-- Subscriptions (issue #366): a Calendar's source is exactly one of an
+-- Account (a CalDAV collection) or a Subscription (a public URL and its
+-- kind). SQLite can't relax NOT NULL in place, so the table is rebuilt;
+-- ids, preferences and every child row keep their data. The AUTOINCREMENT
+-- counter is carried over, so a removed id never names a newer row.
+CREATE TABLE calendars_new (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id            INTEGER REFERENCES accounts (id) ON DELETE CASCADE,
+    subscription_url      TEXT,
+    subscription_kind     TEXT CHECK (subscription_kind IN ('feed', 'caldav')),
+    href                  TEXT NOT NULL,
+    display_name          TEXT NOT NULL,
+    gone                  INTEGER NOT NULL DEFAULT 0,
+    read_only             INTEGER NOT NULL DEFAULT 0,
+    color                 TEXT NOT NULL DEFAULT '',
+    hidden                INTEGER NOT NULL DEFAULT 0,
+    disabled              INTEGER NOT NULL DEFAULT 0,
+    display_name_override TEXT,
+    default_reminder      INTEGER,
+    UNIQUE (account_id, href),
+    CHECK ((account_id IS NULL) <> (subscription_url IS NULL)),
+    CHECK ((subscription_url IS NULL) = (subscription_kind IS NULL)),
+    -- A Subscription's Calendar is always read-only.
+    CHECK (subscription_url IS NULL OR read_only = 1)
+) STRICT;
+INSERT INTO calendars_new (id, account_id, href, display_name, gone, read_only, color,
+                           hidden, disabled, display_name_override, default_reminder)
+SELECT id, account_id, href, display_name, gone, read_only, color,
+       hidden, disabled, display_name_override, default_reminder
+  FROM calendars;
+DELETE FROM sqlite_sequence WHERE name = 'calendars_new';
+INSERT INTO sqlite_sequence (name, seq)
+SELECT 'calendars_new', seq FROM sqlite_sequence WHERE name = 'calendars';
+DROP TABLE calendars;
+ALTER TABLE calendars_new RENAME TO calendars;
+-- One Subscription per normalized URL.
+CREATE UNIQUE INDEX calendars_subscription_url ON calendars (subscription_url)
+    WHERE subscription_url IS NOT NULL;
+-- A feed's HTTP validators, and every Subscription's last refresh outcome.
+ALTER TABLE calendar_sync ADD COLUMN feed_etag TEXT;
+ALTER TABLE calendar_sync ADD COLUMN feed_last_modified TEXT;
+ALTER TABLE calendar_sync ADD COLUMN last_refresh INTEGER;
+ALTER TABLE calendar_sync ADD COLUMN last_error TEXT;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -599,10 +644,7 @@ fn stored_absence_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredAbsence
 }
 
 /// Upserts one Absence; says whether the stored row changed.
-fn upsert_absence(
-    tx: &rusqlite::Transaction<'_>,
-    absence: &StoredAbsence,
-) -> Result<bool, StoreError> {
+fn upsert_absence(tx: &Transaction<'_>, absence: &StoredAbsence) -> Result<bool, StoreError> {
     Ok(tx.execute(
         "INSERT INTO absences
              (id, date_since, date_until, type, status, half_day,
@@ -852,11 +894,61 @@ struct Meta {
     pending: Option<String>,
 }
 
-/// A Calendar of an Account, as stored.
+/// What kind of public source a Subscription follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SubscriptionKind {
+    /// An iCalendar feed (`.ics`, `webcal://`).
+    Feed,
+    /// A public CalDAV collection.
+    CalDav,
+}
+
+impl SubscriptionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Feed => "feed",
+            Self::CalDav => "caldav",
+        }
+    }
+
+    fn from_stored(text: &str) -> Option<Self> {
+        match text {
+            "feed" => Some(Self::Feed),
+            "caldav" => Some(Self::CalDav),
+            _ => None,
+        }
+    }
+}
+
+/// The Subscription that owns a Calendar: its normalized URL, its kind,
+/// and how its last refresh went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredSubscription {
+    /// The normalized URL, the Subscription's identity. A feed URL may be
+    /// a secret capability: never logged or put in an error message.
+    pub url: String,
+    pub kind: SubscriptionKind,
+    /// When a refresh last succeeded.
+    pub last_refresh: Option<Timestamp>,
+    /// Why the last refresh failed; `None` after a success.
+    pub last_error: Option<String>,
+}
+
+/// A feed's HTTP validators, sent back on the next refresh.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FeedValidators {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+/// A Calendar, as stored: under one Account, or owned by one Subscription.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredCalendar {
     pub id: CalendarId,
-    pub account: AccountId,
+    /// The owning Account; `None` for a Subscription's Calendar.
+    pub account: Option<AccountId>,
+    /// The owning Subscription; `None` for an Account's Calendar.
+    pub subscription: Option<StoredSubscription>,
     pub href: String,
     pub display_name: String,
     pub gone: bool,
@@ -2159,7 +2251,9 @@ impl Store {
         read_only: bool,
     ) -> Result<bool, StoreError> {
         let changed = self.conn.execute(
-            "UPDATE calendars SET read_only = ?2 WHERE id = ?1 AND read_only <> ?2",
+            // A Subscription's Calendar is read-only by being one.
+            "UPDATE calendars SET read_only = ?2
+             WHERE id = ?1 AND read_only <> ?2 AND subscription_url IS NULL",
             params![calendar.0, read_only],
         )?;
         Ok(changed == 1)
@@ -2336,6 +2430,161 @@ impl Store {
             [calendar.0],
         )?;
         Ok(changed == 1)
+    }
+
+    /// Saves a new Subscription with its one read-only Calendar, named
+    /// `display_name` by its source and `display_name_override` locally.
+    /// `None` when that URL is already subscribed.
+    pub fn add_subscription(
+        &mut self,
+        url: &str,
+        kind: SubscriptionKind,
+        display_name: &str,
+        display_name_override: Option<&str>,
+    ) -> Result<Option<CalendarId>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let id = insert_subscription(&tx, url, kind, display_name, display_name_override)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Saves a new feed Subscription together with its first snapshot and
+    /// a successful refresh at `now`, in one transaction: a failure leaves
+    /// no row behind and the URL free. `None` when that URL is already
+    /// subscribed.
+    pub fn add_feed_subscription(
+        &mut self,
+        url: &str,
+        display_name: &str,
+        display_name_override: Option<&str>,
+        snapshot: &FeedRows<'_>,
+        now: Timestamp,
+    ) -> Result<Option<CalendarId>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let Some(id) = insert_subscription(
+            &tx,
+            url,
+            SubscriptionKind::Feed,
+            display_name,
+            display_name_override,
+        )?
+        else {
+            return Ok(None);
+        };
+        write_feed_snapshot(&tx, id, snapshot)?;
+        write_subscription_refresh(&tx, id, now, None)?;
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
+    /// The Calendar of the Subscription to `url` (normalized), if any.
+    pub fn subscription_calendar(&self, url: &str) -> Result<Option<CalendarId>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM calendars WHERE subscription_url = ?1",
+                [url],
+                |row| row.get(0).map(CalendarId),
+            )
+            .optional()?)
+    }
+
+    /// Removes a Subscription: its Calendar, resources, sync state,
+    /// display preferences and tracked-occurrence links, in one statement.
+    /// Whether it existed.
+    pub fn remove_subscription(&mut self, calendar: CalendarId) -> Result<bool, StoreError> {
+        let removed = self.conn.execute(
+            "DELETE FROM calendars WHERE id = ?1 AND subscription_url IS NOT NULL",
+            [calendar.0],
+        )?;
+        Ok(removed == 1)
+    }
+
+    /// Updates the name a Subscription's source publishes; the local
+    /// Display name override is left alone, and so is a Disabled
+    /// Subscription, whose next refresh after re-enabling brings the name.
+    pub fn set_subscription_name(
+        &self,
+        calendar: CalendarId,
+        name: &str,
+    ) -> Result<(), StoreError> {
+        write_subscription_name(&self.conn, calendar, name)
+    }
+
+    /// The validators a feed answered with last time.
+    pub fn feed_validators(&self, calendar: CalendarId) -> Result<FeedValidators, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT feed_etag, feed_last_modified FROM calendar_sync WHERE calendar_id = ?1",
+                [calendar.0],
+                |row| {
+                    Ok(FeedValidators {
+                        etag: row.get(0)?,
+                        last_modified: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Records how a Subscription refresh ended: a success stamps `now`
+    /// and clears the error, a failure keeps the last success and records
+    /// why.
+    pub fn record_subscription_refresh(
+        &self,
+        calendar: CalendarId,
+        now: Timestamp,
+        error: Option<&str>,
+    ) -> Result<(), StoreError> {
+        write_subscription_refresh(&self.conn, calendar, now, error)
+    }
+
+    /// Applies one feed snapshot to a Subscription's Calendar in one
+    /// transaction: each `(href, raw)` is stored when its bytes changed, and
+    /// when the snapshot is `complete` every stored resource it no longer
+    /// names is forgotten. An incomplete snapshot only merges. The
+    /// validators, and the `name` the feed publishes if any, are saved
+    /// with it: a later 304 never replays them. A Disabled Calendar is
+    /// left as it is. Returns `(changed, removed)`.
+    pub fn apply_feed_snapshot(
+        &mut self,
+        calendar: CalendarId,
+        resources: &[(String, String, Vec<u8>)],
+        complete: bool,
+        validators: &FeedValidators,
+        name: Option<&str>,
+    ) -> Result<(u32, u32), StoreError> {
+        let tx = self.conn.transaction()?;
+        // Checked under this lock: a refresh that was in flight when the
+        // Subscription was Disabled leaves the dormant Calendar as it is.
+        let feed: bool = tx
+            .query_row(
+                "SELECT subscription_kind = 'feed' AND NOT disabled FROM calendars WHERE id = ?1",
+                [calendar.0],
+                |row| row.get::<_, Option<bool>>(0),
+            )
+            .optional()?
+            .flatten()
+            .unwrap_or(false);
+        if !feed {
+            return Ok((0, 0));
+        }
+        let counts = write_feed_snapshot(
+            &tx,
+            calendar,
+            &FeedRows {
+                resources,
+                complete,
+                validators,
+            },
+        )?;
+        if let Some(name) = name {
+            write_subscription_name(&tx, calendar, name)?;
+        }
+        tx.commit()?;
+        Ok(counts)
     }
 
     /// Every Calendar of one Account, oldest first.
@@ -4421,7 +4670,7 @@ pub type OwnedCancellation = (Vec<String>, Vec<(String, i64, serde_json::Value)>
 /// Inserts (or refreshes) a locally composed row, refusing a href the
 /// server already owns. Runs inside the caller's transaction.
 fn insert_local_row_tx(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Transaction<'_>,
     calendar: CalendarId,
     href: &str,
     uid: &str,
@@ -4453,7 +4702,7 @@ fn insert_local_row_tx(
 
 /// Inserts one Pending change row inside the caller's transaction.
 fn insert_change_tx(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Transaction<'_>,
     target: &Target,
     kind: &str,
     intent: &serde_json::Value,
@@ -4473,7 +4722,7 @@ fn insert_change_tx(
 }
 
 fn apply_cancellation_tx(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Transaction<'_>,
     calendar: CalendarId,
     delete_rows: &[String],
     creates: &[(String, i64, serde_json::Value)],
@@ -4681,6 +4930,133 @@ fn backfill_calendar_colors(conn: &mut Connection) -> rusqlite::Result<()> {
     }
     tx.commit()
 }
+/// One feed snapshot as rows to store: each `(href, uid, raw)`, whether
+/// the snapshot was clean, and the validators it answered with.
+pub struct FeedRows<'a> {
+    pub resources: &'a [(String, String, Vec<u8>)],
+    pub complete: bool,
+    pub validators: &'a FeedValidators,
+}
+
+/// Inserts a Subscription's Calendar; `None` when the URL is taken.
+fn insert_subscription(
+    tx: &Transaction<'_>,
+    url: &str,
+    kind: SubscriptionKind,
+    display_name: &str,
+    display_name_override: Option<&str>,
+) -> Result<Option<CalendarId>, StoreError> {
+    let taken: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM calendars WHERE subscription_url = ?1)",
+        [url],
+        |row| row.get(0),
+    )?;
+    if taken {
+        return Ok(None);
+    }
+    let color = first_unused_color(tx)?;
+    let name = display_name_override.filter(|name| !name.is_empty());
+    tx.execute(
+        "INSERT INTO calendars (subscription_url, subscription_kind, href, display_name,
+                                read_only, color, display_name_override)
+         VALUES (?1, ?2, '', ?3, 1, ?4, ?5)",
+        params![url, kind.as_str(), display_name, color, name],
+    )?;
+    Ok(Some(CalendarId(tx.last_insert_rowid())))
+}
+
+/// Stores a feed snapshot's rows and validators; see
+/// [`Store::apply_feed_snapshot`]. Returns `(changed, removed)`.
+fn write_feed_snapshot(
+    tx: &Transaction<'_>,
+    calendar: CalendarId,
+    rows: &FeedRows<'_>,
+) -> Result<(u32, u32), StoreError> {
+    let mut changed = 0;
+    for (href, uid, raw) in rows.resources {
+        changed += tx.execute(
+            "INSERT INTO resources (calendar_id, href, uid, etag, raw, origin)
+             VALUES (?1, ?2, ?3, NULL, ?4, 'server')
+             ON CONFLICT (calendar_id, href) DO UPDATE
+             SET uid = excluded.uid, raw = excluded.raw, deleted_at = NULL,
+                 version = resources.version + 1
+             WHERE resources.raw IS NOT excluded.raw OR resources.deleted_at IS NOT NULL",
+            params![calendar.0, href, uid, raw],
+        )? as u32;
+    }
+    let mut removed = 0;
+    if rows.complete {
+        let kept: HashSet<&str> = rows
+            .resources
+            .iter()
+            .map(|(href, _, _)| href.as_str())
+            .collect();
+        let stored: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT href FROM resources WHERE calendar_id = ?1")?;
+            let listed = stmt.query_map([calendar.0], |row| row.get(0))?;
+            listed.collect::<Result<_, _>>()?
+        };
+        for href in stored.iter().filter(|href| !kept.contains(href.as_str())) {
+            removed += tx.execute(
+                "DELETE FROM resources WHERE calendar_id = ?1 AND href = ?2",
+                params![calendar.0, href],
+            )? as u32;
+        }
+    }
+    tx.execute(
+        "INSERT INTO calendar_sync (calendar_id, feed_etag, feed_last_modified)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT (calendar_id) DO UPDATE
+         SET feed_etag = excluded.feed_etag,
+             feed_last_modified = excluded.feed_last_modified",
+        // Validators vouch for the whole body: after an unclean
+        // snapshot they would answer 304 and freeze what was skipped.
+        params![
+            calendar.0,
+            rows.validators.etag.as_deref().filter(|_| rows.complete),
+            rows.validators
+                .last_modified
+                .as_deref()
+                .filter(|_| rows.complete)
+        ],
+    )?;
+    Ok((changed, removed))
+}
+
+/// See [`Store::set_subscription_name`].
+fn write_subscription_name(
+    conn: &Connection,
+    calendar: CalendarId,
+    name: &str,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "UPDATE calendars SET display_name = ?2
+         WHERE id = ?1 AND subscription_url IS NOT NULL AND NOT disabled
+           AND display_name <> ?2",
+        params![calendar.0, name],
+    )?;
+    Ok(())
+}
+
+/// See [`Store::record_subscription_refresh`].
+fn write_subscription_refresh(
+    conn: &Connection,
+    calendar: CalendarId,
+    now: Timestamp,
+    error: Option<&str>,
+) -> Result<(), StoreError> {
+    conn.execute(
+        // A Subscription removed while it refreshed records nothing.
+        "INSERT INTO calendar_sync (calendar_id, last_refresh, last_error)
+         SELECT ?1, CASE WHEN ?3 IS NULL THEN ?2 END, ?3
+          WHERE EXISTS (SELECT 1 FROM calendars WHERE id = ?1)
+         ON CONFLICT (calendar_id) DO UPDATE
+         SET last_refresh = CASE WHEN ?3 IS NULL THEN ?2 ELSE last_refresh END,
+             last_error = ?3",
+        params![calendar.0, now.as_second(), error],
+    )?;
+    Ok(())
+}
 
 /// The colour a newly inserted Calendar receives: the first palette colour
 /// no Calendar uses yet, cycling by Calendar count once all are in use.
@@ -4699,12 +5075,35 @@ fn first_unused_color(conn: &Connection) -> Result<&'static str, StoreError> {
 /// The Calendar columns `calendar_from_row` reads, the default flag derived
 /// from the singleton row included, so every listing answers the same.
 const CALENDAR_COLUMNS: &str = "id, account_id, href, display_name, gone, read_only, color, hidden, disabled, display_name_override, default_reminder,
-     id IN (SELECT calendar_id FROM default_calendar)";
+     id IN (SELECT calendar_id FROM default_calendar),
+     subscription_url, subscription_kind,
+     (SELECT last_refresh FROM calendar_sync WHERE calendar_id = calendars.id),
+     (SELECT last_error FROM calendar_sync WHERE calendar_id = calendars.id)";
 
 fn calendar_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCalendar> {
+    let subscription = match row.get::<_, Option<String>>(12)? {
+        Some(url) => {
+            let kind: String = row.get(13)?;
+            let last_refresh: Option<i64> = row.get(14)?;
+            Some(StoredSubscription {
+                url,
+                kind: SubscriptionKind::from_stored(&kind).ok_or_else(|| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        13,
+                        rusqlite::types::Type::Text,
+                        format!("unknown Subscription kind {kind:?}").into(),
+                    )
+                })?,
+                last_refresh: last_refresh.and_then(|at| Timestamp::from_second(at).ok()),
+                last_error: row.get(15)?,
+            })
+        }
+        None => None,
+    };
     Ok(StoredCalendar {
         id: CalendarId(row.get(0)?),
-        account: AccountId(row.get(1)?),
+        account: row.get::<_, Option<i64>>(1)?.map(AccountId),
+        subscription,
         href: row.get(2)?,
         display_name: row.get(3)?,
         gone: row.get(4)?,
@@ -5796,5 +6195,210 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             store.server_copy(cal, "/cal/a.ics").unwrap().unwrap().raw,
             raw.as_bytes()
         );
+    }
+
+    /// Gives `calendar` a resource, sync state and an Occurrence booked into
+    /// Time entry `entry`.
+    fn add_children(store: &Store, calendar: CalendarId, entry: i64) {
+        store
+            .conn
+            .execute_batch(&format!(
+                "INSERT INTO resources (calendar_id, href, uid, raw)
+                     VALUES ({c}, 'a.ics', 'a', X'00');
+                 INSERT INTO calendar_sync (calendar_id, sync_token) VALUES ({c}, 't');
+                 INSERT INTO time_entries (id, since, until, customer, service, billable)
+                     VALUES ({entry}, 0, 1, 'Acme', 'Dev', 0);
+                 INSERT INTO tracked_occurrences (calendar_id, uid, recurrence_id, entry_id)
+                     VALUES ({c}, 'a', '', {entry});",
+                c = calendar.0
+            ))
+            .unwrap();
+    }
+
+    /// How many resource, sync-state and tracked-Occurrence rows `calendar` has.
+    fn children(store: &Store, calendar: CalendarId) -> [i64; 3] {
+        ["resources", "calendar_sync", "tracked_occurrences"].map(|table| {
+            store
+                .conn
+                .query_row(
+                    &format!("SELECT count(*) FROM {table} WHERE calendar_id = ?1"),
+                    [calendar.0],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        })
+    }
+
+    #[test]
+    fn an_old_store_keeps_its_calendars_and_never_reuses_a_removed_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tca.db");
+        let before = &MIGRATIONS[..MIGRATIONS.len() - 1];
+        {
+            let store = Store::open_with(&path, before).unwrap();
+            let account = add_account_at(&store, "me@example.org");
+            let kept = store.add_calendar(account, "/cal/work/", "Work").unwrap();
+            let removed = store.add_calendar(account, "/cal/old/", "Old").unwrap();
+            store.set_calendar_hidden(kept, true).unwrap();
+            add_children(&store, kept, 1);
+            store
+                .conn
+                .execute("DELETE FROM calendars WHERE id = ?1", [removed.0])
+                .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let kept = store.all_calendars().unwrap()[0].id;
+        assert_eq!(children(&store, kept), [1, 1, 1], "child rows were lost");
+        let calendars = store.all_calendars().unwrap();
+        assert_eq!(calendars.len(), 1);
+        assert_eq!(calendars[0].display_name, "Work");
+        assert!(calendars[0].hidden);
+        assert!(calendars[0].account.is_some());
+        assert_eq!(calendars[0].subscription, None);
+        let account = calendars[0].account.unwrap();
+        let fresh = store.add_calendar(account, "/cal/new/", "New").unwrap();
+        assert!(fresh.0 > calendars[0].id.0 + 1, "a removed id came back");
+    }
+
+    #[test]
+    fn a_calendar_has_exactly_one_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let neither = store.conn.execute(
+            "INSERT INTO calendars (href, display_name) VALUES ('', 'x')",
+            [],
+        );
+        assert!(neither.is_err());
+        let both = store.conn.execute(
+            "INSERT INTO calendars (account_id, subscription_url, subscription_kind, href,
+                                    display_name, read_only)
+             VALUES (?1, 'https://example.org/a.ics', 'feed', '', 'x', 1)",
+            [account.0],
+        );
+        assert!(both.is_err());
+    }
+
+    #[test]
+    fn a_feed_whose_first_events_fail_to_store_leaves_its_url_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let url = "https://example.org/holidays.ics";
+        let resources = [(
+            "a@feed.ics".to_owned(),
+            "a@feed".to_owned(),
+            b"BEGIN:VCALENDAR".to_vec(),
+        )];
+        let rows = FeedRows {
+            resources: &resources,
+            complete: true,
+            validators: &FeedValidators::default(),
+        };
+        // The Calendar row is written first; its Events then fail.
+        store
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER refuse BEFORE INSERT ON resources
+                 BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+            )
+            .unwrap();
+        assert!(
+            store
+                .add_feed_subscription(url, "Holidays", None, &rows, Timestamp::UNIX_EPOCH)
+                .is_err()
+        );
+        assert_eq!(store.subscription_calendar(url).unwrap(), None);
+        store.conn.execute_batch("DROP TRIGGER refuse").unwrap();
+        let id = store
+            .add_feed_subscription(url, "Holidays", None, &rows, Timestamp::UNIX_EPOCH)
+            .unwrap();
+        assert!(id.is_some());
+    }
+
+    #[test]
+    fn a_feed_name_that_fails_to_store_leaves_its_snapshot_unapplied() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let empty = FeedRows {
+            resources: &[],
+            complete: true,
+            validators: &FeedValidators::default(),
+        };
+        let id = store
+            .add_feed_subscription(
+                "https://example.org/holidays.ics",
+                "Holidays",
+                None,
+                &empty,
+                Timestamp::UNIX_EPOCH,
+            )
+            .unwrap()
+            .unwrap();
+        let resources = [(
+            "a@feed.ics".to_owned(),
+            "a@feed".to_owned(),
+            b"BEGIN:VCALENDAR".to_vec(),
+        )];
+        let validators = FeedValidators {
+            etag: Some("\"v2\"".into()),
+            last_modified: None,
+        };
+        store
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER refuse BEFORE UPDATE OF display_name ON calendars
+                 BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+            )
+            .unwrap();
+        assert!(
+            store
+                .apply_feed_snapshot(id, &resources, true, &validators, Some("Days off"))
+                .is_err()
+        );
+        // Neither the Events nor the validators landed, so the next
+        // refresh fetches the body again rather than getting a 304.
+        let stored: i64 = store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM resources WHERE calendar_id = ?1",
+                [id.0],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, 0);
+        assert_eq!(
+            store.feed_validators(id).unwrap(),
+            FeedValidators::default()
+        );
+    }
+
+    #[test]
+    fn a_subscription_url_is_subscribed_once_and_stays_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let url = "https://example.org/holidays.ics";
+        let id = store
+            .add_subscription(url, SubscriptionKind::Feed, "Holidays", None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store
+                .add_subscription(url, SubscriptionKind::Feed, "Again", None)
+                .unwrap(),
+            None
+        );
+        let calendar = store.calendar(id).unwrap().unwrap();
+        assert_eq!(calendar.account, None);
+        assert!(calendar.read_only);
+        let subscription = calendar.subscription.unwrap();
+        assert_eq!(subscription.url, url);
+        assert_eq!(subscription.kind, SubscriptionKind::Feed);
+        assert!(!store.set_calendar_read_only(id, false).unwrap());
+        assert!(store.calendar(id).unwrap().unwrap().read_only);
+        add_children(&store, id, 1);
+        assert!(store.remove_subscription(id).unwrap());
+        assert!(store.calendar(id).unwrap().is_none());
+        // Its Events, sync state and tracking links go with it.
+        assert_eq!(children(&store, id), [0, 0, 0]);
     }
 }

@@ -200,7 +200,9 @@ fn exchange(
             request = request.basic_auth(login.username, Some(login.password));
         }
         let response = request.send()?;
-        if !response.status().is_redirection() {
+        // 304 is a 3xx without a Location: a final answer to a
+        // conditional GET, not a redirect.
+        if !response.status().is_redirection() || response.status() == StatusCode::NOT_MODIFIED {
             return Ok(Exchange {
                 answering: url,
                 resource,
@@ -368,12 +370,13 @@ pub(crate) struct Probe {
 pub(crate) fn calendar_probe(
     client: &Client,
     url: &Url,
-    login: &Login<'_>,
+    login: Option<&Login<'_>>,
 ) -> Result<Probe, DavError> {
-    let (_, response) = propfind(client, url, 0, PROBE, Some(login))?;
+    let (_, response) = propfind(client, url, 0, PROBE, login)?;
     match response.status() {
         StatusCode::MULTI_STATUS => probe_in(&response.text()?),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        StatusCode::FORBIDDEN => Err(DavError::Forbidden),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
         status => Err(DavError::Unexpected(format!(
             "the server answered {status}"
@@ -424,6 +427,124 @@ fn read_only_in(props: &[roxmltree::Node<'_, '_>]) -> bool {
         })
 }
 
+/// What a feed GET came back with.
+#[derive(Debug)]
+pub(crate) enum FeedAnswer {
+    /// 304: the stored copy is current.
+    NotModified,
+    /// 200: the body, with what describes it.
+    Body {
+        raw: Vec<u8>,
+        content_type: Option<String>,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+}
+
+/// GETs a public feed without credentials, asking for `text/calendar`,
+/// conditionally when validators are known. Redirects follow the TLS rule.
+pub(crate) fn fetch_feed(
+    client: &Client,
+    url: &Url,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> Result<FeedAnswer, DavError> {
+    let mut headers = vec![("Accept", "text/calendar, */*;q=0.1")];
+    if let Some(etag) = etag {
+        headers.push(("If-None-Match", etag));
+    }
+    if let Some(last_modified) = last_modified {
+        headers.push(("If-Modified-Since", last_modified));
+    }
+    let sent = exchange(client, Method::GET, url, None, None, None, &headers, None)?;
+    let response = sent.response;
+    let header = |name| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    match response.status() {
+        StatusCode::OK => {
+            let content_type = header(CONTENT_TYPE);
+            let etag = header(ETAG);
+            let last_modified = header(reqwest::header::LAST_MODIFIED);
+            Ok(FeedAnswer::Body {
+                raw: response.bytes()?.to_vec(),
+                content_type,
+                etag,
+                last_modified,
+            })
+        }
+        StatusCode::NOT_MODIFIED => Ok(FeedAnswer::NotModified),
+        StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        StatusCode::FORBIDDEN => Err(DavError::Forbidden),
+        StatusCode::NOT_FOUND | StatusCode::GONE => Err(DavError::NotFound),
+        status => Err(DavError::Unexpected(format!(
+            "the server answered {status}"
+        ))),
+    }
+}
+
+const SUBSCRIPTION_PROBE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><d:resourcetype/><d:displayname/><d:current-user-privilege-set/><cs:getctag/></d:prop></d:propfind>"#;
+
+/// What a Depth-0 PROPFIND says a public URL is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DavCollection {
+    /// A calendar collection, with its `DAV:displayname` if any.
+    Calendar { name: Option<String> },
+    /// A WebDAV collection or principal that is not one calendar: a
+    /// calendar home, say.
+    NotOneCalendar,
+    /// Not WebDAV at all, or a plain resource rather than a collection.
+    NotDav,
+}
+
+/// Asks, without credentials, whether `url` names one CalDAV calendar.
+pub(crate) fn subscription_probe(client: &Client, url: &Url) -> Result<DavCollection, DavError> {
+    let (_, response) = propfind(client, url, 0, SUBSCRIPTION_PROBE, None)?;
+    match response.status() {
+        StatusCode::MULTI_STATUS => {
+            let body = response.text()?;
+            let Ok(doc) = roxmltree::Document::parse(&body) else {
+                return Ok(DavCollection::NotDav);
+            };
+            let Some(response) = doc
+                .descendants()
+                .find(|node| node.has_tag_name((DAV, "response")))
+            else {
+                return Ok(DavCollection::NotDav);
+            };
+            let props = ok_props(response);
+            let types: Vec<(Option<&str>, &str)> = props
+                .iter()
+                .filter_map(|prop| child(*prop, (DAV, "resourcetype")))
+                .flat_map(|kind| kind.children())
+                .filter(|node| node.is_element())
+                .map(|node| (node.tag_name().namespace(), node.tag_name().name()))
+                .collect();
+            if types.contains(&(Some(CALDAV), "calendar")) {
+                return Ok(DavCollection::Calendar {
+                    name: prop_text(response, DAV, "displayname"),
+                });
+            }
+            // An empty `resourcetype` is a plain resource, not a
+            // collection or principal that might hold calendars.
+            if types.is_empty() {
+                return Ok(DavCollection::NotDav);
+            }
+            Ok(DavCollection::NotOneCalendar)
+        }
+        StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        StatusCode::FORBIDDEN => Err(DavError::Forbidden),
+        _ => Ok(DavCollection::NotDav),
+    }
+}
+
 /// A `sync-collection` delta: what changed on the server since `token`, or
 /// everything when `token` is `None` (the first sync). A 403 means the token
 /// went stale: answer with a full reconcile instead of failing.
@@ -442,7 +563,7 @@ pub(crate) struct SyncDelta {
 pub(crate) fn sync_collection(
     client: &Client,
     url: &Url,
-    login: &Login<'_>,
+    login: Option<&Login<'_>>,
     token: Option<&str>,
 ) -> Result<(Url, SyncDelta), DavError> {
     // RFC 6578 wants the element even for the first sync, when it is
@@ -471,7 +592,7 @@ pub(crate) fn sync_collection(
         Some(XML),
         Some(report.into_bytes()),
         &[],
-        Some(login),
+        login,
     )?;
     match sent.response.status() {
         StatusCode::MULTI_STATUS => {
@@ -540,18 +661,23 @@ fn sync_report(body: &str) -> Result<SyncDelta, DavError> {
     Ok(SyncDelta { token, changes })
 }
 
-/// Every resource's href and ETag in the Calendar, Depth 1. The Calendar
-/// itself answers too; it is skipped by path, so only its children return.
+/// A Calendar's members: each href with its ETag, if the server gave one.
+pub(crate) type EtagListing = Vec<(String, Option<String>)>;
+
+/// Every resource's href and ETag in the Calendar, Depth 1, with the
+/// collection URL that answered. The Calendar itself answers too; it is
+/// skipped by path, so only its children return.
 pub(crate) fn etags(
     client: &Client,
     url: &Url,
-    login: &Login<'_>,
-) -> Result<Vec<(String, Option<String>)>, DavError> {
+    login: Option<&Login<'_>>,
+) -> Result<(Url, EtagListing), DavError> {
     // The URL that answered, not the one asked: a redirect may have moved
-    // the request, and the answering collection is what the listing names.
-    let (url, response) = propfind(client, url, 1, ETAGS, Some(login))?;
+    // the request, even to another origin when there is no login, and the
+    // answering collection is what the listing names.
+    let (url, response) = propfind(client, url, 1, ETAGS, login)?;
     match response.status() {
-        StatusCode::MULTI_STATUS => etag_listing(&url, &response.text()?),
+        StatusCode::MULTI_STATUS => Ok((url.clone(), etag_listing(&url, &response.text()?)?)),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
         status => Err(DavError::Unexpected(format!(
@@ -560,7 +686,7 @@ pub(crate) fn etags(
     }
 }
 
-fn etag_listing(calendar: &Url, body: &str) -> Result<Vec<(String, Option<String>)>, DavError> {
+fn etag_listing(calendar: &Url, body: &str) -> Result<EtagListing, DavError> {
     let doc = parse(body)?;
     let here = calendar.path().trim_end_matches('/');
     let mut found = Vec::new();
@@ -612,9 +738,9 @@ pub(crate) struct Fetched {
 pub(crate) fn get(
     client: &Client,
     url: &Url,
-    login: &Login<'_>,
+    login: Option<&Login<'_>>,
 ) -> Result<Option<Fetched>, DavError> {
-    let sent = exchange(client, Method::GET, url, None, None, None, &[], Some(login))?;
+    let sent = exchange(client, Method::GET, url, None, None, None, &[], login)?;
     let response = sent.response;
     match response.status() {
         StatusCode::OK => {
@@ -683,7 +809,7 @@ pub(crate) fn put_then_get(
     etag: Option<&str>,
 ) -> Result<Fetched, DavError> {
     let outcome = put(client, url, login, body, etag, false)?;
-    let mut fetched = get(client, &outcome.url, login)?
+    let mut fetched = get(client, &outcome.url, Some(login))?
         .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))?;
     fetched.put_etag = outcome.etag;
     fetched.confirmed = outcome.confirmed;
@@ -699,7 +825,7 @@ pub(crate) fn create_then_get(
     body: &[u8],
 ) -> Result<Fetched, DavError> {
     let outcome = put(client, url, login, body, None, true)?;
-    let mut fetched = get(client, &outcome.url, login)?
+    let mut fetched = get(client, &outcome.url, Some(login))?
         .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))?;
     fetched.put_etag = outcome.etag;
     fetched.confirmed = outcome.confirmed;
@@ -844,7 +970,9 @@ fn join(base: &Url, href: &str) -> Result<Url, DavError> {
 
 fn parse(body: &str) -> Result<roxmltree::Document<'_>, DavError> {
     roxmltree::Document::parse(body)
-        .map_err(|err| DavError::Unexpected(format!("the server sent broken XML: {err}")))
+        // Only the position: the parser's message quotes element and
+        // prefix names the server chose, which may echo a secret URL.
+        .map_err(|err| DavError::Unexpected(format!("the server sent broken XML at {}", err.pos())))
 }
 
 /// The `href` inside the first found `<ns:name>` property, if any.
@@ -1046,7 +1174,7 @@ mod tests {
             username: "me",
             password: "secret",
         };
-        let (_, report) = sync_collection(&client(), &url, &login, Some("tok1")).unwrap();
+        let (_, report) = sync_collection(&client(), &url, Some(&login), Some("tok1")).unwrap();
         let sent = request
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
@@ -1077,7 +1205,7 @@ mod tests {
             username: "me",
             password: "secret",
         };
-        let (_, report) = sync_collection(&client(), &url, &login, None).unwrap();
+        let (_, report) = sync_collection(&client(), &url, Some(&login), None).unwrap();
         let sent = request
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
@@ -1097,7 +1225,7 @@ mod tests {
             password: "secret",
         };
         assert!(matches!(
-            sync_collection(&client(), &url, &login, Some("stale")),
+            sync_collection(&client(), &url, Some(&login), Some("stale")),
             Err(DavError::StaleSyncToken)
         ));
     }
@@ -1170,7 +1298,7 @@ mod tests {
             password: "secret",
         };
         assert_eq!(
-            calendar_probe(&client(), &url, &login).unwrap(),
+            calendar_probe(&client(), &url, Some(&login)).unwrap(),
             Probe {
                 ctag: None,
                 read_only: true
@@ -1204,7 +1332,7 @@ mod tests {
             password: "secret",
         };
         assert_eq!(
-            calendar_probe(&client(), &url, &login).unwrap(),
+            calendar_probe(&client(), &url, Some(&login)).unwrap(),
             Probe {
                 ctag: Some("\"v1\"".to_owned()),
                 read_only: false
@@ -1217,7 +1345,10 @@ mod tests {
 
         let missing = body.replace("<cs:getctag>\"v1\"</cs:getctag>", "");
         let (url, _) = serve_once(Box::leak(missing.into_boxed_str()), "207 Multi-Status");
-        assert_eq!(calendar_probe(&client(), &url, &login).unwrap().ctag, None);
+        assert_eq!(
+            calendar_probe(&client(), &url, Some(&login)).unwrap().ctag,
+            None
+        );
     }
 
     #[test]
@@ -1228,17 +1359,17 @@ mod tests {
         };
         let (url, _) = serve_once("", "404 Not Found");
         assert!(matches!(
-            calendar_probe(&client(), &url, &login),
+            calendar_probe(&client(), &url, Some(&login)),
             Err(DavError::NotFound)
         ));
         let (url, _) = serve_once("", "404 Not Found");
         assert!(matches!(
-            sync_collection(&client(), &url, &login, None),
+            sync_collection(&client(), &url, Some(&login), None),
             Err(DavError::NotFound)
         ));
         let (url, _) = serve_once("", "404 Not Found");
         assert!(matches!(
-            etags(&client(), &url, &login),
+            etags(&client(), &url, Some(&login)),
             Err(DavError::NotFound)
         ));
     }
@@ -1260,7 +1391,7 @@ mod tests {
             password: "secret",
         };
         assert_eq!(
-            etags(&client(), &url, &login).unwrap(),
+            etags(&client(), &url, Some(&login)).unwrap().1,
             [("/cal/a.ics".to_owned(), Some("\"1\"".to_owned()))]
         );
     }

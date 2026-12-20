@@ -14,6 +14,11 @@
 //! anything is syncing right now; a run the server refuses for login leaves
 //! the Account marked "needs login" in the core and it is not retried until
 //! `log_in_again` succeeds.
+//!
+//! Subscriptions (issue #366) are scheduled beside Accounts: the key is a
+//! Calendar source, and a Subscription's run refreshes its one Calendar. A
+//! Subscription has no needs-login state; its failure is recorded on it and
+//! retried on the next trigger.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -26,6 +31,7 @@ use tauri::{AppHandle, Emitter, Manager, State, async_runtime::spawn_blocking};
 use tca_core::{
     contract::{SyncActivity, SyncOutcome, events},
     store::{AccountId, CalendarId, Store},
+    subscription::Subscriptions,
     sync::{
         AccountSyncReport, CalendarChange, CalendarChangeView, Credentials, Sync,
         SyncActivityObserver, SyncError,
@@ -45,8 +51,8 @@ const FOCUS_QUIET: Duration = Duration::from_secs(60);
 
 pub(crate) type SharedSync<'a> = State<'a, Arc<BackgroundSync>>;
 
-/// Per-Account run coalescing: one run at a time per Account, and triggers
-/// that arrive mid-run collapse into a single follow-up run (a manual sync
+/// Per-source run coalescing: one run at a time per Account or
+/// Subscription, and triggers that arrive mid-run collapse into a single follow-up run (a manual sync
 /// or an app-start reconcile queued during a run still forces its own).
 /// Why a run was asked for. `authorized` marks a run following a just-
 /// validated login (`add_account`/`log_in_again`): it may run even when
@@ -58,35 +64,43 @@ pub(crate) struct Trigger {
     pub(crate) authorized: bool,
 }
 
+/// What a sync run works on: an Account's Calendars, or one
+/// Subscription's Calendar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Source {
+    Account(AccountId),
+    Subscription(CalendarId),
+}
+
 #[derive(Default)]
 struct Schedule {
-    running: HashSet<AccountId>,
-    queued: HashMap<AccountId, Trigger>,
+    running: HashSet<Source>,
+    queued: HashMap<Source, Trigger>,
 }
 
 impl Schedule {
-    /// Registers a run for `account`. Returns the trigger when the caller
+    /// Registers a run for `source`. Returns the trigger when the caller
     /// must start the worker, or `None` when a worker is already running
     /// and this trigger folds into it (flags OR together).
-    fn begin(&mut self, account: AccountId, trigger: Trigger) -> Option<Trigger> {
-        if self.running.contains(&account) {
-            let queued = self.queued.entry(account).or_default();
+    fn begin(&mut self, source: Source, trigger: Trigger) -> Option<Trigger> {
+        if self.running.contains(&source) {
+            let queued = self.queued.entry(source).or_default();
             queued.force_reconcile |= trigger.force_reconcile;
             queued.authorized |= trigger.authorized;
             None
         } else {
-            self.running.insert(account);
+            self.running.insert(source);
             Some(trigger)
         }
     }
 
     /// Ends the current run: `Some(trigger)` when a queued trigger asks
     /// for one more run, `None` when the worker should stop.
-    fn finish(&mut self, account: AccountId) -> Option<Trigger> {
-        match self.queued.remove(&account) {
+    fn finish(&mut self, source: Source) -> Option<Trigger> {
+        match self.queued.remove(&source) {
             Some(trigger) => Some(trigger),
             None => {
-                self.running.remove(&account);
+                self.running.remove(&source);
                 None
             }
         }
@@ -102,10 +116,10 @@ struct Activity {
     workers: usize,
     calendars: HashMap<i64, usize>,
     time_tracking: usize,
-    runs: HashMap<AccountId, RunPlan>,
+    runs: HashMap<Source, RunPlan>,
 }
 
-/// One Account run's Calendar work plan: what it intends to sync and what
+/// One run's Calendar work plan: what it intends to sync and what
 /// has finished.
 #[derive(Default)]
 struct RunPlan {
@@ -127,16 +141,16 @@ impl Activity {
         self.workers > 0
     }
 
-    fn begin_run(&mut self, account: AccountId) {
-        self.runs.insert(account, RunPlan::default());
+    fn begin_run(&mut self, source: Source) {
+        self.runs.insert(source, RunPlan::default());
     }
 
-    fn end_run(&mut self, account: AccountId) {
-        self.runs.remove(&account);
+    fn end_run(&mut self, source: Source) {
+        self.runs.remove(&source);
     }
 
-    fn plan(&mut self, account: AccountId, calendars: &[CalendarId]) {
-        let run = self.runs.entry(account).or_default();
+    fn plan(&mut self, source: Source, calendars: &[CalendarId]) {
+        let run = self.runs.entry(source).or_default();
         run.planned = calendars.iter().map(|calendar| calendar.raw()).collect();
         run.completed
             .retain(|calendar| run.planned.contains(calendar));
@@ -144,8 +158,8 @@ impl Activity {
     }
 
     /// A re-list is in flight: the old total is no longer the plan.
-    fn plan_unknown(&mut self, account: AccountId) {
-        if let Some(run) = self.runs.get_mut(&account) {
+    fn plan_unknown(&mut self, source: Source) {
+        if let Some(run) = self.runs.get_mut(&source) {
             run.plan_known = false;
         }
     }
@@ -209,34 +223,33 @@ impl Activity {
     }
 }
 
-/// Ends an Account run's plan when the run returns, however it returns.
+/// Ends a run's plan when the run returns, however it returns.
 struct RunActivity<'a> {
     sync: &'a BackgroundSync,
-    account: AccountId,
+    source: Source,
 }
 
 impl Drop for RunActivity<'_> {
     fn drop(&mut self) {
-        self.sync
-            .activity(|activity| activity.end_run(self.account));
+        self.sync.activity(|activity| activity.end_run(self.source));
     }
 }
 
 /// Forwards one run's Calendar work to the shared Sync activity.
 struct RunObserver<'a> {
     sync: &'a BackgroundSync,
-    account: AccountId,
+    source: Source,
 }
 
 impl SyncActivityObserver for RunObserver<'_> {
     fn plan(&self, calendars: &[CalendarId]) {
         self.sync
-            .activity(|activity| activity.plan(self.account, calendars));
+            .activity(|activity| activity.plan(self.source, calendars));
     }
 
     fn plan_unknown(&self) {
         self.sync
-            .activity(|activity| activity.plan_unknown(self.account));
+            .activity(|activity| activity.plan_unknown(self.source));
     }
 
     fn calendar_started(&self, calendar: CalendarId) {
@@ -247,6 +260,19 @@ impl SyncActivityObserver for RunObserver<'_> {
     fn calendar_finished(&self, calendar: CalendarId) {
         self.sync
             .activity(|activity| activity.calendar_finished(calendar));
+    }
+}
+
+/// Reports a Subscription's Calendar finished when dropped, so a panic
+/// mid-refresh cannot leave it shown as active.
+struct CalendarFinished<'a> {
+    observer: &'a RunObserver<'a>,
+    calendar: CalendarId,
+}
+
+impl Drop for CalendarFinished<'_> {
+    fn drop(&mut self) {
+        self.observer.calendar_finished(self.calendar);
     }
 }
 
@@ -263,6 +289,8 @@ pub struct BackgroundSync {
     accounts: Arc<Accounts>,
     app: AppHandle,
     engine: Sync,
+    /// Previews, adds, removes and refreshes Subscriptions.
+    pub(crate) subscriptions: Subscriptions,
     schedule: Mutex<Schedule>,
     activity: Mutex<Activity>,
     outcomes: Mutex<PendingOutcomes>,
@@ -332,13 +360,13 @@ fn outcome_key(outcome: &SyncOutcome) -> String {
         .join("~")
 }
 
-/// The distinct Accounts owning one of `targets`, in the order `owners`
+/// The distinct sources owning one of `targets`, in the order `owners`
 /// lists them: one mutation touching several Calendars of an Account queues
 /// it once.
-fn owning_accounts(
+fn owning_sources(
     targets: &[CalendarId],
-    owners: impl Iterator<Item = (CalendarId, AccountId)>,
-) -> Vec<AccountId> {
+    owners: impl Iterator<Item = (CalendarId, Source)>,
+) -> Vec<Source> {
     let mut accounts = Vec::new();
     for (calendar, account) in owners {
         if targets.contains(&calendar) && !accounts.contains(&account) {
@@ -354,6 +382,7 @@ impl BackgroundSync {
             accounts,
             app,
             engine: Sync::new(),
+            subscriptions: Subscriptions::new(),
             schedule: Mutex::new(Schedule::default()),
             activity: Mutex::new(Activity::default()),
             outcomes: Mutex::new(PendingOutcomes::default()),
@@ -384,18 +413,47 @@ impl BackgroundSync {
     /// Queues a sync of one Account, spawned off the UI thread. Called
     /// right after the Account was added or logged in again.
     pub fn queue_account(self: &Arc<Self>, account: AccountId, trigger: Trigger) {
-        let Some(trigger) = lock(&self.schedule).begin(account, trigger) else {
+        self.queue(Source::Account(account), trigger);
+    }
+
+    /// Queues a refresh of one Subscription: after it was added or
+    /// re-enabled, and from Retry.
+    pub fn queue_subscription(self: &Arc<Self>, calendar: CalendarId) {
+        self.queue(Source::Subscription(calendar), Trigger::default());
+    }
+
+    fn queue(self: &Arc<Self>, source: Source, trigger: Trigger) {
+        let Some(trigger) = lock(&self.schedule).begin(source, trigger) else {
             return;
         };
         let this = Arc::clone(self);
-        spawn_detached(move || this.run(account, trigger));
+        spawn_detached(move || this.run(source, trigger));
     }
 
-    /// Queues a sync of every Account that does not need a login.
+    /// Queues a sync of every Account that does not need a login, and a
+    /// refresh of every enabled Subscription (hidden ones too).
     pub fn queue_all(self: &Arc<Self>, force_reconcile: bool) {
         let this = Arc::clone(self);
         spawn_detached(move || {
             let Some(store) = this.store() else { return };
+            match lock(store).all_calendars() {
+                Ok(calendars) => {
+                    for calendar in calendars {
+                        if calendar.subscription.is_some() && !calendar.disabled {
+                            // App start lists a CalDAV collection in full,
+                            // as it does an Account's Calendars.
+                            this.queue(
+                                Source::Subscription(calendar.id),
+                                Trigger {
+                                    force_reconcile,
+                                    authorized: false,
+                                },
+                            );
+                        }
+                    }
+                }
+                Err(err) => eprintln!("tca: sync schedule could not list Subscriptions: {err}"),
+            }
             match lock(store).accounts() {
                 Ok(accounts) => {
                     for account in accounts {
@@ -428,7 +486,8 @@ impl BackgroundSync {
 
     /// Queues a sync of each Account owning one of `calendars` (which just
     /// queued Pending changes locally, so their pushes go out soon), once per
-    /// Account however many of its Calendars are involved.
+    /// Account however many of its Calendars are involved; a Subscription's
+    /// Calendar (re-enabled, say) queues its own refresh.
     pub fn queue_calendars(self: &Arc<Self>, calendars: impl IntoIterator<Item = CalendarId>) {
         let mut targets: Vec<CalendarId> = Vec::new();
         for calendar in calendars {
@@ -444,11 +503,15 @@ impl BackgroundSync {
             let Some(store) = this.store() else { return };
             match lock(store).all_calendars() {
                 Ok(calendars) => {
-                    let owners = calendars
-                        .iter()
-                        .map(|calendar| (calendar.id, calendar.account));
-                    for account in owning_accounts(&targets, owners) {
-                        this.queue_account(account, Trigger::default());
+                    let owners = calendars.iter().map(|calendar| {
+                        let source = match calendar.account {
+                            Some(account) => Source::Account(account),
+                            None => Source::Subscription(calendar.id),
+                        };
+                        (calendar.id, source)
+                    });
+                    for source in owning_sources(&targets, owners) {
+                        this.queue(source, Trigger::default());
                     }
                 }
                 Err(err) => eprintln!("tca: sync could not resolve Calendars {targets:?}: {err}"),
@@ -474,17 +537,21 @@ impl BackgroundSync {
         }
     }
 
-    /// Drains queued triggers for one Account on a blocking thread. A panic
-    /// in a run is caught so it cannot strand the Account in `running`.
-    fn run(&self, account: AccountId, mut trigger: Trigger) {
+    /// Drains queued triggers for one source on a blocking thread. A panic
+    /// in a run is caught so it cannot strand the source in `running`.
+    fn run(&self, source: Source, mut trigger: Trigger) {
         self.activity(|activity| activity.begin_worker());
         loop {
-            if std::panic::catch_unwind(AssertUnwindSafe(|| self.run_once(account, trigger)))
-                .is_err()
-            {
-                eprintln!("tca: sync of Account {account:?} panicked and was stopped");
+            let once = AssertUnwindSafe(|| match source {
+                Source::Account(account) => self.run_once(account, trigger),
+                Source::Subscription(calendar) => {
+                    self.refresh_subscription(calendar, trigger.force_reconcile)
+                }
+            });
+            if std::panic::catch_unwind(once).is_err() {
+                eprintln!("tca: sync of {source:?} panicked and was stopped");
             }
-            match lock(&self.schedule).finish(account) {
+            match lock(&self.schedule).finish(source) {
                 Some(next) => trigger = next,
                 None => break,
             }
@@ -492,8 +559,38 @@ impl BackgroundSync {
         self.activity(|activity| activity.end_worker());
     }
 
+    /// Refreshes one Subscription's Calendar, a one-Calendar plan in the
+    /// Sync activity. A failure is recorded on the Subscription by the
+    /// core; either way the Calendar is announced, so Accounts shows it.
+    fn refresh_subscription(&self, calendar: CalendarId, force_reconcile: bool) {
+        let source = Source::Subscription(calendar);
+        let _run = self.run_activity(source);
+        let Some(store) = self.store() else { return };
+        let observer = RunObserver { sync: self, source };
+        observer.plan(&[calendar]);
+        let outcome = {
+            // Started first, finished by the guard however the refresh ends.
+            observer.calendar_started(calendar);
+            let _finished = CalendarFinished {
+                observer: &observer,
+                calendar,
+            };
+            self.subscriptions.refresh_with(
+                store,
+                calendar,
+                jiff::Timestamp::now(),
+                force_reconcile,
+            )
+        };
+        // The error names the host, never the URL, so it may be logged.
+        if let Err(err) = outcome {
+            eprintln!("tca: refresh of Subscription {calendar:?} failed: {err}");
+        }
+        self.announce(vec![calendar.raw()]);
+    }
+
     fn run_once(&self, account: AccountId, trigger: Trigger) {
-        let _run = self.run_activity(account);
+        let _run = self.run_activity(Source::Account(account));
         let Some(store) = self.store() else { return };
         let stored = match lock(store).accounts() {
             Ok(accounts) => accounts.into_iter().find(|a| a.id == account),
@@ -563,7 +660,7 @@ impl BackgroundSync {
         }
         let observer = RunObserver {
             sync: self,
-            account,
+            source: Source::Account(account),
         };
         let (reports, sync_error) = self.engine.sync_account_now_detailed_observed(
             store,
@@ -692,12 +789,9 @@ impl BackgroundSync {
         self.activity(|_| {});
     }
 
-    fn run_activity(&self, account: AccountId) -> RunActivity<'_> {
-        self.activity(|activity| activity.begin_run(account));
-        RunActivity {
-            sync: self,
-            account,
-        }
+    fn run_activity(&self, source: Source) -> RunActivity<'_> {
+        self.activity(|activity| activity.begin_run(source));
+        RunActivity { sync: self, source }
     }
 
     /// Counts a Time entries refresh in; the returned guard counts it out.
@@ -730,8 +824,9 @@ fn account_calendar_ids(store: &Mutex<Store>, account: AccountId) -> Vec<i64> {
         .unwrap_or_default()
 }
 
-/// "Sync now" from the command palette: queues a sync of every Account in
-/// the background. Infallible (ADR 0007): outcomes arrive as events.
+/// "Sync now" from the command palette: queues a sync of every Account and
+/// a refresh of every enabled Subscription in the background. Infallible
+/// (ADR 0007): outcomes arrive as events.
 #[tauri::command]
 pub fn sync_now(background: SharedSync<'_>) {
     background.queue_all(false);
@@ -765,10 +860,10 @@ mod tests {
         sync::{AccountSyncReport, CalendarChange, CalendarChangeView},
     };
 
-    use super::{Activity, PendingOutcomes, Schedule, Trigger, owning_accounts};
+    use super::{Activity, PendingOutcomes, Schedule, Source, Trigger, owning_sources};
 
-    fn account(raw: i64) -> AccountId {
-        AccountId::from_raw(raw)
+    fn account(raw: i64) -> Source {
+        Source::Account(AccountId::from_raw(raw))
     }
 
     fn calendar(raw: i64) -> CalendarId {
@@ -785,9 +880,24 @@ mod tests {
             (calendar(4), account(4)),
         ];
         assert_eq!(
-            owning_accounts(&targets, owners.into_iter()),
+            owning_sources(&targets, owners.into_iter()),
             vec![account(9), account(4)]
         );
+    }
+
+    #[test]
+    fn a_subscription_is_its_own_source_beside_its_accounts() {
+        let targets = [calendar(1), calendar(5)];
+        let subscription = Source::Subscription(calendar(5));
+        let owners = [(calendar(1), account(9)), (calendar(5), subscription)];
+        assert_eq!(
+            owning_sources(&targets, owners.into_iter()),
+            vec![account(9), subscription]
+        );
+        // A Subscription's run never folds into its neighbour's.
+        let mut schedule = Schedule::default();
+        assert!(schedule.begin(account(9), Trigger::default()).is_some());
+        assert!(schedule.begin(subscription, Trigger::default()).is_some());
     }
 
     #[test]
@@ -899,7 +1009,7 @@ mod tests {
 
     #[test]
     fn activity_snapshot_reports_planned_and_completed_calendar_units() {
-        let account = AccountId::from_raw(1);
+        let account = Source::Account(AccountId::from_raw(1));
         let first = CalendarId::from_raw(10);
         let second = CalendarId::from_raw(11);
         let mut activity = Activity::default();

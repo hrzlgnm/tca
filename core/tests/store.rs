@@ -531,7 +531,8 @@ fn calendars_lists_the_calendars_of_one_account_only() {
         store.calendars(account).unwrap(),
         [StoredCalendar {
             id,
-            account,
+            account: Some(account),
+            subscription: None,
             href: "/dav/calendars/me/work/".into(),
             display_name: "Work".into(),
             gone: false,

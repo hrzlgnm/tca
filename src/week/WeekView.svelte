@@ -14,6 +14,7 @@
      Every change reports its result without a recovery action. -->
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from 'svelte'
+  import type { AccountsFocus } from '../Accounts.svelte'
   import { backOut, cubicOut } from 'svelte/easing'
   import { fade, fly, scale } from 'svelte/transition'
   import {
@@ -154,8 +155,9 @@
     zone: string
     /** Another screen (Accounts) is on top: keys are its own. */
     paused?: boolean
-    /** Opens Account setup, from the palette. */
-    onaccounts?: (anchor: Element | null) => void
+    /** Opens Account setup, from the palette; `subscribe` lands on the
+     * Subscription form. */
+    onaccounts?: (anchor: Element | null, focus?: AccountsFocus) => void
     /** The locale's week rule; tests pin one instead of the WebView locale. */
     localeRule?: WeekRule
   } = $props()
@@ -1813,19 +1815,22 @@
     }
   }
 
+  /** Why no new Event can be made: nothing shown is writable, nothing is
+   * writable at all (only Subscriptions, say), or there is no Calendar. */
+  const noWritableReason = () =>
+    writableCalendars.length
+      ? 'No writable Calendar is shown'
+      : calendars.length
+        ? 'No writable Calendar is available'
+        : 'Add an Account first'
+
   /** Opens a new Event's popover on the ghost. */
   function openNew(start: WallTime, end: WallTime, title = '', calendarId?: number) {
     const chosen = writableCalendars.some((calendar) => calendar.id === calendarId)
     if (!chosen && defaultCalendars.length === 0) {
       ghost = null
       if (!calendarsLoaded) return
-      return say(
-        writableCalendars.length
-          ? 'No writable Calendar is shown'
-          : calendars.length
-            ? 'No writable Calendar is available'
-            : 'Add an Account first',
-      )
+      return say(noWritableReason())
     }
     ghost = { title, start, end }
     opening++
@@ -2838,7 +2843,7 @@
       run: () => {
         if (calendarId === undefined) {
           ghost = null
-          return say('Add an Account first')
+          return say(noWritableReason())
         }
         const reminders = startingReminders(calendars, calendarId)
         const event = { ...draft, calendarId, ...(reminders.length ? { reminders } : {}) }
@@ -3043,7 +3048,16 @@
           },
         ]
       : []),
-    { label: 'New Event', shortcut: keyPress('n'), run: openPalette },
+    // With only Subscriptions (read-only by being one), nothing can take a
+    // new Event: say so instead of opening a create that can only fail.
+    calendars.length && writableCalendars.length === 0
+      ? {
+          label: 'New Event — no writable Calendar is available',
+          shortcut: keyPress('n'),
+          disabled: true,
+          run: () => say(noWritableReason()),
+        }
+      : { label: 'New Event', shortcut: keyPress('n'), run: openPalette },
     // Nothing to import into without a writable Calendar (#280's rule).
     {
       label: 'Import .ics…',
@@ -3127,6 +3141,10 @@
             label: 'Accounts…',
             shortcut: settingsChord,
             run: () => onaccounts?.(commandsButton ?? null),
+          },
+          {
+            label: 'Subscribe to a public calendar…',
+            run: () => onaccounts?.(commandsButton ?? null, 'subscribe'),
           },
         ]
       : []),
@@ -3685,7 +3703,10 @@
     <p class="allhidden">
       No Calendars
       {#if onaccounts}
-        <button onclick={() => onaccounts?.(commandsButton ?? null)}>Add a Calendar</button>
+        <button onclick={() => onaccounts?.(commandsButton ?? null)}>Add an Account</button>
+        <button onclick={() => onaccounts?.(commandsButton ?? null, 'subscribe')}>
+          Subscribe to a public calendar
+        </button>
       {/if}
     </p>
   {:else if allDisabled}

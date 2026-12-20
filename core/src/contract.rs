@@ -26,8 +26,8 @@ use crate::{
     },
     pending::{self, PendingError},
     store::{
-        CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError, StoredAbsence,
-        StoredAccount, StoredCalendar, StoredReminderAction, StoredReminderFiring,
+        AccountId, CalendarId, ChangeState, LocalEvent, PendingChange, Store, StoreError,
+        StoredAbsence, StoredAccount, StoredCalendar, StoredReminderAction, StoredReminderFiring,
         StoredTimeCustomerColor, StoredTimeEntry, Target,
     },
 };
@@ -561,7 +561,10 @@ pub struct ImportedEvent {
 #[serde(rename_all = "camelCase")]
 pub struct CalendarView {
     pub id: i64,
-    pub account_id: i64,
+    /// The owning Account; `null` for a Subscription's Calendar.
+    pub account_id: Option<i64>,
+    /// The owning Subscription; `null` for an Account's Calendar.
+    pub subscription: Option<SubscriptionView>,
     /// The name to show everywhere: the local Display name when set,
     /// else the server name.
     pub name: String,
@@ -583,6 +586,21 @@ pub struct CalendarView {
     pub hidden: bool,
     /// The one default Calendar for new Events (#238), across Accounts.
     pub is_default: bool,
+}
+
+/// The Subscription a Calendar belongs to, as Accounts shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionView {
+    /// The normalized URL: the Subscription's identity.
+    pub url: String,
+    /// `feed` or `caldav`.
+    pub kind: &'static str,
+    /// When a refresh last succeeded (RFC 3339), if ever.
+    pub last_refresh: Option<String>,
+    /// Why the last refresh failed; `null` after a success. Names the
+    /// host, never the URL.
+    pub last_error: Option<String>,
 }
 
 /// One Category's local display colour, as Accounts lists it.
@@ -898,8 +916,9 @@ impl ReminderSource {
             if !calendar.gone && !calendar.disabled {
                 calendars.insert(
                     calendar.id,
-                    addresses
-                        .get(&calendar.account)
+                    calendar
+                        .account
+                        .and_then(|account| addresses.get(&account))
                         .cloned()
                         .unwrap_or_default(),
                 );
@@ -3067,14 +3086,16 @@ pub fn set_calendar_display_name(
 
 /// Sets the Reminder offset new Events in a Calendar start with (#290), in
 /// minutes before the start; `None` clears it. A local preference, never
-/// written to the server, and allowed on Disabled and Read-only Calendars.
-/// The offset may lie within 366 days of the start, either side.
+/// written to the server, and allowed on Disabled and Read-only Calendars
+/// but not on a Subscription's. The offset may lie within 366 days of the
+/// start, either side.
 pub fn set_calendar_default_reminder(
     store: &Store,
     calendar_id: i64,
     default_reminder: Option<i64>,
 ) -> Result<(), ApiError> {
     let calendar = live_calendar(store, calendar_id)?;
+    no_subscription(store, calendar, "given a Default Reminder")?;
     if let Some(minutes) = default_reminder
         && !(-MAX_REMINDER_MINUTES..=MAX_REMINDER_MINUTES).contains(&minutes)
     {
@@ -3095,8 +3116,24 @@ const MAX_REMINDER_MINUTES: i64 = 366 * 24 * 60;
 /// written to the server; a gone Calendar can't become the default.
 pub fn set_calendar_default(store: &Store, calendar_id: i64) -> Result<(), ApiError> {
     let calendar = live_calendar(store, calendar_id)?;
+    no_subscription(store, calendar, "the default for new Events")?;
     store.set_calendar_default(calendar)?;
     Ok(())
+}
+
+/// Refuses a preference that only matters for new Events on a
+/// Subscription's Calendar, where no Event can ever be created.
+fn no_subscription(store: &Store, calendar: CalendarId, what: &str) -> Result<(), ApiError> {
+    match store.calendar(calendar)? {
+        Some(stored) if stored.subscription.is_some() => Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            format!(
+                "{} is a read-only Subscription and can't be {what}",
+                stored.effective_name()
+            ),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// A Calendar whose display preferences may change: one that exists and
@@ -3136,7 +3173,16 @@ pub fn list_calendars(store: &Store) -> Result<Vec<CalendarView>, ApiError> {
         .into_iter()
         .map(|calendar| CalendarView {
             id: calendar.id.raw(),
-            account_id: calendar.account.raw(),
+            account_id: calendar.account.map(AccountId::raw),
+            subscription: calendar
+                .subscription
+                .clone()
+                .map(|subscription| SubscriptionView {
+                    url: subscription.url,
+                    kind: subscription.kind.as_str(),
+                    last_refresh: subscription.last_refresh.map(|at| at.to_string()),
+                    last_error: subscription.last_error,
+                }),
             name: calendar.effective_name().to_owned(),
             server_name: calendar.display_name,
             display_name_override: calendar.display_name_override,
@@ -3406,8 +3452,9 @@ impl Context {
                 .insert(occurrence.recurrence_id, entry);
         }
         for calendar in store.all_calendars()? {
-            let me = addresses
-                .get(&calendar.account.raw())
+            let me = calendar
+                .account
+                .and_then(|account| addresses.get(&account.raw()))
                 .cloned()
                 .unwrap_or_default();
             context
@@ -3423,14 +3470,17 @@ impl Context {
                 context.disabled_calendars.insert(calendar.id.raw());
             }
             context.me_by_calendar.insert(calendar.id.raw(), me);
-            if scheduling.contains(&calendar.account.raw()) {
+            if calendar
+                .account
+                .is_some_and(|account| scheduling.contains(&account.raw()))
+            {
                 context.scheduling_calendars.insert(calendar.id.raw());
             }
             context.status_written_by_calendar.insert(
                 calendar.id.raw(),
                 accounts
                     .iter()
-                    .find(|account| account.id == calendar.account)
+                    .find(|account| Some(account.id) == calendar.account)
                     .and_then(|account| account.schedule_status_written),
             );
         }

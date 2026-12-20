@@ -240,6 +240,14 @@ test('a connected Time tracker alone opens the week view', async () => {
   expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull()
 })
 
+test('a Subscription alone opens the week view on a fresh install', async () => {
+  const holidays = { id: 7, accountId: null, name: 'Holidays', gone: false, color: '#0b8fd6' }
+  serve([], { list_calendars: () => [holidays] })
+  render(App)
+  expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull()
+})
+
 test('with a Time tracker and no Account, Accounts still opens from the week view', async () => {
   serve([], { get_clockodo_status: () => tracker })
   render(App)
@@ -486,6 +494,26 @@ test.each([
   // The palette's own chord still works afterwards.
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   expect(await screen.findByRole('dialog', { name: 'Commands' })).toBeTruthy()
+})
+
+test('asking to subscribe lands on the URL field once, not on later openings', async () => {
+  serve([account])
+  render(App)
+  await screen.findByRole('button', { name: /Commands/ })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'subscribe' } })
+  await fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
+  const field = await screen.findByLabelText(/calendar url/i)
+  await vi.waitFor(() => expect(document.activeElement).toBe(field))
+  await fireEvent.keyDown(screen.getByRole('dialog', { name: 'Accounts' }), { key: 'Escape' })
+  await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Accounts' })).toBeNull())
+
+  await fireEvent.keyDown(window, { key: ',', ctrlKey: true })
+  const dialog = await screen.findByRole('dialog', { name: 'Accounts' })
+  await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(dialog.contains(document.activeElement)).toBe(true)
+  expect(document.activeElement).not.toBe(screen.getByLabelText(/calendar url/i))
 })
 
 test('the settings chord does not stack Accounts on an open dialog', async () => {

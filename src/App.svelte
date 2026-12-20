@@ -1,12 +1,13 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import Accounts from './Accounts.svelte'
+  import Accounts, { type AccountsFocus } from './Accounts.svelte'
   import AccountsLoading from './AccountsLoading.svelte'
   import TimeTracker from './TimeTracker.svelte'
   import {
     displayZone,
     getClockodoStatus,
     listAccounts,
+    listCalendars,
     CoreEvent,
     onCoreEvent,
     startupRemindersReady,
@@ -24,6 +25,9 @@
   let accountsWorking = $state(false)
   let trackerWorking = $state(false)
   let accountsAnchor = $state<Element | null>(null)
+  // Where the keyboard lands when Accounts opens: the Subscription form
+  // when the user asked to subscribe.
+  let accountsFocus = $state<AccountsFocus | null>(null)
 
   // The Display zone is the system's, which can change while tca is open
   // (travel, a manual change): looked at again on focus and every minute.
@@ -75,7 +79,7 @@
   }
 
   /** The startup decision, run once: the week view whenever there is
-   * something to show, an Account or a Time tracker (one that needs login
+   * something to show, an Account, a Subscription or a Time tracker (one that needs login
    * again still counts as connected). A failed Time tracker read is no
    * Time tracker; a failed Account read keeps setup first, which says what
    * is wrong with the store. */
@@ -84,6 +88,8 @@
     // the Account list is empty and it alone can decide. Its failure is no
     // Time tracker, never an unhandled rejection.
     const trackerRead = getClockodoStatus().catch(() => null)
+    // A Subscription is something to show too, with no Account at all.
+    const calendarsRead = listCalendars().catch(() => [])
     // The initial Reminder catch-up runs behind this screen: leave it only
     // once that plan has settled too, whatever settles first.
     const reminders = remindersSettled()
@@ -97,8 +103,9 @@
       return
     }
     const tracker = accounts.length ? null : await trackerRead
+    const subscribed = accounts.length ? false : (await calendarsRead).length > 0
     await reminders
-    screen = accounts.length || tracker ? 'week' : 'setup'
+    screen = accounts.length || tracker || subscribed ? 'week' : 'setup'
   }
   decide()
 
@@ -136,6 +143,8 @@
     event.preventDefault()
     // The same spot the palette's Accounts command points at.
     accountsAnchor = calendar?.querySelector('.cmd') ?? null
+    // A plain opening: no section asked for focus this time.
+    accountsFocus = null
     accountsOpen = true
   }
 
@@ -185,8 +194,9 @@
       <WeekView
         {zone}
         paused={accountsOpen}
-        onaccounts={(anchor) => {
+        onaccounts={(anchor, focus) => {
           accountsAnchor = anchor
+          accountsFocus = focus ?? null
           accountsOpen = true
         }}
       />
@@ -206,7 +216,7 @@
         <button class="back" onclick={closeAccounts} disabled={accountsWorking || trackerWorking}>
           Back to the calendar
         </button>
-        <Accounts bind:working={accountsWorking} compact={true} />
+        <Accounts bind:working={accountsWorking} compact={true} focus={accountsFocus} />
         <TimeTracker bind:working={trackerWorking} compact={true} />
       </Popover>
     {/if}
