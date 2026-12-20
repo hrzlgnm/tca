@@ -1,9 +1,20 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-//! Reminder planning and delivery policy (#387).
+//! Reminder planning and delivery policy (#387): the delivery window, the
+//! retry-once record, and the plan that settles before it asks for a show.
 
-use jiff::Timestamp;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
+
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
+
+use crate::{
+    contract::{self, ReminderSource, ReminderView, Settled},
+    store::{CalendarId, Store},
+};
 
 /// The delivery window for a tick that woke at `now` for `next_trigger`.
 /// The start never runs past `now`, so the range never inverts (a backward
@@ -22,6 +33,440 @@ pub fn window(
         _ => now,
     };
     (from, to)
+}
+
+/// One notification a plan settled for, for the shell to show.
+#[derive(Clone, Debug)]
+pub struct Notification {
+    /// The notification id, and the handle `shown`/`failed` report back on.
+    pub id: i32,
+    pub title: String,
+    pub body: String,
+    /// Whether its Reminder has a meeting URL: the shell picks the actions.
+    pub meeting: bool,
+    /// Whether it summarizes several Reminders.
+    pub summary: bool,
+    /// The Reminders it covers: exactly one for a single notification.
+    pub reminders: Vec<ReminderView>,
+}
+
+/// What one plan asks the shell to show, and when to plan again.
+#[derive(Debug, Default)]
+pub struct Plan {
+    pub notifications: Vec<Notification>,
+    /// The earliest trigger ahead, to sleep until; `None` when nothing is.
+    pub next_wake: Option<Timestamp>,
+}
+
+/// A notification's settled Reminders, kept until the shell reports
+/// whether it showed: a failed show undoes their records.
+struct Held {
+    entries: Vec<HeldEntry>,
+}
+
+struct HeldEntry {
+    reminder: ReminderView,
+    settled: Settled,
+    /// The instant this delivery was for: its Snooze deadline when the plan
+    /// delivered a Snooze, else its trigger. A failed delivery retries it.
+    delivered: Option<Timestamp>,
+}
+
+/// What makes a failed Reminder distinct: a trigger time alone is not an
+/// identity, since different Reminders can share one.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FailedReminder {
+    calendar_id: i64,
+    uid: String,
+    recurrence_id: Option<String>,
+    trigger: Timestamp,
+}
+
+/// The reminder planner: owns the delivery window, the retry-once record and
+/// the notifications settled but not yet reported shown or failed.
+pub struct Planner {
+    /// How far past the window's end a snapshot reaches, so the next tick is
+    /// covered: the shell's wake cap.
+    refresh: Duration,
+    /// The end of the last planned window.
+    previous: Timestamp,
+    /// The next trigger the last plan found, which the next window wakes for.
+    upcoming: Option<Timestamp>,
+    /// Failures already retried, so each is retried once.
+    retried: HashSet<FailedReminder>,
+    next_id: i32,
+    held: HashMap<i32, Held>,
+    /// Notifications planned but not yet reported shown or failed.
+    outstanding: usize,
+    /// Whether this round had a failure, which keeps the retry record.
+    round_failed: bool,
+}
+
+impl Planner {
+    /// A planner whose first plan starts at `previous` (the startup catch-up
+    /// passes the start of its span). `refresh` is the shell's wake cap.
+    pub fn new(previous: Timestamp, refresh: Duration) -> Self {
+        Self {
+            refresh,
+            previous,
+            upcoming: None,
+            retried: HashSet::new(),
+            next_id: 1,
+            held: HashMap::new(),
+            outstanding: 0,
+            round_failed: false,
+        }
+    }
+
+    /// Plans the reminders due from the last window's end to `now`: settles
+    /// each before asking for it to be shown, and returns the notifications
+    /// plus the next trigger to wake for. A store that is missing or a read
+    /// that fails plans nothing and keeps the retries.
+    pub fn plan(&mut self, store: Option<&Store>, now: Timestamp, zone: &str) -> Plan {
+        self.outstanding = 0;
+        self.round_failed = false;
+        let (from, to) = self.next_window(now);
+        // The look-ahead is one refresh interval wide, plus the one second
+        // the half-open, second-granular windows need to still see a trigger
+        // sitting exactly on the interval's end: enough to reach any trigger
+        // the next tick's cap could cover, and no wider, so the same snapshot
+        // serves both passes.
+        let ahead = to + SignedDuration::from_secs(self.refresh.as_secs() as i64 + 1);
+        // Taken before the store read: that read can outlast the trigger
+        // second, and the instant the tick woke, not the read's end, decides
+        // which Events count as over.
+        let ended_by = to.min(now);
+        let Some(store) = store else {
+            return self.did_not_run();
+        };
+        // The store takes whole seconds: reach the end of the second that
+        // holds `ahead`, so a trigger or Snooze deadline there is in the
+        // snapshot the look-ahead is planned from.
+        let read = ReminderSource::read(
+            store,
+            &instant(from),
+            &instant(ahead + SignedDuration::from_secs(1)),
+            zone,
+        );
+        let Ok(source) = read else {
+            return self.did_not_run();
+        };
+        let Ok(reminders) = source.due_in_ending_by(from, to, ended_by) else {
+            return self.did_not_run();
+        };
+        // A Calendar disabled or removed since the snapshot drops out before
+        // the summary counts it; its trigger stays for a later plan. Both
+        // paths check again under the lock they settle with.
+        let reminders: Vec<ReminderView> = reminders
+            .into_iter()
+            .filter(|reminder| {
+                still_eligible(store, reminder.calendar_id) && still_planned(store, reminder, zone)
+            })
+            .collect();
+
+        let mut notifications = Vec::new();
+        let mut failures = Vec::new();
+        if reminders.len() > 3 {
+            self.plan_summary(
+                store,
+                &source,
+                zone,
+                &reminders,
+                &mut notifications,
+                &mut failures,
+            );
+        } else {
+            self.plan_singles(
+                store,
+                &source,
+                zone,
+                now,
+                &reminders,
+                &mut notifications,
+                &mut failures,
+            );
+        }
+        self.outstanding = notifications.len();
+        self.record_failures(failures);
+        if self.outstanding == 0 && !self.round_failed {
+            self.retried.clear();
+        }
+        let next_wake = source.upcoming(to, ahead).ok().flatten();
+        self.upcoming = next_wake;
+        Plan {
+            notifications,
+            next_wake,
+        }
+    }
+
+    /// Batches several due Reminders into one summary, settling each.
+    fn plan_summary(
+        &mut self,
+        store: &Store,
+        source: &ReminderSource,
+        zone: &str,
+        reminders: &[ReminderView],
+        notifications: &mut Vec<Notification>,
+        failures: &mut Vec<FailedReminder>,
+    ) {
+        let mut listed = Vec::new();
+        let mut entries = Vec::new();
+        for reminder in reminders {
+            if !still_eligible(store, reminder.calendar_id) || !still_planned(store, reminder, zone)
+            {
+                continue;
+            }
+            match source.settle(store, reminder) {
+                Ok(settled) => {
+                    listed.push(reminder.clone());
+                    entries.push(HeldEntry {
+                        reminder: reminder.clone(),
+                        settled,
+                        delivered: source.delivered_at(reminder),
+                    });
+                }
+                Err(_) => failures.extend(failed(reminder, source)),
+            }
+        }
+        if listed.is_empty() {
+            return;
+        }
+        let id = self.id();
+        notifications.push(Notification {
+            id,
+            title: format!("{} Reminders", listed.len()),
+            body: "Open to list them".to_owned(),
+            meeting: false,
+            summary: true,
+            reminders: listed,
+        });
+        self.held.insert(id, Held { entries });
+    }
+
+    /// Plans one notification per due Reminder, settling each.
+    #[allow(clippy::too_many_arguments)]
+    fn plan_singles(
+        &mut self,
+        store: &Store,
+        source: &ReminderSource,
+        zone: &str,
+        now: Timestamp,
+        reminders: &[ReminderView],
+        notifications: &mut Vec<Notification>,
+        failures: &mut Vec<FailedReminder>,
+    ) {
+        for reminder in reminders {
+            if !still_eligible(store, reminder.calendar_id) || !still_planned(store, reminder, zone)
+            {
+                continue;
+            }
+            let Ok(settled) = source.settle(store, reminder) else {
+                failures.extend(failed(reminder, source));
+                continue;
+            };
+            let id = self.id();
+            notifications.push(Notification {
+                id,
+                title: reminder.title.clone(),
+                body: reminder_body(reminder, zone, now),
+                meeting: reminder.meeting_url.is_some(),
+                summary: false,
+                reminders: vec![reminder.clone()],
+            });
+            self.held.insert(
+                id,
+                Held {
+                    entries: vec![HeldEntry {
+                        reminder: reminder.clone(),
+                        settled,
+                        delivered: source.delivered_at(reminder),
+                    }],
+                },
+            );
+        }
+    }
+
+    /// Reports a planned notification as shown: its settled records stay.
+    pub fn shown(&mut self, id: i32) {
+        self.held.remove(&id);
+        self.finish_one(false);
+    }
+
+    /// Reports a planned notification as not shown: its settled records are
+    /// undone, so the retry plans it again.
+    pub fn failed(&mut self, store: &Store, id: i32) {
+        let Some(held) = self.held.remove(&id) else {
+            return;
+        };
+        let mut failures = Vec::new();
+        for entry in held.entries {
+            undo_settle(store, &entry.reminder, &entry.settled);
+            if let Some(failure) = failed_identity(&entry) {
+                failures.push(failure);
+            }
+        }
+        self.record_failures(failures);
+        self.finish_one(true);
+    }
+
+    /// The window to plan next: from the end of the last plan, clamped to
+    /// `now`, up to `now` or the end of the trigger second it woke for.
+    /// Stores the window's end for the next tick, less one second: the end
+    /// second is planned again, so a Reminder whose delivery failed is
+    /// retried once, while a settled one stays filtered by its stored action.
+    /// The start never moves back, so a jumped-back clock keeps planning
+    /// empty windows until it catches up.
+    fn next_window(&mut self, now: Timestamp) -> (Timestamp, Timestamp) {
+        let window = window(self.previous, now, self.upcoming);
+        self.previous = self
+            .previous
+            .max(window.1 - jiff::SignedDuration::from_secs(1));
+        window
+    }
+
+    /// A plan that did not run: keep the retry record and plan its earliest
+    /// trigger again, so an error is not mistaken for a tick that showed
+    /// everything.
+    fn did_not_run(&mut self) -> Plan {
+        if let Some(trigger) = self.retried.iter().map(|failure| failure.trigger).min() {
+            self.previous = self.previous.min(trigger);
+        }
+        self.upcoming = None;
+        Plan::default()
+    }
+
+    /// Records new failures for one retry: a failure already retried is not
+    /// retried again, so the window cannot grow while the notification
+    /// server is down, but a later failure still gets its own retry. Records
+    /// older than the window start are dropped.
+    fn record_failures(&mut self, failures: Vec<FailedReminder>) {
+        if failures.is_empty() {
+            return;
+        }
+        self.round_failed = true;
+        let mut previous = self.previous;
+        for failure in failures {
+            let trigger = failure.trigger;
+            if self.retried.insert(failure) {
+                previous = previous.min(trigger);
+            }
+        }
+        self.previous = previous;
+        self.retried.retain(|failure| failure.trigger >= previous);
+    }
+
+    /// Counts one reported notification; the round's end clears the retry
+    /// record when nothing failed, as a plan that showed everything did.
+    fn finish_one(&mut self, failed: bool) {
+        self.outstanding = self.outstanding.saturating_sub(1);
+        if failed {
+            self.round_failed = true;
+        }
+        if self.outstanding == 0 && !self.round_failed {
+            self.retried.clear();
+        }
+    }
+
+    fn id(&mut self) -> i32 {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        id
+    }
+}
+
+fn instant(at: Timestamp) -> String {
+    at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+fn display_time(text: &str, zone_name: &str) -> String {
+    let Ok(timestamp) = text.parse::<Timestamp>() else {
+        return text.get(11..16).unwrap_or(text).to_owned();
+    };
+    TimeZone::get(zone_name)
+        .ok()
+        .map(|zone| timestamp.to_zoned_datetime(zone))
+        .map(|zoned| zoned.strftime("%H:%M").to_string())
+        .unwrap_or_else(|| text.get(11..16).unwrap_or(text).to_owned())
+}
+
+fn relative_start(start: Timestamp, now: Timestamp) -> String {
+    let seconds = start.as_second() - now.as_second();
+    if seconds > 0 {
+        format!("in {} min", (seconds + 59) / 60)
+    } else if seconds == 0 {
+        "starting now".to_owned()
+    } else if seconds > -60 {
+        "started just now".to_owned()
+    } else {
+        format!("started {} min ago", -seconds / 60)
+    }
+}
+
+fn reminder_body(reminder: &ReminderView, zone: &str, now: Timestamp) -> String {
+    let mut parts = Vec::new();
+    if let (Some(start), Some(end)) = (&reminder.start_at, &reminder.end_at) {
+        let start_time = display_time(start, zone);
+        let end_time = display_time(end, zone);
+        if let Some(relative) = start
+            .parse::<Timestamp>()
+            .ok()
+            .map(|start| relative_start(start, now))
+        {
+            parts.push(relative);
+        }
+        parts.push(format!("{start_time}–{end_time}"));
+    }
+    if let Some(location) = &reminder.location {
+        parts.push(location.clone());
+    }
+    parts.join(" · ")
+}
+
+/// Whether a Reminder's Calendar may still surface it: one gone, disabled
+/// or removed since the snapshot must not. Hidden is view-only and still
+/// reminds (ADR 0007).
+fn still_eligible(store: &Store, calendar_id: i64) -> bool {
+    store
+        .calendar(CalendarId::from_raw(calendar_id))
+        .ok()
+        .flatten()
+        .is_some_and(|calendar| !calendar.gone && !calendar.disabled)
+}
+
+/// Whether the Event's current policy still plans `reminder`: a silence or
+/// a changed Calendar Reminder saved after the snapshot withdraws it.
+fn still_planned(store: &Store, reminder: &ReminderView, zone: &str) -> bool {
+    contract::reminder_still_planned(store, reminder, zone).unwrap_or(false)
+}
+
+fn failed(reminder: &ReminderView, source: &ReminderSource) -> Option<FailedReminder> {
+    Some(FailedReminder {
+        calendar_id: reminder.calendar_id,
+        uid: reminder.uid.clone(),
+        recurrence_id: reminder.recurrence_id.clone(),
+        trigger: source.delivered_at(reminder)?,
+    })
+}
+
+fn failed_identity(entry: &HeldEntry) -> Option<FailedReminder> {
+    Some(FailedReminder {
+        calendar_id: entry.reminder.calendar_id,
+        uid: entry.reminder.uid.clone(),
+        recurrence_id: entry.reminder.recurrence_id.clone(),
+        trigger: entry.delivered?,
+    })
+}
+
+/// Undoes the record of a Reminder whose notification failed to show, so
+/// the retry plans it again. If even that fails, the Reminder stays held
+/// back as shown, so say so.
+fn undo_settle(store: &Store, reminder: &ReminderView, settled: &Settled) {
+    if let Err(err) = settled.undo(store) {
+        eprintln!(
+            "tca: Reminder {} at {} stays recorded as shown though it never showed: {}",
+            reminder.uid, reminder.trigger_at, err.message
+        );
+    }
 }
 
 #[cfg(test)]
@@ -61,5 +506,21 @@ mod tests {
             window(at("2026-12-16T17:59:40Z"), t, None),
             (at("2026-12-16T17:59:40Z"), t)
         );
+    }
+
+    #[test]
+    fn reminder_describes_time_relative_to_event_start() {
+        let start = "2026-12-16T18:00:00Z".parse::<Timestamp>().unwrap();
+        let cases = [
+            ("2026-12-16T17:50:00Z", "in 10 min"),
+            ("2026-12-16T18:00:00Z", "starting now"),
+            ("2026-12-16T18:00:15Z", "started just now"),
+            ("2026-12-16T18:00:59Z", "started just now"),
+            ("2026-12-16T18:01:00Z", "started 1 min ago"),
+            ("2026-12-16T18:01:59Z", "started 1 min ago"),
+        ];
+        for (now, expected) in cases {
+            assert_eq!(relative_start(start, now.parse().unwrap()), expected);
+        }
     }
 }
