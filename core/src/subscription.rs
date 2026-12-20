@@ -22,7 +22,9 @@ use crate::{
     account::{SetupError, checked_url},
     dav::{self, DavCollection, DavError, FeedAnswer},
     ical::{FeedSnapshot, SnapshotError, feed_snapshot},
-    store::{CalendarId, FeedValidators, Store, StoreError, StoredCalendar, SubscriptionKind},
+    store::{
+        CalendarId, FeedRows, FeedValidators, Store, StoreError, StoredCalendar, SubscriptionKind,
+    },
     sync::{Sync, SyncError, exclusive},
 };
 
@@ -220,25 +222,28 @@ impl Subscriptions {
             Found::CalDav { name } => (SubscriptionKind::CalDav, name.clone()),
         };
         let source_name = source_name.unwrap_or_else(|| fallback_name(&url));
-        let mut guard = lock(store);
-        let calendar = guard
-            .add_subscription(url.as_str(), kind, &source_name, override_name)?
-            .ok_or(SubscriptionError::AlreadySubscribed)?;
-        if let Found::Feed {
-            snapshot,
-            validators,
-        } = found
-        {
-            let resources = feed_resources(&snapshot);
-            let stored = guard
-                .apply_feed_snapshot(calendar, &resources, snapshot.complete, &validators)
-                .and_then(|_| guard.record_subscription_refresh(calendar, now, None));
-            // A failed add saves nothing: the URL stays free to retry.
-            if let Err(err) = stored {
-                let _ = guard.remove_subscription(calendar);
-                return Err(err.into());
+        // A feed is saved with its first Events in one transaction, so a
+        // failed add leaves no row behind and the URL free to retry.
+        let calendar = match found {
+            Found::Feed {
+                snapshot,
+                validators,
+            } => lock(store).add_feed_subscription(
+                url.as_str(),
+                &source_name,
+                override_name,
+                &FeedRows {
+                    resources: &feed_resources(&snapshot),
+                    complete: snapshot.complete,
+                    validators: &validators,
+                },
+                now,
+            )?,
+            Found::CalDav { .. } => {
+                lock(store).add_subscription(url.as_str(), kind, &source_name, override_name)?
             }
         }
+        .ok_or(SubscriptionError::AlreadySubscribed)?;
         Ok(Added {
             calendar,
             kind,
@@ -292,7 +297,11 @@ impl Subscriptions {
             }
             let outcome = self.refresh_now(store, &stored, now, force_reconcile);
             let message = outcome.as_ref().err().map(ToString::to_string);
-            lock(store).record_subscription_refresh(calendar, now, message.as_deref())?;
+            // Disabled meanwhile: a dormant Calendar's status stays as it was.
+            let guard = lock(store);
+            if still_eligible(&guard, calendar)? {
+                guard.record_subscription_refresh(calendar, now, message.as_deref())?;
+            }
             outcome
         })
     }
@@ -332,6 +341,11 @@ impl Subscriptions {
                 let snapshot = read_snapshot(&host, &raw, content_type.as_deref())?;
                 let resources = feed_resources(&snapshot);
                 let mut guard = lock(store);
+                // Disabled while the feed answered: neither its Events nor
+                // its name change. The store checks the Events again.
+                if !still_eligible(&guard, calendar.id)? {
+                    return Ok(Refreshed::default());
+                }
                 let (changed, removed) = guard.apply_feed_snapshot(
                     calendar.id,
                     &resources,
@@ -351,13 +365,13 @@ impl Subscriptions {
                     .map_err(|err| dav_failure(&host, err))?;
                 // Disabled or removed while the server answered: this run
                 // asks and stores nothing more, like an Account's pull.
-                if !still_eligible(store, calendar.id)? {
+                if !still_eligible(&lock(store), calendar.id)? {
                     return Ok(Refreshed::default());
                 }
                 if let Some(name) = probe_name(&self.client, &url) {
                     lock(store).set_subscription_name(calendar.id, &name)?;
                 }
-                if !still_eligible(store, calendar.id)? {
+                if !still_eligible(&lock(store), calendar.id)? {
                     return Ok(Refreshed::default());
                 }
                 let report = self
@@ -569,8 +583,8 @@ fn fallback_name(url: &Url) -> String {
 }
 
 /// Whether the Calendar is still there and enabled, read now.
-fn still_eligible(store: &Mutex<Store>, calendar: CalendarId) -> Result<bool, SubscriptionError> {
-    Ok(lock(store)
+fn still_eligible(store: &Store, calendar: CalendarId) -> Result<bool, SubscriptionError> {
+    Ok(store
         .calendar(calendar)?
         .is_some_and(|current| !current.gone && !current.disabled))
 }

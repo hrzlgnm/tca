@@ -51,7 +51,11 @@ struct Source {
     url: String,
     replies: Arc<Mutex<HashMap<(String, String), Reply>>>,
     seen: Arc<Mutex<Vec<Seen>>>,
+    hooks: Arc<Mutex<HashMap<(String, String), Hook>>>,
 }
+
+/// Runs while the source holds a request, before it answers.
+type Hook = Arc<dyn Fn() + Send + Sync>;
 
 impl Source {
     fn start() -> Self {
@@ -60,6 +64,7 @@ impl Source {
             url: format!("http://{}", server.local_addr().unwrap()),
             replies: Arc::default(),
             seen: Arc::default(),
+            hooks: Arc::default(),
         };
         let this = source.clone();
         thread::spawn(move || {
@@ -114,6 +119,15 @@ impl Source {
                 } else {
                     (found.status, found.body.clone())
                 };
+                let hook = this
+                    .hooks
+                    .lock()
+                    .unwrap()
+                    .get(&(method.clone(), path.clone()))
+                    .cloned();
+                if let Some(hook) = hook {
+                    hook();
+                }
                 let mut response = format!(
                     "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n",
                     body.len()
@@ -134,6 +148,14 @@ impl Source {
             .lock()
             .unwrap()
             .insert((method.into(), path.into()), reply);
+    }
+
+    /// Runs `hook` each time `method` on `path` arrives, before answering.
+    fn during(&self, method: &str, path: &str, hook: impl Fn() + Send + Sync + 'static) {
+        self.hooks
+            .lock()
+            .unwrap()
+            .insert((method.into(), path.into()), Arc::new(hook));
     }
 
     fn url(&self, path: &str) -> String {
@@ -968,6 +990,62 @@ fn a_snapshot_that_lands_after_the_subscription_was_disabled_changes_nothing() {
     assert_eq!(applied, (0, 0));
     contract::set_calendar_disabled(&store.lock().unwrap(), id.raw(), false).unwrap();
     assert_eq!(titles(&store, id), before);
+}
+
+/// Disables the Calendar, as the user would while a refresh waits.
+fn disable_when_asked(
+    store: &Arc<Mutex<Store>>,
+    id: CalendarId,
+) -> impl Fn() + Send + Sync + use<> {
+    let store = Arc::clone(store);
+    move || contract::set_calendar_disabled(&store.lock().unwrap(), id.raw(), true).unwrap()
+}
+
+#[test]
+fn a_feed_disabled_while_it_answers_keeps_its_events_name_and_status() {
+    let source = Source::start();
+    let (_dir, store) = new_store();
+    let store = Arc::new(store);
+    let id = add_feed(&source, &store);
+    let before = listed(&store, id);
+    source.on(
+        "GET",
+        "/holidays.ics",
+        ics(&calendar("X-WR-CALNAME:Renamed\r\n")),
+    );
+    source.during("GET", "/holidays.ics", disable_when_asked(&store, id));
+    let later: Timestamp = "2026-12-16T08:00:00Z".parse().unwrap();
+    Subscriptions::new().refresh(&store, id, later).unwrap();
+    contract::set_calendar_disabled(&store.lock().unwrap(), id.raw(), false).unwrap();
+    let after = listed(&store, id);
+    assert_eq!(titles(&store, id), ["Alpha", "Beta"]);
+    assert_eq!(after.name, before.name);
+    assert_eq!(
+        after.subscription.unwrap().last_refresh,
+        before.subscription.unwrap().last_refresh
+    );
+}
+
+#[test]
+fn a_caldav_collection_disabled_during_its_probe_is_not_pulled() {
+    let source = Source::start();
+    let (_dir, store) = new_store();
+    let store = Arc::new(store);
+    let base = "/dav/public/team/";
+    source.on(
+        "PROPFIND",
+        base,
+        reply(207, "application/xml", &collection("Team", "c1")),
+    );
+    let id = Subscriptions::new()
+        .add(&store, &source.url(base), None, now())
+        .unwrap()
+        .calendar;
+    source.during("PROPFIND", base, disable_when_asked(&store, id));
+    Subscriptions::new().refresh(&store, id, now()).unwrap();
+    assert!(source.seen().iter().all(|seen| seen.method != "REPORT"));
+    contract::set_calendar_disabled(&store.lock().unwrap(), id.raw(), false).unwrap();
+    assert_eq!(listed(&store, id).subscription.unwrap().last_refresh, None);
 }
 
 #[test]
