@@ -89,6 +89,8 @@ function serve(occurrences: OccurrenceView[], more: Record<string, (args: Args) 
       if (cmd === 'get_autostart') return false
       if (cmd === 'get_category_colors') return more.get_category_colors?.(args as Args) ?? []
       if (cmd === 'sync_outcomes') return more.sync_outcomes?.(args as Args) ?? []
+      // Nothing was opened by the desktop in these tests.
+      if (cmd === 'take_opened_ics') return []
       if (cmd === 'acknowledge_sync_outcome')
         return more.acknowledge_sync_outcome?.(args as Args) ?? true
       // No Time tracker: these tests are about Events.

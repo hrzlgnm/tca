@@ -632,6 +632,60 @@ export const replyEvent = (
 /** Re-sends the failed Reply exactly as it was (or the stored answer). */
 export const retryReply = (id: OccurrenceId, zone = displayZone()) =>
   invoke<MutationResult>('retry_reply', { id, displayZone: zone })
+/** An `.ics` file the desktop opened, waiting for the import dialog. */
+export interface OpenedIcs {
+  name: string
+  /** Its bytes, or null with `problem` saying why they could not be read. */
+  bytes: number[] | null
+  problem: string | null
+}
+
+/** One importable Event in a preview. */
+export interface ImportPreviewEvent {
+  uid: string
+  /** Empty when the file has no summary. */
+  summary: string
+  allDay: boolean
+  /** Whether its Primary repeats: a Series with its Overrides. */
+  series: boolean
+  /** `YYYY-MM-DD` all-day, else `YYYY-MM-DDTHH:MM` in the Display zone. */
+  start: string
+  end: string
+}
+
+/** Something a file held that an import leaves out, and why. */
+export interface ImportSkipped {
+  summary: string | null
+  reason: string
+}
+
+/** What an `.ics` file holds, before anything is written. */
+export interface ImportPreview {
+  events: ImportPreviewEvent[]
+  skipped: ImportSkipped[]
+}
+
+/** One Event an import queued. */
+export interface ImportedEvent {
+  uid: string
+  summary: string
+  href: string
+}
+
+/** What an import queued and what it left out. */
+export interface ImportReport {
+  imported: ImportedEvent[]
+  skipped: ImportSkipped[]
+}
+
+/** Reads `.ics` bytes and answers what they would import, writing nothing. */
+export const previewIcsImport = (content: number[], zone = displayZone()) =>
+  invoke<ImportPreview>('preview_ics_import', { content, displayZone: zone })
+/** Imports `.ics` bytes into one Calendar as Pending Creates. */
+export const importIcs = (calendarId: number, content: number[], zone = displayZone()) =>
+  invoke<ImportReport>('import_ics', { calendarId, content, displayZone: zone })
+/** Drains the files the desktop opened since the last call. */
+export const takeOpenedIcs = () => invoke<OpenedIcs[]>('take_opened_ics')
 export const listPendingChanges = () => invoke<PendingChangeView[]>('list_pending_changes')
 export const discardPendingChange = (changeId: number) =>
   invoke<null>('discard_pending_change', { changeId })
@@ -738,6 +792,7 @@ export const CoreEvent = {
   joinMeeting: 'joinMeeting',
   copyMeeting: 'copyMeeting',
   displayZoneChanged: 'displayZoneChanged',
+  icsOpened: 'icsOpened',
 } as const
 
 export type CoreEventName = (typeof CoreEvent)[keyof typeof CoreEvent]

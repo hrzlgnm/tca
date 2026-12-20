@@ -69,6 +69,7 @@ function serve(
       if (cmd === 'sync_activity' && !more[cmd]) return idleSyncActivity
       if (cmd === 'get_autostart' && !more[cmd]) return false
       if (cmd === 'sync_outcomes' && !more[cmd]) return []
+      if (cmd === 'take_opened_ics' && !more[cmd]) return []
       if (cmd === 'acknowledge_sync_outcome' && !more[cmd]) return true
       const handler = more[cmd]
       if (!handler) throw new Error(`unexpected command ${cmd}`)
@@ -1768,4 +1769,135 @@ test('two Calendars with the same name still open the palette', async () => {
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
   expect(screen.getAllByRole('option', { name: /Hide Calendar “Scratchy”/ })).toHaveLength(2)
+})
+
+test('opened .ics files drain into one import dialog at a time', async () => {
+  let waiting: { name: string; bytes: number[] | null; problem: string | null }[] = [
+    { name: 'first.ics', bytes: [66], problem: null },
+    { name: 'second.ics', bytes: [67], problem: null },
+  ]
+  serve(() => [], {
+    take_opened_ics: () => {
+      const now = waiting
+      waiting = []
+      return now
+    },
+    preview_ics_import: () => ({
+      events: [
+        {
+          uid: 'u@example.org',
+          summary: 'Lunch',
+          allDay: false,
+          series: false,
+          start: '2026-12-18T13:00',
+          end: '2026-12-18T14:00',
+        },
+      ],
+      skipped: [],
+    }),
+    import_ics: () => ({ imported: [], skipped: [] }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  expect(await screen.findByRole('dialog', { name: 'Import first.ics' })).toBeTruthy()
+  expect(screen.queryByRole('dialog', { name: 'Import second.ics' })).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(await screen.findByRole('dialog', { name: 'Import second.ics' })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  // The last dialog is gone: focus is back on a control that stays.
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: /Commands/ }))
+})
+
+test('an icsOpened event arriving later opens its dialog', async () => {
+  let waiting: { name: string; bytes: number[] | null; problem: string | null }[] = []
+  serve(() => [], {
+    take_opened_ics: () => {
+      const now = waiting
+      waiting = []
+      return now
+    },
+    preview_ics_import: () => ({
+      events: [],
+      skipped: [{ summary: null, reason: 'The file holds no Events' }],
+    }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  waiting = [{ name: 'late.ics', bytes: [66], problem: null }]
+  await emit('icsOpened', null)
+  expect(await screen.findByRole('dialog', { name: 'Import late.ics' })).toBeTruthy()
+  expect(await screen.findByText('The file holds no Events')).toBeTruthy()
+})
+
+test('Import .ics… is disabled with no writable Calendar', async () => {
+  serve(() => [], { list_calendars: () => [{ ...calendars[0], readOnly: true }] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const row = screen.getByRole('option', { name: /Import \.ics/ })
+  expect(row.getAttribute('aria-disabled')).toBe('true')
+})
+
+test('the palette opens a file chooser whose file feeds the import dialog', async () => {
+  serve(() => [], {
+    preview_ics_import: () => ({
+      events: [],
+      skipped: [{ summary: null, reason: 'The file holds no Events' }],
+    }),
+  })
+  const { container } = render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.click(screen.getByRole('option', { name: /Import \.ics/ }))
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]')
+  expect(input).toBeTruthy()
+  const file = new File(['BEGIN:VCALENDAR'], 'picked.ics', { type: 'text/calendar' })
+  await fireEvent.change(input!, { target: { files: [file] } })
+  expect(await screen.findByRole('dialog', { name: 'Import picked.ics' })).toBeTruthy()
+})
+
+test('Escape does not close the import dialog while an import runs', async () => {
+  let settle: (report: unknown) => void = () => {}
+  let waiting: { name: string; bytes: number[] | null; problem: string | null }[] = [
+    { name: 'one.ics', bytes: [66], problem: null },
+  ]
+  serve(() => [], {
+    take_opened_ics: () => {
+      const now = waiting
+      waiting = []
+      return now
+    },
+    preview_ics_import: () => ({
+      events: [
+        {
+          uid: 'u@example.org',
+          summary: 'Lunch',
+          allDay: false,
+          series: false,
+          start: '2026-12-18T13:00',
+          end: '2026-12-18T14:00',
+        },
+      ],
+      skipped: [],
+    }),
+    import_ics: () => new Promise((resolve) => (settle = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('dialog', { name: 'Import one.ics' })
+  await fireEvent.click(screen.getByRole('button', { name: 'Import' }))
+  // The window-level Escape must wait for the running import.
+  await fireEvent.keyDown(window, { key: 'Escape' })
+  expect(screen.getByRole('dialog', { name: 'Import one.ics' })).toBeTruthy()
+  settle({ imported: [], skipped: [] })
+  expect(await screen.findByText('Imported')).toBeTruthy()
+})
+
+test('a picked file that cannot be read is explained, not dropped', async () => {
+  serve(() => [])
+  const { container } = render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]')!
+  const file = new File(['BEGIN:VCALENDAR'], 'broken.ics', { type: 'text/calendar' })
+  vi.spyOn(file, 'arrayBuffer').mockRejectedValue(new Error('not readable'))
+  await fireEvent.change(input, { target: { files: [file] } })
+  expect(await screen.findByText(/The file can't be read/)).toBeTruthy()
 })

@@ -8,6 +8,7 @@ mod accounts;
 mod autostart;
 mod calendar;
 mod identity;
+mod import;
 mod navigation;
 mod reminders;
 mod spell;
@@ -43,10 +44,19 @@ fn main() {
     // An autostart launch starts in the tray, not with a window in front.
     let hidden = tray::starts_hidden(std::env::args());
     tauri::Builder::default()
+        // Managed before any plugin runs: the single-instance callback can
+        // queue an .ics file during setup, before the app's own setup code.
+        .manage(import::IcsQueue::default())
         // Must be registered first: a second launch focuses the running instance and exits.
         .plugin(
             tauri_plugin_single_instance::Builder::new()
-                .callback(|app, _args, _cwd| tray::show_main_window(app))
+                .callback(|app, args, cwd| {
+                    // A second launch with an .ics file imports it here, in the
+                    // running instance (its Store is the only one), and shows
+                    // the window so the import is seen.
+                    import::queue_launch_args(app, args, std::path::Path::new(&cwd));
+                    tray::show_main_window(app);
+                })
                 // The effective identifier (Linux D-Bus name), so a dev
                 // build and the release app can run side by side.
                 .dbus_id(identity::effective_identifier().to_string())
@@ -78,6 +88,10 @@ fn main() {
             });
             app.manage(Arc::clone(&accounts));
             app.manage(spell::SpellConfig::from_env());
+            // Files the desktop opened at launch: read now, in case they are
+            // deleted before the window drains them.
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let opening = import::queue_launch_args(app.handle(), std::env::args(), &cwd);
             // Booking choices for an already-connected tracker, warmed
             // in the background so the first dialog reads the cache
             // instead of fetching on click (#214).
@@ -98,7 +112,9 @@ fn main() {
             navigation::open_main_window(
                 app,
                 identity::is_dev_build().then_some("tca (dev)"),
-                hidden && tray::present(app.handle()),
+                // A file to import is shown even when autostart asked for the
+                // tray: an import needs to be seen.
+                hidden && tray::present(app.handle()) && !opening,
             )?;
             background.start();
             Ok(())
@@ -181,18 +197,26 @@ fn main() {
             spell::import_known_words,
             autostart::get_autostart,
             autostart::set_autostart,
+            import::preview_ics_import,
+            import::import_ics,
+            import::take_opened_ics,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tca")
-        .run(|app, event| {
+        .run(|app, event| match event {
             // With a tray, closing every window must not end tca: it stays
             // resident until the tray's Quit, which exits with a code.
-            if let tauri::RunEvent::ExitRequested {
+            tauri::RunEvent::ExitRequested {
                 api, code: None, ..
-            } = event
-                && tray::present(app)
-            {
-                api.prevent_exit();
+            } if tray::present(app) => api.prevent_exit(),
+            // macOS hands opened files to the running app as file URLs, at
+            // launch or later; the OS only sends files the association was
+            // meant for, so their name is not checked.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                import::queue_urls(app, urls);
+                tray::show_main_window(app);
             }
+            _ => {}
         });
 }

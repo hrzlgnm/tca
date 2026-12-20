@@ -21,13 +21,13 @@ The webview may only ever display tca itself. WebKitGTK can answer a link droppe
 | Form submitted elsewhere | 1, 5 |
 | `window.open`, `target="_blank"` | 2 |
 | Frames | 1, 5 |
-| Second-instance launch arguments | Ignored: the single-instance callback only focuses the window |
+| Second-instance launch arguments | An `.ics` path is queued for import (issue #359) and the window is raised; nothing navigates, so layer 1 still never sees these arguments |
 | Deep links, URL schemes | None registered |
 | A URL the engine accepts but Rust's `url` crate can't parse | **Accepted.** Tauri's runtime allows these without asking layer 1 (`tauri-runtime-wry` 2.14). We know of no such URL that loads a page |
 
 ## Consequences
 
-- **Reopening this is deliberate.** An "open in browser" link goes through a reviewed opener mechanism, never webview navigation. File import by drop, deep links or a second window each need this ADR revisited; layer 1 stays in every case.
+- **Reopening this is deliberate.** An "open in browser" link goes through a reviewed opener mechanism, never webview navigation. File import by drop, deep links or a second window each need this ADR revisited; opening an `.ics` by argument is handled (it queues an import, never a navigation), and layer 1 stays in every case.
 - **Capabilities stay at `core:default`.** No opener, fs, http or shell permission.
 - **The week view's own drags are unaffected.** They use pointer events, which the guard never sees.
 - **Observed engine behaviour** (WebKitGTK 2.52.6, X11, bundled build, December 2026). Links, text and files dropped from a GTK application onto the page, including during startup, did not navigate even without these layers, so this version does not show the quirk that prompted the decision. Navigation by `location`, link, form and meta refresh did replace tca before this change and no longer does. A dropped file is listed as `text/uri-list` with its value withheld rather than under `Files`, which is how the guard tells it from a link. Dropping text or a link into a text field inserts it; a file does nothing there either. Checked by hand as well on Wayland with WebKitGTK 2.54.3, dragging from Firefox and the GNOME file manager: tca stayed in place. Whether that version navigates without these layers was not tested.
