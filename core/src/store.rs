@@ -511,6 +511,12 @@ ALTER TABLE calendar_sync ADD COLUMN feed_last_modified TEXT;
 ALTER TABLE calendar_sync ADD COLUMN last_refresh INTEGER;
 ALTER TABLE calendar_sync ADD COLUMN last_error TEXT;
 "#,
+    r#"
+-- When a Reminder was recorded as shown, so one shown only through a
+-- notification can still be listed after a restart (#374). NULL for any
+-- other action, and for those shown before this was kept.
+ALTER TABLE reminder_actions ADD COLUMN fired_at INTEGER;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -2605,7 +2611,8 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Records a local Dismiss or Snooze for one Reminder identity.
+    /// Records a local Dismiss or Snooze for one Reminder identity, or
+    /// that it was shown (`fired`), stamped with when.
     pub fn set_reminder_action(
         &self,
         calendar: CalendarId,
@@ -2617,10 +2624,11 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO reminder_actions
-             (calendar_id, uid, recurrence_id, trigger_at, action, snooze_until)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             (calendar_id, uid, recurrence_id, trigger_at, action, snooze_until, fired_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?5 = 'fired' THEN unixepoch() END)
              ON CONFLICT (calendar_id, uid, recurrence_id, trigger_at)
-             DO UPDATE SET action = excluded.action, snooze_until = excluded.snooze_until",
+             DO UPDATE SET action = excluded.action, snooze_until = excluded.snooze_until,
+                           fired_at = excluded.fired_at",
             params![
                 calendar.raw(),
                 uid,
@@ -2669,6 +2677,34 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The Reminders recorded as shown at or after `since` (Unix seconds),
+    /// newest first, each with when it was shown.
+    pub fn reminders_fired_since(
+        &self,
+        since: i64,
+    ) -> Result<Vec<(StoredReminderAction, i64)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT calendar_id, uid, recurrence_id, trigger_at, action, snooze_until, fired_at
+             FROM reminder_actions
+             WHERE action = 'fired' AND fired_at >= ?1
+             ORDER BY fired_at DESC, trigger_at DESC",
+        )?;
+        let rows = stmt.query_map([since], |row| {
+            Ok((
+                StoredReminderAction {
+                    calendar: CalendarId::from_raw(row.get(0)?),
+                    uid: row.get(1)?,
+                    recurrence_id: row.get(2)?,
+                    trigger_at: row.get(3)?,
+                    action: row.get(4)?,
+                    snooze_until: row.get(5)?,
+                },
+                row.get(6)?,
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Every Calendar holding a live copy of the Event `uid`, `extra`
     /// included: one Reminder shown for them all is settled in each.
     pub fn calendars_holding(
@@ -2701,13 +2737,15 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO reminder_actions
-             (calendar_id, uid, recurrence_id, trigger_at, action, snooze_until)
-             SELECT copy, ?2, ?3, ?4, ?5, ?6 FROM (
+             (calendar_id, uid, recurrence_id, trigger_at, action, snooze_until, fired_at)
+             SELECT copy, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?5 = 'fired' THEN unixepoch() END
+             FROM (
                  SELECT ?1 AS copy UNION
                  SELECT calendar_id FROM resources WHERE uid = ?2 AND deleted_at IS NULL
              ) WHERE true
              ON CONFLICT (calendar_id, uid, recurrence_id, trigger_at)
-             DO UPDATE SET action = excluded.action, snooze_until = excluded.snooze_until",
+             DO UPDATE SET action = excluded.action, snooze_until = excluded.snooze_until,
+                           fired_at = excluded.fired_at",
             params![
                 calendar.raw(),
                 uid,

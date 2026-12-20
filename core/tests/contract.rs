@@ -6636,3 +6636,251 @@ fn import_ics_previews_a_floating_time_as_its_wall_clock() {
     assert_eq!(preview["events"][0]["start"], "2026-12-18T10:00");
     assert_eq!(preview["events"][0]["end"], "2026-12-18T11:00");
 }
+
+#[test]
+fn a_reminder_shown_in_the_last_day_stays_listed_until_acted_on() {
+    let f = fixture();
+    let start = from_now(120);
+    let shared = copied_to_a_visible_calendar(&f, "shown@tca", start);
+    let trigger = minutes(start, -10);
+    let recent = |at: jiff::Timestamp| contract::recent_reminders(&f.store, at, "UTC").unwrap();
+    assert!(recent(jiff::Timestamp::now()).is_empty());
+
+    // Shown once for both copies: listed once, from the visible one, with
+    // what its notification showed.
+    let from = due_instant(minutes(trigger, -1));
+    let to = due_instant(minutes(trigger, 1));
+    let source = contract::ReminderSource::read(&f.store, &from, &to, "UTC").unwrap();
+    let shown = source.due().unwrap();
+    assert_eq!(shown.len(), 1);
+    source.settle(&f.store, &shown[0]).unwrap();
+    let listed = recent(jiff::Timestamp::now());
+    assert_eq!(listed, shown);
+
+    // A day later it has aged out.
+    assert!(recent(minutes(jiff::Timestamp::now(), 24 * 60 + 1)).is_empty());
+
+    // Snoozed, it comes back as a notification instead; shown again, it is
+    // listed again.
+    contract::snooze_reminder(
+        &f.store,
+        shared.raw(),
+        "shown@tca",
+        None,
+        &due_instant(trigger),
+        &due_instant(minutes(trigger, 5)),
+    )
+    .unwrap();
+    assert!(recent(jiff::Timestamp::now()).is_empty());
+    for calendar in [f.cal, shared] {
+        contract::mark_reminder_fired(
+            &f.store,
+            calendar.raw(),
+            "shown@tca",
+            None,
+            &due_instant(trigger),
+            Some(minutes(trigger, 5).as_second()),
+        )
+        .unwrap();
+    }
+    assert_eq!(recent(jiff::Timestamp::now()).len(), 1);
+
+    // A disabled Calendar's copy no longer stands for it; the other does.
+    f.store.set_calendar_disabled(shared, true).unwrap();
+    let listed = recent(jiff::Timestamp::now());
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].calendar_id, f.cal.raw());
+    f.store.set_calendar_disabled(f.cal, true).unwrap();
+    assert!(recent(jiff::Timestamp::now()).is_empty());
+    f.store.set_calendar_disabled(f.cal, false).unwrap();
+    f.store.set_calendar_disabled(shared, false).unwrap();
+
+    // Dismissed, it is done with.
+    contract::dismiss_reminder(
+        &f.store,
+        shared.raw(),
+        "shown@tca",
+        None,
+        &due_instant(trigger),
+    )
+    .unwrap();
+    assert!(recent(jiff::Timestamp::now()).is_empty());
+}
+
+/// A daily Series of three with a 10-minute alarm, and `rest` appended
+/// inside the calendar after the Primary (Overrides).
+fn daily_series(uid: &str, start: jiff::Timestamp, primary: &str, rest: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Daily\r\n{primary}\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\n{rest}END:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 60)),
+    )
+}
+
+/// Shows the Reminders due around `trigger`, as the planner does.
+fn show_around(f: &Fixture, trigger: jiff::Timestamp) -> Vec<contract::ReminderView> {
+    let source = contract::ReminderSource::read(
+        &f.store,
+        &due_instant(minutes(trigger, -1)),
+        &due_instant(minutes(trigger, 1)),
+        "UTC",
+    )
+    .unwrap();
+    let shown = source.due().unwrap();
+    for reminder in &shown {
+        source.settle(&f.store, reminder).unwrap();
+    }
+    shown
+}
+
+fn recent(f: &Fixture) -> Vec<contract::ReminderView> {
+    contract::recent_reminders(&f.store, jiff::Timestamp::now(), "UTC").unwrap()
+}
+
+#[test]
+fn a_cancelled_series_reminds_only_through_an_override_of_its_own() {
+    let f = fixture();
+    let start = from_now(120);
+    let second = minutes(start, 24 * 60);
+    let third = minutes(second, 24 * 60);
+    // The Primary is cancelled; the third Occurrence's Override is not.
+    let raw = daily_series(
+        "cancelled-series@tca",
+        start,
+        "STATUS:CANCELLED\r\n",
+        &format!(
+            "BEGIN:VEVENT\r\nUID:cancelled-series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:{}\r\nDTSTART:{}\r\nDTEND:{}\r\nSUMMARY:Kept\r\nSTATUS:CONFIRMED\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\n",
+            ical_instant(third),
+            ical_instant(third),
+            ical_instant(minutes(third, 60)),
+        ),
+    );
+    record(&f, "/dav/calendars/me/work/cancelled-series.ics", &raw);
+    assert!(around(&f, minutes(start, -10), "UTC").is_empty());
+    assert!(around(&f, minutes(second, -10), "UTC").is_empty());
+    assert_eq!(around(&f, minutes(third, -10), "UTC").len(), 1);
+}
+
+#[test]
+fn a_recent_reminder_names_its_occurrence_and_goes_with_it() {
+    let f = fixture();
+    let start = from_now(-60 * 24 + 120);
+    let second = minutes(start, 24 * 60);
+    let href = "/dav/calendars/me/work/recent-series.ics";
+    let moved = format!(
+        "BEGIN:VEVENT\r\nUID:recent-series@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:{}\r\nDTSTART:{}\r\nDTEND:{}\r\nSUMMARY:Moved\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\n",
+        ical_instant(second),
+        ical_instant(second),
+        ical_instant(minutes(second, 60)),
+    );
+    record(
+        &f,
+        href,
+        &daily_series("recent-series@tca", start, "", &moved),
+    );
+    assert_eq!(show_around(&f, minutes(second, -10)).len(), 1);
+    // The Override's title, as its notification showed it.
+    let listed = recent(&f);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].title, "Moved");
+
+    // That Occurrence deleted (an EXDATE, the Event still stored): gone.
+    let excluded = daily_series(
+        "recent-series@tca",
+        start,
+        &format!("EXDATE:{}\r\n", ical_instant(second)),
+        "",
+    );
+    record(&f, href, &excluded);
+    assert!(recent(&f).is_empty());
+
+    // The whole Series cancelled: gone too.
+    record(
+        &f,
+        href,
+        &daily_series("recent-series@tca", start, "", &moved),
+    );
+    assert_eq!(recent(&f).len(), 1);
+    record(
+        &f,
+        href,
+        &daily_series("recent-series@tca", start, "STATUS:CANCELLED\r\n", ""),
+    );
+    assert!(recent(&f).is_empty());
+}
+
+#[test]
+fn a_copy_restored_after_the_reminder_was_snoozed_does_not_list_it_again() {
+    let mut f = fixture();
+    let start = from_now(120);
+    let shared = copied_to_a_visible_calendar(&f, "restored@tca", start);
+    let trigger = minutes(start, -10);
+    assert_eq!(show_around(&f, trigger).len(), 1);
+    assert_eq!(recent(&f).len(), 1);
+
+    // The hidden copy is deleted, the Reminder snoozed through the other,
+    // and then the server gives the copy back.
+    let href = "/dav/calendars/me/work/restored@tca.ics";
+    f.store.tombstone(f.cal, href).unwrap();
+    assert!(
+        f.store
+            .local_event(f.cal, "restored@tca")
+            .unwrap()
+            .is_none()
+    );
+    contract::snooze_reminder(
+        &f.store,
+        shared.raw(),
+        "restored@tca",
+        None,
+        &due_instant(trigger),
+        &due_instant(minutes(trigger, 5)),
+    )
+    .unwrap();
+    record(&f, href, &alarm_event("restored@tca", start, 10, ""));
+    assert!(recent(&f).is_empty());
+}
+
+#[test]
+fn a_snooze_left_in_a_deleted_copy_does_not_hide_the_reminder_shown_again() {
+    let mut f = fixture();
+    // Started half an hour ago and still on, so its Snooze can fire again.
+    let start = from_now(-30);
+    let shared = copied_to_a_visible_calendar(&f, "again@tca", start);
+    let trigger = minutes(start, -10);
+    assert_eq!(show_around(&f, trigger).len(), 1);
+
+    // Snoozed through the visible copy, which writes both copies' rows.
+    let until = minutes(trigger, 5);
+    contract::snooze_reminder(
+        &f.store,
+        shared.raw(),
+        "again@tca",
+        None,
+        &due_instant(trigger),
+        &due_instant(until),
+    )
+    .unwrap();
+    assert!(recent(&f).is_empty());
+
+    // The hidden copy is deleted when the Snooze fires again: only the
+    // visible copy's row is recorded as shown, the other keeps its Snooze.
+    let href = "/dav/calendars/me/work/again@tca.ics";
+    f.store.tombstone(f.cal, href).unwrap();
+    assert_eq!(show_around(&f, until).len(), 1);
+
+    // The server gives the copy back: its Snooze is older than the
+    // showing, so the Reminder stays listed.
+    record(&f, href, &alarm_event("again@tca", start, 10, ""));
+    assert_eq!(recent(&f).len(), 1);
+}

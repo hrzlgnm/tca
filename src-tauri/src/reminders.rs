@@ -715,6 +715,20 @@ pub fn summary_reminders(runtime: State<'_, Arc<ReminderRuntime>>, id: i32) -> V
     runtime.summary(id)
 }
 
+/// The Reminders shown in the last day and not acted on since, so one
+/// shown only through a notification is still reachable after a restart.
+#[tauri::command]
+pub fn recent_reminders(
+    accounts: State<'_, Arc<Accounts>>,
+    zone_name: String,
+) -> Result<Vec<ReminderView>, ApiError> {
+    let store = accounts
+        .store()
+        .map_err(|err| ApiError::new(ErrorKind::Internal, err.message))?;
+    let store = lock(store);
+    contract::recent_reminders(&store, Timestamp::now(), &zone_name)
+}
+
 #[tauri::command]
 pub fn snooze_reminder(
     accounts: State<'_, Arc<Accounts>>,

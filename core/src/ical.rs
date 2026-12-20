@@ -223,19 +223,26 @@ impl EventResource {
         offsets
     }
 
-    /// Whether the named Occurrence has STATUS:CANCELLED.
+    /// Whether the named Occurrence has STATUS:CANCELLED: its Override's
+    /// own, or, with no Override, the Primary's, which cancels the whole
+    /// Series (RFC 5545 §3.8.1.11).
     pub fn occurrence_cancelled(&self, recurrence_id: &str) -> bool {
-        self.vevents().any(|event| {
-            let written = prop_line(event, "RECURRENCE-ID")
-                .map(|line| line.raw_value_str().trim_end_matches('Z').to_owned());
-            let is_target = match written {
-                None => recurrence_id.is_empty(),
-                Some(written) => written == recurrence_id.trim_end_matches('Z'),
-            };
-            is_target
-                && prop_line(event, "STATUS")
-                    .is_some_and(|line| line.raw_value_str().eq_ignore_ascii_case("CANCELLED"))
-        })
+        let wanted = recurrence_id.trim_end_matches('Z');
+        let mut primary = false;
+        for event in self.vevents() {
+            let cancelled = prop_line(event, "STATUS")
+                .is_some_and(|line| line.raw_value_str().eq_ignore_ascii_case("CANCELLED"));
+            match prop_line(event, "RECURRENCE-ID") {
+                None => primary = cancelled,
+                Some(line) if !wanted.is_empty() => {
+                    if line.raw_value_str().trim_end_matches('Z') == wanted {
+                        return cancelled;
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        primary
     }
 }
 
@@ -3234,11 +3241,13 @@ impl EventResource {
         if recurrence_id.is_empty() {
             return None;
         }
-        let wanted = recurrence_id.trim();
+        // A UTC Series' identities are told without the `Z` the Override
+        // writes.
+        let wanted = recurrence_id.trim().trim_end_matches(['Z', 'z']);
         self.vevents().find(|event| {
             prop_line(event, "RECURRENCE-ID").is_some_and(|line| {
                 let value = line.raw_value_str();
-                let written = value.trim();
+                let written = value.trim().trim_end_matches(['Z', 'z']);
                 written.eq_ignore_ascii_case(wanted)
                     // A midnight timed Occurrence is addressed by its bare
                     // date from Reminder expansion; the Override keeps the
@@ -3251,6 +3260,15 @@ impl EventResource {
                             .is_some_and(|time| time.starts_with("000000")))
             })
         })
+    }
+
+    /// The SUMMARY text of the Occurrence `recurrence_id` names (its
+    /// Override's when it has one), or of the Primary when it is empty.
+    pub fn occurrence_summary(&self, recurrence_id: &str) -> Option<String> {
+        self.occurrence(recurrence_id)
+            .or_else(|| self.edited())?
+            .prop::<SUMMARY>()
+            .map(|summary| summary.0.into_owned())
     }
 
     /// The LOCATION text of the Occurrence `recurrence_id` names (its
