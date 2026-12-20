@@ -8,7 +8,7 @@ The link is therefore **not stored**. The tracked marker is derived from what th
 
 ## Consequences
 
-- **A one-way table drop, backed up first.** `tracked_occurrences` is removed by an appended store migration (`DROP TABLE tracked_occurrences;`), with no backfill: the relation was local convenience and Clockodo never had it. The store's usual pre-upgrade backup keeps the dropped rows recoverable. The baseline migrations that created the table stay untouched.
+- **The table is gone, not migrated.** There is no released version, so `tracked_occurrences` is removed from the migration that created it, with no drop migration and no backfill: the relation was local convenience and Clockodo never had it. A development store that already ran the old drop migration no longer opens and is deleted.
 - **The store surface shrinks.** `TrackedOccurrence`, the Occurrence parameter of `record_booking`, `tracked_occurrences()` and the `TrackedOccurrence` return of `remove_time_entry` are gone; removing a Time entry is a plain removal of the cached row. Time entries, Absences, Tracking mappings, customer preferences and the last-used choice are kept.
 - **The contract shrinks.** `OccurrenceView` no longer carries `trackedEntryId`, and the range context no longer joins links to build it. `get_range` still returns the overlapping Time entries and Absences (ADR 0007), so the UI has everything it needs.
 - **The guard is time-based, not identity-based.** For an Event-linked booking, `tracking::book` refuses with `doubleBooking` when the requested span is already fully covered by cached Time entries of the connected login. The message names the time, not the Event, and the check reads no Calendar data. A partially covered span still books, with the existing overlap warning.

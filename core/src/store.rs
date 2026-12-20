@@ -163,16 +163,6 @@ CREATE TABLE tracking_mappings (
     billable      INTEGER NOT NULL,
     PRIMARY KEY (kind, key)
 );
--- The Time entry tca booked from an Occurrence (`recurrence_id` '' for a
--- one-off Event). A link lives as long as its cached entry does: a refresh
--- that no longer finds the entry, or a local deletion, takes the link with it.
-CREATE TABLE tracked_occurrences (
-    calendar_id   INTEGER NOT NULL REFERENCES calendars (id) ON DELETE CASCADE,
-    uid           TEXT NOT NULL,
-    recurrence_id TEXT NOT NULL,
-    entry_id      INTEGER NOT NULL UNIQUE REFERENCES time_entries (id) ON DELETE CASCADE,
-    PRIMARY KEY (calendar_id, uid, recurrence_id)
-);
 "#,
     r#"
 -- Whether the user hid a Calendar from the week view (issue #145). A view
@@ -525,12 +515,6 @@ ALTER TABLE reminder_actions ADD COLUMN fired_at INTEGER;
 ALTER TABLE calendars ADD COLUMN calendar_reminder_timed INTEGER;
 ALTER TABLE calendars ADD COLUMN calendar_reminder_all_day INTEGER;
 ALTER TABLE calendars ADD COLUMN source_reminders_silenced INTEGER NOT NULL DEFAULT 0;
-"#,
-    r#"
--- The tracked marker is derived from the lane's Time entries now (ADR
--- 0019): an Occurrence's link to the entry it booked is no longer stored.
--- Nothing is backfilled; the pre-upgrade backup keeps the dropped rows.
-DROP TABLE tracked_occurrences;
 "#,
 ];
 
@@ -6426,56 +6410,6 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
 
     /// The Occurrence link is dropped, not its neighbours: the Calendar and
     /// the cached Time entry survive the upgrade, and reopening is a no-op.
-    #[test]
-    fn dropping_tracked_occurrences_keeps_calendars_and_time_entries() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tca.db");
-        let before = &MIGRATIONS[..MIGRATIONS.len() - 1];
-        {
-            let store = Store::open_with(&path, before).unwrap();
-            let account = add_account_at(&store, "me@example.org");
-            let cal = store.add_calendar(account, "/cal/work/", "Work").unwrap();
-            add_children(&store, cal, 1);
-            store
-                .conn
-                .execute(
-                    "INSERT INTO tracked_occurrences (calendar_id, uid, recurrence_id, entry_id)
-                     VALUES (?1, 'a', '', 1)",
-                    [cal.0],
-                )
-                .unwrap();
-        }
-        let has_links = |store: &Store| {
-            store
-                .conn
-                .query_row(
-                    "SELECT count(*) FROM sqlite_master
-                     WHERE type = 'table' AND name = 'tracked_occurrences'",
-                    [],
-                    |row| row.get::<_, i64>(0),
-                )
-                .unwrap()
-                != 0
-        };
-        let store = Store::open(&path).unwrap();
-        assert_eq!(store.all_calendars().unwrap().len(), 1);
-        assert_eq!(
-            store
-                .time_entries_overlapping(i64::MIN, i64::MAX)
-                .unwrap()
-                .len(),
-            1
-        );
-        assert!(!has_links(&store), "the link table is still there");
-        // The one-way drop is recoverable from the usual pre-upgrade backup.
-        assert_eq!(backups(dir.path()).len(), 1);
-        drop(store);
-        // Reopening finds every migration done: nothing runs twice.
-        let store = Store::open(&path).unwrap();
-        assert_eq!(store.all_calendars().unwrap().len(), 1);
-        assert!(!has_links(&store));
-        assert_eq!(backups(dir.path()).len(), 1);
-    }
 
     #[test]
     fn a_calendar_has_exactly_one_source() {
