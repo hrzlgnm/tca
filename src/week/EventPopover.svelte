@@ -1106,6 +1106,20 @@
         </p>
       {/if}
       <p class="muted">{calendarName}</p>
+      {#if detail}
+        {#if detail.reminderPlan?.length}
+          <ul class="reminders-readonly" aria-label="Reminders">
+            {#each detail.reminderPlan as reminder (reminder.minutes)}
+              <li class="pill chosen">
+                {reminderLabel(reminder.minutes)}
+                {#if reminder.fromCalendar}<span class="muted">from Calendar</span>{/if}
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <p class="muted">No Reminders will fire.</p>
+        {/if}
+      {/if}
       {#if detail?.recurrence && detail.recurrence.summary !== 'Does not repeat'}
         <p class="repeat-note">Repeats: {detail.recurrence.summary}</p>
       {/if}

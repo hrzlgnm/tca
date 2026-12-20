@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     account::account_addresses,
     ical::{
-        Changes, Edit, EditError, EventClass, EventResource, Kind, Placed, Recurrence,
-        RecurrenceChange, RecurrenceEnd, RecurrenceView, When,
+        CalendarReminder, Changes, Edit, EditError, EventClass, EventResource, Kind, Placed,
+        Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceView, When,
     },
     pending::{self, PendingError},
     store::{
@@ -560,10 +560,25 @@ pub struct OccurrenceDetail {
     /// server schedules, and the user's line doesn't ask the client to send.
     pub reply_supported: bool,
     pub reminders: Vec<i64>,
+    /// The Reminders that will fire for this Occurrence, as the popover
+    /// lists them: the Event's own, or its Read-only Calendar's (#375),
+    /// already resolved so the UI does not re-derive the rule.
+    pub reminder_plan: Vec<PlannedReminder>,
     /// How the Event repeats: a summary always, and the structured rule
     /// when the editor can represent it.
     pub recurrence: RecurrenceView,
     pub meeting_url: Option<String>,
+}
+
+/// One Reminder in an Occurrence's plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlannedReminder {
+    /// Minutes before the start, or relative to an All-day Occurrence's
+    /// midnight, as the Calendar stores them.
+    pub minutes: i64,
+    /// It comes from the Calendar, not the Event's own VALARM.
+    pub from_calendar: bool,
 }
 
 /// What a core-applied mutation did. The change is queued; the push
@@ -647,6 +662,14 @@ pub struct CalendarView {
     /// The Reminder offset new Events start with, in minutes before the
     /// start (`null`: no default). A local preference, never on the server.
     pub default_reminder: Option<i64>,
+    /// A Read-only Calendar's own Reminder for timed Events, in minutes
+    /// before the start (`null`: off). Kept locally, never written.
+    pub calendar_reminder_timed: Option<i64>,
+    /// Its own Reminder for All-day Events, in minutes relative to the
+    /// Occurrence's midnight (`null`: off).
+    pub calendar_reminder_all_day: Option<i64>,
+    /// Its Events ignore the source's own Reminders.
+    pub source_reminders_silenced: bool,
     pub gone: bool,
     /// Switched off: dormant, with Events and unsynced changes held.
     pub disabled: bool,
@@ -996,6 +1019,14 @@ impl ReminderSource {
                 );
             }
         }
+        // A Read-only Calendar's own Reminder applies to its Events, the
+        // same rule the projection follows (#375).
+        let calendar_reminders: HashMap<CalendarId, CalendarReminder> = self
+            .calendars
+            .iter()
+            .filter(|calendar| !calendar.gone && !calendar.disabled && calendar.read_only)
+            .map(|calendar| (calendar.id, calendar.calendar_reminder))
+            .collect();
 
         // One Reminder per Event, Occurrence and trigger, whichever
         // Calendars hold copies: the copy in a visible Calendar is shown,
@@ -1143,7 +1174,14 @@ impl ReminderSource {
                 let Some(me) = calendars.get(&local.calendar) else {
                     continue;
                 };
-                let reminders = local.event.reminders(from..to, &display);
+                let reminders = local.event.reminders_with_calendar(
+                    from..to,
+                    &display,
+                    calendar_reminders
+                        .get(&local.calendar)
+                        .copied()
+                        .unwrap_or_default(),
+                );
                 if reminders.is_empty() {
                     continue;
                 }
@@ -1419,10 +1457,21 @@ pub fn recent_reminders(
             continue;
         };
         // Planned again at its trigger second: an Occurrence deleted since
-        // (an EXDATE leaves the Event stored) no longer fires it.
+        // (an EXDATE leaves the Event stored) no longer fires it. The
+        // Calendar's own Reminder counts, and silenced source ones do not.
+        let calendar_reminder = calendars
+            .iter()
+            .find(|calendar| calendar.id == action.calendar)
+            .filter(|calendar| calendar.read_only)
+            .map(|calendar| calendar.calendar_reminder)
+            .unwrap_or_default();
         let fires = local
             .event
-            .reminders(trigger..trigger + SignedDuration::from_secs(1), &display)
+            .reminders_with_calendar(
+                trigger..trigger + SignedDuration::from_secs(1),
+                &display,
+                calendar_reminder,
+            )
             .iter()
             .any(|planned| planned.recurrence_id.as_deref().unwrap_or("") == recurrence_id);
         if !fires {
@@ -1824,6 +1873,36 @@ pub fn get_occurrence(
         && people
             .me(me)
             .is_some_and(|party| !asks_client_to_schedule(party));
+    // What will actually fire: the Event's own Reminders, or its Read-only
+    // Calendar's when it has none or the source's are silenced (#375).
+    let calendar_reminder = store
+        .calendar(local.calendar)?
+        .filter(|calendar| calendar.read_only)
+        .map(|calendar| calendar.calendar_reminder)
+        .unwrap_or_default();
+    let all_day = matches!(one.occurrence.when, When::AllDay { .. });
+    let mut reminder_plan: Vec<PlannedReminder> = if calendar_reminder.silenced {
+        Vec::new()
+    } else {
+        local
+            .event
+            .reminder_offsets(&written)
+            .into_iter()
+            .map(|minutes| PlannedReminder {
+                minutes,
+                from_calendar: false,
+            })
+            .collect()
+    };
+    if (calendar_reminder.silenced || !local.event.has_alarms())
+        && let Some(minutes) = calendar_reminder.offset_for(all_day)
+    {
+        reminder_plan.push(PlannedReminder {
+            minutes,
+            from_calendar: true,
+        });
+    }
+    reminder_plan.sort_by_key(|reminder| reminder.minutes);
     Ok(OccurrenceDetail {
         occurrence: view(&local, &one, &facts, &display),
         calendar_name: context
@@ -1857,6 +1936,7 @@ pub fn get_occurrence(
         reply_state,
         reply_supported,
         reminders: local.event.reminder_offsets(&written),
+        reminder_plan,
         recurrence: local.event.recurrence_view(),
         meeting_url: meeting_url(&local.event.to_bytes()),
     })
@@ -3415,6 +3495,50 @@ pub fn set_calendar_default_reminder(
     Ok(())
 }
 
+/// Sets a Read-only Calendar's own Reminders (#375), in minutes before the
+/// start for timed Events and relative to an All-day Occurrence's midnight
+/// for All-day ones; `None` turns one off, and `silenced` drops the source's
+/// own Reminders from the plan. Kept on this machine, never written to the
+/// source, so the read-only invariant of ADR 0017 holds. Refused on a
+/// writable Calendar, where the Default Reminder is the setting instead.
+pub fn set_calendar_reminder(
+    store: &Store,
+    calendar_id: i64,
+    timed: Option<i64>,
+    all_day: Option<i64>,
+    silenced: bool,
+) -> Result<(), ApiError> {
+    let calendar = live_calendar(store, calendar_id)?;
+    let stored = store
+        .calendar(calendar)?
+        .ok_or_else(|| ApiError::not_found("that Calendar no longer exists"))?;
+    if !stored.read_only {
+        return Err(ApiError::new(
+            ErrorKind::ReadOnly,
+            format!(
+                "{} is writable, so it has a Default Reminder instead of a Calendar Reminder",
+                stored.effective_name()
+            ),
+        ));
+    }
+    for minutes in [timed, all_day].into_iter().flatten() {
+        if !(-MAX_REMINDER_MINUTES..=MAX_REMINDER_MINUTES).contains(&minutes) {
+            return Err(ApiError::validation(
+                "a Calendar Reminder must be within 366 days of the start",
+            ));
+        }
+    }
+    store.set_calendar_reminder(
+        calendar,
+        CalendarReminder {
+            timed,
+            all_day,
+            silenced,
+        },
+    )?;
+    Ok(())
+}
+
 /// The furthest a Default Reminder may sit from an Occurrence's start:
 /// the span the app plans and quick-creates over, 366 days.
 const MAX_REMINDER_MINUTES: i64 = 366 * 24 * 60;
@@ -3495,6 +3619,9 @@ pub fn list_calendars(store: &Store) -> Result<Vec<CalendarView>, ApiError> {
             server_name: calendar.display_name,
             display_name_override: calendar.display_name_override,
             default_reminder: calendar.default_reminder,
+            calendar_reminder_timed: calendar.calendar_reminder.timed,
+            calendar_reminder_all_day: calendar.calendar_reminder.all_day,
+            source_reminders_silenced: calendar.calendar_reminder.silenced,
             gone: calendar.gone,
             disabled: calendar.disabled,
             read_only: calendar.read_only,

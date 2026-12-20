@@ -471,8 +471,19 @@ export interface OccurrenceDetail {
    * Invitation doesn't ask the client to send it. */
   replySupported: boolean
   reminders?: number[]
+  /** The Reminders that will fire for this Occurrence, already resolved by
+   * the core: the Event's own, or its Read-only Calendar's. */
+  reminderPlan?: PlannedReminder[]
   recurrence: RecurrenceView
   meetingUrl?: string | null
+}
+
+/** One Reminder in an Occurrence's plan. */
+export interface PlannedReminder {
+  /** Minutes before the start, or relative to an All-day Occurrence's midnight. */
+  minutes: number
+  /** It comes from the Calendar, not the Event's own VALARM. */
+  fromCalendar: boolean
 }
 
 export interface MutationResult {
@@ -506,6 +517,13 @@ export interface CalendarView {
   /** The Reminder offset new Events start with, in minutes before the
    * start; `null` means no default. A local preference, never on the server. */
   defaultReminder: number | null
+  /** A Read-only Calendar's own Reminder for timed Events, minutes before
+   * the start; `null` is off. Kept locally, never written to the source. */
+  calendarReminderTimed: number | null
+  /** Its own Reminder for All-day Events, minutes from the midnight start. */
+  calendarReminderAllDay: number | null
+  /** Its Events ignore the source's own Reminders. */
+  sourceRemindersSilenced: boolean
   gone: boolean
   /** Switched off: dormant, with Events and unsynced changes held. */
   disabled: boolean
@@ -619,6 +637,14 @@ export const setCalendarDisplayName = (calendarId: number, displayName: string) 
 /** Sets the Reminder offset new Events in a Calendar start with, or clears it with `null`. */
 export const setCalendarDefaultReminder = (calendarId: number, defaultReminder: number | null) =>
   invoke<null>('set_calendar_default_reminder', { calendarId, defaultReminder })
+/** Sets a Read-only Calendar's own Reminders (or turns each off with
+ * `null`), and whether the source's own Reminders are silenced. */
+export const setCalendarReminder = (
+  calendarId: number,
+  timed: number | null,
+  allDay: number | null,
+  silenced: boolean,
+) => invoke<null>('set_calendar_reminder', { calendarId, timed, allDay, silenced })
 export const removeCalendar = (calendarId: number) =>
   invoke<null>('remove_calendar', { calendarId })
 export const getRange = (query: RangeQuery) => invoke<RangeView>('get_range', { query })

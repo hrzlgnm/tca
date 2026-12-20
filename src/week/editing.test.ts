@@ -4315,3 +4315,25 @@ test('the Event editor keeps its dictionary flags when the model does not answer
   ])
   expect(within(popover).queryByRole('alert')).toBeNull()
 })
+
+test("a read-only Event lists the Reminders that will fire, marking its Calendar's", async () => {
+  const occurrence = standup({ readOnly: true, calendarReadOnly: true })
+  serve([occurrence], {
+    get_occurrence: () =>
+      detailOf(occurrence, {
+        reminderPlan: [
+          { minutes: 15, fromCalendar: false },
+          { minutes: 10, fromCalendar: true },
+        ],
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  const list = await within(popover).findByRole('list', { name: 'Reminders' })
+  expect(within(list).getByText('15 min')).toBeTruthy()
+  expect(within(list).getByText('10 min')).toBeTruthy()
+  expect(within(list).getByText('from Calendar')).toBeTruthy()
+  // Nothing is editable from here.
+  expect(within(popover).queryByRole('button', { name: 'Save reminders' })).toBeNull()
+})

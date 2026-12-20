@@ -542,6 +542,7 @@ fn calendars_lists_the_calendars_of_one_account_only() {
             disabled: false,
             display_name_override: None,
             default_reminder: None,
+            calendar_reminder: tca_core::ical::CalendarReminder::default(),
             is_default: false,
         }]
     );

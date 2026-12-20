@@ -29,8 +29,12 @@ The one **Calendar** new Events start on, marked in Accounts and shared by every
 _Avoid_: Primary calendar, main calendar
 
 **Default Reminder**:
-The optional **Reminder** a **Calendar** gives new Events: one offset in minutes from an Occurrence's start, set locally in Accounts beside colour, Hidden state and Display name. It seeds the new Event's form (and quick create) as a visible, editable choice and is never written to the server; a Calendar with none behaves as before.
+The optional **Reminder** a **Calendar** gives new Events: one offset in minutes from an Occurrence's start, set locally in Accounts beside colour, Hidden state and Display name. It seeds the new Event's form (and quick create) as a visible, editable choice and is never written to the server; a Calendar with none behaves as before. Distinct from a Calendar Reminder, which reminds for Events already on a Read-only Calendar instead of seeding new ones.
 _Avoid_: Default alarm, calendar alarm
+
+**Calendar Reminder**:
+A **Reminder** kept on this machine that a **Read-only Calendar** gives every Event lacking its own (or every Event, when the source's Reminders are silenced). Set in Accounts with one offset for timed Events and one for All-day Events; it never reaches the server or feed. A writable Calendar has a Default Reminder instead.
+_Avoid_: Calendar alarm, default alert
 
 **Disabled Calendar**:
 A **Calendar** the user has switched off in Accounts. It stays in the store with its Events and unsynced changes held, but dormant: no sync, display, reminders, search or editing until re-enabled — stronger than merely hidden.

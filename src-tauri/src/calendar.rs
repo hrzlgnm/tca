@@ -173,6 +173,23 @@ pub async fn set_calendar_default_reminder(
 }
 
 #[tauri::command]
+pub async fn set_calendar_reminder(
+    app: AppHandle,
+    accounts: Shared<'_>,
+    calendar_id: i64,
+    timed: Option<i64>,
+    all_day: Option<i64>,
+    silenced: bool,
+) -> Result<(), ApiError> {
+    with_store(&accounts, move |store| {
+        contract::set_calendar_reminder(store, calendar_id, timed, all_day, silenced)
+    })
+    .await?;
+    announce(&app, vec![calendar_id]);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn set_calendar_default(
     app: AppHandle,
     accounts: Shared<'_>,
