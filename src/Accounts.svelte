@@ -731,6 +731,7 @@
           onsubmit={(e) => (e.preventDefault(), saveCalendarReminder(calendar))}
         >
           <div class="reminder-kind">
+            <span>Timed</span>
             <ListPicker
               label={`Reminder for timed Events in ${calendar.name}`}
               choices={timedReminderChoices}
@@ -746,6 +747,7 @@
             {/if}
           </div>
           <div class="reminder-kind">
+            <span>All-day</span>
             <ListPicker
               label={`Reminder for All-day Events in ${calendar.name}`}
               choices={allDayReminderChoices}
@@ -1350,6 +1352,10 @@
   /* Four items (field, summary, Save, Clear) do not fit one compact line:
      wrapping keeps the field readable instead of squeezing it to nothing. */
   .accounts.compact .calendar form.reminder-default {
+    flex-wrap: wrap;
+  }
+  /* Two pickers, a silence switch and Save never fit one compact line either. */
+  .accounts.compact .calendar form.reminder-calendar {
     flex-wrap: wrap;
   }
   .accounts.compact .calendar form.row input {

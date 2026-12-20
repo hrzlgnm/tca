@@ -7294,4 +7294,33 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
     let detail =
         contract::get_occurrence(&f.store, &id(f.cal, "declined@tca", None), "UTC").unwrap();
     assert!(detail.reminder_plan.is_empty());
+
+    // The final dispatch check agrees: neither may surface after planning.
+    let view = |uid: &str, at: jiff::Timestamp| contract::ReminderView {
+        calendar_id: f.cal.raw(),
+        uid: uid.into(),
+        recurrence_id: None,
+        trigger_at: due_instant(at),
+        title: uid.into(),
+        location: None,
+        meeting_url: None,
+        start_at: None,
+        end_at: None,
+    };
+    assert!(
+        !contract::reminder_still_planned(
+            &f.store,
+            &view("cancelled@tca", minutes(start, -15)),
+            "UTC"
+        )
+        .unwrap()
+    );
+    assert!(
+        !contract::reminder_still_planned(
+            &f.store,
+            &view("declined@tca", minutes(start, -10)),
+            "UTC"
+        )
+        .unwrap()
+    );
 }

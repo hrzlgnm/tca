@@ -887,6 +887,23 @@ pub fn reminder_still_planned(
     if local.event.occurrence_cancelled(recurrence_id) {
         return Ok(false);
     }
+    // A declined Invitation is not planned either, as both due paths decide.
+    let mut me = Vec::new();
+    if let Some(account) = stored.account
+        && let Some(one) = store.accounts()?.into_iter().find(|one| one.id == account)
+    {
+        me = account_addresses(&one);
+    }
+    let people = local.event.people(recurrence_id);
+    if people.attendees.iter().any(|attendee| {
+        attendee.is_me(&me)
+            && attendee
+                .partstat
+                .as_deref()
+                .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
+    }) {
+        return Ok(false);
+    }
     let Ok(trigger) = reminder.trigger_at.parse::<Timestamp>() else {
         return Ok(false);
     };
