@@ -390,7 +390,7 @@ impl Subscriptions {
                     }),
                     // Disabled while it was pulled: it stopped before its
                     // next write, which is no failure.
-                    Err(SyncError::Disabled) => Ok(Refreshed::default()),
+                    Err(SyncError::Dormant) => Ok(Refreshed::default()),
                     Err(err) => Err(sync_failure(&host, err)),
                 }
             }

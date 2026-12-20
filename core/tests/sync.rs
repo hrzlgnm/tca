@@ -667,6 +667,85 @@ fn a_calendar_disabled_while_it_is_pulled_stores_nothing_more() {
 }
 
 #[test]
+fn a_calendar_disabled_while_it_pushes_holds_the_rest_of_its_changes() {
+    let a_body: &'static str =
+        Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let db = std::sync::Arc::new(std::sync::OnceLock::<(std::path::PathBuf, CalendarId)>::new());
+    let disable = std::sync::Arc::clone(&db);
+    let (base, _requests) = scripted_with(
+        vec![
+            Exchange {
+                method: "PROPFIND",
+                path: "/cal/",
+                status: "207 Multi-Status",
+                body: CTAG_C1,
+                headers: vec![],
+            },
+            Exchange {
+                method: "GET",
+                path: "/cal/a.ics",
+                status: "200 OK",
+                body: a_body,
+                headers: vec![("ETag", "\"1\"")],
+            },
+            Exchange {
+                method: "PUT",
+                path: "/cal/a.ics",
+                status: "204 No Content",
+                body: "",
+                headers: vec![],
+            },
+            Exchange {
+                method: "GET",
+                path: "/cal/a.ics",
+                status: "200 OK",
+                body: a_body,
+                headers: vec![("ETag", "\"2\"")],
+            },
+        ],
+        // The user disables the Calendar while the server takes a.ics.
+        move |index| {
+            if index == 2 {
+                let (path, cal) = disable.get().unwrap();
+                Store::open(path)
+                    .unwrap()
+                    .set_calendar_disabled(*cal, true)
+                    .unwrap();
+            }
+        },
+    );
+    let (dir, store, creds, cal) = fake_store(&base, "/cal/");
+    db.set((dir.path().join("tca.db"), cal)).unwrap();
+    state_with_a(&store, cal);
+    lock(&store)
+        .record_server_copy(cal, "/cal/b.ics", Some("\"1\""), &event("b@tca"))
+        .unwrap();
+    for href in ["/cal/a.ics", "/cal/b.ics"] {
+        let target = Target {
+            calendar: cal,
+            href: href.into(),
+            recurrence_id: String::new(),
+        };
+        tca_core::pending::queue_retitle(&lock(&store), &target, "Retitled").unwrap();
+    }
+
+    let reports = Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].failed, None, "a dormant Calendar is no failure");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1, "a.ics landed: {changes:?}");
+    assert_eq!(changes[0].target.href, "/cal/b.ics");
+    assert!(
+        matches!(changes[0].state, tca_core::store::ChangeState::Pending)
+            && changes[0].next_attempt_at.is_none(),
+        "b.ics is held, never tried: {:?}",
+        changes[0]
+    );
+}
+
+#[test]
 fn a_resource_hidden_but_not_deleted_is_kept_with_its_fresh_copy() {
     // SOGo's DAV time window hides Events from listings without deleting
     // them: the GET still answers, so the resource is kept, not forgotten.
