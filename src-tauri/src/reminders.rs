@@ -374,7 +374,9 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
             &tick_accounts,
             &tick_runtime,
             &mut planner,
-            Timestamp::now(),
+            // The same instant the projection was warmed for, so the first
+            // read stays inside the warmed horizon.
+            now,
         );
         // The startup screen waits for this plan: announce it on every exit,
         // even a missing store or an error the plan swallowed, so a failed
