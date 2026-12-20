@@ -7224,3 +7224,74 @@ fn the_window_roll_forward_re_projects_calendar_reminders() {
     };
     assert!(plans(&around(&f, at, "UTC"), "plain@tca", at));
 }
+
+#[test]
+fn a_snooze_of_a_silenced_source_reminder_stays_quiet() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/own.ics",
+        &alarm_event("own@tca", start, 30, ""),
+    );
+    let trigger = minutes(start, -30);
+    let deadline = minutes(trigger, 5);
+    contract::snooze_reminder(
+        &f.store,
+        f.cal.raw(),
+        "own@tca",
+        None,
+        &due_instant(trigger),
+        &due_instant(deadline),
+    )
+    .unwrap();
+    // The Snooze is delivered at its deadline.
+    assert!(
+        around(&f, deadline, "UTC")
+            .iter()
+            .any(|one| one.uid == "own@tca")
+    );
+
+    // Silenced with no Calendar Reminder: the source's Reminder is gone, so
+    // its pending Snooze must not notify again.
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), None, None, true).unwrap();
+    assert!(
+        !around(&f, deadline, "UTC")
+            .iter()
+            .any(|one| one.uid == "own@tca")
+    );
+}
+
+#[test]
+fn occurrence_detail_omits_reminders_that_cannot_fire() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(15), None, false).unwrap();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/cancelled.ics",
+        &plain_event("cancelled@tca", start, "STATUS:CANCELLED\r\n"),
+    );
+    let detail =
+        contract::get_occurrence(&f.store, &id(f.cal, "cancelled@tca", None), "UTC").unwrap();
+    assert!(detail.reminder_plan.is_empty());
+
+    // A declined Invitation does not remind either.
+    let declined = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:declined@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nSUMMARY:Declined\r\n\
+ORGANIZER:mailto:other@example.org\r\n\
+ATTENDEE;PARTSTAT=DECLINED:mailto:me@example.org\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 60)),
+    );
+    record(&f, "/dav/calendars/me/work/declined.ics", &declined);
+    let detail =
+        contract::get_occurrence(&f.store, &id(f.cal, "declined@tca", None), "UTC").unwrap();
+    assert!(detail.reminder_plan.is_empty());
+}

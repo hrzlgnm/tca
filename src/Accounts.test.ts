@@ -1676,4 +1676,18 @@ test('Calendar Reminder choices and Off are sent', async () => {
       { calendarId: 1, timed: null, allDay: 900, silenced: true },
     ]),
   )
+
+  // A custom offset is a string draft until it is sent as minutes.
+  await fireEvent.click(timed)
+  await fireEvent.click(screen.getByRole('option', { name: 'Custom…' }))
+  await fireEvent.input(screen.getByLabelText('Custom minutes for timed Events in Work'), {
+    target: { value: '90' },
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Save Reminders for Work' }))
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_calendar_reminder',
+      { calendarId: 1, timed: 90, allDay: 900, silenced: true },
+    ]),
+  )
 })

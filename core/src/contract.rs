@@ -863,6 +863,45 @@ pub fn get_due_reminders(
     ReminderSource::read(store, from_instant, to_instant, zone_name)?.due()
 }
 
+/// Whether `reminder` would still be planned now: its Calendar is live and
+/// the Event's current policy (its own alarms, the Calendar Reminder, a
+/// silence) still fires that trigger for its Occurrence. The planner checks
+/// this again under the lock it settles with, so a save landing between
+/// planning and dispatch cannot surface a withdrawn Reminder.
+pub fn reminder_still_planned(
+    store: &Store,
+    reminder: &ReminderView,
+    zone_name: &str,
+) -> Result<bool, ApiError> {
+    let calendar = CalendarId::from_raw(reminder.calendar_id);
+    let Some(stored) = store.calendar(calendar)? else {
+        return Ok(false);
+    };
+    if stored.gone || stored.disabled {
+        return Ok(false);
+    }
+    let Some(local) = store.local_event(calendar, &reminder.uid)? else {
+        return Ok(false);
+    };
+    let recurrence_id = reminder.recurrence_id.as_deref().unwrap_or("");
+    if local.event.occurrence_cancelled(recurrence_id) {
+        return Ok(false);
+    }
+    let Ok(trigger) = reminder.trigger_at.parse::<Timestamp>() else {
+        return Ok(false);
+    };
+    let display = display_zone(zone_name)?;
+    Ok(local
+        .event
+        .reminders_with_calendar(
+            trigger..trigger + SignedDuration::from_secs(1),
+            &display,
+            stored.reminder_in_effect(),
+        )
+        .iter()
+        .any(|planned| planned.recurrence_id.as_deref().unwrap_or("") == recurrence_id))
+}
+
 /// What Reminder planning reads from the store, taken once: a plan over a
 /// long window (the startup catch-up spans a year) expands every Event, and
 /// must not hold the store for that whole time.
@@ -1062,6 +1101,31 @@ impl ReminderSource {
             };
             let recurrence_id = action.recurrence_id.as_str();
             if local.event.occurrence_cancelled(recurrence_id) {
+                continue;
+            }
+            // A Snooze is an action on a Reminder: a trigger the current
+            // policy no longer plans (its source silenced, its Calendar
+            // Reminder changed) must not notify again. The action row stays,
+            // so it also stays quiet.
+            let calendar_reminder = self
+                .calendars
+                .iter()
+                .find(|calendar| calendar.id == local.calendar)
+                .map(|calendar| calendar.reminder_in_effect())
+                .unwrap_or_default();
+            let Ok(trigger) = Timestamp::from_second(action.trigger_at) else {
+                continue;
+            };
+            let still_planned = local
+                .event
+                .reminders_with_calendar(
+                    trigger..trigger + SignedDuration::from_secs(1),
+                    &display,
+                    calendar_reminder,
+                )
+                .iter()
+                .any(|planned| planned.recurrence_id.as_deref().unwrap_or("") == recurrence_id);
+            if !still_planned {
                 continue;
             }
             if let Some(me) = calendars.get(&local.calendar) {
@@ -1874,11 +1938,21 @@ pub fn get_occurrence(
             .is_some_and(|party| !asks_client_to_schedule(party));
     // What will actually fire: the Event's own Reminders, or its Read-only
     // Calendar's when it has none or the source's are silenced (#375). A
-    // Disabled or Gone Calendar fires nothing at all.
+    // Disabled or Gone Calendar fires nothing, and neither does a cancelled
+    // Occurrence or one the user declined.
     let stored = store.calendar(local.calendar)?;
+    let declined = people.attendees.iter().any(|attendee| {
+        attendee.is_me(me)
+            && attendee
+                .partstat
+                .as_deref()
+                .is_some_and(|partstat| partstat.eq_ignore_ascii_case("DECLINED"))
+    });
     let active = stored
         .as_ref()
-        .is_some_and(|calendar| !calendar.disabled && !calendar.gone);
+        .is_some_and(|calendar| !calendar.disabled && !calendar.gone)
+        && !local.event.occurrence_cancelled(&written)
+        && !declined;
     let calendar_reminder = stored
         .map(|calendar| calendar.reminder_in_effect())
         .unwrap_or_default();

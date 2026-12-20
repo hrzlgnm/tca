@@ -734,7 +734,8 @@
               <input
                 type="number"
                 aria-label={`Custom minutes for timed Events in ${calendar.name}`}
-                bind:value={reminder.timedCustom}
+                value={reminder.timedCustom}
+                oninput={(event) => (reminder.timedCustom = event.currentTarget.value)}
               />
             {/if}
           </div>
@@ -748,7 +749,8 @@
               <input
                 type="number"
                 aria-label={`Custom minutes from midnight for All-day Events in ${calendar.name}`}
-                bind:value={reminder.allDayCustom}
+                value={reminder.allDayCustom}
+                oninput={(event) => (reminder.allDayCustom = event.currentTarget.value)}
               />
             {/if}
           </div>

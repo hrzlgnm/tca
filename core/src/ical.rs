@@ -220,16 +220,27 @@ impl EventResource {
     /// Relative Reminder offsets in minutes for the named occurrence.
     pub fn reminder_offsets(&self, recurrence_id: &str) -> Vec<i64> {
         let mut offsets = Vec::new();
-        let component = self.vevents().find(|event| {
-            let written = prop_line(event, "RECURRENCE-ID")
-                .map(|line| line.raw_value_str().trim_end_matches('Z').to_owned());
-            match written {
-                None => recurrence_id.is_empty(),
-                Some(written) => written == recurrence_id.trim_end_matches('Z'),
-            }
-        });
+        let component = self
+            .vevents()
+            .find(|event| {
+                let written = prop_line(event, "RECURRENCE-ID")
+                    .map(|line| line.raw_value_str().trim_end_matches('Z').to_owned());
+                match written {
+                    None => recurrence_id.is_empty(),
+                    Some(written) => written == recurrence_id.trim_end_matches('Z'),
+                }
+            })
+            // A generated Occurrence has no Override: the Primary's alarms
+            // are the ones that fire for it.
+            .or_else(|| self.primary());
         let Some(component) = component else {
             return offsets;
+        };
+        // An alarm may be relative to the Occurrence's end: offsets are
+        // reported from the start, so its length shifts them.
+        let length = match (civil_of(component, "DTSTART"), civil_of(component, "DTEND")) {
+            (Some(start), Some(end)) => (end.seconds() - start.seconds()) / 60,
+            _ => 0,
         };
         for item in &component.items {
             let IcalItem::Component(alarm) = item else {
@@ -253,7 +264,14 @@ impl EventResource {
             };
             let text = trigger.raw_value_str();
             if let Some(offset) = parse_relative_trigger(&text) {
-                offsets.push(offset);
+                let from_end = trigger.params.iter().any(|param| {
+                    param.name.get().eq_ignore_ascii_case("RELATED")
+                        && param
+                            .values
+                            .iter()
+                            .any(|value| value.get().eq_ignore_ascii_case("END"))
+                });
+                offsets.push(if from_end { offset - length } else { offset });
             }
         }
         offsets.sort_unstable();
@@ -1173,7 +1191,9 @@ impl EventResource {
         calendar: CalendarReminder,
         clocks: bool,
     ) -> Vec<ClockedReminder> {
-        let reach = SignedDuration::from_secs(366 * 86_400);
+        // A trigger can precede its Occurrence by up to 366 days, and a wall
+        // clock can add a zone offset on top: expand that much wider.
+        let reach = SignedDuration::from_secs(366 * 86_400 + CLOCK_SLACK.as_secs());
         let span_from = window.start.saturating_sub(reach).unwrap_or(Timestamp::MIN);
         let span_to = window.end.saturating_add(reach).unwrap_or(Timestamp::MAX);
         // Wall firings are kept widened, as the source's are: a zone change
@@ -5767,6 +5787,45 @@ END:VEVENT\r\n",
         );
         assert!(running.search_span().overlaps(&week()));
         assert!(!running.placed(week(), &jiff::tz::TimeZone::UTC).is_empty());
+    }
+
+    #[test]
+    fn a_generated_occurrence_reads_the_primary_alarms() {
+        let series = event(
+            "BEGIN:VEVENT\r\n\
+UID:series@tca\r\n\
+DTSTAMP:20260101T000000Z\r\n\
+DTSTART:20261201T100000Z\r\n\
+DTEND:20261201T110000Z\r\n\
+RRULE:FREQ=DAILY\r\n\
+BEGIN:VALARM\r\n\
+ACTION:DISPLAY\r\n\
+TRIGGER:-PT15M\r\n\
+END:VALARM\r\n\
+END:VEVENT\r\n",
+        );
+        // A generated Occurrence has no Override, but the Primary's alarm
+        // fires for it.
+        assert_eq!(series.reminder_offsets("20261214T100000Z"), vec![15]);
+        assert_eq!(series.reminder_offsets(""), vec![15]);
+    }
+
+    #[test]
+    fn an_end_relative_alarm_reads_from_the_start() {
+        let one = event(
+            "BEGIN:VEVENT\r\n\
+UID:end@tca\r\n\
+DTSTAMP:20260101T000000Z\r\n\
+DTSTART:20261214T140000Z\r\n\
+DTEND:20261214T150000Z\r\n\
+BEGIN:VALARM\r\n\
+ACTION:DISPLAY\r\n\
+TRIGGER;RELATED=END:-PT5M\r\n\
+END:VALARM\r\n\
+END:VEVENT\r\n",
+        );
+        // Five minutes before the end of the hour is 55 after the start.
+        assert_eq!(one.reminder_offsets(""), vec![-55]);
     }
 
     #[test]

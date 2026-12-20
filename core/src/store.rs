@@ -2159,8 +2159,9 @@ impl Store {
         display_name: &str,
         read_only: bool,
     ) -> Result<CalendarId, StoreError> {
-        let existing = self
-            .conn
+        // A read-only change and the re-projection it requires commit together.
+        let tx = self.conn.unchecked_transaction()?;
+        let existing = tx
             .query_row(
                 "SELECT id, read_only FROM calendars WHERE account_id = ?1 AND href = ?2",
                 params![account.0, href],
@@ -2168,18 +2169,19 @@ impl Store {
             )
             .optional()?;
         if let Some((id, was_read_only)) = existing {
-            self.conn.execute(
+            tx.execute(
                 "UPDATE calendars SET display_name = ?3, gone = 0, read_only = ?4
                  WHERE id = ?1 AND account_id = ?2",
                 params![id.0, account.0, display_name, read_only],
             )?;
             // Its own Reminders apply only while it is read-only.
             if was_read_only != read_only {
-                self.invalidate_reminder_projection(id)?;
+                Self::invalidate_reminder_projection(&tx, id)?;
             }
+            tx.commit()?;
             return Ok(id);
         }
-        self.conn.execute(
+        tx.execute(
             "INSERT INTO calendars (account_id, href, display_name, read_only, color)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -2187,10 +2189,12 @@ impl Store {
                 href,
                 display_name,
                 read_only,
-                first_unused_color(&self.conn)?
+                first_unused_color(&tx)?
             ],
         )?;
-        Ok(CalendarId(self.conn.last_insert_rowid()))
+        let id = CalendarId(tx.last_insert_rowid());
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Marks a Calendar gone and every Pending change or Conflict in it as a
@@ -2283,15 +2287,17 @@ impl Store {
         calendar: CalendarId,
         read_only: bool,
     ) -> Result<bool, StoreError> {
-        let changed = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = tx.execute(
             // A Subscription's Calendar is read-only by being one.
             "UPDATE calendars SET read_only = ?2
              WHERE id = ?1 AND read_only <> ?2 AND subscription_url IS NULL",
             params![calendar.0, read_only],
         )?;
         if changed == 1 {
-            self.invalidate_reminder_projection(calendar)?;
+            Self::invalidate_reminder_projection(&tx, calendar)?;
         }
+        tx.commit()?;
         Ok(changed == 1)
     }
 
@@ -2464,7 +2470,10 @@ impl Store {
         calendar: CalendarId,
         reminder: CalendarReminder,
     ) -> Result<bool, StoreError> {
-        let changed = self.conn.execute(
+        // The setting and the cache invalidation it requires commit together:
+        // a half-applied save would leave stale firings no retry could fix.
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = tx.execute(
             "UPDATE calendars
                 SET calendar_reminder_timed = ?2,
                     calendar_reminder_all_day = ?3,
@@ -2481,19 +2490,23 @@ impl Store {
             ],
         )?;
         if changed == 1 {
-            self.invalidate_reminder_projection(calendar)?;
+            Self::invalidate_reminder_projection(&tx, calendar)?;
         }
+        tx.commit()?;
         Ok(changed == 1)
     }
 
     /// Forgets a Calendar's projected Reminder firings, so the next query
     /// rebuilds them from the current settings (ADR 0015: a derived cache).
-    fn invalidate_reminder_projection(&self, calendar: CalendarId) -> Result<(), StoreError> {
-        self.conn.execute(
+    fn invalidate_reminder_projection(
+        conn: &Connection,
+        calendar: CalendarId,
+    ) -> Result<(), StoreError> {
+        conn.execute(
             "UPDATE resources SET reminder_known = 0 WHERE calendar_id = ?1",
             [calendar.0],
         )?;
-        self.conn.execute(
+        conn.execute(
             "DELETE FROM reminder_firings WHERE calendar_id = ?1",
             [calendar.0],
         )?;
