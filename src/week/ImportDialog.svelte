@@ -255,7 +255,7 @@
         </button>
       </div>
     {:else}
-      <p><Spinner /> Reading the file…</p>
+      <p role="status"><Spinner /> Reading the file…</p>
       <div class="actions">
         <button onclick={close}>Cancel</button>
       </div>
