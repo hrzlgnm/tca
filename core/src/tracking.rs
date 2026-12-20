@@ -474,6 +474,9 @@ pub fn book(
             if local.event.class(&written) != EventClass::Public {
                 return Err(ApiError::validation("only public Events can be tracked"));
             }
+            // Read once, here: a CalDAV refresh can change the class while
+            // the Clockodo call runs (the sync path does not take
+            // `refreshing`), so this narrows the window without closing it.
             let overlapping =
                 store.time_entries_overlapping(since.as_second(), until.as_second())?;
             if covered(&overlapping, since.as_second(), until.as_second()) {

@@ -1056,7 +1056,12 @@
     occurrences
       .filter((occurrence) => !hiddenIds.has(occurrence.id.calendarId))
       .filter((occurrence) => !deletingOccurrences.has(key(occurrence)))
-      .map((occurrence) => moved.get(key(occurrence))?.card ?? occurrence),
+      .map((occurrence) => {
+        const preview = moved.get(key(occurrence))?.card
+        // A preview keeps its dragged times but never a stale class: a
+        // refresh can make the Event private while the move is pending.
+        return preview ? { ...preview, class: occurrence.class } : occurrence
+      }),
   )
 
   const hiddenDaySet = $derived(new Set(days.filter((day) => !visibleDaySet.has(day))))
@@ -1598,7 +1603,19 @@
     const entryId = trackedEntryOf(occurrence)
     if (entryId !== null) {
       await tick()
-      const run = runs.find((one) => one.ids.includes(entryId))
+      // The covering entry can sit on a hidden day (a weekend Event reaching
+      // into the week): open the run drawn over this Occurrence instead.
+      const bounds =
+        typeof occurrence.start === 'string' || typeof occurrence.end === 'string'
+          ? null
+          : [Date.parse(occurrence.start.instantUtc), Date.parse(occurrence.end.instantUtc)]
+      const run =
+        runs.find((one) => one.ids.includes(entryId)) ??
+        (bounds
+          ? runs.find((one) =>
+              one.parts.some((part) => part.from < bounds[1] && part.to > bounds[0]),
+            )
+          : undefined)
       if (run) laneOpen = { run, anchor: anchor ?? cardElement(occurrence) ?? document.body }
       else say('Tracked in Clockodo')
       return
