@@ -4082,6 +4082,42 @@ test('picking only the start weekday still sends it', async () => {
   })
 })
 
+test('moving the occurrence shifts the hinted weekdays with it', async () => {
+  const wednesday = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
+    id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },
+    isSeries: true,
+  })
+  serve([wednesday], {
+    get_occurrence: () =>
+      detailOf(wednesday, {
+        recurrence: {
+          kind: 'editable',
+          rule: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
+          summary: 'Weekly',
+          effectiveWeekdays: { all: [3], thisAndFollowing: [3] },
+        },
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Weekly/ })
+  const popover = await openFirst('Weekly')
+  await waitFor(() =>
+    expect(within(popover).getByRole('combobox', { name: 'Repeat' }).textContent).toContain(
+      'Weekly',
+    ),
+  )
+  expect(within(popover).getByText(/All keeps the Series' day \(Wed\)/)).toBeTruthy()
+  // The Day field moves the DTSTART the save resolves from, so the hint
+  // moves with it for both scopes.
+  await fireEvent.input(within(popover).getByLabelText('Day'), {
+    target: { value: '2026-12-17' },
+  })
+  expect(within(popover).getByText(/All keeps the Series' day \(Thu\)/)).toBeTruthy()
+  expect(
+    within(popover).getByText(/This and following uses this occurrence's day \(Thu\)/),
+  ).toBeTruthy()
+})
+
 test('refusing to clear the last weekday is announced as a status', async () => {
   const weekly = timed('Weekly', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z', {
     id: { calendarId: 1, uid: 'Weekly', recurrenceId: '20261216T090000Z' },

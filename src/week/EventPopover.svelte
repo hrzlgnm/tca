@@ -279,9 +279,29 @@
   }
   const weekdayName = (iso: number) => WEEKDAYS.find((weekday) => weekday.iso === iso)?.short ?? ''
   const weekdayNames = (days: number[]) => days.map(weekdayName).join(', ')
-  /** The days each scope resolves an untouched list to, from the core:
-   * absent until a rule it can read is loaded (a replaced custom one). */
-  const effectiveWeekdays = $derived(detail?.recurrence?.effectiveWeekdays ?? null)
+  const shiftWeekday = (iso: number, by: number) => ((((iso - 1 + by) % 7) + 7) % 7) + 1
+  /** How far the Day field moved the Occurrence from where it opened: a
+   * save shifts the Primary (All) or the tail (This and following) by the
+   * same days, so the hinted weekdays move with it. */
+  const pendingDayShift = $derived(
+    (((isoWeekday(day || draft.start.slice(0, 10)) - isoWeekday(draft.start.slice(0, 10))) % 7) +
+      7) %
+      7,
+  )
+  /** The days each scope resolves an untouched list to, from the core,
+   * moved along with a pending Day edit. */
+  const effectiveWeekdays = $derived(
+    detail?.recurrence?.effectiveWeekdays
+      ? {
+          all: detail.recurrence.effectiveWeekdays.all.map((iso) =>
+            shiftWeekday(iso, pendingDayShift),
+          ),
+          thisAndFollowing: detail.recurrence.effectiveWeekdays.thisAndFollowing.map((iso) =>
+            shiftWeekday(iso, pendingDayShift),
+          ),
+        }
+      : null,
+  )
   const REPEAT_UNITS: Record<RepeatFreq, string> = {
     none: 'period',
     custom: 'period',
@@ -1335,7 +1355,9 @@
                   Untouched, the day follows the start: {weekdayName(startWeekday)}.
                 {:else if occurrence.isFirst}
                   Untouched, the day stays the Series' day:
-                  {weekdayNames(effectiveWeekdays?.all ?? [startWeekday])}.
+                  {weekdayNames(
+                    effectiveWeekdays?.all ?? [shiftWeekday(startWeekday, pendingDayShift)],
+                  )}.
                 {:else if effectiveWeekdays}
                   Untouched, All keeps the Series' day ({weekdayNames(effectiveWeekdays.all)}); This
                   and following uses this occurrence's day ({weekdayNames(
@@ -1343,7 +1365,7 @@
                   )}).
                 {:else}
                   Untouched, This and following uses this occurrence's day:
-                  {weekdayName(startWeekday)}.
+                  {weekdayName(shiftWeekday(startWeekday, pendingDayShift))}.
                 {/if}
               </p>
             {/if}
