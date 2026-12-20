@@ -489,8 +489,8 @@ pub struct RecurrenceView {
     pub rule: Option<Recurrence>,
     /// A human sentence for whatever the Primary writes, always present.
     pub summary: String,
-    /// A weekly rule's days, for each Edit scope: what an untouched
-    /// weekday list resolves to when the rule is saved.
+    /// The days a weekly save resolves an untouched weekday list to, for
+    /// each Edit scope; `None` only without a start.
     pub effective_weekdays: Option<EffectiveWeekdays>,
 }
 
@@ -506,13 +506,14 @@ pub enum RecurrenceKind {
     Custom,
 }
 
-/// The days an untouched weekly weekday list resolves to, per Edit scope.
+/// The days a weekly save with no weekday list resolves to, per Edit scope.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectiveWeekdays {
-    /// Scope "all": the Primary's rule days.
+    /// Scope "all": the rule's named weekdays, else the Primary start's day.
     pub all: Vec<u8>,
-    /// Scope "this and following": the days of the Series cut here.
+    /// Scope "this and following": the rule's named weekdays, else this
+    /// Occurrence's day.
     pub this_and_following: Vec<u8>,
 }
 

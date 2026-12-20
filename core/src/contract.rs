@@ -565,7 +565,8 @@ pub struct OccurrenceDetail {
     /// already resolved so the UI does not re-derive the rule.
     pub reminder_plan: Vec<PlannedReminder>,
     /// How the Event repeats: its kind, a summary, the structured rule when
-    /// the editor can represent it, and a weekly rule's days per scope.
+    /// the editor can represent it, and the days a weekly save resolves to
+    /// per scope.
     pub recurrence: RecurrenceView,
     pub meeting_url: Option<String>,
 }

@@ -458,19 +458,20 @@ export interface RecurrenceView {
   rule: Recurrence | null
   /** A human sentence for whatever the Event writes. */
   summary: string
-  /** A weekly rule's days per Edit scope: what an untouched weekday
-   * list resolves to when saved. */
+  /** The days a weekly save resolves an untouched weekday list to, per
+   * Edit scope; null only without a start. */
   effectiveWeekdays: EffectiveWeekdays | null
 }
 
 /** The three shapes a repeat reads as. */
 export type RecurrenceKind = 'none' | 'editable' | 'custom'
 
-/** The days an untouched weekly weekday list resolves to, per Edit scope. */
+/** The days a weekly save with no weekday list resolves to, per Edit scope. */
 export interface EffectiveWeekdays {
-  /** Scope "all": the Primary's rule days. */
+  /** Scope "all": the rule's named weekdays, else the Primary start's day. */
   all: number[]
-  /** Scope "this and following": the days of the Series cut here. */
+  /** Scope "this and following": the rule's named weekdays, else this
+   * Occurrence's day. */
   thisAndFollowing: number[]
 }
 
