@@ -83,7 +83,7 @@ export const previewSubscription = (url: string) =>
 /** Re-checks the URL and saves the Subscription; a blank name keeps the source's. */
 export const addSubscription = (url: string, name: string | null) =>
   invoke<SubscriptionAdded>('add_subscription', { url, name })
-/** Removes a Subscription with its Calendar, Events and local tracking links. */
+/** Removes a Subscription with its Calendar and Events. */
 export const removeSubscription = (calendarId: number) =>
   invoke<null>('remove_subscription', { calendarId })
 /** Retry: queues a refresh; the outcome arrives as `calendarChanged`. */
@@ -208,7 +208,6 @@ export interface Booking {
 /** The Time entry Clockodo stored, billable as it decided. */
 export interface Booked {
   entry: TimeEntryView
-  occurrenceId: OccurrenceId | null
 }
 
 /** These reject with an ApiError. */
@@ -340,7 +339,6 @@ export interface OccurrenceView {
   declined: boolean
   pending: boolean
   conflict: boolean
-  trackedEntryId: number | null
 }
 
 /** Dates are in the Display zone, both ends included, at most 366 days. */

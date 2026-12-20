@@ -84,6 +84,7 @@
     categorySuggestions = [],
     categoryColors = new Map(),
     saveError = '',
+    trackedEntryId = null,
     deletable,
     onsave,
     ondelete,
@@ -105,6 +106,9 @@
     categoryColors?: Map<string, string>
     /** The core's refusal of the last save, shown in this popover. */
     saveError?: string
+    /** The Time entry covering the Occurrence, when one does: the tracked
+     * marker and `c`'s "show entry" both read it. */
+    trackedEntryId?: number | null
     /** Whether the Occurrence may be deleted: its owner knows the Calendar. */
     deletable: boolean
     onsave: (saved: Saved) => void
@@ -1035,9 +1039,7 @@
 
 {#snippet trackButton(run: () => void)}
   <button type="button" class="track" onclick={run}>
-    {occurrence?.trackedEntryId != null
-      ? '✓ Tracked in Clockodo · show entry'
-      : 'Track in Clockodo'}
+    {trackedEntryId != null ? '✓ Tracked in Clockodo · show entry' : 'Track in Clockodo'}
     {#if readOnly}<kbd>c</kbd>{/if}
   </button>
 {/snippet}

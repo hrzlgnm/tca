@@ -38,7 +38,6 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId = 1):
     declined: false,
     pending: false,
     conflict: false,
-    trackedEntryId: null,
   }
 }
 

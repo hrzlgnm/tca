@@ -3,7 +3,16 @@
 
 import { expect, test } from 'vitest'
 import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
-import { clearOfRuns, dayTotals, duration, laneBox, placeRuns, squeezed, untracked } from './lane'
+import {
+  clearOfRuns,
+  coveringEntry,
+  dayTotals,
+  duration,
+  laneBox,
+  placeRuns,
+  squeezed,
+  untracked,
+} from './lane'
 
 const days = [
   '2026-12-14',
@@ -56,7 +65,6 @@ function event(start: string, end: string, more: Partial<OccurrenceView> = {}): 
     declined: false,
     pending: false,
     conflict: false,
-    trackedEntryId: null,
     ...more,
   }
 }
@@ -259,4 +267,58 @@ test('across the hour a fall-back repeats, a run is drawn its real length and la
     'Europe/Berlin',
   )
   expect(spans).toEqual([{ day: 0, start: 2.5, end: 3.25 }])
+})
+
+test('no entries means no covering entry', () => {
+  expect(coveringEntry(event('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z'), [])).toBeNull()
+})
+
+test('one entry covering the whole span is the covering entry', () => {
+  const covered = entry('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z')
+  expect(coveringEntry(event('2026-12-14T08:15:00Z', '2026-12-14T08:45:00Z'), [covered])).toBe(
+    covered.id,
+  )
+})
+
+test('a partial cover is not fully covered', () => {
+  const half = entry('2026-12-14T08:00:00Z', '2026-12-14T08:30:00Z')
+  expect(coveringEntry(event('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z'), [half])).toBeNull()
+})
+
+test('several entries covering together answer the one covering the start', () => {
+  const first = entry('2026-12-14T08:00:00Z', '2026-12-14T08:30:00Z')
+  const second = entry('2026-12-14T08:30:00Z', '2026-12-14T09:00:00Z')
+  expect(
+    coveringEntry(event('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z'), [second, first]),
+  ).toBe(first.id)
+})
+
+test('entries outside the span do not cover it', () => {
+  const before = entry('2026-12-14T07:00:00Z', '2026-12-14T08:00:00Z')
+  const after = entry('2026-12-14T09:00:00Z', '2026-12-14T10:00:00Z')
+  expect(
+    coveringEntry(event('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z'), [before, after]),
+  ).toBeNull()
+})
+
+test('several entries covering the start answer the same one in any order', () => {
+  const wide = entry('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z')
+  const narrow = entry('2026-12-14T08:00:00Z', '2026-12-14T08:30:00Z')
+  const span = event('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z')
+  const answer = coveringEntry(span, [wide, narrow])
+  expect(coveringEntry(span, [narrow, wide])).toBe(answer)
+})
+
+test('an all-day or declined Occurrence is never covered', () => {
+  const covered = entry('2026-12-14T00:00:00Z', '2026-12-15T00:00:00Z')
+  expect(
+    coveringEntry(event('2026-12-14T00:00:00Z', '2026-12-14T01:00:00Z', { allDay: true }), [
+      covered,
+    ]),
+  ).toBeNull()
+  expect(
+    coveringEntry(event('2026-12-14T00:00:00Z', '2026-12-14T01:00:00Z', { declined: true }), [
+      covered,
+    ]),
+  ).toBeNull()
 })

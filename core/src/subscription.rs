@@ -251,8 +251,8 @@ impl Subscriptions {
         })
     }
 
-    /// Removes a Subscription with its Calendar, Events and local tracking
-    /// links. Booked Time entries stay in the Time tracker.
+    /// Removes a Subscription with its Calendar and Events. Booked Time
+    /// entries stay in the Time tracker.
     pub fn remove(
         &self,
         store: &Mutex<Store>,

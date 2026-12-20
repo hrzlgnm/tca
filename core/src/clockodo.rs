@@ -1068,10 +1068,9 @@ pub struct TimeTracker {
     pub(crate) api: Api,
     /// Held for a whole refresh, request and write: refreshes run one at a
     /// time, so the one written last also read Clockodo last.
-    /// Also held for a whole booking or deletion, to link: one
-    /// Occurrence can't be booked twice by two quick requests, and a refresh
-    /// read before a booking can't write over it (dropping its entry, and
-    /// with it the Occurrence's link).
+    /// Also held for a whole booking or deletion: one span can't be booked
+    /// twice by two quick requests, and a refresh read before a booking
+    /// can't write over it (dropping its entry).
     pub(crate) refreshing: Mutex<()>,
     /// The picker lists last fetched, keyed by the Clockodo user they were
     /// fetched for (#127): the booking dialog reads these without a refetch,

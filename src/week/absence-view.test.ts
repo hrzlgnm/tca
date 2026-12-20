@@ -44,7 +44,6 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     declined: false,
     pending: false,
     conflict: false,
-    trackedEntryId: null,
   }
 }
 

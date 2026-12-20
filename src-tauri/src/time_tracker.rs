@@ -451,8 +451,8 @@ pub async fn book_tracking(
 }
 
 /// Replaces a Time entry's fields (#126 editing): awaited, with the
-/// same lost-answer resync as booking. No Occurrence link, Tracking
-/// mapping or last-used choice is written.
+/// same lost-answer resync as booking. No Tracking mapping or last-used
+/// choice is written.
 #[tauri::command]
 pub async fn update_time_entry(
     app: AppHandle,

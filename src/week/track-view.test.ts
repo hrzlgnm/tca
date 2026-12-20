@@ -51,7 +51,6 @@ function timed(title: string, startUtc: string, endUtc: string): OccurrenceView 
     declined: false,
     pending: false,
     conflict: false,
-    trackedEntryId: null,
   }
 }
 
@@ -215,7 +214,7 @@ function serve(served: Served) {
           const apply = () => {
             const target = live.find((one) => one.id === edit.entryId)
             if (target) Object.assign(target, { start: edit.start, end: edit.end, text: edit.text })
-            return { ...booked, occurrenceId: null }
+            return booked
           }
           return served.updateGate ? served.updateGate.then(apply) : apply()
         }
@@ -432,7 +431,7 @@ const lastUsed = {
   billable: true,
 }
 
-const manualBooked = { ...booked, occurrenceId: null }
+const manualBooked = { ...booked }
 
 test('selecting a Customer applies its saved Project and Service defaults before confirmation', async () => {
   const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
@@ -1102,7 +1101,7 @@ test('a booking in flight is drawn at once, marked, and replaced by Clockodo’s
   }
   const served: Served = {
     tracker: ada,
-    booked: { entry, occurrenceId: null },
+    booked: { entry },
     lastUsed,
     bookGate: new Promise<void>((resolve) => (releaseBook = resolve)),
   }
@@ -1155,7 +1154,7 @@ test('a range that already lists the booking draws it once, not beside its proje
   const served: Served = {
     tracker: ada,
     lastUsed,
-    booked: { entry, occurrenceId: null },
+    booked: { entry },
     // Clockodo created it, but the answer is still on its way: a range read
     // already lists the real entry.
     landedBeforeAnswer: entry,
@@ -1213,7 +1212,7 @@ test('a pre-existing overlapping entry does not swallow the in-flight projection
     tracker: ada,
     entries: [existing],
     lastUsed,
-    booked: { entry, occurrenceId: null },
+    booked: { entry },
     bookGate: new Promise<void>((resolve) => (releaseBook = resolve)),
   }
   const calls = serve(served)
@@ -1256,7 +1255,7 @@ test("another operation's landing is not this booking's confirmation (#241 revie
   const served: Served = {
     tracker: ada,
     lastUsed,
-    booked: { entry, occurrenceId: null },
+    booked: { entry },
     bookGates: [
       new Promise<void>((resolve) => (releaseA = resolve)),
       new Promise<void>((resolve) => (releaseB = resolve)),
@@ -2532,7 +2531,6 @@ test('a deselected remembered service is replaced by the singleton, keeping the 
 test('a tracked Event shows its check and c opens its entry instead of booking twice', async () => {
   const planning = {
     ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
-    trackedEntryId: 1,
   }
   const calls = serve({
     tracker: ada,
@@ -2555,7 +2553,6 @@ test('c on a tracked Event does nothing in the Calendar view (#134)', async () =
   localStorage.setItem('tca.weekView', 'calendar')
   const planning = {
     ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
-    trackedEntryId: 1,
   }
   serve({
     tracker: ada,
@@ -2569,6 +2566,21 @@ test('c on a tracked Event does nothing in the Calendar view (#134)', async () =
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('a partially covered Event still offers booking, not the entry', async () => {
+  serve({
+    tracker: ada,
+    occurrences: [timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')],
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T10:30:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const card = await screen.findByRole('article', { name: /Planning/ })
+  expect(within(card).queryByTitle('Tracked in Clockodo')).toBeNull()
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  expect(await screen.findByRole('dialog', { name: /Track “Planning”/ })).toBeTruthy()
 })
 
 test('an unconfirmed booking keeps the confirm line and can’t be booked again from it', async () => {
@@ -2600,7 +2612,6 @@ test('an unconfirmed booking keeps the confirm line and can’t be booked again 
 test('show entry in the Event popover closes it and opens the entry', async () => {
   const planning = {
     ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
-    trackedEntryId: 1,
   }
   serve({
     tracker: ada,

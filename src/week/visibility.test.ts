@@ -55,7 +55,6 @@ function timed(title: string, startUtc: string, endUtc: string, calendarId: numb
     declined: false,
     pending: false,
     conflict: false,
-    trackedEntryId: null,
   } satisfies OccurrenceView
 }
 

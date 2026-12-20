@@ -110,6 +110,7 @@
   import {
     LANE_SHARE,
     clearOfRuns,
+    coveringEntry,
     dayTotals,
     duration,
     laneBox,
@@ -1065,6 +1066,15 @@
         }),
   )
   const cards = $derived(placeTimed([...shown, ...ghosts], visibleDays, zone))
+  /** The Time entry covering each card's span, keyed like the cards: the
+   * ✓, `c` and the booking offer all read this one derivation. */
+  const trackedByKey = $derived(
+    new Map(
+      cards.map((card) => [key(card.occurrence), coveringEntry(card.occurrence, shownTimeEntries)]),
+    ),
+  )
+  const trackedEntryOf = (occurrence: OccurrenceView): number | null =>
+    trackedByKey.get(key(occurrence)) ?? null
   // The lane: in the combined view only on days with Time entries, which
   // squeeze their Events; in the Time entries view on every day (#134).
   const runs = $derived(
@@ -1161,7 +1171,6 @@
       declined: false,
       pending: true,
       conflict: false,
-      trackedEntryId: null,
     }
   }
 
@@ -1555,7 +1564,7 @@
     !tracker.needsLogin &&
     !occurrence.allDay &&
     !isGhost(occurrence) &&
-    (occurrence.trackedEntryId !== null || !absenceBlocks(occurrence))
+    (trackedEntryOf(occurrence) !== null || !absenceBlocks(occurrence))
 
   /** Opens the booking dialog, or the entry an already tracked
    * Occurrence went into instead of booking twice. `anchor` is the
@@ -1565,7 +1574,7 @@
     if (!trackable(occurrence)) return
     if (view !== 'entries') select(occurrence)
     closePopover()
-    const entryId = occurrence.trackedEntryId
+    const entryId = trackedEntryOf(occurrence)
     if (entryId !== null) {
       await tick()
       const run = runs.find((one) => one.ids.includes(entryId))
@@ -1746,7 +1755,7 @@
         card.day === span.day &&
         card.start < span.end &&
         card.end > span.start &&
-        card.occurrence.trackedEntryId === null &&
+        trackedEntryOf(card.occurrence) === null &&
         trackable(card.occurrence),
     )?.occurrence
   }
@@ -3055,7 +3064,7 @@
       ? [
           {
             label:
-              selected.trackedEntryId !== null
+              trackedEntryOf(selected) !== null
                 ? `Show the Time entry of “${selected.title}”`
                 : `Track “${selected.title}” in Clockodo`,
             shortcut: keyPress('c'),
@@ -4056,7 +4065,7 @@
                   <div class="t">
                     {@render categoryDots(card.occurrence.categories)}
                     {@render classBadge(card.occurrence.class)}
-                    {#if card.occurrence.trackedEntryId !== null}<span
+                    {#if trackedEntryOf(card.occurrence) !== null}<span
                         class="check"
                         title="Tracked in Clockodo"
                       >
@@ -4244,7 +4253,7 @@
         <kbd>Enter</kbd> edit <kbd>Del</kbd> delete
       {/if}
       {#if trackable(selected)}
-        <kbd>c</kbd> {selected.trackedEntryId !== null ? 'Time entry' : 'track'}
+        <kbd>c</kbd> {trackedEntryOf(selected) !== null ? 'Time entry' : 'track'}
       {/if}
       <kbd>Esc</kbd> deselect
     </p>
@@ -4340,6 +4349,7 @@
         {categorySuggestions}
         categoryColors={categoryColorOf}
         saveError={saveError ?? ''}
+        trackedEntryId={editing.occurrence ? trackedEntryOf(editing.occurrence) : null}
         deletable={editing.occurrence ? deletable(editing.occurrence) : false}
         onsave={saveEdit}
         ondelete={() => editing?.occurrence && remove(editing.occurrence)}

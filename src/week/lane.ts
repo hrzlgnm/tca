@@ -116,6 +116,33 @@ function planned(occurrence: OccurrenceView): Span | null {
   return [Date.parse(start.instantUtc), Date.parse(end.instantUtc)]
 }
 
+/** The id of the Time entry that covers `occurrence`'s planned span, or
+ * `null` when the lane's entries do not fully cover it. Several entries
+ * may cover together: the answer is then the one covering its start.
+ * An All-day or declined Occurrence is never covered. */
+export function coveringEntry(occurrence: OccurrenceView, entries: TimeEntryView[]): number | null {
+  const span = planned(occurrence)
+  if (!span) return null
+  const [start, end] = span
+  const spans = entries
+    .map((entry) => {
+      const [from, to] = entrySpan(entry)
+      return { id: entry.id, from, to }
+    })
+    // Sorted by start, then id: several entries covering together always
+    // answer the same one.
+    .sort((a, b) => a.from - b.from || a.id - b.id)
+  const covering = spans.find(({ from, to }) => from <= start && start < to)
+  if (!covering) return null
+  let reached = start
+  for (const { from, to } of spans) {
+    if (from > reached) return null
+    reached = Math.max(reached, to)
+    if (reached >= end) return covering.id
+  }
+  return null
+}
+
 /** The lane's runs: each entry cut at midnight, back-to-back pieces of
  * one kind on one day merged. */
 export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: string): LaneRun[] {

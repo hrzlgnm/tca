@@ -540,7 +540,7 @@ fn a_preference_save_cannot_commit_after_reconnecting_as_the_same_login() {
 }
 
 #[test]
-fn booking_an_event_posts_one_entry_and_marks_the_occurrence_tracked() {
+fn booking_an_event_posts_one_entry_and_caches_it() {
     let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
 
     let booked = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
@@ -599,28 +599,19 @@ fn booking_an_event_posts_one_entry_and_marks_the_occurrence_tracked() {
                 "subprojectId": Value::Null,
                 "serviceId": 5,
             },
-            "occurrenceId": json_of(standup(f.cal)),
         })
     );
 
-    // The entry is in the lane and the Occurrence knows it, before any
-    // refresh.
+    // The entry is in the lane before any refresh: the tracked marker is
+    // derived from it, not stored.
     let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
-    assert_eq!(
-        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
-        900
-    );
     assert_eq!(range["timeEntries"][0]["id"], 900);
-    // Only that Occurrence: its namesake two days on is not tracked.
-    assert_eq!(
-        occurrence(&range, "Standup", "2026-12-16")["trackedEntryId"],
-        Value::Null
-    );
 }
 
 /// Booking with no Occurrence involved (#126): the entry posts the same
-/// way, lands in the lane, links to nothing and marks no Event — and the
-/// choice becomes the last-used one a manual booking starts from.
+/// way, lands in the lane, writes no Tracking mapping and no Event
+/// relation — and the choice becomes the last-used one a manual booking
+/// starts from.
 #[test]
 fn booking_without_an_event_posts_an_unlinked_entry_and_remembers_the_choice() {
     let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
@@ -640,17 +631,12 @@ fn booking_without_an_event_posts_an_unlinked_entry_and_remembers_the_choice() {
         zone: "UTC".into(),
     };
     let booked = tracking::book(&f.tracker, &f.store, &manual).unwrap();
-    assert_eq!(booked.occurrence_id, None);
     assert_eq!(booked.entry.id, 900);
 
-    // The entry is in the lane; no Event is marked tracked, and no
-    // Tracking mapping was stored for one.
+    // The entry is in the lane; no Tracking mapping was stored for an
+    // Event.
     let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
     assert_eq!(range["timeEntries"][0]["id"], 900);
-    assert_eq!(
-        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
-        Value::Null
-    );
     assert_eq!(
         tracking::suggestion(&f.store.lock().unwrap(), &standup(f.cal)).unwrap(),
         None
@@ -795,6 +781,32 @@ fn seed_entry(f: &Fixture, id: i64, since: &str, until: &str) -> TimeEntrySnapsh
     snapshot(&entry)
 }
 
+/// Caches `spans` as the lane's Time entries, as a refresh would have.
+fn cache_entries(f: &Fixture, spans: &[(i64, &str, &str)]) {
+    let entries: Vec<StoredTimeEntry> = spans
+        .iter()
+        .map(|&(id, since, until)| StoredTimeEntry {
+            id,
+            since: since.parse::<Timestamp>().unwrap().as_second(),
+            until: until.parse::<Timestamp>().unwrap().as_second(),
+            customer: "Acme".into(),
+            project: Some("tca".into()),
+            service: "Meetings".into(),
+            text: Some("Standup".into()),
+            billable: false,
+            customer_id: Some(1),
+            project_id: Some(10),
+            subproject_id: None,
+            service_id: Some(5),
+        })
+        .collect();
+    f.store
+        .lock()
+        .unwrap()
+        .replace_time_entries(i64::MIN..i64::MAX, &entries)
+        .unwrap();
+}
+
 fn snapshot(entry: &StoredTimeEntry) -> TimeEntrySnapshot {
     let utc = |seconds: i64| {
         Timestamp::from_second(seconds)
@@ -818,9 +830,8 @@ fn snapshot(entry: &StoredTimeEntry) -> TimeEntrySnapshot {
     }
 }
 
-/// Editing an entry writes only its fields: the Event keeps its marker
-/// and its Tracking mapping, and the last-used choice does not move
-/// (#126 editing layer).
+/// Editing an entry writes only its fields: the Event keeps its Tracking
+/// mapping, and the last-used choice does not move (#126 editing layer).
 #[test]
 fn editing_a_time_entry_updates_only_its_fields() {
     let picker_lists: Vec<(&str, &str)> = PICKERS[..4].to_vec();
@@ -854,12 +865,8 @@ fn editing_a_time_entry_updates_only_its_fields() {
     assert_eq!(entry["start"], "2026-12-14T09:00:00Z");
     assert_eq!(entry["customerId"], 1);
     assert_eq!(entry["billable"], false);
-    // The Event stays tracked, its mapping still suggests the booked
-    // choice, and the last-used choice is the booking's, not the edit's.
-    assert_eq!(
-        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
-        900
-    );
+    // The mapping still suggests the booked choice, and the last-used
+    // choice is the booking's, not the edit's.
     let suggested = tracking::suggestion(
         &f.store.lock().unwrap(),
         &OccurrenceId {
@@ -1004,9 +1011,10 @@ fn a_stale_read_does_not_reconcile_into_a_reconnected_users_cache() {
     assert!(!cached[0].billable);
 }
 
-/// Deleting an entry removes it from the lane and its Event's marker.
+/// Deleting an entry removes it from the lane; the tracked marker is
+/// derived from the lane, so nothing else is left behind.
 #[test]
-fn deleting_a_time_entry_removes_it_and_the_marker() {
+fn deleting_a_time_entry_removes_it() {
     let f = fixture(
         [
             PICKERS.to_vec(),
@@ -1019,10 +1027,6 @@ fn deleting_a_time_entry_removes_it_and_the_marker() {
     tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
     let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
     assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
-    assert_eq!(
-        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
-        Value::Null
-    );
 }
 
 /// A DELETE whose answer is lost resyncs by fetching the entry by id:
@@ -1046,10 +1050,7 @@ fn a_lost_delete_answer_resyncs_against_clockodo() {
     tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
     tracking::delete_time_entry(&f.tracker, &f.store, 900, "UTC").unwrap();
     let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
-    assert_eq!(
-        occurrence(&range, "Standup", "2026-12-14")["trackedEntryId"],
-        Value::Null
-    );
+    assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
 }
 
 const ME_ROLLING: &str =
@@ -1135,11 +1136,6 @@ fn error_of(err: contract::ApiError) -> (ErrorKind, String) {
     (err.kind, err.message)
 }
 
-fn tracked_entry(f: &Fixture, title: &str, date: &str) -> Value {
-    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
-    occurrence(&range, title, date)["trackedEntryId"].clone()
-}
-
 #[test]
 fn a_tracked_occurrence_is_not_booked_twice() {
     let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
@@ -1156,6 +1152,40 @@ fn a_tracked_occurrence_is_not_booked_twice() {
             .recv_timeout(std::time::Duration::from_millis(200))
             .is_err()
     );
+}
+
+/// Several entries together cover the whole span: still refused, and the
+/// refusal names the time, not the Event.
+#[test]
+fn a_fully_covered_span_is_refused_even_when_several_entries_cover_it() {
+    let f = fixture(vec![]);
+    cache_entries(
+        &f,
+        &[
+            (1, "2026-12-14T08:00:00Z", "2026-12-14T08:10:00Z"),
+            (2, "2026-12-14T08:10:00Z", "2026-12-14T08:15:00Z"),
+        ],
+    );
+
+    let err = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::DoubleBooking);
+    assert!(err.message.contains("08:00"), "{}", err.message);
+    assert!(
+        f.requests
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err(),
+        "Clockodo was asked about a covered span"
+    );
+}
+
+/// A gap the entries leave open can still be booked.
+#[test]
+fn a_partially_covered_span_still_books() {
+    let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
+    cache_entries(&f, &[(1, "2026-12-14T08:00:00Z", "2026-12-14T08:10:00Z")]);
+
+    let booked = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
+    assert_eq!(booked.entry.id, 900);
 }
 
 /// The Standup as a daily Series of two: the same Primary, now repeating.
@@ -1202,7 +1232,7 @@ fn booking_of(occurrence: OccurrenceId, start: &str, end: &str) -> Booking {
 }
 
 #[test]
-fn a_tracked_one_off_that_gains_a_recurrence_rule_keeps_its_time_entry_on_the_primary_only() {
+fn a_booked_span_stays_covered_when_a_one_off_gains_a_recurrence_rule() {
     let f = fixture(
         [
             PICKERS.to_vec(),
@@ -1216,8 +1246,7 @@ fn a_tracked_one_off_that_gains_a_recurrence_rule_keeps_its_time_entry_on_the_pr
 
     replace_event(&f, "/dav/calendars/me/work/standup.ics", STANDUP_DAILY);
 
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), json!(900));
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-15"), Value::Null);
+    // The entry covers the same time whatever the recurrence identity is now.
     let primary = occurrence_id(&f, "Standup", "2026-12-14");
     assert!(primary.recurrence_id.is_some());
     let err = tracking::book(
@@ -1227,7 +1256,7 @@ fn a_tracked_one_off_that_gains_a_recurrence_rule_keeps_its_time_entry_on_the_pr
     )
     .unwrap_err();
     assert_eq!(err.kind, ErrorKind::DoubleBooking);
-    // The next day is its own Occurrence, still free to book.
+    // The next day is its own span, still free to book.
     let next = occurrence_id(&f, "Standup", "2026-12-15");
     tracking::book(
         &f.tracker,
@@ -1235,12 +1264,10 @@ fn a_tracked_one_off_that_gains_a_recurrence_rule_keeps_its_time_entry_on_the_pr
         &booking_of(next, "2026-12-15T08:00:00Z", "2026-12-15T08:15:00Z"),
     )
     .unwrap();
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-15"), json!(901));
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), json!(900));
 }
 
 #[test]
-fn a_tracked_primary_that_loses_its_recurrence_rule_keeps_its_time_entry() {
+fn a_booked_span_stays_covered_when_a_series_loses_its_recurrence_rule() {
     let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
     let primary = occurrence_id(&f, "Weekly", "2026-12-15");
     tracking::book(
@@ -1252,7 +1279,6 @@ fn a_tracked_primary_that_loses_its_recurrence_rule_keeps_its_time_entry() {
 
     replace_event(&f, "/dav/calendars/me/work/weekly.ics", SERIES_UNREPEATED);
 
-    assert_eq!(tracked_entry(&f, "Weekly", "2026-12-15"), json!(900));
     let one_off = occurrence_id(&f, "Weekly", "2026-12-15");
     assert_eq!(one_off.recurrence_id, None);
     let err = tracking::book(
@@ -1265,7 +1291,7 @@ fn a_tracked_primary_that_loses_its_recurrence_rule_keeps_its_time_entry() {
 }
 
 #[test]
-fn a_later_occurrences_time_entry_does_not_move_to_the_primary_when_the_recurrence_rule_goes() {
+fn a_later_occurrences_entry_does_not_cover_the_primary_when_the_recurrence_rule_goes() {
     let f = fixture(
         [
             PICKERS.to_vec(),
@@ -1288,7 +1314,7 @@ fn a_later_occurrences_time_entry_does_not_move_to_the_primary_when_the_recurren
 
     replace_event(&f, "/dav/calendars/me/work/weekly.ics", SERIES_UNREPEATED);
 
-    assert_eq!(tracked_entry(&f, "Weekly", "2026-12-15"), Value::Null);
+    // Dec 22's entry does not cover Dec 15: booking there still works.
     let one_off = occurrence_id(&f, "Weekly", "2026-12-15");
     tracking::book(
         &f.tracker,
@@ -1296,7 +1322,6 @@ fn a_later_occurrences_time_entry_does_not_move_to_the_primary_when_the_recurren
         &booking_of(one_off, "2026-12-15T10:00:00Z", "2026-12-15T11:00:00Z"),
     )
     .unwrap();
-    assert_eq!(tracked_entry(&f, "Weekly", "2026-12-15"), json!(901));
 }
 
 #[test]
@@ -1371,8 +1396,6 @@ fn a_booking_becomes_the_mapping_suggested_by_series_first_then_by_title() {
         (suggested.customer.as_str(), suggested.service.as_str()),
         ("Globex", "Development")
     );
-    // Only the booked Occurrence is tracked.
-    assert_eq!(tracked_entry(&f, "Weekly", "2026-12-15"), 901);
 }
 
 #[test]
@@ -1398,7 +1421,6 @@ fn a_choice_clockodo_no_longer_offers_is_stale_and_not_posted() {
             .recv_timeout(std::time::Duration::from_millis(200))
             .is_err()
     );
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
 }
 
 #[test]
@@ -1426,7 +1448,6 @@ fn a_service_deselected_at_project_level_is_stale_and_not_posted() {
             .recv_timeout(std::time::Duration::from_millis(200))
             .is_err()
     );
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
 }
 
 #[test]
@@ -1442,7 +1463,6 @@ fn clockodo_refusing_a_booking_says_why_and_tracks_nothing() {
         message,
         "The entry is in a period which has been locked for you."
     );
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
     // Nothing is remembered from a refused booking.
     assert_eq!(
         tracking::suggestion(&f.store.lock().unwrap(), &standup(f.cal)).unwrap(),
@@ -1480,7 +1500,8 @@ fn a_lost_answer_is_checked_by_reading_the_span_back_never_by_posting_again() {
             .unwrap()
             .starts_with("GET /api/v2/entries?")
     );
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), 900);
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    assert_eq!(range["timeEntries"][0]["id"], 900);
 }
 
 #[test]
@@ -1490,7 +1511,6 @@ fn a_lost_answer_with_no_entry_in_the_span_books_nothing() {
     let (kind, _) =
         error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
     assert_eq!(kind, ErrorKind::Network);
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
 }
 
 #[test]
@@ -1500,11 +1520,10 @@ fn a_lost_answer_that_cant_be_checked_is_uncertain() {
     let (kind, _) =
         error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
     assert_eq!(kind, ErrorKind::BookingUncertain);
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
 }
 
 #[test]
-fn an_entry_deleted_in_clockodo_untracks_its_occurrence_on_the_next_refresh() {
+fn an_entry_deleted_in_clockodo_leaves_the_lane_on_the_next_refresh() {
     let f = fixture(
         [
             PICKERS.to_vec(),
@@ -1518,9 +1537,12 @@ fn an_entry_deleted_in_clockodo_untracks_its_occurrence_on_the_next_refresh() {
     );
     tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
 
-    let week = contract::range_window("2026-12-14", "2026-12-20", "Europe/Berlin").unwrap();
-    f.tracker.refresh(&f.store, week.start, week.end).unwrap();
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
+    let window = contract::range_window("2026-12-14", "2026-12-20", "Europe/Berlin").unwrap();
+    f.tracker
+        .refresh(&f.store, window.start, window.end)
+        .unwrap();
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    assert_eq!(range["timeEntries"].as_array().unwrap().len(), 0);
 }
 
 #[test]
@@ -1539,7 +1561,6 @@ fn a_lost_answer_never_takes_an_entry_that_was_there_before_the_post() {
     let (kind, _) =
         error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
     assert_eq!(kind, ErrorKind::Network);
-    assert_eq!(tracked_entry(&f, "Standup", "2026-12-14"), Value::Null);
 }
 
 // ── Absences (#128) ────────────────────────────────────────────────────
