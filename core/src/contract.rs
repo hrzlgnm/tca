@@ -1307,8 +1307,8 @@ impl ReminderSource {
                 &reminder.trigger_at,
                 self.delivered_snooze_in(calendar, reminder),
             ) {
-                Ok(Some(replaced)) => settled.replaced.push((calendar, replaced)),
-                Ok(None) => {}
+                Ok(Marked::Fired(replaced)) => settled.replaced.push((calendar, replaced)),
+                Ok(Marked::Kept) => {}
                 Err(err) => {
                     // Left half-recorded, the Reminder would be held back
                     // without ever having been shown.
@@ -1397,8 +1397,15 @@ pub fn mark_reminder_fired(
     .map(|_| ())
 }
 
+/// What [`mark_fired_in`] did to one Calendar's copy.
+enum Marked {
+    /// A newer Snooze or Dismiss is there and stays.
+    Kept,
+    /// Recorded as fired, replacing this action, if any.
+    Fired(Option<StoredReminderAction>),
+}
+
 /// Records one Calendar's copy as fired unless a newer decision is there.
-/// `Some` when it recorded, holding the action it replaced, if any.
 fn mark_fired_in(
     store: &Store,
     calendar: CalendarId,
@@ -1406,7 +1413,7 @@ fn mark_fired_in(
     recurrence_id: Option<&str>,
     trigger_at: &str,
     delivered_snooze: Option<i64>,
-) -> Result<Option<Option<StoredReminderAction>>, ApiError> {
+) -> Result<Marked, ApiError> {
     let trigger: Timestamp = trigger_at
         .parse()
         .map_err(|err| ApiError::validation(format!("bad trigger instant: {err}")))?;
@@ -1420,7 +1427,7 @@ fn mark_fired_in(
             _ => false,
         };
         if newer {
-            return Ok(None);
+            return Ok(Marked::Kept);
         }
     }
     store.set_reminder_action(
@@ -1431,7 +1438,7 @@ fn mark_fired_in(
         "fired",
         None,
     )?;
-    Ok(Some(before))
+    Ok(Marked::Fired(before))
 }
 
 /// The records one [`ReminderSource::settle`] made, so a notification

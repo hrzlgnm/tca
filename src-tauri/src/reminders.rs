@@ -270,6 +270,18 @@ fn failed(reminder: &ReminderView, source: &contract::ReminderSource) -> Option<
     })
 }
 
+/// Undoes the record of a Reminder whose notification failed to show, so
+/// the retry plans it again. If even that fails, the Reminder stays held
+/// back as shown, so say so.
+fn undo_settle(store: &Store, reminder: &ReminderView, settled: &contract::Settled) {
+    if let Err(err) = settled.undo(store) {
+        eprintln!(
+            "tca: Reminder {} at {} stays recorded as shown though it never showed: {}",
+            reminder.uid, reminder.trigger_at, err.message
+        );
+    }
+}
+
 /// Whether a Reminder's Calendar may still surface it: one gone, disabled
 /// or removed since the snapshot must not. Hidden is view-only and still
 /// reminds (ADR 0007).
@@ -404,8 +416,8 @@ fn plan(
                 runtime.forget_summary(id);
                 if let Ok(store) = accounts.store.as_ref() {
                     let store = lock(store);
-                    for receipt in &settled {
-                        let _ = receipt.undo(&store);
+                    for (reminder, receipt) in listed.iter().zip(&settled) {
+                        undo_settle(&store, reminder, receipt);
                     }
                 }
                 unsettled.extend(
@@ -487,7 +499,7 @@ fn plan(
             builder = builder.body(body);
         }
         if builder.show().is_err() {
-            let _ = settled.undo(&store);
+            undo_settle(&store, reminder, &settled);
             unsettled.extend(failed(reminder, &source));
         }
     }
