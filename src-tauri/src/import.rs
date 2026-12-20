@@ -11,12 +11,13 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::Mutex,
 };
 
 use tauri::{AppHandle, Emitter, Manager, State};
 use tca_core::{
     contract::{self, ApiError, ErrorKind, ImportPreview, ImportReport, events},
+    mutex::lock,
     store::CalendarId,
 };
 
@@ -47,16 +48,10 @@ pub struct IcsQueue {
 }
 
 impl IcsQueue {
-    fn lock(&self) -> MutexGuard<'_, Vec<Waiting>> {
-        self.waiting
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     /// Queues one file unless the same path still waits. Returns whether it
     /// was queued.
     fn push(&self, path: Option<PathBuf>, file: OpenedIcs) -> bool {
-        let mut waiting = self.lock();
+        let mut waiting = lock(&self.waiting);
         if let Some(path) = &path
             && waiting
                 .iter()
@@ -70,7 +65,7 @@ impl IcsQueue {
 
     /// Every waiting file, oldest first, leaving the queue empty.
     fn take(&self) -> Vec<OpenedIcs> {
-        let mut waiting = self.lock();
+        let mut waiting = lock(&self.waiting);
         std::mem::take(&mut *waiting)
             .into_iter()
             .map(|entry| entry.file)

@@ -35,6 +35,7 @@ use crate::{
     dav::{self, DavError, Login},
     ical::{EditError, EventResource, SplitError, is_task_only},
     intent::{Intent, SplitPhase},
+    mutex::lock,
     pending,
     store::{
         AccountId, CalendarId, ChangeId, ChangeState, PendingChange, PushClaim, Store, StoreError,
@@ -3136,18 +3137,10 @@ pub(crate) fn exclusive<T>(
 ) -> T {
     let calendar_lock = lock(store).calendar_sync_lock(calendar);
     let waiting = std::time::Instant::now();
-    let _turn = calendar_lock
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _turn = lock(&calendar_lock);
     let waited =
         jiff::SignedDuration::try_from(waiting.elapsed()).unwrap_or(jiff::SignedDuration::MAX);
     work(now.checked_add(waited).unwrap_or(Timestamp::MAX))
-}
-
-fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
-    store
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// The Store, locked for one of a sync's writes, unless the Calendar was

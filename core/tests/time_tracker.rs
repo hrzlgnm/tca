@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use keyring_core::{CredentialStore, mock};
 use tca_core::clockodo::{TimeTracker, TrackerError};
+use tca_core::mutex::lock;
 use tca_core::store::Store;
 use url::Url;
 
@@ -81,10 +82,6 @@ fn setup(
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
     let tracker = TimeTracker::new(Some(Arc::clone(&keyring)), base, APP_ID);
     (tracker, keyring, dir, Mutex::new(store))
-}
-
-fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
-    store.lock().unwrap()
 }
 
 /// Secrets are filed under the effective app identifier: a key stored for

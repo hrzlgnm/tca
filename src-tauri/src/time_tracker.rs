@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
 use tca_core::{
     clockodo::{Pickers, Refresh, TrackerError},
     contract::{self, AbsenceView, ApiError, ErrorKind, TimeCustomerColorView, events},
+    mutex::lock,
     store::StoredTimeTracker,
     tracking::{
         self, AbsenceBooking, Booked, Booking, Choice, CustomerBookingPreference, EntryEdit,
@@ -368,7 +369,7 @@ pub async fn get_time_customer_colors(
     accounts: Shared<'_>,
 ) -> Result<Vec<TimeCustomerColorView>, ApiError> {
     tracking(&app, &accounts, |a| {
-        contract::get_time_customer_colors(&store_of(a)?.lock().unwrap_or_else(|p| p.into_inner()))
+        contract::get_time_customer_colors(&lock(store_of(a)?))
     })
     .await
 }
@@ -382,11 +383,7 @@ pub async fn set_time_customer_color(
     color_code: Option<i64>,
 ) -> Result<(), ApiError> {
     tracking(&app, &accounts, move |a| {
-        contract::set_time_customer_color(
-            &store_of(a)?.lock().unwrap_or_else(|p| p.into_inner()),
-            customer_id,
-            color_code,
-        )
+        contract::set_time_customer_color(&lock(store_of(a)?), customer_id, color_code)
     })
     .await?;
     let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
@@ -402,10 +399,7 @@ pub async fn get_tracking_suggestion(
     category: String,
 ) -> Result<Option<Suggestion>, ApiError> {
     tracking(&app, &accounts, move |a| {
-        tracking::suggestion(
-            &store_of(a)?.lock().unwrap_or_else(|p| p.into_inner()),
-            &category,
-        )
+        tracking::suggestion(&lock(store_of(a)?), &category)
     })
     .await
 }
@@ -419,7 +413,7 @@ pub async fn get_last_used_choice(
     accounts: Shared<'_>,
 ) -> Result<Option<Choice>, ApiError> {
     tracking(&app, &accounts, |a| {
-        tracking::last_used_choice(&store_of(a)?.lock().unwrap_or_else(|p| p.into_inner()))
+        tracking::last_used_choice(&lock(store_of(a)?))
     })
     .await
 }

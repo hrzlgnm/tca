@@ -7,7 +7,7 @@
 //! Tracking mappings live in the local store only, and the tracked marker
 //! is derived from the lane's Time entries, never stored (ADR 0019).
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ use crate::{
         absence_blocks_work, absence_type_label, allows_sick_note, is_hour_based,
     },
     contract::{self, AbsenceView, ApiError, ErrorKind, TimeEntrySnapshot, TimeEntryView},
+    mutex::lock,
     store::{
         Store, StoredAbsence, StoredCustomerBookingPreference, StoredMapping, StoredTimeEntry,
     },
@@ -1327,10 +1328,4 @@ fn named(choice: &Choice, pickers: &Pickers) -> Result<StoredMapping, ApiError> 
         service: service.name.clone(),
         billable: choice.billable,
     })
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

@@ -22,6 +22,7 @@ use crate::{
     account::{SetupError, checked_url},
     dav::{self, DavCollection, DavError, FeedAnswer},
     ical::{FeedSnapshot, SnapshotError, feed_snapshot},
+    mutex::lock,
     store::{
         CalendarId, FeedRows, FeedValidators, Store, StoreError, StoredCalendar, SubscriptionKind,
     },
@@ -646,12 +647,6 @@ fn sync_failure(host: &str, err: SyncError) -> SubscriptionError {
             why: other.to_string(),
         },
     }
-}
-
-fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
-    store
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]
