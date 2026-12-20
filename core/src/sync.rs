@@ -2667,7 +2667,11 @@ impl Sync {
         calendar: CalendarId,
         reported_deleted: &HashSet<String>,
     ) -> Result<(u32, u32), SyncError> {
-        let listing: HashMap<String, Option<String>> = dav::etags(&self.client, url, login)?
+        // Members are fetched where the listing answered, which a redirect
+        // may have moved from `url`.
+        let (answering, listed) = dav::etags(&self.client, url, login)?;
+        let url = &answering;
+        let listing: HashMap<String, Option<String>> = listed
             .into_iter()
             .map(|(href, etag)| resource_path(url, &href).map(|path| (path, etag)))
             .collect::<Result<_, _>>()?;

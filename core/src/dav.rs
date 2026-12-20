@@ -661,18 +661,23 @@ fn sync_report(body: &str) -> Result<SyncDelta, DavError> {
     Ok(SyncDelta { token, changes })
 }
 
-/// Every resource's href and ETag in the Calendar, Depth 1. The Calendar
-/// itself answers too; it is skipped by path, so only its children return.
+/// A Calendar's members: each href with its ETag, if the server gave one.
+pub(crate) type EtagListing = Vec<(String, Option<String>)>;
+
+/// Every resource's href and ETag in the Calendar, Depth 1, with the
+/// collection URL that answered. The Calendar itself answers too; it is
+/// skipped by path, so only its children return.
 pub(crate) fn etags(
     client: &Client,
     url: &Url,
     login: Option<&Login<'_>>,
-) -> Result<Vec<(String, Option<String>)>, DavError> {
+) -> Result<(Url, EtagListing), DavError> {
     // The URL that answered, not the one asked: a redirect may have moved
-    // the request, and the answering collection is what the listing names.
+    // the request, even to another origin when there is no login, and the
+    // answering collection is what the listing names.
     let (url, response) = propfind(client, url, 1, ETAGS, login)?;
     match response.status() {
-        StatusCode::MULTI_STATUS => etag_listing(&url, &response.text()?),
+        StatusCode::MULTI_STATUS => Ok((url.clone(), etag_listing(&url, &response.text()?)?)),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
         status => Err(DavError::Unexpected(format!(
@@ -681,7 +686,7 @@ pub(crate) fn etags(
     }
 }
 
-fn etag_listing(calendar: &Url, body: &str) -> Result<Vec<(String, Option<String>)>, DavError> {
+fn etag_listing(calendar: &Url, body: &str) -> Result<EtagListing, DavError> {
     let doc = parse(body)?;
     let here = calendar.path().trim_end_matches('/');
     let mut found = Vec::new();
@@ -1384,7 +1389,7 @@ mod tests {
             password: "secret",
         };
         assert_eq!(
-            etags(&client(), &url, Some(&login)).unwrap(),
+            etags(&client(), &url, Some(&login)).unwrap().1,
             [("/cal/a.ics".to_owned(), Some("\"1\"".to_owned()))]
         );
     }

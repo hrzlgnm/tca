@@ -2549,7 +2549,8 @@ impl Store {
     /// transaction: each `(href, raw)` is stored when its bytes changed, and
     /// when the snapshot is `complete` every stored resource it no longer
     /// names is forgotten. An incomplete snapshot only merges. The
-    /// validators are saved with it. Returns `(changed, removed)`.
+    /// validators are saved with it. A Disabled Calendar is left as it is.
+    /// Returns `(changed, removed)`.
     pub fn apply_feed_snapshot(
         &mut self,
         calendar: CalendarId,
@@ -2558,9 +2559,11 @@ impl Store {
         validators: &FeedValidators,
     ) -> Result<(u32, u32), StoreError> {
         let tx = self.conn.transaction()?;
+        // Checked under this lock: a refresh that was in flight when the
+        // Subscription was Disabled leaves the dormant Calendar as it is.
         let feed: bool = tx
             .query_row(
-                "SELECT subscription_kind = 'feed' FROM calendars WHERE id = ?1",
+                "SELECT subscription_kind = 'feed' AND NOT disabled FROM calendars WHERE id = ?1",
                 [calendar.0],
                 |row| row.get::<_, Option<bool>>(0),
             )

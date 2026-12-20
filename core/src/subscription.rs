@@ -230,8 +230,14 @@ impl Subscriptions {
         } = found
         {
             let resources = feed_resources(&snapshot);
-            guard.apply_feed_snapshot(calendar, &resources, snapshot.complete, &validators)?;
-            guard.record_subscription_refresh(calendar, now, None)?;
+            let stored = guard
+                .apply_feed_snapshot(calendar, &resources, snapshot.complete, &validators)
+                .and_then(|_| guard.record_subscription_refresh(calendar, now, None));
+            // A failed add saves nothing: the URL stays free to retry.
+            if let Err(err) = stored {
+                let _ = guard.remove_subscription(calendar);
+                return Err(err.into());
+            }
         }
         Ok(Added {
             calendar,
@@ -263,6 +269,19 @@ impl Subscriptions {
         calendar: CalendarId,
         now: Timestamp,
     ) -> Result<Refreshed, SubscriptionError> {
+        self.refresh_with(store, calendar, now, false)
+    }
+
+    /// [`refresh`](Self::refresh), and with `force_reconcile` a CalDAV
+    /// collection is listed in full whatever its ctag says, as on app
+    /// start (ADR 0004). A feed's request is conditional either way.
+    pub fn refresh_with(
+        &self,
+        store: &Mutex<Store>,
+        calendar: CalendarId,
+        now: Timestamp,
+        force_reconcile: bool,
+    ) -> Result<Refreshed, SubscriptionError> {
         exclusive(store, calendar, now, |now| {
             let stored = lock(store)
                 .calendar(calendar)?
@@ -271,7 +290,7 @@ impl Subscriptions {
             if stored.disabled {
                 return Ok(Refreshed::default());
             }
-            let outcome = self.refresh_now(store, &stored, now);
+            let outcome = self.refresh_now(store, &stored, now, force_reconcile);
             let message = outcome.as_ref().err().map(ToString::to_string);
             lock(store).record_subscription_refresh(calendar, now, message.as_deref())?;
             outcome
@@ -283,6 +302,7 @@ impl Subscriptions {
         store: &Mutex<Store>,
         calendar: &StoredCalendar,
         now: Timestamp,
+        force_reconcile: bool,
     ) -> Result<Refreshed, SubscriptionError> {
         let subscription = calendar
             .subscription
@@ -329,12 +349,28 @@ impl Subscriptions {
             SubscriptionKind::CalDav => {
                 let probe = dav::calendar_probe(&self.client, &url, None)
                     .map_err(|err| dav_failure(&host, err))?;
+                // Disabled or removed while the server answered: this run
+                // asks and stores nothing more, like an Account's pull.
+                if !still_eligible(store, calendar.id)? {
+                    return Ok(Refreshed::default());
+                }
                 if let Some(name) = probe_name(&self.client, &url) {
                     lock(store).set_subscription_name(calendar.id, &name)?;
                 }
+                if !still_eligible(store, calendar.id)? {
+                    return Ok(Refreshed::default());
+                }
                 let report = self
                     .engine
-                    .sync_calendar(store, None, &url, calendar, probe.ctag, now, false)
+                    .sync_calendar(
+                        store,
+                        None,
+                        &url,
+                        calendar,
+                        probe.ctag,
+                        now,
+                        force_reconcile,
+                    )
                     .map_err(|err| sync_failure(&host, err))?;
                 Ok(Refreshed {
                     changed: report.fetched,
@@ -368,7 +404,10 @@ impl Subscriptions {
                     });
                 }
                 Err(SnapshotError::Message(method)) => {
-                    return Err(SubscriptionError::Message { host, method });
+                    return Err(SubscriptionError::Message {
+                        host,
+                        method: method_name(&method),
+                    });
                 }
                 Err(SnapshotError::NotCalendar(_)) => describe(content_type.as_deref()),
             },
@@ -434,7 +473,7 @@ fn read_snapshot(
     feed_snapshot(raw).map_err(|err| match err {
         SnapshotError::Message(method) => SubscriptionError::Message {
             host: host.to_owned(),
-            method,
+            method: method_name(&method),
         },
         SnapshotError::NotCalendar(_) => SubscriptionError::NotACalendar {
             host: host.to_owned(),
@@ -478,7 +517,36 @@ fn describe(content_type: Option<&str>) -> String {
         "text/html" | "application/xhtml+xml" => "an HTML page".to_owned(),
         "" => "something unreadable".to_owned(),
         "text/calendar" => "an unreadable calendar file".to_owned(),
-        other => format!("{other} content"),
+        // Only a media type is named (RFC 6838 4.2): any other header text
+        // is the publisher's and may carry the secret URL.
+        other if media_type(other) => format!("{other} content"),
+        _ => "something unreadable".to_owned(),
+    }
+}
+
+fn media_type(essence: &str) -> bool {
+    let name = |part: &str| {
+        (1..=64).contains(&part.len())
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "!#$&-^_.+".contains(c))
+    };
+    essence
+        .split_once('/')
+        .is_some_and(|(kind, subtype)| name(kind) && name(subtype))
+}
+
+/// A `METHOD` value as errors may name it: an iTIP method token (RFC 5546),
+/// or nothing of the publisher's text when it is no such token.
+fn method_name(method: &str) -> String {
+    let token = (1..=32).contains(&method.len())
+        && method
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if token {
+        method.to_owned()
+    } else {
+        "an unknown method".to_owned()
     }
 }
 
@@ -498,6 +566,13 @@ fn fallback_name(url: &Url) -> String {
         Some(segment) => format!("{host} {segment}"),
         None => host,
     }
+}
+
+/// Whether the Calendar is still there and enabled, read now.
+fn still_eligible(store: &Mutex<Store>, calendar: CalendarId) -> Result<bool, SubscriptionError> {
+    Ok(lock(store)
+        .calendar(calendar)?
+        .is_some_and(|current| !current.gone && !current.disabled))
 }
 
 fn host_of(url: &Url) -> String {

@@ -16,7 +16,7 @@ use jiff::Timestamp;
 use serde_json::json;
 use tca_core::{
     contract::{self, ErrorKind, OccurrenceId, RangeQuery, Scope},
-    store::{CalendarId, Store},
+    store::{CalendarId, FeedValidators, Store},
     subscription::{SubscriptionError, Subscriptions},
 };
 
@@ -590,6 +590,46 @@ const HOME: &str = r#"<?xml version="1.0"?>
 </d:propstat></d:response></d:multistatus>"#;
 
 #[test]
+fn publisher_text_that_is_no_method_or_media_type_is_not_repeated_in_errors() {
+    let source = Source::start();
+    let (_dir, store) = new_store();
+    let secret = "https://example.org/private-s3cret/basic.ics";
+    source.on(
+        "GET",
+        "/message.ics",
+        ics(&format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             METHOD:{secret}\r\nEND:VCALENDAR\r\n"
+        )),
+    );
+    source.on("GET", "/odd", reply(200, secret, "not a calendar"));
+    for path in ["/message.ics", "/odd"] {
+        let err = Subscriptions::new()
+            .add(&store, &source.url(path), None, now())
+            .unwrap_err();
+        assert!(!err.to_string().contains("s3cret"), "{err}");
+    }
+    // A real method and a real media type are still named.
+    source.on(
+        "GET",
+        "/cancel.ics",
+        ics(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             METHOD:CANCEL\r\nEND:VCALENDAR\r\n",
+        ),
+    );
+    source.on("GET", "/json", reply(200, "application/json", "{}"));
+    let cancel = Subscriptions::new()
+        .add(&store, &source.url("/cancel.ics"), None, now())
+        .unwrap_err();
+    assert!(cancel.to_string().contains("CANCEL"), "{cancel}");
+    let json = Subscriptions::new()
+        .add(&store, &source.url("/json"), None, now())
+        .unwrap_err();
+    assert!(json.to_string().contains("application/json"), "{json}");
+}
+
+#[test]
 fn a_caldav_home_is_refused_as_more_than_one_calendar() {
     let source = Source::start();
     let (_dir, store) = new_store();
@@ -743,6 +783,86 @@ fn a_public_caldav_collection_is_detected_pulled_and_never_written() {
 }
 
 #[test]
+fn a_collection_redirected_to_another_origin_is_listed_and_fetched_there() {
+    let moved = Source::start();
+    let source = Source::start();
+    let base = "/dav/public/team/";
+    let (_dir, store) = new_store();
+    let to_moved = || Reply {
+        status: 301,
+        headers: vec![("Location".into(), moved.url(base))],
+        body: String::new(),
+    };
+    source.on("PROPFIND", base, to_moved());
+    source.on("REPORT", base, to_moved());
+    // One answer serves the Depth-0 probe and the Depth-1 listing: the
+    // collection first, then its one member.
+    let listing = collection("Team", "c1").replace(
+        "</d:multistatus>",
+        "<d:response><d:href>/dav/public/team/a.ics</d:href><d:propstat><d:prop>\
+         <d:getetag>\"a1\"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status>\
+         </d:propstat></d:response></d:multistatus>",
+    );
+    moved.on("PROPFIND", base, reply(207, "application/xml", &listing));
+    moved.on(
+        "REPORT",
+        base,
+        reply(405, "text/plain", "no sync-collection"),
+    );
+    moved.on(
+        "GET",
+        "/dav/public/team/a.ics",
+        ics(&calendar(&event("a@dav", "Alpha", "20261215T100000Z"))),
+    );
+    let subscriptions = Subscriptions::new();
+    let id = subscriptions
+        .add(&store, &source.url(base), None, now())
+        .unwrap()
+        .calendar;
+    subscriptions.refresh(&store, id, now()).unwrap();
+    assert_eq!(titles(&store, id), ["Alpha"]);
+}
+
+#[test]
+fn the_startup_refresh_lists_a_caldav_collection_even_when_its_ctag_is_unchanged() {
+    let source = Source::start();
+    let (_dir, store) = new_store();
+    let base = "/dav/public/team/";
+    source.on(
+        "PROPFIND",
+        base,
+        reply(207, "application/xml", &collection("Team", "c1")),
+    );
+    source.on(
+        "REPORT",
+        base,
+        reply(405, "text/plain", "no sync-collection"),
+    );
+    let subscriptions = Subscriptions::new();
+    let id = subscriptions
+        .add(&store, &source.url(base), None, now())
+        .unwrap()
+        .calendar;
+    let listings = || {
+        source
+            .seen()
+            .iter()
+            .filter(|seen| seen.method == "PROPFIND")
+            .filter(|seen| seen.headers.get("depth").map(String::as_str) == Some("1"))
+            .count()
+    };
+    // The first pull lists everything; a plain refresh with the same ctag
+    // then trusts it.
+    subscriptions.refresh(&store, id, now()).unwrap();
+    let after_first = listings();
+    subscriptions.refresh(&store, id, now()).unwrap();
+    assert_eq!(listings(), after_first);
+    // App start reconciles whatever the ctag says (ADR 0004).
+    subscriptions.refresh_with(&store, id, now(), true).unwrap();
+    assert_eq!(listings(), after_first + 1);
+}
+
+#[test]
 fn a_gone_caldav_collection_keeps_its_events_and_records_the_error() {
     let source = Source::start();
     let (_dir, store) = new_store();
@@ -828,6 +948,26 @@ fn a_disabled_subscription_is_not_refreshed() {
     let before = source.seen().len();
     Subscriptions::new().refresh(&store, id, now()).unwrap();
     assert_eq!(source.seen().len(), before);
+}
+
+#[test]
+fn a_snapshot_that_lands_after_the_subscription_was_disabled_changes_nothing() {
+    let source = Source::start();
+    let (_dir, store) = new_store();
+    let id = add_feed(&source, &store);
+    let before = titles(&store, id);
+    assert!(!before.is_empty());
+    // A refresh already in flight when the user disabled the Subscription:
+    // its clean, empty snapshot must not empty the dormant Calendar.
+    contract::set_calendar_disabled(&store.lock().unwrap(), id.raw(), true).unwrap();
+    let applied = store
+        .lock()
+        .unwrap()
+        .apply_feed_snapshot(id, &[], true, &FeedValidators::default())
+        .unwrap();
+    assert_eq!(applied, (0, 0));
+    contract::set_calendar_disabled(&store.lock().unwrap(), id.raw(), false).unwrap();
+    assert_eq!(titles(&store, id), before);
 }
 
 #[test]

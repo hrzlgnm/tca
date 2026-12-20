@@ -440,7 +440,15 @@ impl BackgroundSync {
                 Ok(calendars) => {
                     for calendar in calendars {
                         if calendar.subscription.is_some() && !calendar.disabled {
-                            this.queue_subscription(calendar.id);
+                            // App start lists a CalDAV collection in full,
+                            // as it does an Account's Calendars.
+                            this.queue(
+                                Source::Subscription(calendar.id),
+                                Trigger {
+                                    force_reconcile,
+                                    authorized: false,
+                                },
+                            );
                         }
                     }
                 }
@@ -536,7 +544,9 @@ impl BackgroundSync {
         loop {
             let once = AssertUnwindSafe(|| match source {
                 Source::Account(account) => self.run_once(account, trigger),
-                Source::Subscription(calendar) => self.refresh_subscription(calendar),
+                Source::Subscription(calendar) => {
+                    self.refresh_subscription(calendar, trigger.force_reconcile)
+                }
             });
             if std::panic::catch_unwind(once).is_err() {
                 eprintln!("tca: sync of {source:?} panicked and was stopped");
@@ -552,7 +562,7 @@ impl BackgroundSync {
     /// Refreshes one Subscription's Calendar, a one-Calendar plan in the
     /// Sync activity. A failure is recorded on the Subscription by the
     /// core; either way the Calendar is announced, so Accounts shows it.
-    fn refresh_subscription(&self, calendar: CalendarId) {
+    fn refresh_subscription(&self, calendar: CalendarId, force_reconcile: bool) {
         let source = Source::Subscription(calendar);
         let _run = self.run_activity(source);
         let Some(store) = self.store() else { return };
@@ -565,8 +575,12 @@ impl BackgroundSync {
                 observer: &observer,
                 calendar,
             };
-            self.subscriptions
-                .refresh(store, calendar, jiff::Timestamp::now())
+            self.subscriptions.refresh_with(
+                store,
+                calendar,
+                jiff::Timestamp::now(),
+                force_reconcile,
+            )
         };
         // The error names the host, never the URL, so it may be logged.
         if let Err(err) = outcome {

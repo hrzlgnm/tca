@@ -3669,8 +3669,9 @@ fn read_calendar(raw: &[u8]) -> Result<CalendarRead, ParseError> {
         })
     };
     let method = text_prop("METHOD");
+    // ical-rs keeps an extension's value raw: read it as TEXT here.
     let name = prop_line(&cst, "X-WR-CALNAME")
-        .map(|line| line.raw_value_str().trim().to_owned())
+        .map(|line| unescape_text(&line.raw_value_str()).trim().to_owned())
         .filter(|name| !name.is_empty());
 
     // One UID's VEVENTs stay together, in the order the file first names it.
@@ -4821,6 +4822,29 @@ fn rrule_until(rule: &str) -> Result<Option<Timestamp>, ()> {
 }
 
 /// The first property line of `name` in a component.
+/// An RFC 5545 TEXT value (3.3.11) with its escapes read: `\\`, `\;`,
+/// `\,` and `\n` or `\N`. Any other backslash is kept as written.
+fn unescape_text(raw: &str) -> String {
+    let mut text = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            text.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n' | 'N') => text.push('\n'),
+            Some(escaped @ ('\\' | ';' | ',')) => text.push(escaped),
+            Some(other) => {
+                text.push('\\');
+                text.push(other);
+            }
+            None => text.push('\\'),
+        }
+    }
+    text
+}
+
 fn prop_line<'c, 'i>(component: &'c IcalCst<'i>, name: &str) -> Option<&'c IcalLine<'i>> {
     component.items.iter().find_map(|item| match item {
         IcalItem::Prop(line) if line.name.get().eq_ignore_ascii_case(name) => Some(line),
@@ -6053,6 +6077,14 @@ END:VEVENT\r\n",
         assert!(series.contains("RECURRENCE-ID"));
         assert!(!series.contains("METHOD"));
         assert!(snapshot.events[1].is_all_day());
+    }
+
+    #[test]
+    fn a_feed_snapshot_reads_its_name_as_text() {
+        let file = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                    X-WR-CALNAME:Research\\, Design\\; Ops\r\nEND:VCALENDAR\r\n";
+        let snapshot = super::feed_snapshot(file.as_bytes()).unwrap();
+        assert_eq!(snapshot.name.as_deref(), Some("Research, Design; Ops"));
     }
 
     #[test]
