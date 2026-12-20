@@ -8,6 +8,10 @@ Issues and specs live as GitHub issues in hrzlgnm/tca (gh CLI). See `docs/agents
 
 Single-context: `GLOSSARY.md` at the repo root + `docs/adr/`. See `docs/agents/domain.md`.
 
+### Where things live
+
+`src/` is the Svelte 5 UI, `src-tauri/` the Tauri app, `core/` the Rust core (ADR 0001) with the Radicale rig and fixtures in `core/tests/radicale/`. `research/` holds the research behind the decisions (crates, server capabilities, Tauri on Linux). The throwaway week-view UI prototype stays on the `prototype/week-view` branch and is never merged; the variants it chose are recorded in ADR 0008.
+
 ## Workflow
 
 * Before making any change for a new task, run `git fetch origin`, then
