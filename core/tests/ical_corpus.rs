@@ -13,8 +13,8 @@ use std::{fs, path::PathBuf};
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use tca_core::ical::{
-    Changes, Edit, EditError, EventResource, Occurrence, Recurrence, RecurrenceChange,
-    RecurrenceEnd, RecurrenceFrequency, Reminder, When,
+    Changes, Edit, EditError, EffectiveWeekdays, EventResource, Occurrence, Recurrence,
+    RecurrenceChange, RecurrenceEnd, RecurrenceFrequency, RecurrenceKind, Reminder, When,
 };
 use tca_core::intent::Intent;
 
@@ -2636,15 +2636,15 @@ fn an_until_the_date_editor_cannot_reproduce_keeps_its_rule_custom() {
     };
     // DTSTART's own time: the editor can write it back exactly.
     let exact = with_until("20261220T090000Z");
-    let view = exact.recurrence_view();
-    assert!(view.editable.is_some());
+    let view = exact.recurrence_view(None);
+    assert!(view.rule.is_some());
     assert!(!view.summary.contains(" at "), "{}", view.summary);
     // One minute earlier: the editor would move the bound to 09:00 and
     // include the last Occurrence, so the rule must stay custom, and the
     // summary must say why the day alone is ambiguous.
     let lossy = with_until("20261220T085900Z");
-    let view = lossy.recurrence_view();
-    assert!(view.editable.is_none());
+    let view = lossy.recurrence_view(None);
+    assert!(view.rule.is_none());
     assert!(view.summary.contains("at 08:59"), "{}", view.summary);
 }
 
@@ -2712,8 +2712,109 @@ fn a_rule_with_both_count_and_until_stays_custom_and_says_both() {
          RRULE:FREQ=DAILY;COUNT=3;UNTIL=20261220T090000Z\r\n\
          SUMMARY:Daily\r\nEND:VEVENT\r\n",
     );
-    let view = event.recurrence_view();
-    assert!(view.editable.is_none());
+    let view = event.recurrence_view(None);
+    assert!(view.rule.is_none());
     assert!(view.summary.contains("3 times"), "{}", view.summary);
     assert!(view.summary.contains("until"), "{}", view.summary);
+}
+
+#[test]
+fn a_repeat_reads_as_none_editable_or_custom() {
+    let plain = resource(
+        "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\n\
+         SUMMARY:One-off\r\nEND:VEVENT\r\n",
+    );
+    let view = plain.recurrence_view(None);
+    assert_eq!(view.kind, RecurrenceKind::None);
+    assert!(view.rule.is_none());
+    assert_eq!(view.summary, "Does not repeat");
+    assert!(view.effective_weekdays.is_none());
+
+    // One rule the editor represents exactly, no extra dates.
+    let simple = resource(
+        "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\n\
+         RRULE:FREQ=WEEKLY;BYDAY=MO,WE\r\nSUMMARY:Simple\r\nEND:VEVENT\r\n",
+    );
+    let view = simple.recurrence_view(None);
+    assert_eq!(view.kind, RecurrenceKind::Editable);
+    assert_eq!(view.rule.unwrap().weekdays, Some(vec![1, 3]));
+
+    // A rule plus an extra date: readable, but not editable.
+    let custom = resource(
+        "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\n\
+         RRULE:FREQ=WEEKLY;BYDAY=MO\r\nRDATE:20261216T090000Z\r\n\
+         SUMMARY:Custom\r\nEND:VEVENT\r\n",
+    );
+    let view = custom.recurrence_view(None);
+    assert_eq!(view.kind, RecurrenceKind::Custom);
+    assert!(view.rule.is_none());
+    assert!(view.effective_weekdays.is_none());
+}
+
+#[test]
+fn a_weekly_repeat_reports_the_days_each_scope_resolves_to() {
+    // A Tuesday Series with a Sunday extra date: cut there, the tail starts
+    // on Sunday, while "all" keeps the Primary's Tuesday.
+    let event = resource(
+        "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+         RRULE:FREQ=WEEKLY\r\nRDATE:20261220T100000Z\r\n\
+         SUMMARY:Mixed\r\nEND:VEVENT\r\n",
+    );
+    // The extra date makes the rule custom, so no effective days are claimed.
+    assert!(
+        event
+            .recurrence_view(Some("20261220T100000Z"))
+            .effective_weekdays
+            .is_none()
+    );
+
+    let event = resource(
+        "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+         RRULE:FREQ=WEEKLY\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\n",
+    );
+    let view = event.recurrence_view(Some("20261222T100000Z"));
+    assert_eq!(
+        view.effective_weekdays,
+        Some(EffectiveWeekdays {
+            all: vec![2],
+            this_and_following: vec![2],
+        })
+    );
+    // An extra-date cut resolved by the caller: the view takes its weekday.
+    let view = event.recurrence_view(Some("20261220T100000Z"));
+    assert_eq!(
+        view.effective_weekdays,
+        Some(EffectiveWeekdays {
+            all: vec![2],
+            this_and_following: vec![7],
+        })
+    );
+
+    // An explicit list is what both scopes write.
+    let event = resource(
+        "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+         RRULE:FREQ=WEEKLY;BYDAY=TU,TH\r\nSUMMARY:Two days\r\nEND:VEVENT\r\n",
+    );
+    let view = event.recurrence_view(Some("20261222T100000Z"));
+    assert_eq!(
+        view.effective_weekdays,
+        Some(EffectiveWeekdays {
+            all: vec![2, 4],
+            this_and_following: vec![2, 4],
+        })
+    );
+
+    // Only a weekly repeat has weekdays to resolve.
+    let event = resource(
+        "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+         RRULE:FREQ=DAILY\r\nSUMMARY:Daily\r\nEND:VEVENT\r\n",
+    );
+    assert!(event.recurrence_view(None).effective_weekdays.is_none());
 }

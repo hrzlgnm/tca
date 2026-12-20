@@ -452,10 +452,26 @@ export type RecurrenceChange = { action: 'set'; rule: Recurrence } | { action: '
 
 /** How an Event repeats, as the popover reads it back. */
 export interface RecurrenceView {
+  /** Which of the three shapes the repeat takes. */
+  kind: RecurrenceKind
   /** The structured rule when the editor can represent it, else null. */
-  editable: Recurrence | null
+  rule: Recurrence | null
   /** A human sentence for whatever the Event writes. */
   summary: string
+  /** A weekly rule's days per Edit scope: what an untouched weekday
+   * list resolves to when saved. */
+  effectiveWeekdays: EffectiveWeekdays | null
+}
+
+/** The three shapes a repeat reads as. */
+export type RecurrenceKind = 'none' | 'editable' | 'custom'
+
+/** The days an untouched weekly weekday list resolves to, per Edit scope. */
+export interface EffectiveWeekdays {
+  /** Scope "all": the Primary's rule days. */
+  all: number[]
+  /** Scope "this and following": the days of the Series cut here. */
+  thisAndFollowing: number[]
 }
 
 export interface OccurrenceDetail {

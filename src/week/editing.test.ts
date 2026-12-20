@@ -55,7 +55,10 @@ function timed(
 const standup = (more: Partial<OccurrenceView> = {}) =>
   timed('Standup', '2026-12-16T09:00:00Z', '2026-12-16T09:15:00Z', more)
 
-function detailOf(occurrence: OccurrenceView, more: Partial<OccurrenceDetail> = {}) {
+function detailOf(
+  occurrence: OccurrenceView,
+  more: Partial<OccurrenceDetail> = {},
+): OccurrenceDetail {
   return {
     occurrence,
     calendarName: 'Work',
@@ -67,7 +70,12 @@ function detailOf(occurrence: OccurrenceView, more: Partial<OccurrenceDetail> = 
     replyState: null,
     replySupported: false,
     reminderPlan: [],
-    recurrence: { editable: null, summary: 'Does not repeat' },
+    recurrence: {
+      kind: 'none',
+      rule: null,
+      summary: 'Does not repeat',
+      effectiveWeekdays: null,
+    },
     ...more,
   }
 }
@@ -3925,8 +3933,10 @@ test('a Series repeat change asks only this-and-following or all, and sends the 
     get_occurrence: () =>
       detailOf(weekly, {
         recurrence: {
-          editable: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
+          kind: 'editable',
+          rule: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
           summary: 'Weekly',
+          effectiveWeekdays: { all: [3], thisAndFollowing: [3] },
         },
       }),
   })
@@ -3989,13 +3999,17 @@ async function saveWeekly(
     get_occurrence: () =>
       detailOf(wednesday, {
         recurrence: {
-          editable: {
+          kind: 'editable',
+          rule: {
             freq: 'weekly',
             interval: 1,
             ...(editableWeekdays ? { weekdays: editableWeekdays } : {}),
             end: { kind: 'never' },
           },
           summary: 'Weekly',
+          effectiveWeekdays: editableWeekdays
+            ? { all: editableWeekdays, thisAndFollowing: editableWeekdays }
+            : { all: [3], thisAndFollowing: [3] },
         },
       }),
   })
@@ -4011,9 +4025,12 @@ async function saveWeekly(
   const wed = within(popover).getByRole('button', { name: 'Wed' })
   expect(wed.getAttribute('aria-pressed')).toBe(editableWeekdays?.includes(3) ? 'true' : 'false')
   if (editableWeekdays) {
-    expect(within(popover).queryByText(/The day follows the scope/)).toBeNull()
+    expect(within(popover).queryByText(/This and following uses this occurrence's day/)).toBeNull()
   } else {
-    expect(within(popover).getByText(/The day follows the scope/)).toBeTruthy()
+    expect(within(popover).getByText(/All keeps the Series' day: Wed/)).toBeTruthy()
+    expect(
+      within(popover).getByText(/This and following uses this occurrence's day: Wed/),
+    ).toBeTruthy()
   }
   if (pick) await fireEvent.click(within(popover).getByRole('button', { name: pick }))
   if (bumpInterval) {
@@ -4074,8 +4091,10 @@ test('refusing to clear the last weekday is announced as a status', async () => 
     get_occurrence: () =>
       detailOf(weekly, {
         recurrence: {
-          editable: { freq: 'weekly', interval: 1, weekdays: [3], end: { kind: 'never' } },
+          kind: 'editable',
+          rule: { freq: 'weekly', interval: 1, weekdays: [3], end: { kind: 'never' } },
           summary: 'Weekly',
+          effectiveWeekdays: { all: [3], thisAndFollowing: [3] },
         },
       }),
   })
@@ -4097,8 +4116,10 @@ test('a custom rule shows its summary and can be replaced or removed', async () 
     get_occurrence: () =>
       detailOf(occurrence, {
         recurrence: {
-          editable: null,
+          kind: 'custom',
+          rule: null,
           summary: 'Monthly on the 2nd Monday, 3 times, plus 2 extra dates, 1 excluded',
+          effectiveWeekdays: null,
         },
       }),
   })
@@ -4118,12 +4139,40 @@ test('a custom rule shows its summary and can be replaced or removed', async () 
   await waitFor(() => expect(sent[0][1].fields).toEqual({ recurrence: { action: 'remove' } }))
 })
 
+test('the repeat UI goes by kind, never by the summary text', async () => {
+  // A custom rule whose summary happens to read "Does not repeat": the old
+  // summary comparison would have hidden it as no repeat at all.
+  const occurrence = standup()
+  serve([occurrence], {
+    get_occurrence: () =>
+      detailOf(occurrence, {
+        recurrence: {
+          kind: 'custom',
+          rule: null,
+          summary: 'Does not repeat',
+          effectiveWeekdays: null,
+        },
+      }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+  const popover = await openFirst('Standup')
+  expect(await within(popover).findByText('Does not repeat')).toBeTruthy()
+  expect(within(popover).getByRole('button', { name: 'Replace…' })).toBeTruthy()
+  expect(within(popover).queryByRole('combobox', { name: 'Repeat' })).toBeNull()
+})
+
 test('an Invitation shows its repeat as details, with no Repeat controls', async () => {
   const invite = standup({ isInvitation: true, readOnly: true })
   serve([invite], {
     get_occurrence: () =>
       detailOf(invite, {
-        recurrence: { editable: null, summary: 'Weekly, 6 times' },
+        recurrence: {
+          kind: 'custom',
+          rule: null,
+          summary: 'Weekly, 6 times',
+          effectiveWeekdays: null,
+        },
       }),
   })
   render(WeekView, { zone: 'UTC' })
@@ -4166,8 +4215,10 @@ test('an end date before a split tail keeps the popover open', async () => {
     get_occurrence: () =>
       detailOf(weekly, {
         recurrence: {
-          editable: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
+          kind: 'editable',
+          rule: { freq: 'weekly', interval: 1, end: { kind: 'never' } },
           summary: 'Weekly',
+          effectiveWeekdays: { all: [3], thisAndFollowing: [3] },
         },
       }),
   })

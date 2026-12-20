@@ -5144,10 +5144,15 @@ fn occurrence_detail_reads_the_rule_back_as_editable_or_as_a_summary() {
         .unwrap(),
     );
     assert_eq!(
-        detail["recurrence"]["editable"],
+        detail["recurrence"]["rule"],
         json!({"freq": "weekly", "interval": 1, "end": {"kind": "count", "count": 4}})
     );
+    assert_eq!(detail["recurrence"]["kind"], "editable");
     assert_eq!(detail["recurrence"]["summary"], "Weekly, 4 times");
+    assert_eq!(
+        detail["recurrence"]["effectiveWeekdays"],
+        json!({"all": [2], "thisAndFollowing": [2]})
+    );
 
     let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:custom@tca\r\nDTSTAMP:20261201T000000Z\r\n\
@@ -5171,7 +5176,8 @@ SUMMARY:Custom\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         )
         .unwrap(),
     );
-    assert_eq!(detail["recurrence"]["editable"], Value::Null);
+    assert_eq!(detail["recurrence"]["rule"], Value::Null);
+    assert_eq!(detail["recurrence"]["kind"], "custom");
     assert_eq!(
         detail["recurrence"]["summary"],
         "Monthly on the 2nd Monday, 3 times, plus 2 extra dates, 1 excluded"
@@ -5464,7 +5470,8 @@ SUMMARY:Last Friday\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         )
         .unwrap(),
     );
-    assert_eq!(detail["recurrence"]["editable"], Value::Null);
+    assert_eq!(detail["recurrence"]["rule"], Value::Null);
+    assert_eq!(detail["recurrence"]["kind"], "custom");
     let summary = detail["recurrence"]["summary"].as_str().unwrap();
     assert!(summary.contains("position -1"), "{summary}");
     assert!(summary.contains("3 times"), "{summary}");

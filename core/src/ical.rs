@@ -482,11 +482,38 @@ pub enum RecurrenceChange {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecurrenceView {
+    /// Which of the three shapes the repeat takes.
+    pub kind: RecurrenceKind,
     /// The structured rule, when the Primary has exactly one rule the
     /// editor can represent and no extra dates or exclusions.
-    pub editable: Option<Recurrence>,
+    pub rule: Option<Recurrence>,
     /// A human sentence for whatever the Primary writes, always present.
     pub summary: String,
+    /// A weekly rule's days, for each Edit scope: what an untouched
+    /// weekday list resolves to when the rule is saved.
+    pub effective_weekdays: Option<EffectiveWeekdays>,
+}
+
+/// The three shapes a repeat reads as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecurrenceKind {
+    /// Nothing repeats.
+    None,
+    /// One rule the editor can represent exactly.
+    Editable,
+    /// Anything else the Primary writes: shown by its summary.
+    Custom,
+}
+
+/// The days an untouched weekly weekday list resolves to, per Edit scope.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveWeekdays {
+    /// Scope "all": the Primary's rule days.
+    pub all: Vec<u8>,
+    /// Scope "this and following": the days of the Series cut here.
+    pub this_and_following: Vec<u8>,
 }
 
 /// Fields an [`Edit::Update`] replaces; `None` leaves one as written.
@@ -860,11 +887,16 @@ impl EventResource {
 
     /// How the Primary repeats: the structured rule when it is exactly one
     /// the editor can represent (no extra dates or exclusions), and always
-    /// a readable summary.
-    pub fn recurrence_view(&self) -> RecurrenceView {
+    /// a readable summary. `at` is the viewed Occurrence's recurrence
+    /// identity, so the weekly days each Edit scope would use can be
+    /// resolved: the Primary's for "all", the series cut there for "this
+    /// and following".
+    pub fn recurrence_view(&self, at: Option<&str>) -> RecurrenceView {
         let no_repeat = || RecurrenceView {
-            editable: None,
+            kind: RecurrenceKind::None,
+            rule: None,
             summary: "Does not repeat".into(),
+            effective_weekdays: None,
         };
         let Some(primary) = self.primary() else {
             return no_repeat();
@@ -929,7 +961,41 @@ impl EventResource {
         if exdates > 0 {
             add(format!("{exdates} excluded"));
         }
-        RecurrenceView { editable, summary }
+        let start = civil_of(primary, "DTSTART");
+        let kind = match &editable {
+            Some(_) => RecurrenceKind::Editable,
+            None => RecurrenceKind::Custom,
+        };
+        // A weekly rule without a weekday list repeats on the start's day,
+        // resolved per scope: the Primary's for "all", the cut's for "this
+        // and following" (a repeat change re-anchors the tail there).
+        let effective_weekdays = editable
+            .as_ref()
+            .filter(|rule| rule.freq == RecurrenceFrequency::Weekly)
+            .map(|rule| {
+                let cut = match (at, clock.as_ref()) {
+                    (Some(at), Some(clock)) => identity_of(at, None, clock).map(iso_weekday),
+                    _ => None,
+                };
+                EffectiveWeekdays {
+                    all: rule
+                        .weekdays
+                        .clone()
+                        .or_else(|| start.map(|start| vec![iso_weekday(start)]))
+                        .unwrap_or_default(),
+                    this_and_following: rule
+                        .weekdays
+                        .clone()
+                        .or_else(|| cut.or_else(|| start.map(iso_weekday)).map(|day| vec![day]))
+                        .unwrap_or_default(),
+                }
+            });
+        RecurrenceView {
+            kind,
+            rule: editable,
+            summary,
+            effective_weekdays,
+        }
     }
 
     /// Whether the Primary already carries `change`'s effect: no rule, extra
@@ -958,7 +1024,7 @@ impl EventResource {
                     days.sort_unstable();
                     days.dedup();
                 }
-                self.recurrence_view().editable.as_ref() == Some(&wanted)
+                self.recurrence_view(None).rule.as_ref() == Some(&wanted)
             }
         }
     }
