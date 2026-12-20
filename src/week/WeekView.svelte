@@ -188,7 +188,7 @@
   let listedReminders = $state<ReminderView[]>([])
   /** Counts palette openings and closings, so an answer that arrives
    *  late (a summary lookup, a Snooze) never takes over a newer one. */
-  let paletteSession = 0
+  let paletteSession = $state(0)
   function savedWeekStart(): WeekStartChoice {
     try {
       return weekStartChoice(localStorage.getItem(WEEK_START_KEY))
@@ -3318,7 +3318,7 @@
     paletteList === 'reminders'
       ? { commands: reminderCommands, noun: 'Reminder', placeholder: 'Filter the Reminders' }
       : paletteList === 'weekStarts'
-        ? { commands: weekStartCommands }
+        ? { commands: weekStartCommands, noun: 'week start', placeholder: 'Filter the week starts' }
         : { commands, create: createFromPalette },
   )
 
@@ -4375,7 +4375,12 @@
   {/if}
 
   {#if palette}
-    <Palette {...paletteView} bind:query={paletteQuery} onclose={closePalette} />
+    <Palette
+      {...paletteView}
+      resetKey={paletteSession}
+      bind:query={paletteQuery}
+      onclose={closePalette}
+    />
   {/if}
 
   {#if importFile && calendars.length}

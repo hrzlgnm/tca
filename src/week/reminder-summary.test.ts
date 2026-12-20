@@ -292,7 +292,7 @@ test('a Snooze finishing late closes only the Reminder list that asked', async (
   expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
 })
 
-test('a summary over a long-arrowed command list still has a chosen row', async () => {
+test('a summary over a long-arrowed command list starts on its first row', async () => {
   serve(() => [friday()], {
     summary_reminders: () => [reminder(friday())],
   })
@@ -312,7 +312,7 @@ test('a summary over a long-arrowed command list still has a chosen row', async 
         .getAllByRole('option')
         .filter((option) => option.getAttribute('aria-selected') === 'true')
         .map((option) => option.textContent?.trim()),
-    ).toEqual(['Snooze “Review”, Fri 18 Dec 14:00']),
+    ).toEqual(['Open “Review”, Fri 18 Dec 14:00']),
   )
 })
 

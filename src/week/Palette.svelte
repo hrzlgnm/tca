@@ -31,6 +31,7 @@
     create,
     query = $bindable(''),
     noun = 'command',
+    resetKey,
     placeholder = 'Type a command, or an Event like “Lunch fri 13-14 @Café”',
     onclose,
   }: {
@@ -38,6 +39,9 @@
     /** What one row is ("command", "Reminder"): the dialog, input, list
      *  and empty row are named after it for assistive technology. */
     noun?: string
+    /** Changed when the view replaces the list from outside (a tapped
+     *  summary): the first row is chosen again. */
+    resetKey?: unknown
     placeholder?: string
     /** What is typed; bound, so the view can preview it. */
     query?: string
@@ -62,6 +66,11 @@
       command.label.toLowerCase().includes(query.trim().toLowerCase()),
     ),
   ])
+
+  $effect.pre(() => {
+    void resetKey
+    chosen = 0
+  })
 
   // The chosen row stays a row when the list shrinks or is replaced
   // (a summary's Reminders over the commands), and in view when the arrows
@@ -235,7 +244,9 @@
   }
   .empty {
     margin: 0;
-    color: var(--muted);
+    /* As a disabled row: --muted fails AA at this size (ADR 0014). */
+    color: var(--fg);
+    opacity: 0.75;
     cursor: default;
   }
   .empty:not(:empty) {
