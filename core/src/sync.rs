@@ -427,18 +427,20 @@ impl Sync {
                     let url = calendar_url(&base, &calendar.href)?;
                     let probed = std::time::Instant::now();
                     let probe = dav::calendar_probe(&self.client, &url, Some(&login(creds)))?;
-                    // Disabled during the probe: this run must not push or pull
-                    // for a Calendar that is now dormant.
-                    lock_unless_dormant(store, calendar.id).map(drop)?;
                     // Account for probe time when calculating retry eligibility.
                     let now = elapsed_since(now, probed);
                     // Only the privilege set decides the flag (a 403 can also
                     // be a trashed href). A Read-only Calendar's changes revert
                     // here rather than after a write the server would refuse.
-                    lock(store).set_calendar_read_only(calendar.id, probe.read_only)?;
+                    // Disabled during the probe: this run must not push or pull
+                    // for a Calendar that is now dormant.
+                    lock_unless_dormant(store, calendar.id)?
+                        .set_calendar_read_only(calendar.id, probe.read_only)?;
                     let mut ctag = probe.ctag;
                     if probe.read_only {
                         revert_calendar(store, calendar.id)?;
+                        // Disabled while it reverted: the rest is held.
+                        lock_unless_dormant(store, calendar.id).map(drop)?;
                     } else {
                         let pushed = self.push_calendar(store, creds, &calendar, now)?;
                         // Disabled while it pushed: the rest is held, and
@@ -3007,7 +3009,8 @@ fn resource_url_for(
 
 /// Reverts every live Pending change of a read-only Calendar to the server
 /// copy, keeping the rows as the dismissible notice of how many there
-/// were. Returns how many reverted.
+/// were. Returns how many reverted. A Calendar Disabled meanwhile keeps
+/// its remaining changes for replay on re-enable (ADR 0010).
 fn revert_calendar(store: &Mutex<Store>, calendar: CalendarId) -> Result<u32, SyncError> {
     let changes: Vec<PendingChange> = lock(store)
         .pending_changes()?
@@ -3018,6 +3021,11 @@ fn revert_calendar(store: &Mutex<Store>, calendar: CalendarId) -> Result<u32, Sy
         .collect();
     let mut reverted = 0;
     for change in &changes {
+        match lock_unless_dormant(store, calendar) {
+            Ok(_) => {}
+            Err(SyncError::Dormant) => break,
+            Err(err) => return Err(err),
+        }
         match Intent::from_stored(&change.kind, &change.intent) {
             Some(Intent::Create { uid, .. }) => {
                 // A server copy of this very Event already stands (the

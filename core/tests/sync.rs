@@ -844,6 +844,67 @@ fn a_calendar_disabled_while_it_pushes_does_not_stop_the_other_calendars() {
 }
 
 #[test]
+fn a_calendar_disabled_while_a_write_is_refused_keeps_its_changes() {
+    let a_body: &'static str =
+        Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let db = std::sync::Arc::new(std::sync::OnceLock::<(std::path::PathBuf, CalendarId)>::new());
+    let disable = std::sync::Arc::clone(&db);
+    let (base, _requests) = scripted_with(
+        vec![
+            Exchange {
+                method: "GET",
+                path: "/cal/a.ics",
+                status: "200 OK",
+                body: a_body,
+                headers: vec![("ETag", "\"1\"")],
+            },
+            Exchange {
+                method: "PUT",
+                path: "/cal/a.ics",
+                status: "403 Forbidden",
+                body: "",
+                headers: vec![],
+            },
+        ],
+        // The user disables the Calendar while the server refuses a.ics:
+        // the refusal would revert every change, but they are held.
+        move |index| {
+            if index == 1 {
+                let (path, cal) = disable.get().unwrap();
+                Store::open(path)
+                    .unwrap()
+                    .set_calendar_disabled(*cal, true)
+                    .unwrap();
+            }
+        },
+    );
+    let (dir, store, creds, cal) = fake_store(&base, "/cal/");
+    db.set((dir.path().join("tca.db"), cal)).unwrap();
+    for (href, uid) in [("/cal/a.ics", "a@tca"), ("/cal/b.ics", "b@tca")] {
+        lock(&store)
+            .record_server_copy(cal, href, Some("\"1\""), &event(uid))
+            .unwrap();
+        let target = Target {
+            calendar: cal,
+            href: href.into(),
+            recurrence_id: String::new(),
+        };
+        tca_core::pending::queue_retitle(&lock(&store), &target, "Retitled").unwrap();
+    }
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(report.reverted, 0, "{report:?}");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(
+        changes
+            .iter()
+            .all(|change| matches!(change.state, tca_core::store::ChangeState::Pending)),
+        "held for re-enable, not reverted: {changes:?}"
+    );
+}
+
+#[test]
 fn a_resource_hidden_but_not_deleted_is_kept_with_its_fresh_copy() {
     // SOGo's DAV time window hides Events from listings without deleting
     // them: the GET still answers, so the resource is kept, not forgotten.
