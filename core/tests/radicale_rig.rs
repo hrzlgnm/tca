@@ -1,33 +1,26 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-//! The hermetic Radicale rig: `docker compose up -d --wait radicale` serves seeded fixtures.
-//! Point `TCA_TEST_RADICALE_URL` elsewhere to use another instance.
+//! The hermetic Radicale rig, through the support module: one thin test
+//! proving the rig answers, so every suite can rely on `rig()`.
 
-use std::time::Duration;
+mod support;
 
-const USER: &str = "tca";
-const PASSWORD: &str = "tca";
-
-fn base_url() -> String {
-    std::env::var("TCA_TEST_RADICALE_URL").unwrap_or_else(|_| "http://127.0.0.1:5233".into())
-}
+use support::radicale::{Rig, rig};
 
 #[test]
 fn seeded_calendar_lists_the_seeded_events() {
-    let url = format!("{}/tca/seed/", base_url());
+    let rig = rig();
+    let url = rig.url_for("tca/seed/");
     let query = r#"<?xml version="1.0" encoding="utf-8"?>
 <C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
   <D:prop><C:calendar-data/></D:prop>
   <C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/></C:comp-filter></C:filter>
 </C:calendar-query>"#;
 
-    let response = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .unwrap()
+    let response = Rig::client()
         .request(reqwest::Method::from_bytes(b"REPORT").unwrap(), &url)
-        .basic_auth(USER, Some(PASSWORD))
+        .basic_auth("tca", Some("tca"))
         .header("Depth", "1")
         .header("Content-Type", "application/xml; charset=utf-8")
         .body(query)

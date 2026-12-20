@@ -10,6 +10,7 @@
 
 pub mod dav;
 pub mod http;
+pub mod radicale;
 
 #[allow(unused_imports)]
 pub use http::{Handle, Http, Reply, Request, Route};
