@@ -1,11 +1,10 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { emit } from '@tauri-apps/api/event'
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import App from './App.svelte'
+import { aCalendar, fakeCore, type FakeCore, type FakeOverrides } from './testing/fake-core'
 
 const account = {
   id: 1,
@@ -24,42 +23,20 @@ const tracker = {
   editLock: null,
 }
 
-const calendar = { id: 1, accountId: 1, name: 'Work', gone: false, color: '#6e56cf' }
+const calendar = aCalendar({ id: 1, name: 'Work' })
 
-function serve(accounts: unknown[], more: Record<string, () => unknown> = {}) {
-  const calls: [string, unknown][] = []
-  mockIPC(
-    (cmd, args) => {
-      calls.push([cmd, args])
-      if (more[cmd]) return more[cmd]()
-      switch (cmd) {
-        case 'list_accounts':
-          return accounts
-        case 'list_calendars':
-          // Calendars belong to an Account: the fake matches the world.
-          return accounts.length ? [calendar] : []
-        case 'get_range':
-          return { occurrences: [] }
-        case 'get_autostart':
-          return false
-        case 'get_category_colors':
-          return []
-        case 'list_known_categories':
-          return []
-        case 'get_clockodo_status':
-          return null
-        case 'startup_reminders_ready':
-          return true
-        case 'get_time_customer_colors':
-          return []
-        case 'refresh_time_entries':
-          return null
-      }
-      throw new Error(`unexpected command ${cmd}`)
-    },
-    { shouldMockEvents: true },
-  )
-  return calls
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
+
+function serve(accounts: unknown[], more: FakeOverrides = {}) {
+  core = fakeCore({
+    list_accounts: accounts,
+    // Calendars belong to an Account: the fake matches the world.
+    list_calendars: accounts.length ? [calendar] : [],
+    get_range: { occurrences: [] },
+    ...more,
+  })
+  return core.calls()
 }
 
 /** Whether an element sits in an inert subtree (jsdom keeps `inert` as a
@@ -71,7 +48,8 @@ afterEach(async () => {
   vi.restoreAllMocks()
   cleanup()
   await new Promise((resolve) => setTimeout(resolve))
-  clearMocks()
+  core?.close()
+  core = undefined
 })
 
 test.each([
@@ -218,7 +196,7 @@ test('a readiness event releases startup when the query answered not ready', asy
   await flush()
   expect(screen.getByRole('status').textContent).toBe('Loading accounts and reminders…')
 
-  await emit('startupRemindersReady', null)
+  await core!.emit('startupRemindersReady', null)
   expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
 })
 
@@ -269,7 +247,7 @@ test('removing the last Account leaves the week view open, not setup', async () 
     remove_account: async () => {
       accounts = []
       // The command announces the changed Calendar list, as the backend does.
-      await emit('calendarChanged', null)
+      await core!.emit('calendarChanged', null)
       return null
     },
   })

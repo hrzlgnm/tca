@@ -1,40 +1,25 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
-import type { CalendarView, ImportReport } from '../api'
+import type { ImportReport } from '../api'
+import { aCalendar, fakeCore, type FakeCore } from '../testing/fake-core'
 import ImportDialog from './ImportDialog.svelte'
 
-type Args = Record<string, unknown>
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
 
 afterEach(() => {
   cleanup()
-  clearMocks()
+  core?.close()
+  core = undefined
 })
 
-function calendar(id: number, name: string, isDefault = false): CalendarView {
-  return {
-    id,
-    accountId: 1,
-    name,
-    serverName: name,
-    displayNameOverride: null,
-    defaultReminder: null,
-    calendarReminderTimed: null,
-    calendarReminderAllDay: null,
-    sourceRemindersSilenced: false,
-    gone: false,
-    disabled: false,
-    readOnly: false,
-    color: '#6e56cf',
-    hidden: false,
-    isDefault,
-  }
-}
-
-const calendars = [calendar(1, 'Work'), calendar(2, 'Home', true)]
+const calendars = [
+  aCalendar({ id: 1, name: 'Work' }),
+  aCalendar({ id: 2, name: 'Home', isDefault: true }),
+]
 
 const preview = {
   events: [
@@ -64,17 +49,14 @@ const report: ImportReport = {
 }
 
 function serve(previewAnswer: unknown = preview, reportAnswer: unknown = report) {
-  const calls: [string, Args][] = []
-  mockIPC((cmd, args) => {
-    calls.push([cmd, args as Args])
-    if (cmd === 'preview_ics_import') {
+  core = fakeCore({
+    preview_ics_import: () => {
       if (previewAnswer instanceof Error) throw previewAnswer
       return previewAnswer
-    }
-    if (cmd === 'import_ics') return reportAnswer
-    throw new Error(`unexpected command ${cmd}`)
+    },
+    import_ics: reportAnswer,
   })
-  return calls
+  return core.calls()
 }
 
 const file = { name: 'invite.ics', bytes: [66, 69], problem: null }
@@ -182,9 +164,10 @@ test('a file with nothing importable explains instead of showing an empty list',
 })
 
 test('an unreadable preview is an error message, not a crash', async () => {
-  mockIPC((cmd) => {
-    if (cmd === 'preview_ics_import') throw { kind: 'validation', message: 'not a calendar' }
-    throw new Error(`unexpected command ${cmd}`)
+  core = fakeCore({
+    preview_ics_import: () => {
+      throw { kind: 'validation', message: 'not a calendar' }
+    },
   })
   render(ImportDialog, {
     beside: null,
@@ -199,10 +182,11 @@ test('an unreadable preview is an error message, not a crash', async () => {
 })
 
 test('a failed import keeps the preview and shows the reason', async () => {
-  mockIPC((cmd) => {
-    if (cmd === 'preview_ics_import') return preview
-    if (cmd === 'import_ics') throw { kind: 'readOnly', message: 'Work is a read-only Calendar' }
-    throw new Error(`unexpected command ${cmd}`)
+  core = fakeCore({
+    preview_ics_import: preview,
+    import_ics: () => {
+      throw { kind: 'readOnly', message: 'Work is a read-only Calendar' }
+    },
   })
   render(ImportDialog, {
     beside: null,
@@ -221,23 +205,24 @@ test('a failed import keeps the preview and shows the reason', async () => {
 
 test('a recovered preview replaces the error', async () => {
   let attempts = 0
-  mockIPC((cmd) => {
-    if (cmd !== 'preview_ics_import') throw new Error(`unexpected command ${cmd}`)
-    attempts += 1
-    if (attempts === 1) throw { kind: 'validation', message: 'not a calendar' }
-    return {
-      events: [
-        {
-          uid: 'u@example.org',
-          summary: 'Lunch',
-          allDay: false,
-          series: false,
-          start: '2026-12-18T13:00',
-          end: '2026-12-18T14:00',
-        },
-      ],
-      skipped: [],
-    }
+  core = fakeCore({
+    preview_ics_import: () => {
+      attempts += 1
+      if (attempts === 1) throw { kind: 'validation', message: 'not a calendar' }
+      return {
+        events: [
+          {
+            uid: 'u@example.org',
+            summary: 'Lunch',
+            allDay: false,
+            series: false,
+            start: '2026-12-18T13:00',
+            end: '2026-12-18T14:00',
+          },
+        ],
+        skipped: [],
+      }
+    },
   })
   const shown = render(ImportDialog, {
     beside: null,

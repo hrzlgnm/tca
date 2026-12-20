@@ -1,18 +1,22 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { SpellingSuggestion } from '../api'
+import { fakeCore, type FakeCore } from '../testing/fake-core'
 import { clearKnownWords, forgetKnownWords, isKnownWord, rememberKnownWord } from './known'
 import { forgetSpellModelAvailability, spellcheck } from './spellcheck'
 
 const cleanups: (() => void)[] = []
 
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
+
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
   document.body.innerHTML = ''
-  clearMocks()
+  core?.close()
+  core = undefined
   vi.useRealTimers()
   // The availability answer is shared per app run: each test is a new one.
   forgetSpellModelAvailability()
@@ -44,17 +48,16 @@ interface ModelOptions {
 function serve(options: ModelOptions = {}) {
   const checks: string[] = []
   let asks = 0
-  mockIPC((cmd, args) => {
-    if (cmd === 'spell_model_enabled') {
+  core = fakeCore({
+    spell_model_enabled: () => {
       asks++
       return options.available ?? true
-    }
-    if (cmd === 'check_spelling') {
+    },
+    check_spelling: (args: Record<string, unknown>) => {
       const text = (args as { text: string }).text
       checks.push(text)
       return options.answer?.(text) ?? null
-    }
-    throw new Error(`unexpected command ${cmd}`)
+    },
   })
   return { checks, asks: () => asks }
 }
@@ -669,13 +672,12 @@ test('model availability is asked once for every field', async () => {
 
 test('a failed availability ask is not remembered', async () => {
   let asks = 0
-  mockIPC((cmd) => {
-    if (cmd === 'spell_model_enabled') {
+  core = fakeCore({
+    spell_model_enabled: () => {
       asks++
       if (asks === 1) throw new Error('ipc down')
       return true
-    }
-    throw new Error(`unexpected command ${cmd}`)
+    },
   })
   const first = field('recieve')
   await vi.waitFor(() => expect(asks).toBe(1))

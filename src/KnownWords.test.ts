@@ -1,20 +1,19 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import KnownWords from './KnownWords.svelte'
+import { fakeCore, type FakeCore } from './testing/fake-core'
 import { forgetKnownWords, rememberKnownWord } from './spell/known'
 
 type Args = Record<string, unknown>
 
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
+
 function serve(handlers: Record<string, (args: Args) => unknown>) {
-  mockIPC((cmd, args) => {
-    const handler = handlers[cmd]
-    if (!handler) throw new Error(`unexpected command ${cmd}`)
-    return handler(args as Args)
-  })
+  core = fakeCore(handlers)
 }
 
 const CONFIG = 'spell { knownWords = [ "Ada", "Grace" ] }'
@@ -41,7 +40,8 @@ async function importWith(key: string): Promise<void> {
 
 afterEach(() => {
   cleanup()
-  clearMocks()
+  core?.close()
+  core = undefined
   localStorage.clear()
   forgetKnownWords()
 })
