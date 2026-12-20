@@ -1345,21 +1345,37 @@ pub fn recent_reminders(
         .map(|calendar| calendar.id)
         .collect();
     // A copy deleted while the Reminder was acted on through another keeps
-    // its stale `fired` row: any copy's newer action settles them all.
-    let acted: HashSet<(String, String, i64)> = store
-        .reminder_actions()?
-        .into_iter()
-        .filter(|action| action.action != "fired")
-        .map(|action| (action.uid, action.recurrence_id, action.trigger_at))
-        .collect();
+    // a stale row, so any copy's action counts: a Dismiss always, a Snooze
+    // only while it ends after the showing. A Snooze that has fired again
+    // ended at or before it was shown again, and one recorded since the
+    // showing ends later.
+    let mut dismissed: HashSet<(String, String, i64)> = HashSet::new();
+    let mut snoozed: HashMap<(String, String, i64), i64> = HashMap::new();
+    for action in store.reminder_actions()? {
+        let key = (action.uid, action.recurrence_id, action.trigger_at);
+        match (action.action.as_str(), action.snooze_until) {
+            ("dismiss", _) => {
+                dismissed.insert(key);
+            }
+            ("snooze", Some(until)) => {
+                let latest = snoozed.entry(key).or_insert(until);
+                *latest = (*latest).max(until);
+            }
+            _ => {}
+        }
+    }
     let mut found = OneCopyEach::new(&calendars);
-    for action in store.reminders_fired_since((now - RECENT_REMINDERS_REACH).as_second())? {
+    for (action, shown_at) in
+        store.reminders_fired_since((now - RECENT_REMINDERS_REACH).as_second())?
+    {
+        let key = (
+            action.uid.clone(),
+            action.recurrence_id.clone(),
+            action.trigger_at,
+        );
         if !live.contains(&action.calendar)
-            || acted.contains(&(
-                action.uid.clone(),
-                action.recurrence_id.clone(),
-                action.trigger_at,
-            ))
+            || dismissed.contains(&key)
+            || snoozed.get(&key).is_some_and(|&until| until > shown_at)
         {
             continue;
         }

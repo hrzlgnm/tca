@@ -2661,26 +2661,29 @@ impl Store {
     }
 
     /// The Reminders recorded as shown at or after `since` (Unix seconds),
-    /// newest first.
+    /// newest first, each with when it was shown.
     pub fn reminders_fired_since(
         &self,
         since: i64,
-    ) -> Result<Vec<StoredReminderAction>, StoreError> {
+    ) -> Result<Vec<(StoredReminderAction, i64)>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT calendar_id, uid, recurrence_id, trigger_at, action, snooze_until
+            "SELECT calendar_id, uid, recurrence_id, trigger_at, action, snooze_until, fired_at
              FROM reminder_actions
              WHERE action = 'fired' AND fired_at >= ?1
              ORDER BY fired_at DESC, trigger_at DESC",
         )?;
         let rows = stmt.query_map([since], |row| {
-            Ok(StoredReminderAction {
-                calendar: CalendarId::from_raw(row.get(0)?),
-                uid: row.get(1)?,
-                recurrence_id: row.get(2)?,
-                trigger_at: row.get(3)?,
-                action: row.get(4)?,
-                snooze_until: row.get(5)?,
-            })
+            Ok((
+                StoredReminderAction {
+                    calendar: CalendarId::from_raw(row.get(0)?),
+                    uid: row.get(1)?,
+                    recurrence_id: row.get(2)?,
+                    trigger_at: row.get(3)?,
+                    action: row.get(4)?,
+                    snooze_until: row.get(5)?,
+                },
+                row.get(6)?,
+            ))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }

@@ -3250,6 +3250,7 @@
   async function listReminders(load: () => Promise<ReminderView[]>, none?: string) {
     const mine = ++paletteSession
     const asked = paletteQuery
+    const shown = paletteList
     let reminders: ReminderView[]
     try {
       reminders = await load()
@@ -3259,8 +3260,8 @@
     }
     // The palette was opened, closed, given another list or typed in
     // meanwhile: leave it and its list be; Recent Reminders still reaches
-    // these.
-    if (mine !== paletteSession || paletteQuery !== asked) return
+    // these. Another list (the week starts) can leave the query as it was.
+    if (mine !== paletteSession || paletteQuery !== asked || paletteList !== shown) return
     if (!reminders.length) {
       if (none) {
         if (palette) closePalette()

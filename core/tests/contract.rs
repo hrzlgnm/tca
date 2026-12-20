@@ -6771,3 +6771,37 @@ fn a_copy_restored_after_the_reminder_was_snoozed_does_not_list_it_again() {
     record(&f, href, &alarm_event("restored@tca", start, 10, ""));
     assert!(recent(&f).is_empty());
 }
+
+#[test]
+fn a_snooze_left_in_a_deleted_copy_does_not_hide_the_reminder_shown_again() {
+    let mut f = fixture();
+    // Started half an hour ago and still on, so its Snooze can fire again.
+    let start = from_now(-30);
+    let shared = copied_to_a_visible_calendar(&f, "again@tca", start);
+    let trigger = minutes(start, -10);
+    assert_eq!(show_around(&f, trigger).len(), 1);
+
+    // Snoozed through the visible copy, which writes both copies' rows.
+    let until = minutes(trigger, 5);
+    contract::snooze_reminder(
+        &f.store,
+        shared.raw(),
+        "again@tca",
+        None,
+        &due_instant(trigger),
+        &due_instant(until),
+    )
+    .unwrap();
+    assert!(recent(&f).is_empty());
+
+    // The hidden copy is deleted when the Snooze fires again: only the
+    // visible copy's row is recorded as shown, the other keeps its Snooze.
+    let href = "/dav/calendars/me/work/again@tca.ics";
+    f.store.tombstone(f.cal, href).unwrap();
+    assert_eq!(show_around(&f, until).len(), 1);
+
+    // The server gives the copy back: its Snooze is older than the
+    // showing, so the Reminder stays listed.
+    record(&f, href, &alarm_event("again@tca", start, 10, ""));
+    assert_eq!(recent(&f).len(), 1);
+}

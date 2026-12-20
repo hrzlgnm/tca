@@ -544,3 +544,23 @@ test('the chosen row stays on its own command among rows with the same label', a
   expect(within(palette).getAllByRole('option')[3].textContent).toMatch(/Open “Review”/)
   expect(chosen()).toBe(3)
 })
+
+test('Recent Reminders answering late never replaces the week-start list', async () => {
+  let answer: (reminders: ReminderView[]) => void = () => {}
+  serve(() => [friday()], {
+    recent_reminders: () => new Promise((resolve) => (answer = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  const commands = await screen.findByRole('dialog', { name: 'Commands' })
+  await fireEvent.click(within(commands).getByRole('option', { name: 'Recent Reminders…' }))
+  await fireEvent.click(within(commands).getByRole('option', { name: /Week starts on…/ }))
+  expect(screen.getAllByRole('option')[0].textContent).toMatch(/Automatic/)
+  answer([reminder(friday())])
+  await new Promise((resolve) => setTimeout(resolve))
+
+  expect(screen.queryByRole('dialog', { name: 'Reminders' })).toBeNull()
+  expect(screen.getAllByRole('option')[0].textContent).toMatch(/Automatic/)
+})
