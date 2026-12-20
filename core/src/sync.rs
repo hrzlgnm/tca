@@ -837,7 +837,9 @@ impl Sync {
                 }
             }
             // Disabled meanwhile: this change and the rest are held until
-            // the Calendar is re-enabled (ADR 0010), never sent.
+            // the Calendar is re-enabled (ADR 0010). A change whose push
+            // has begun finishes: stopping between its requests would
+            // leave the server half-written.
             if let Err(err) = lock_unless_dormant(store, calendar.id).map(drop) {
                 let _ = lock(store).end_push(change.id);
                 return Err(err);
