@@ -3256,17 +3256,17 @@
       fail(err)
       return
     }
+    // The palette was opened, closed or given another list meanwhile:
+    // leave it and its list be; Recent Reminders still reaches these.
+    if (mine !== paletteSession) return
     if (!reminders.length) {
-      if (none && mine === paletteSession) {
+      if (none) {
         if (palette) closePalette()
         say(none)
       }
       return
     }
     listedReminders = reminders
-    // The palette was opened or closed meanwhile: leave it be; the
-    // Reminders stay a command away.
-    if (mine !== paletteSession) return
     picking = false
     paletteList = 'reminders'
     paletteQuery = ''
@@ -3309,11 +3309,17 @@
             recurrenceId: reminder.recurrenceId,
           }),
       },
-      {
-        label: `Snooze “${reminder.title}”${reminderWhen(reminder)}`,
-        stayOpen: true,
-        run: () => void snoozeListed(reminder),
-      },
+      // The planner delivers nothing for an Event that is over, so a
+      // Snooze there would only drop it from the list.
+      ...(reminder.endAt && Date.parse(reminder.endAt) <= Date.now()
+        ? []
+        : [
+            {
+              label: `Snooze “${reminder.title}”${reminderWhen(reminder)}`,
+              stayOpen: true,
+              run: () => void snoozeListed(reminder),
+            },
+          ]),
     ]),
   )
 

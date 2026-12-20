@@ -368,3 +368,43 @@ test('Recent Reminders with none says so and closes the palette', async () => {
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Commands' })).toBeNull())
   expect(screen.queryByRole('dialog', { name: 'Reminders' })).toBeNull()
 })
+
+test('a recent Reminder whose Event has ended can be opened but not snoozed', async () => {
+  // Snoozing it would clear it here, and the planner delivers nothing for
+  // an Event that is over.
+  const ended = timed('Standup', '2026-12-16T09:00:00Z', '2026-12-16T09:30:00Z')
+  serve(() => [ended, friday()], {
+    recent_reminders: () => [reminder(ended), reminder(friday())],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  const commands = await screen.findByRole('dialog', { name: 'Commands' })
+  await fireEvent.click(within(commands).getByRole('option', { name: 'Recent Reminders…' }))
+  const palette = await screen.findByRole('dialog', { name: 'Reminders' })
+  expect(within(palette).getByRole('option', { name: /Open “Standup”/ })).toBeTruthy()
+  expect(within(palette).queryByRole('option', { name: /Snooze “Standup”/ })).toBeNull()
+  expect(within(palette).getByRole('option', { name: /Snooze “Review”/ })).toBeTruthy()
+})
+
+test('Recent Reminders answering late never replaces a summary tapped since', async () => {
+  let answer: (reminders: ReminderView[]) => void = () => {}
+  serve(() => [friday(), planning()], {
+    recent_reminders: () => new Promise((resolve) => (answer = resolve)),
+    summary_reminders: () => [reminder(planning())],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  const commands = await screen.findByRole('dialog', { name: 'Commands' })
+  await fireEvent.click(within(commands).getByRole('option', { name: 'Recent Reminders…' }))
+  await emit('openReminders', 7)
+  const palette = await screen.findByRole('dialog', { name: 'Reminders' })
+  answer([reminder(friday()), reminder(planning())])
+  await new Promise((resolve) => setTimeout(resolve))
+
+  expect(within(palette).queryByRole('option', { name: /Review/ })).toBeNull()
+  expect(within(palette).getByRole('option', { name: /Open “Planning”/ })).toBeTruthy()
+})
