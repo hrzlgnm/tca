@@ -15,6 +15,7 @@ pub mod known_words;
 pub mod mutex;
 pub mod pending;
 mod preferences;
+pub mod reminders;
 pub mod spell;
 pub mod store;
 pub mod subscription;
