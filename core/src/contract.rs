@@ -110,7 +110,6 @@ pub enum ErrorKind {
     ReadOnly,
     NeedsLogin,
     Network,
-    DoubleBooking,
     StaleMapping,
     AlreadySynced,
     BookingUncertain,

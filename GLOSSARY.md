@@ -181,7 +181,7 @@ An entry tca may book into a Time entry; each kind of entry answers for itself. 
 _Avoid_: Tracked, bookable
 
 **Tracked**:
-An Occurrence covered by cached Time entries, so the week view shows its check mark and a booking from it is refused as a double booking. Derived from time, never stored as a relation.
+An Occurrence covered by cached Time entries, so the week view shows its check mark and offers no booking from it. Derived from time, never stored as a relation.
 _Avoid_: Trackable, booked
 
 **Tracking mapping**:

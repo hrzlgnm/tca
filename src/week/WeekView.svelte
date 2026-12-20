@@ -1596,7 +1596,8 @@
   // The Calendar view has no tracking actions at all (#134): `c`, the
   // palette's and popover's tracking commands all read this one gate.
   // A non-working Absence takes the tracking offer away (#128), and so
-  // does coverage: an already tracked Occurrence would only book twice.
+  // does coverage: an already tracked Occurrence would only book twice
+  // (ADR 0019; the core books whatever it is sent).
   // `c` books from an Event; it never opens an entry (ADR 0019).
   const offersTracking = (occurrence: OccurrenceView) =>
     view !== 'calendar' &&

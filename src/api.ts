@@ -568,7 +568,6 @@ export type ErrorKind =
   | 'readOnly'
   | 'needsLogin'
   | 'network'
-  | 'doubleBooking'
   | 'staleMapping'
   | 'alreadySynced'
   | 'bookingUncertain'

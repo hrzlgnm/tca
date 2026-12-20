@@ -760,32 +760,6 @@ fn seed_entry(f: &Fixture, id: i64, since: &str, until: &str) -> TimeEntrySnapsh
     snapshot(&entry)
 }
 
-/// Caches `spans` as the lane's Time entries, as a refresh would have.
-fn cache_entries(f: &Fixture, spans: &[(i64, &str, &str)]) {
-    let entries: Vec<StoredTimeEntry> = spans
-        .iter()
-        .map(|&(id, since, until)| StoredTimeEntry {
-            id,
-            since: since.parse::<Timestamp>().unwrap().as_second(),
-            until: until.parse::<Timestamp>().unwrap().as_second(),
-            customer: "Acme".into(),
-            project: Some("tca".into()),
-            service: "Meetings".into(),
-            text: Some("Standup".into()),
-            billable: false,
-            customer_id: Some(1),
-            project_id: Some(10),
-            subproject_id: None,
-            service_id: Some(5),
-        })
-        .collect();
-    f.store
-        .lock()
-        .unwrap()
-        .replace_time_entries(i64::MIN..i64::MAX, &entries)
-        .unwrap();
-}
-
 fn snapshot(entry: &StoredTimeEntry) -> TimeEntrySnapshot {
     let utc = |seconds: i64| {
         Timestamp::from_second(seconds)
@@ -1106,58 +1080,6 @@ fn an_uncertain_update_resyncs_instead_of_retrying() {
 /// The JSON of the error a failed call returns.
 fn error_of(err: contract::ApiError) -> (ErrorKind, String) {
     (err.kind, err.message)
-}
-
-#[test]
-fn a_covered_span_is_not_booked_twice() {
-    let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
-    tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
-    for _ in 0..6 {
-        f.requests.recv().unwrap();
-    }
-
-    let err = tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::DoubleBooking);
-    // Clockodo wasn't asked.
-    assert!(
-        f.requests
-            .recv_timeout(std::time::Duration::from_millis(200))
-            .is_err()
-    );
-}
-
-/// Several entries together cover the whole span: still refused, and the
-/// refusal names the time, not the Event.
-#[test]
-fn a_fully_covered_span_is_refused_even_when_several_entries_cover_it() {
-    let f = fixture(vec![]);
-    cache_entries(
-        &f,
-        &[
-            (1, "2026-12-14T08:00:00Z", "2026-12-14T08:10:00Z"),
-            (2, "2026-12-14T08:10:00Z", "2026-12-14T08:15:00Z"),
-        ],
-    );
-
-    let err = tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::DoubleBooking);
-    assert!(err.message.contains("08:00"), "{}", err.message);
-    assert!(
-        f.requests
-            .recv_timeout(std::time::Duration::from_millis(200))
-            .is_err(),
-        "Clockodo was asked about a covered span"
-    );
-}
-
-/// A gap the entries leave open can still be booked.
-#[test]
-fn a_partially_covered_span_still_books() {
-    let f = fixture([PICKERS.to_vec(), vec![("200 OK", CREATED)]].concat());
-    cache_entries(&f, &[(1, "2026-12-14T08:00:00Z", "2026-12-14T08:10:00Z")]);
-
-    let booked = tracking::book(&f.tracker, &f.store, &standup_booking()).unwrap();
-    assert_eq!(booked.entry.id, 900);
 }
 
 /// A booking from an Event becomes the mapping of its Category, matched

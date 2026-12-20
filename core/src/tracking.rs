@@ -1,8 +1,8 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-//! Booking Time entries from Events (decisions #17, #18,
-//! #26, #27). Unlike Calendar edits these are awaited remote calls, not
+//! Booking Time entries (decisions #17, #18, #26, #27), and the
+//! Tracking mappings kept per Category. Unlike Calendar edits these are awaited remote calls, not
 //! Pending changes, because Clockodo's POST is not idempotent (ADR 0007).
 //! Tracking mappings live in the local store only, and the tracked marker
 //! is derived from the lane's Time entries, never stored (ADR 0019).
@@ -35,21 +35,19 @@ pub struct Choice {
     pub billable: bool,
 }
 
-/// One booking from the tracking dialog. Without a Category (#126) it is
-/// a manual Time entry: same fields, no Tracking mapping read or written.
+/// One booking from the tracking dialog: a Time entry, with the Category
+/// whose Tracking mapping it keeps, if any.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Booking {
-    /// The Leading Category of the Event booked from, which the week view
-    /// alone judges Trackable (ADR 0020); none for a manual booking or an
-    /// Event without a Category, which keeps no mapping.
+    /// The Category the choice is kept under as a Tracking mapping
+    /// (ADR 0020); none keeps no mapping.
     pub category: Option<String>,
     pub choice: Choice,
-    /// RFC 3339 instants; the Event's own times unless edited.
+    /// RFC 3339 instants.
     pub start: String,
     pub end: String,
-    /// The entry's description; the Event title unless edited, empty
-    /// for a manual booking.
+    /// The entry's description.
     pub text: String,
     /// The Display zone (`tzdata` name): day boundaries for the lock
     /// and single-day checks are the user's days, not UTC's (#126 review).
@@ -62,7 +60,7 @@ fn utc_zone() -> String {
 }
 
 /// One edit to a booked Time entry (#126): the entry's id and its new
-/// fields. Carries no Occurrence — an edit never writes a Tracking
+/// fields. Carries no Category — an edit never writes a Tracking
 /// mapping or the last-used choice.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,8 +85,8 @@ pub struct Booked {
     pub entry: TimeEntryView,
 }
 
-/// The stored Tracking mapping for an Event, with its names as of the
-/// booking that stored it.
+/// A stored Tracking mapping, with its names as of the booking that
+/// stored it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Suggestion {
@@ -385,8 +383,7 @@ fn ensure_same_tracker(
 }
 
 /// The Tracking mapping to pre-fill the dialog with: the connected
-/// login's for an Event's Leading Category; none while nothing is
-/// connected.
+/// login's for `category`; none while nothing is connected.
 pub fn suggestion(store: &Store, category: &str) -> Result<Option<Suggestion>, ApiError> {
     Ok(store.tracking_mapping(category)?.map(|mapping| Suggestion {
         choice: Choice {
@@ -403,8 +400,8 @@ pub fn suggestion(store: &Store, category: &str) -> Result<Option<Suggestion>, A
     }))
 }
 
-/// The Choice of the most recent successful booking — manual or from an
-/// Event — pre-filling occurrence-free booking only (#126). Stale ids
+/// The Choice of the most recent successful booking, pre-filling a
+/// booking without a mapping (#126). Stale ids
 /// are the caller's to fall back on, as with a Tracking mapping.
 pub fn last_used_choice(store: &Store) -> Result<Option<Choice>, ApiError> {
     Ok(store.last_used_choice()?.map(|choice| Choice {
@@ -416,12 +413,10 @@ pub fn last_used_choice(store: &Store) -> Result<Option<Choice>, ApiError> {
     }))
 }
 
-/// Books one Time entry, once: from an Event, or manually without one
-/// (#126). A span already covered by cached Time entries is refused
-/// (`doubleBooking`), and so is a choice Clockodo no longer offers
-/// (`staleMapping`). On success the entry joins the lane; from an Event
-/// the choice becomes its Tracking mapping, while a manual entry writes
-/// no mapping. Either way the choice becomes the last-used Choice.
+/// Books one Time entry, once. A choice Clockodo no longer offers is
+/// refused (`staleMapping`). On success the entry joins the lane,
+/// the choice becomes the Tracking mapping of the booking's Category, if
+/// it names one, and the last-used Choice.
 pub fn book(
     tracker: &TimeTracker,
     store: &Mutex<Store>,
@@ -429,40 +424,11 @@ pub fn book(
 ) -> Result<Booked, ApiError> {
     let _one_at_a_time = lock(&tracker.refreshing);
     let (since, until) = span_of(&booking.start, &booking.end)?;
-    // An Event booking, told by its Category, holds the double-booking
-    // guard and the Tracking mapping. A manual one (#126) has neither.
+    // The Category only names the Tracking mapping to keep; a booking
+    // without one keeps none.
     let category = booking.category.as_deref().map(str::trim);
     if category == Some("") {
         return Err(ApiError::validation("the Category must not be empty"));
-    }
-    if category.is_some() {
-        let overlapping =
-            lock(store).time_entries_overlapping(since.as_second(), until.as_second())?;
-        if covered(&overlapping, since.as_second(), until.as_second()) {
-            return Err(ApiError::new(
-                ErrorKind::DoubleBooking,
-                format!(
-                    "{} is already tracked",
-                    span_text(since, until, &booking.zone)
-                ),
-            ));
-        }
-    }
-    // A manual Time entry is single-day: never created into a span of
-    // a day or more (#126). An Event's own overnight span books as it
-    // always has.
-    if category.is_none() && spans_days(since.as_second(), until.as_second(), &booking.zone) {
-        return Err(ApiError::validation(
-            "a Time entry cannot span more than a day",
-        ));
-    }
-    // A manual Time entry is single-day: never created into a span of
-    // a day or more (#126 review). An Event's overnight span books as
-    // it always has.
-    if category.is_none() && (until - since).as_secs() >= 86_400 {
-        return Err(ApiError::validation(
-            "a Time entry cannot span more than a day",
-        ));
     }
     // Entries before the edit lock refuse writes before any request
     // goes out (#126); the lock as last read at connect lives in the
@@ -581,41 +547,6 @@ pub fn book(
     Ok(Booked {
         entry: contract::time_entry_view(entry, i64::MIN..i64::MAX, color)?,
     })
-}
-
-/// Whether cached Time entries fully cover `since..until`: walked in
-/// start order, their spans reach from the start to the end with no gap.
-/// Touching spans cover together, and an entry reaching past either end
-/// is fine.
-fn covered(entries: &[StoredTimeEntry], since: i64, until: i64) -> bool {
-    let mut spans: Vec<(i64, i64)> = entries
-        .iter()
-        .map(|entry| (entry.since, entry.until))
-        .collect();
-    spans.sort_unstable();
-    let mut reached = since;
-    for (from, to) in spans {
-        if from > reached {
-            break;
-        }
-        reached = reached.max(to);
-        if reached >= until {
-            return true;
-        }
-    }
-    reached >= until
-}
-
-/// A span in plain words, as a refusal names it: both ends in `zone`.
-fn span_text(since: Timestamp, until: Timestamp, zone: &str) -> String {
-    let tz = jiff::tz::TimeZone::get(zone).unwrap_or(jiff::tz::TimeZone::UTC);
-    let at = |instant: Timestamp| {
-        instant
-            .to_zoned_datetime(tz.clone())
-            .strftime("%Y-%m-%d %H:%M")
-            .to_string()
-    };
-    format!("{}–{}", at(since), at(until))
 }
 
 /// A booking's or edit's instants, parsed and ordered: the one span
