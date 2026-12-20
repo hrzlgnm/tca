@@ -398,6 +398,15 @@ struct Exchange {
 /// Serves each canned response in order, checking the request line, and sends
 /// every raw request it saw.
 fn scripted(exchanges: Vec<Exchange>) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
+    scripted_with(exchanges, |_| {})
+}
+
+/// [`scripted`], calling `before` with each exchange's index once its
+/// request arrived and before it is answered.
+fn scripted_with(
+    exchanges: Vec<Exchange>,
+    before: impl Fn(usize) + Send + 'static,
+) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -411,7 +420,7 @@ fn scripted(exchanges: Vec<Exchange>) -> (String, std::sync::mpsc::Receiver<Vec<
     let (sent_requests, received_requests) = mpsc::channel();
     thread::spawn(move || {
         let mut seen = Vec::new();
-        for exchange in exchanges {
+        for (index, exchange) in exchanges.into_iter().enumerate() {
             let (mut conn, _) = server.accept().unwrap();
             conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut raw = Vec::new();
@@ -448,6 +457,7 @@ fn scripted(exchanges: Vec<Exchange>) -> (String, std::sync::mpsc::Receiver<Vec<
                 text.lines().next().unwrap_or("")
             );
             seen.push(text);
+            before(index);
             let mut head = format!(
                 "HTTP/1.1 {}\r\nContent-Length: {}\r\n",
                 exchange.status,
@@ -586,6 +596,311 @@ fn a_deletion_the_report_misses_but_the_listing_confirms_is_forgotten() {
             .server_copy(cal, "/cal/a.ics")
             .unwrap()
             .is_none()
+    );
+}
+
+#[test]
+fn a_calendar_disabled_while_it_is_pulled_stores_nothing_more() {
+    let db = std::sync::Arc::new(std::sync::OnceLock::<(std::path::PathBuf, CalendarId)>::new());
+    let disable = std::sync::Arc::clone(&db);
+    let (base, _requests) = scripted_with(
+        vec![
+            Exchange {
+                method: "PROPFIND",
+                path: "/cal/",
+                status: "207 Multi-Status",
+                body: CTAG_C2,
+                headers: vec![],
+            },
+            Exchange {
+                method: "REPORT",
+                path: "/cal/",
+                status: "207 Multi-Status",
+                body: partial_report(),
+                headers: vec![],
+            },
+            Exchange {
+                method: "PROPFIND",
+                path: "/cal/",
+                status: "207 Multi-Status",
+                body: listing_without_a(),
+                headers: vec![],
+            },
+            Exchange {
+                method: "GET",
+                path: "/cal/a.ics",
+                status: "404 Not Found",
+                body: "",
+                headers: vec![],
+            },
+        ],
+        // The user disables the Calendar while the server answers the GET
+        // that would confirm a.ics gone.
+        move |index| {
+            if index == 3 {
+                let (path, cal) = disable.get().unwrap();
+                Store::open(path)
+                    .unwrap()
+                    .set_calendar_disabled(*cal, true)
+                    .unwrap();
+            }
+        },
+    );
+    let (dir, store, creds, cal) = fake_store(&base, "/cal/");
+    db.set((dir.path().join("tca.db"), cal)).unwrap();
+    state_with_a(&store, cal);
+
+    let reports = Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].failed, None, "a dormant Calendar is no failure");
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/a.ics")
+            .unwrap()
+            .is_some_and(|kept| !kept.deleted),
+        "Disable stops the pull before its next write"
+    );
+    let state = lock(&store).sync_state(cal).unwrap();
+    assert_eq!(state.sync_token.as_deref(), Some("tok1"), "{state:?}");
+}
+
+#[test]
+fn a_calendar_disabled_while_it_pushes_holds_the_rest_of_its_changes() {
+    let a_body: &'static str =
+        Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let db = std::sync::Arc::new(std::sync::OnceLock::<(std::path::PathBuf, CalendarId)>::new());
+    let disable = std::sync::Arc::clone(&db);
+    let (base, _requests) = scripted_with(
+        vec![
+            Exchange {
+                method: "PROPFIND",
+                path: "/cal/",
+                status: "207 Multi-Status",
+                body: CTAG_C1,
+                headers: vec![],
+            },
+            Exchange {
+                method: "GET",
+                path: "/cal/a.ics",
+                status: "200 OK",
+                body: a_body,
+                headers: vec![("ETag", "\"1\"")],
+            },
+            Exchange {
+                method: "PUT",
+                path: "/cal/a.ics",
+                status: "204 No Content",
+                body: "",
+                headers: vec![],
+            },
+            Exchange {
+                method: "GET",
+                path: "/cal/a.ics",
+                status: "200 OK",
+                body: a_body,
+                headers: vec![("ETag", "\"2\"")],
+            },
+        ],
+        // The user disables the Calendar while the server takes a.ics.
+        move |index| {
+            if index == 2 {
+                let (path, cal) = disable.get().unwrap();
+                Store::open(path)
+                    .unwrap()
+                    .set_calendar_disabled(*cal, true)
+                    .unwrap();
+            }
+        },
+    );
+    let (dir, store, creds, cal) = fake_store(&base, "/cal/");
+    db.set((dir.path().join("tca.db"), cal)).unwrap();
+    state_with_a(&store, cal);
+    lock(&store)
+        .record_server_copy(cal, "/cal/b.ics", Some("\"1\""), &event("b@tca"))
+        .unwrap();
+    for href in ["/cal/a.ics", "/cal/b.ics"] {
+        let target = Target {
+            calendar: cal,
+            href: href.into(),
+            recurrence_id: String::new(),
+        };
+        tca_core::pending::queue_retitle(&lock(&store), &target, "Retitled").unwrap();
+    }
+
+    let reports = Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].failed, None, "a dormant Calendar is no failure");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1, "a.ics landed: {changes:?}");
+    assert_eq!(changes[0].target.href, "/cal/b.ics");
+    assert!(
+        matches!(changes[0].state, tca_core::store::ChangeState::Pending)
+            && changes[0].next_attempt_at.is_none(),
+        "b.ics is held, never tried: {:?}",
+        changes[0]
+    );
+}
+
+#[test]
+fn a_calendar_disabled_while_it_pushes_does_not_stop_the_other_calendars() {
+    let a_body: &'static str =
+        Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let b_body: &'static str =
+        Box::leak(String::from_utf8(event("b@tca")).unwrap().into_boxed_str());
+    let db = std::sync::Arc::new(std::sync::OnceLock::<(std::path::PathBuf, CalendarId)>::new());
+    let disable = std::sync::Arc::clone(&db);
+    let (base, _requests) = scripted_with(
+        vec![
+            Exchange {
+                method: "GET",
+                path: "/cal/a.ics",
+                status: "200 OK",
+                body: a_body,
+                headers: vec![("ETag", "\"1\"")],
+            },
+            Exchange {
+                method: "PUT",
+                path: "/cal/a.ics",
+                status: "204 No Content",
+                body: "",
+                headers: vec![],
+            },
+            Exchange {
+                method: "GET",
+                path: "/cal/a.ics",
+                status: "200 OK",
+                body: a_body,
+                headers: vec![("ETag", "\"2\"")],
+            },
+            Exchange {
+                method: "GET",
+                path: "/two/b.ics",
+                status: "200 OK",
+                body: b_body,
+                headers: vec![("ETag", "\"1\"")],
+            },
+            Exchange {
+                method: "PUT",
+                path: "/two/b.ics",
+                status: "204 No Content",
+                body: "",
+                headers: vec![],
+            },
+            Exchange {
+                method: "GET",
+                path: "/two/b.ics",
+                status: "200 OK",
+                body: b_body,
+                headers: vec![("ETag", "\"2\"")],
+            },
+        ],
+        // The user disables the first Calendar while the server takes a.ics.
+        move |index| {
+            if index == 1 {
+                let (path, cal) = disable.get().unwrap();
+                Store::open(path)
+                    .unwrap()
+                    .set_calendar_disabled(*cal, true)
+                    .unwrap();
+            }
+        },
+    );
+    let (dir, store, creds, cal) = fake_store(&base, "/cal/");
+    db.set((dir.path().join("tca.db"), cal)).unwrap();
+    let two = lock(&store)
+        .add_calendar(creds.account, "/two/", "Two")
+        .unwrap();
+    for (calendar, href, uid) in [
+        (cal, "/cal/a.ics", "a@tca"),
+        (cal, "/cal/c.ics", "c@tca"),
+        (two, "/two/b.ics", "b@tca"),
+    ] {
+        lock(&store)
+            .record_server_copy(calendar, href, Some("\"1\""), &event(uid))
+            .unwrap();
+        let target = Target {
+            calendar,
+            href: href.into(),
+            recurrence_id: String::new(),
+        };
+        tca_core::pending::queue_retitle(&lock(&store), &target, "Retitled").unwrap();
+    }
+
+    let report = Sync::new()
+        .push_pending(&store, &creds, now())
+        .expect("a dormant Calendar does not fail the push");
+    assert_eq!(
+        report.pushed, 2,
+        "a.ics landed, and so did b.ics: {report:?}"
+    );
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].target.href, "/cal/c.ics", "c.ics is held");
+    assert!(changes[0].next_attempt_at.is_none(), "{:?}", changes[0]);
+}
+
+#[test]
+fn a_calendar_disabled_while_a_write_is_refused_keeps_its_changes() {
+    let a_body: &'static str =
+        Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let db = std::sync::Arc::new(std::sync::OnceLock::<(std::path::PathBuf, CalendarId)>::new());
+    let disable = std::sync::Arc::clone(&db);
+    let (base, _requests) = scripted_with(
+        vec![
+            Exchange {
+                method: "GET",
+                path: "/cal/a.ics",
+                status: "200 OK",
+                body: a_body,
+                headers: vec![("ETag", "\"1\"")],
+            },
+            Exchange {
+                method: "PUT",
+                path: "/cal/a.ics",
+                status: "403 Forbidden",
+                body: "",
+                headers: vec![],
+            },
+        ],
+        // The user disables the Calendar while the server refuses a.ics:
+        // the refusal would revert every change, but they are held.
+        move |index| {
+            if index == 1 {
+                let (path, cal) = disable.get().unwrap();
+                Store::open(path)
+                    .unwrap()
+                    .set_calendar_disabled(*cal, true)
+                    .unwrap();
+            }
+        },
+    );
+    let (dir, store, creds, cal) = fake_store(&base, "/cal/");
+    db.set((dir.path().join("tca.db"), cal)).unwrap();
+    for (href, uid) in [("/cal/a.ics", "a@tca"), ("/cal/b.ics", "b@tca")] {
+        lock(&store)
+            .record_server_copy(cal, href, Some("\"1\""), &event(uid))
+            .unwrap();
+        let target = Target {
+            calendar: cal,
+            href: href.into(),
+            recurrence_id: String::new(),
+        };
+        tca_core::pending::queue_retitle(&lock(&store), &target, "Retitled").unwrap();
+    }
+
+    let report = Sync::new().push_pending(&store, &creds, now()).unwrap();
+    assert_eq!(report.reverted, 0, "{report:?}");
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(
+        changes
+            .iter()
+            .all(|change| matches!(change.state, tca_core::store::ChangeState::Pending)),
+        "held for re-enable, not reverted: {changes:?}"
     );
 }
 

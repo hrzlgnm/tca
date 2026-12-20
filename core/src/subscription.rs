@@ -266,8 +266,11 @@ impl Subscriptions {
     }
 
     /// Refreshes one Subscription under its Calendar's sync lock, and
-    /// records the outcome: a failure keeps every stored Event. A disabled
-    /// Subscription is skipped.
+    /// records the outcome. A failed feed refresh keeps every stored Event;
+    /// a CalDAV pull that fails partway keeps the changes it had already
+    /// applied, and the next refresh applies them again (ADR 0017). A
+    /// disabled Subscription is skipped, and one Disabled during its
+    /// refresh stores nothing more.
     pub fn refresh(
         &self,
         store: &Mutex<Store>,
@@ -372,22 +375,24 @@ impl Subscriptions {
                 if !still_eligible(&lock(store), calendar.id)? {
                     return Ok(Refreshed::default());
                 }
-                let report = self
-                    .engine
-                    .sync_calendar(
-                        store,
-                        None,
-                        &url,
-                        calendar,
-                        probe.ctag,
-                        now,
-                        force_reconcile,
-                    )
-                    .map_err(|err| sync_failure(&host, err))?;
-                Ok(Refreshed {
-                    changed: report.fetched,
-                    removed: report.removed,
-                })
+                match self.engine.sync_calendar(
+                    store,
+                    None,
+                    &url,
+                    calendar,
+                    probe.ctag,
+                    now,
+                    force_reconcile,
+                ) {
+                    Ok(report) => Ok(Refreshed {
+                        changed: report.fetched,
+                        removed: report.removed,
+                    }),
+                    // Disabled while it was pulled: it stopped before its
+                    // next write, which is no failure.
+                    Err(SyncError::Dormant) => Ok(Refreshed::default()),
+                    Err(err) => Err(sync_failure(&host, err)),
+                }
             }
         }
     }

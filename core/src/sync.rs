@@ -186,6 +186,10 @@ pub enum SyncError {
     /// The server failed, or answered something unusable.
     Server(String),
     Store(StoreError),
+    /// The Calendar was Disabled, removed or marked gone while its sync
+    /// waited on the server: the sync stopped before its next write
+    /// (#371). Not a failure; the next run skips the dormant Calendar.
+    Dormant,
 }
 
 impl fmt::Display for SyncError {
@@ -204,6 +208,7 @@ impl fmt::Display for SyncError {
             Self::Setup(what) => write!(f, "cannot sync: {what}"),
             Self::Server(what) => write!(f, "the server failed: {what}"),
             Self::Store(err) => write!(f, "{err}"),
+            Self::Dormant => f.write_str("the Calendar was Disabled or removed during its sync"),
         }
     }
 }
@@ -422,32 +427,25 @@ impl Sync {
                     let url = calendar_url(&base, &calendar.href)?;
                     let probed = std::time::Instant::now();
                     let probe = dav::calendar_probe(&self.client, &url, Some(&login(creds)))?;
-                    // Disabled during the probe: this run must not push or pull
-                    // for a Calendar that is now dormant.
-                    if lock(store)
-                        .calendar(calendar.id)?
-                        .is_some_and(|current| current.disabled)
-                    {
-                        return Ok(SyncReport {
-                            calendar: calendar.id,
-                            failed: None,
-                            lifecycle: Vec::new(),
-                            fetched: 0,
-                            removed: 0,
-                            reconciled: false,
-                        });
-                    }
                     // Account for probe time when calculating retry eligibility.
                     let now = elapsed_since(now, probed);
                     // Only the privilege set decides the flag (a 403 can also
                     // be a trashed href). A Read-only Calendar's changes revert
                     // here rather than after a write the server would refuse.
-                    lock(store).set_calendar_read_only(calendar.id, probe.read_only)?;
+                    // Disabled during the probe: this run must not push or pull
+                    // for a Calendar that is now dormant.
+                    lock_unless_dormant(store, calendar.id)?
+                        .set_calendar_read_only(calendar.id, probe.read_only)?;
                     let mut ctag = probe.ctag;
                     if probe.read_only {
                         revert_calendar(store, calendar.id)?;
+                        // Disabled while it reverted: the rest is held.
+                        lock_unless_dormant(store, calendar.id).map(drop)?;
                     } else {
                         let pushed = self.push_calendar(store, creds, &calendar, now)?;
+                        // Disabled while it pushed: the rest is held, and
+                        // nothing more is asked of the server.
+                        lock_unless_dormant(store, calendar.id).map(drop)?;
                         // A write that landed (or may have: deferred includes an
                         // uncertain attempt) moved the ctag. The stored one must
                         // include this run's own writes, or the next sync
@@ -543,6 +541,16 @@ impl Sync {
                 }
                 Err(SyncError::Store(err)) => return (reports, Some(SyncError::Store(err))),
                 Err(SyncError::Setup(err)) => return (reports, Some(SyncError::Setup(err))),
+                // Dormant while it synced: what landed before stays, and
+                // the dormant Calendar reports no failure.
+                Err(SyncError::Dormant) => reports.push(SyncReport {
+                    calendar: calendar.id,
+                    failed: None,
+                    lifecycle: Vec::new(),
+                    fetched: 0,
+                    removed: 0,
+                    reconciled: false,
+                }),
                 Err(err) => {
                     // One broken Calendar must not prevent later Calendars
                     // of this Account from pushing or pulling.
@@ -832,6 +840,18 @@ impl Sync {
                     let _ = lock(store).end_push(change.id);
                     return Err(err);
                 }
+            }
+            // Disabled meanwhile: this change and the rest are held until
+            // the Calendar is re-enabled (ADR 0010). A change whose push
+            // has begun finishes: stopping between its requests would
+            // leave the server half-written. Not an error: what landed
+            // is counted, and the other Calendars still push.
+            if let Err(err) = lock_unless_dormant(store, calendar.id) {
+                let _ = lock(store).end_push(change.id);
+                if matches!(err, SyncError::Dormant) {
+                    break;
+                }
+                return Err(err);
             }
             let mut claim = InFlight {
                 store,
@@ -2480,6 +2500,12 @@ impl Sync {
         }
     }
 
+    /// Pulls one Calendar: applies the server's changes and saves the new
+    /// sync position. Each change is stored as it arrives, so a pull that
+    /// fails partway keeps what it already applied; the position is not
+    /// advanced, and the next pull applies the same changes again. A
+    /// Calendar Disabled meanwhile stops the pull before its next write
+    /// with [`SyncError::Dormant`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn sync_calendar(
         &self,
@@ -2554,7 +2580,7 @@ impl Sync {
         // started from, compared and written under one lock, so a slower
         // run never rolls back a newer token. The copies this run fetched
         // stay stored either way.
-        lock(store).set_sync_state_if(
+        lock_unless_dormant(store, calendar.id)?.set_sync_state_if(
             calendar.id,
             &state,
             &SyncState {
@@ -2624,7 +2650,9 @@ impl Sync {
                         None => {
                             // Rechecked under the applying lock: a Create
                             // queued during the GET owns the row now.
-                            if lock(store).record_server_deletion_if_server(calendar, &path)? {
+                            if lock_unless_dormant(store, calendar)?
+                                .record_server_deletion_if_server(calendar, &path)?
+                            {
                                 removed += 1;
                             }
                         }
@@ -2635,7 +2663,7 @@ impl Sync {
                     // A tombstone is already gone: re-reporting it rewrites
                     // nothing and counts nothing.
                     let was_live = {
-                        let mut guard = lock(store);
+                        let mut guard = lock_unless_dormant(store, calendar)?;
                         if guard
                             .server_copy(calendar, &path)?
                             .is_some_and(|known| !known.deleted && !known.local)
@@ -2707,7 +2735,9 @@ impl Sync {
                     Stored::RetiredEvent => removed += 1,
                 },
                 None => {
-                    if lock(store).record_server_deletion_if_server(calendar, path)? {
+                    if lock_unless_dormant(store, calendar)?
+                        .record_server_deletion_if_server(calendar, path)?
+                    {
                         removed += 1;
                     }
                 }
@@ -2718,13 +2748,17 @@ impl Sync {
                 continue;
             }
             if reported_deleted.contains(path) {
-                if lock(store).record_server_deletion_if_server(calendar, path)? {
+                if lock_unless_dormant(store, calendar)?
+                    .record_server_deletion_if_server(calendar, path)?
+                {
                     removed += 1;
                 }
             } else {
                 match dav::get(&self.client, &resource_url(url, path)?, login)? {
                     None => {
-                        if lock(store).record_server_deletion_if_server(calendar, path)? {
+                        if lock_unless_dormant(store, calendar)?
+                            .record_server_deletion_if_server(calendar, path)?
+                        {
                             removed += 1;
                         }
                     }
@@ -2899,7 +2933,10 @@ enum Outcome {
 /// `Rejected by server` Conflict to decide.
 fn classify(err: SyncError) -> Result<Outcome, SyncError> {
     Ok(match err {
-        SyncError::Unauthorized | SyncError::Setup(_) | SyncError::Store(_) => {
+        SyncError::Unauthorized
+        | SyncError::Setup(_)
+        | SyncError::Store(_)
+        | SyncError::Dormant => {
             return Err(err);
         }
         SyncError::Forbidden => Outcome::ReadOnlyCalendar,
@@ -2972,7 +3009,8 @@ fn resource_url_for(
 
 /// Reverts every live Pending change of a read-only Calendar to the server
 /// copy, keeping the rows as the dismissible notice of how many there
-/// were. Returns how many reverted.
+/// were. Returns how many reverted. A Calendar Disabled meanwhile keeps
+/// its remaining changes for replay on re-enable (ADR 0010).
 fn revert_calendar(store: &Mutex<Store>, calendar: CalendarId) -> Result<u32, SyncError> {
     let changes: Vec<PendingChange> = lock(store)
         .pending_changes()?
@@ -2983,6 +3021,11 @@ fn revert_calendar(store: &Mutex<Store>, calendar: CalendarId) -> Result<u32, Sy
         .collect();
     let mut reverted = 0;
     for change in &changes {
+        match lock_unless_dormant(store, calendar) {
+            Ok(_) => {}
+            Err(SyncError::Dormant) => break,
+            Err(err) => return Err(err),
+        }
         match Intent::from_stored(&change.kind, &change.intent) {
             Some(Intent::Create { uid, .. }) => {
                 // A server copy of this very Event already stands (the
@@ -3118,6 +3161,25 @@ fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The Store, locked for one of a sync's writes, unless the Calendar was
+/// Disabled, removed or marked gone while the sync waited on the server.
+/// The check and a Store write share the lock, so a Disable stops a
+/// running sync before its next write without waiting for the server to
+/// answer (#371).
+fn lock_unless_dormant(
+    store: &Mutex<Store>,
+    calendar: CalendarId,
+) -> Result<MutexGuard<'_, Store>, SyncError> {
+    let guard = lock(store);
+    if guard
+        .calendar(calendar)?
+        .is_none_or(|current| current.gone || current.disabled)
+    {
+        return Err(SyncError::Dormant);
+    }
+    Ok(guard)
+}
+
 /// What became of a fetched copy.
 enum Stored {
     Fetched,
@@ -3143,7 +3205,7 @@ fn store_fetched(
     // flight owns the row now, and the fetched bytes must not replace
     // its local compose (or flip its origin to the server's).
     let stored = {
-        let mut guard = lock(store);
+        let mut guard = lock_unless_dormant(store, calendar)?;
         if guard
             .server_copy(calendar, path)?
             .is_some_and(|known| known.local)
@@ -3162,7 +3224,7 @@ fn store_fetched(
         Ok(()) => Ok(Stored::Fetched),
         Err(StoreError::Parse(_)) if is_task_only(&found.raw) => {
             let retired = {
-                let mut guard = lock(store);
+                let mut guard = lock_unless_dormant(store, calendar)?;
                 if guard
                     .server_copy(calendar, path)?
                     .is_some_and(|known| !known.deleted && !known.local)
