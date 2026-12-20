@@ -250,6 +250,31 @@ pub struct OccurrenceView {
     pub tracked_entry_id: Option<i64>,
 }
 
+/// Whether a Reminder firing at its trigger is held back by what was
+/// recorded for it in any Calendar holding the Event, the copies being one
+/// Reminder: dismissed or shown already, or snoozed past `to`. A due
+/// Snooze is delivered by its own pass.
+fn held_back(
+    actions: &[StoredReminderAction],
+    uid: &str,
+    recurrence_id: &str,
+    trigger_at: i64,
+    to: Timestamp,
+) -> bool {
+    actions.iter().any(|action| {
+        action.uid == uid
+            && action.recurrence_id == recurrence_id
+            && action.trigger_at == trigger_at
+            && match action.action.as_str() {
+                "dismiss" | "fired" => true,
+                "snooze" => action
+                    .snooze_until
+                    .is_some_and(|until| second_at_or_after(until, to)),
+                _ => false,
+            }
+    })
+}
+
 /// What makes two Calendars' Reminders one: the Event's UID, the
 /// Occurrence and the trigger.
 type ReminderKey = (String, Option<String>, i64);
@@ -978,6 +1003,16 @@ impl ReminderSource {
             if action.action != "snooze" {
                 continue;
             }
+            // Dismissed in any Calendar holding the Event: every copy's
+            // Snooze stays quiet.
+            if actions.iter().any(|other| {
+                other.action == "dismiss"
+                    && other.uid == action.uid
+                    && other.recurrence_id == action.recurrence_id
+                    && other.trigger_at == action.trigger_at
+            }) {
+                continue;
+            }
             let Some(until) = action.snooze_until else {
                 continue;
             };
@@ -1080,23 +1115,8 @@ impl ReminderSource {
                 }) {
                     continue;
                 }
-                if let Some(action) = actions.iter().find(|action| {
-                    action.calendar == firing.calendar
-                        && action.uid == firing.uid
-                        && action.recurrence_id == recurrence_id
-                        && action.trigger_at == firing.trigger_at
-                }) {
-                    match action.action.as_str() {
-                        "dismiss" | "fired" => continue,
-                        "snooze"
-                            if action
-                                .snooze_until
-                                .is_some_and(|until| second_at_or_after(until, to)) =>
-                        {
-                            continue;
-                        }
-                        _ => {}
-                    }
+                if held_back(actions, &firing.uid, recurrence_id, firing.trigger_at, to) {
+                    continue;
                 }
                 if firing.end_at.is_some_and(|end| end <= ended_by.as_second()) {
                     continue;
@@ -1162,23 +1182,14 @@ impl ReminderSource {
                     }
                     // A settled Reminder (shown, dismissed) needs no span: the
                     // expansion below may walk the whole Series.
-                    if let Some(action) = actions.iter().find(|action| {
-                        action.calendar == local.calendar
-                            && action.uid == local.event.uid()
-                            && action.recurrence_id == recurrence_id
-                            && action.trigger_at == reminder.at.as_second()
-                    }) {
-                        match action.action.as_str() {
-                            "dismiss" | "fired" => continue,
-                            "snooze"
-                                if action
-                                    .snooze_until
-                                    .is_some_and(|until| second_at_or_after(until, to)) =>
-                            {
-                                continue;
-                            }
-                            _ => {}
-                        }
+                    if held_back(
+                        actions,
+                        local.event.uid(),
+                        recurrence_id,
+                        reminder.at.as_second(),
+                        to,
+                    ) {
+                        continue;
                     }
                     // One expansion per Reminder: `reminder_span` may walk the
                     // whole Series, so asking it once and reusing the answer

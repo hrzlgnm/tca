@@ -1038,6 +1038,23 @@ test('an injected Sunday-first locale shows Sunday first, and navigation and the
   expect(queries).toHaveLength(asked)
 })
 
+test('typing an Event in the week-start list offers no Create row', async () => {
+  localStorage.clear()
+  const { queries } = serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await vi.waitFor(() => expect(queries[0]?.fromDate).toBe('2026-12-14'))
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  // The commands list offers to create what reads as an Event...
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'Lunch thu 13-14' } })
+  expect(screen.getByRole('option', { name: /^Create “Lunch”/ })).toBeTruthy()
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: '' } })
+  await fireEvent.click(screen.getByRole('option', { name: /Week starts on…/ }))
+  // ...the week-start list only filters its choices.
+  await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'Lunch thu 13-14' } })
+  expect(screen.queryByRole('option', { name: /^Create/ })).toBeNull()
+})
+
 test('under a Sunday-first locale, choosing Monday re-queries Monday-first and survives a restart', async () => {
   localStorage.clear()
   const { queries } = serve(() => [])

@@ -3313,13 +3313,13 @@
   )
 
   /** What the palette shows for the list it is on. */
+  // Only the commands list reads typing as an Event to create.
   const paletteView = $derived(
     paletteList === 'reminders'
       ? { commands: reminderCommands, noun: 'Reminder', placeholder: 'Filter the Reminders' }
-      : {
-          commands: paletteList === 'weekStarts' ? weekStartCommands : commands,
-          create: createFromPalette,
-        },
+      : paletteList === 'weekStarts'
+        ? { commands: weekStartCommands }
+        : { commands, create: createFromPalette },
   )
 
   function onkeydown(event: KeyboardEvent) {
