@@ -2534,7 +2534,7 @@ test('a deselected remembered service is replaced by the singleton, keeping the 
   expect(args.booking.choice).toMatchObject({ serviceId: 5, billable: false })
 })
 
-test('a tracked Event shows its check and c opens its entry instead of booking twice', async () => {
+test('a tracked Event shows its check and offers no booking (ADR 0019)', async () => {
   const planning = {
     ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
   }
@@ -2549,9 +2549,8 @@ test('a tracked Event shows its check and c opens its entry instead of booking t
   expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  const entryPopover = await screen.findByRole('dialog', { name: /Time entry: Acme/ })
-  // Billable is a symbol, not a word (#210).
-  expect(within(entryPopover).getByRole('img', { name: 'Billable' }).textContent).toBe('💶')
+  // `c` only books from an Event; a covered one would book twice.
+  expect(screen.queryByRole('dialog')).toBeNull()
   expect(calls.map(([cmd]) => cmd)).not.toContain('get_clockodo_pickers')
 })
 
@@ -2609,7 +2608,7 @@ test('a non-public Event is never tracked nor offered for booking', async () => 
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
-test('an Event opened from a hidden Calendar still reads its covering entry', async () => {
+test('an Event opened from a hidden Calendar is judged covered too', async () => {
   const quiet = timed('Quiet', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
   serve({
     tracker: ada,
@@ -2622,11 +2621,10 @@ test('an Event opened from a hidden Calendar still reads its covering entry', as
 
   await emit('openOccurrence', quiet.id)
   const popover = await screen.findByRole('dialog', { name: 'Quiet' })
-  expect(within(popover).getByRole('button', { name: /show entry/ })).toBeTruthy()
   expect(within(popover).queryByRole('button', { name: 'Track in Clockodo' })).toBeNull()
 })
 
-test('an open Event that turns private loses its marker and booking offer on refresh', async () => {
+test('an open Event that turns private loses its marker on refresh', async () => {
   const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
   const occurrences = [planning]
   serve({
@@ -2640,27 +2638,20 @@ test('an open Event that turns private loses its marker and booking offer on ref
   expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'Enter' })
-  expect(
-    within(await screen.findByRole('dialog', { name: 'Planning' })).getByRole('button', {
-      name: /show entry/,
-    }),
-  ).toBeTruthy()
+  await screen.findByRole('dialog', { name: 'Planning' })
 
   occurrences.splice(0, 1, { ...planning, class: 'private' })
   await emit('timeEntriesChanged', null)
 
   await waitFor(() =>
     expect(
-      within(screen.getByRole('dialog', { name: 'Planning' })).queryByRole('button', {
-        name: /show entry/,
-      }),
-    ).toBeNull(),
+      screen.getByRole('article', { name: /Planning/ }).getAttribute('aria-label'),
+    ).not.toContain('tracked'),
   )
+  const refreshed = screen.getByRole('article', { name: /Planning/ })
+  expect(within(refreshed).queryByTitle('Tracked in Clockodo')).toBeNull()
   const popover = screen.getByRole('dialog', { name: 'Planning' })
   expect(within(popover).queryByRole('button', { name: 'Track in Clockodo' })).toBeNull()
-  const refreshed = screen.getByRole('article', { name: /Planning/ })
-  expect(refreshed.getAttribute('aria-label')).not.toContain('tracked')
-  expect(within(refreshed).queryByTitle('Tracked in Clockodo')).toBeNull()
 })
 
 test('an unconfirmed booking keeps the confirm line and can’t be booked again from it', async () => {
@@ -2687,26 +2678,6 @@ test('an unconfirmed booking keeps the confirm line and can’t be booked again 
   expect((await screen.findByRole('alert')).textContent).toContain('Clockodo did not answer')
   expect(screen.getByText(/Mapping from same title/)).toBeTruthy()
   expect(screen.getByRole('button', { name: /^Book/ })).toHaveProperty('disabled', true)
-})
-
-test('show entry in the Event popover closes it and opens the entry', async () => {
-  const planning = {
-    ...timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z'),
-  }
-  serve({
-    tracker: ada,
-    occurrences: [planning],
-    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
-  })
-  render(WeekView, { zone: 'UTC' })
-
-  await screen.findByRole('article', { name: /Planning/ })
-  await fireEvent.keyDown(window, { key: 'Tab' })
-  await fireEvent.keyDown(window, { key: 'Enter' })
-  await fireEvent.click(await screen.findByRole('button', { name: /show entry/ }))
-
-  expect(await screen.findByRole('dialog', { name: /Time entry: Acme/ })).toBeTruthy()
-  expect(screen.queryByRole('dialog', { name: 'Planning' })).toBeNull()
 })
 
 test('c in the popover tracks from the read-only details, and is only a letter in the edit form', async () => {

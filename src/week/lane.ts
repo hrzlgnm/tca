@@ -117,32 +117,22 @@ function planned(occurrence: OccurrenceView): Span | null {
   return [Date.parse(start.instantUtc), Date.parse(end.instantUtc)]
 }
 
-/** The id of the Time entry that covers `occurrence`'s planned span, or
- * `null` when the lane's entries do not fully cover it. Several entries
- * may cover together: the answer is then the one covering its start.
- * An All-day or declined Occurrence is never covered, nor one that is not
- * public. */
-export function coveringEntry(
+/** Whether the lane's entries fully cover `occurrence`'s planned span,
+ * alone or together (ADR 0019). An All-day or declined Occurrence is never
+ * covered, nor one that is not public. */
+export function covered(
   occurrence: OccurrenceView,
   entries: TimeEntryView[],
   clip?: [number, number],
-): number | null {
+): boolean {
   const span = planned(occurrence)
-  if (!span || !trackableClass(occurrence.class)) return null
+  if (!span || !trackableClass(occurrence.class)) return false
   // A range read clips Time entries to itself, so only the part of the
   // Occurrence inside that range can be established from them.
   const start = clip ? Math.max(span[0], clip[0]) : span[0]
   const end = clip ? Math.min(span[1], clip[1]) : span[1]
-  if (start >= end) return null
-  const covering = entries
-    .map((entry) => ({ id: entry.id, span: entrySpan(entry) }))
-    .filter(({ span: [from, to] }) => from <= start && start < to)
-    // The entry that has covered the start longest answers, so several
-    // covering entries give the same id in any order.
-    .sort((a, b) => a.span[0] - b.span[0] || a.id - b.id)[0]
-  if (!covering) return null
-  const whole = union(entries.map(entrySpan)).some(([from, to]) => from <= start && end <= to)
-  return whole ? covering.id : null
+  if (start >= end) return false
+  return union(entries.map(entrySpan)).some(([from, to]) => from <= start && end <= to)
 }
 
 /** The lane's runs: each entry cut at midnight, back-to-back pieces of

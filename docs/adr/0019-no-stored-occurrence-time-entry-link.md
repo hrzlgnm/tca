@@ -4,7 +4,7 @@ Booking a Time entry from an Event used to store a link between the Occurrence a
 
 The link is therefore **not stored**. The tracked marker is derived from what the lane already shows: an Event is tracked when its span is fully covered by the cached Time entries. The ✓ and the double-booking refusal both read that one rule, so they cannot drift apart.
 
-**Amended:** `c` no longer opens the covering entry. It is only an aid to create a booking from an Event, such as an invitation shared over the Calendar; a Time entry is opened from the lane. An Event needs no way back to the entries that cover it, so the UI rule only answers whether an Event is covered.
+**Amended:** `c` no longer opens the covering entry. It is only an aid to create a booking from an Event, such as an invitation shared over the Calendar; a Time entry is opened from the lane. An Event needs no way back to the entries that cover it, so the UI rule only answers whether an Event is covered, and a covered Event is not offered for booking at all, since the booking could only be refused.
 
 ## Consequences
 

@@ -849,7 +849,6 @@ test('the Calendar view has no Event tracking actions, but keeps the tracked che
   await fireEvent.keyDown(window, { key: 'Enter' })
   const popover = await screen.findByRole('dialog', { name: 'Planning' })
   expect(within(popover).queryByRole('button', { name: /Track in Clockodo/ })).toBeNull()
-  expect(within(popover).queryByRole('button', { name: /show entry/ })).toBeNull()
   await fireEvent.keyDown(within(popover).getByLabelText('Title'), { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 

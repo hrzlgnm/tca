@@ -110,7 +110,7 @@
   import {
     LANE_SHARE,
     clearOfRuns,
-    coveringEntry,
+    covered,
     dayTotals,
     duration,
     laneBox,
@@ -1084,8 +1084,8 @@
     Date.parse(zonedInstant(`${days[0]}T00:00`, zone)),
     Date.parse(zonedInstant(`${addDays(days[6], 1)}T00:00`, zone)),
   ])
-  /** The confirmed Time entry covering each card's span, keyed like the
-   * cards: the ✓, `c` and the booking offer all read this one derivation. */
+  /** Whether confirmed Time entries cover each card's span, keyed like
+   * the cards: the ✓ and the booking offer both read this one derivation. */
   const trackedByKey = $derived(
     new Map(
       // A ghost is a preview of an Event not created yet: no entry covers
@@ -1094,17 +1094,15 @@
         .filter((card) => !isGhost(card.occurrence))
         .map((card) => [
           key(card.occurrence),
-          coveringEntry(card.occurrence, confirmedEntries, weekSpan),
+          covered(card.occurrence, confirmedEntries, weekSpan),
         ]),
     ),
   )
   /** An Occurrence with no card (opened from a Reminder on a hidden
    * Calendar, say) is judged the same way, from the same entries. */
-  const trackedEntryOf = (occurrence: OccurrenceView): number | null => {
-    const drawn = trackedByKey.get(key(occurrence))
-    if (drawn !== undefined) return drawn
-    return isGhost(occurrence) ? null : coveringEntry(occurrence, confirmedEntries, weekSpan)
-  }
+  const isTracked = (occurrence: OccurrenceView): boolean =>
+    trackedByKey.get(key(occurrence)) ??
+    (!isGhost(occurrence) && covered(occurrence, confirmedEntries, weekSpan))
   // The lane: in the combined view only on days with Time entries, which
   // squeeze their Events; in the Time entries view on every day (#134).
   const runs = $derived(
@@ -1586,8 +1584,9 @@
   }
   // The Calendar view has no tracking actions at all (#134): `c`, the
   // palette's and popover's tracking commands all read this one gate.
-  // A non-working Absence takes the tracking offer away (#128), but an
-  // already tracked Occurrence keeps its way to the entry.
+  // A non-working Absence takes the tracking offer away (#128), and so
+  // does coverage: an already tracked Occurrence would only book twice.
+  // `c` books from an Event; it never opens an entry (ADR 0019).
   const trackable = (occurrence: OccurrenceView) =>
     view !== 'calendar' &&
     !!tracker &&
@@ -1595,36 +1594,15 @@
     trackableClass(occurrence.class) &&
     !occurrence.allDay &&
     !isGhost(occurrence) &&
-    (trackedEntryOf(occurrence) !== null || !absenceBlocks(occurrence))
+    !isTracked(occurrence) &&
+    !absenceBlocks(occurrence)
 
-  /** Opens the booking dialog, or the entry an already tracked
-   * Occurrence went into instead of booking twice. `anchor` is the
-   * "not tracked" span in the Time entries view, where no card is drawn
-   * to anchor at (#134). */
+  /** Opens the booking dialog. `anchor` is the "not tracked" span in the
+   * Time entries view, where no card is drawn to anchor at (#134). */
   async function track(occurrence: OccurrenceView, anchor?: Element) {
     if (!trackable(occurrence)) return
     if (view !== 'entries') select(occurrence)
     closePopover()
-    const entryId = trackedEntryOf(occurrence)
-    if (entryId !== null) {
-      await tick()
-      // The covering entry can sit on a hidden day (a weekend Event reaching
-      // into the week): open the run drawn over this Occurrence instead.
-      const bounds =
-        typeof occurrence.start === 'string' || typeof occurrence.end === 'string'
-          ? null
-          : [Date.parse(occurrence.start.instantUtc), Date.parse(occurrence.end.instantUtc)]
-      const run =
-        runs.find((one) => one.ids.includes(entryId)) ??
-        (bounds
-          ? runs.find((one) =>
-              one.parts.some((part) => part.from < bounds[1] && part.to > bounds[0]),
-            )
-          : undefined)
-      if (run) laneOpen = { run, anchor: anchor ?? cardElement(occurrence) ?? document.body }
-      else say('Tracked in Clockodo')
-      return
-    }
     const lock = occurrenceLock(occurrence)
     if (lock) {
       say(`Entries before ${lock} are locked by the edit lock`)
@@ -1798,7 +1776,6 @@
         card.day === span.day &&
         card.start < span.end &&
         card.end > span.start &&
-        trackedEntryOf(card.occurrence) === null &&
         trackable(card.occurrence),
     )?.occurrence
   }
@@ -3106,10 +3083,7 @@
     ...(selected && trackable(selected)
       ? [
           {
-            label:
-              trackedEntryOf(selected) !== null
-                ? `Show the Time entry of “${selected.title}”`
-                : `Track “${selected.title}” in Clockodo`,
+            label: `Track “${selected.title}” in Clockodo`,
             shortcut: keyPress('c'),
             run: () => selected && track(selected),
           },
@@ -4081,7 +4055,7 @@
                     ? `, ${card.occurrence.categories.join(', ')}`
                     : ''}{classOf ? `, ${classOf}` : ''}{card.occurrence.declined
                     ? ', declined'
-                    : ''}{trackedEntryOf(card.occurrence) !== null ? ', tracked' : ''}"
+                    : ''}{isTracked(card.occurrence) ? ', tracked' : ''}"
                   title={card.occurrence.conflict
                     ? 'Not synced: a Conflict waits for you'
                     : card.occurrence.pending
@@ -4108,7 +4082,7 @@
                   <div class="t">
                     {@render categoryDots(card.occurrence.categories)}
                     {@render classBadge(card.occurrence.class)}
-                    {#if trackedEntryOf(card.occurrence) !== null}<span
+                    {#if isTracked(card.occurrence)}<span
                         class="check"
                         title="Tracked in Clockodo"
                         aria-hidden="true"
@@ -4297,7 +4271,7 @@
         <kbd>Enter</kbd> edit <kbd>Del</kbd> delete
       {/if}
       {#if trackable(selected)}
-        <kbd>c</kbd> {trackedEntryOf(selected) !== null ? 'Time entry' : 'track'}
+        <kbd>c</kbd> track
       {/if}
       <kbd>Esc</kbd> deselect
     </p>
@@ -4393,7 +4367,6 @@
         {categorySuggestions}
         categoryColors={categoryColorOf}
         saveError={saveError ?? ''}
-        trackedEntryId={editing.occurrence ? trackedEntryOf(editing.occurrence) : null}
         deletable={editing.occurrence ? deletable(editing.occurrence) : false}
         onsave={saveEdit}
         ondelete={() => editing?.occurrence && remove(editing.occurrence)}
