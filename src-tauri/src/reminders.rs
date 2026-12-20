@@ -78,8 +78,16 @@ impl ReminderRuntime {
         lock(&self.identities).get(&id).cloned()
     }
 
-    /// Keeps the newest [`SUMMARIES_KEPT`] summaries: an older one has
-    /// long been replaced in the notification area.
+    /// Holds a summary about to show, so a tap while it settles lists its
+    /// Reminders. Evicts nothing: if it never shows, [`Self::forget_summary`]
+    /// leaves the kept ones as they were.
+    fn hold_summary(&self, id: i32, reminders: Vec<ReminderView>) {
+        lock(&self.summaries).insert(id, reminders);
+    }
+
+    /// Keeps a shown summary's settled Reminders, and only the newest
+    /// [`SUMMARIES_KEPT`] summaries: an older one has long been replaced in
+    /// the notification area.
     fn remember_summary(&self, id: i32, reminders: Vec<ReminderView>) {
         let mut summaries = lock(&self.summaries);
         summaries.insert(id, reminders);
@@ -346,15 +354,15 @@ fn plan(
     // The Snooze this plan delivered, if any, is settled, in every
     // Calendar holding the Event; a Snooze or Dismiss recorded since the
     // snapshot is newer and stays.
-    let settle = |store: &Store, reminder: &ReminderView| {
-        let _ = source.settle(store, reminder);
-    };
+    // A settle that failed is retried like a failed delivery, and a
+    // summary does not list it as done.
+    let settle = |store: &Store, reminder: &ReminderView| source.settle(store, reminder).is_ok();
 
     if reminders.len() > 3 {
         let id = runtime.id();
         // Known before it shows, so a tap while it settles still lists
         // them; replaced below by exactly those it settled.
-        runtime.remember_summary(id, reminders.clone());
+        runtime.hold_summary(id, reminders.clone());
         let shown = app
             .notification()
             .builder()
@@ -376,9 +384,13 @@ fn plan(
                     break;
                 };
                 let store = lock(store);
-                if still_eligible(&store, reminder.calendar_id) {
-                    settle(&store, reminder);
+                if !still_eligible(&store, reminder.calendar_id) {
+                    continue;
+                }
+                if settle(&store, reminder) {
                     listed.push(reminder.clone());
+                } else {
+                    unsettled.extend(failed(reminder, &source));
                 }
             }
             // Tapping the summary lists exactly the Reminders it settled,
@@ -460,9 +472,7 @@ fn plan(
         if !body.is_empty() {
             builder = builder.body(body);
         }
-        if builder.show().is_ok() {
-            settle(&store, reminder);
-        } else {
+        if builder.show().is_err() || !settle(&store, reminder) {
             unsettled.extend(failed(reminder, &source));
         }
     }
@@ -759,12 +769,16 @@ mod tests {
         assert!(runtime.summary(first).is_empty());
         assert_eq!(lock(&runtime.summaries).len(), SUMMARIES_KEPT);
 
-        // One that failed to show is dropped, keeping its slot free.
+        // One held while it shows, that then fails to show, is dropped and
+        // evicts none of the kept ones.
+        let kept: HashSet<i32> = lock(&runtime.summaries).keys().copied().collect();
         let unshown = runtime.id();
-        runtime.remember_summary(unshown, vec![listed("lost")]);
+        runtime.hold_summary(unshown, vec![listed("lost")]);
+        assert_eq!(runtime.summary(unshown), vec![listed("lost")]);
         runtime.forget_summary(unshown);
         assert!(!runtime.is_summary(unshown));
-        assert_eq!(lock(&runtime.summaries).len(), SUMMARIES_KEPT - 1);
+        assert!(kept.iter().all(|id| runtime.is_summary(*id)));
+        assert_eq!(lock(&runtime.summaries).len(), SUMMARIES_KEPT);
     }
 
     #[test]

@@ -186,6 +186,9 @@
   /** The last tapped summary's Reminders not yet snoozed, each to open or
    *  snooze; kept after one is opened, so the rest stay reachable. */
   let listedReminders = $state<ReminderView[]>([])
+  /** Counts palette openings and closings, so an answer that arrives
+   *  late (a summary lookup, a Snooze) never takes over a newer one. */
+  let paletteSession = 0
   function savedWeekStart(): WeekStartChoice {
     try {
       return weekStartChoice(localStorage.getItem(WEEK_START_KEY))
@@ -2990,6 +2993,7 @@
   /** The open palette's input, the only stop that types commands. */
   const paletteInput = () => document.querySelector<HTMLInputElement>('.palette input')
   function closePalette() {
+    paletteSession++
     palette = false
     paletteList = 'commands'
     paletteQuery = ''
@@ -3005,6 +3009,7 @@
       paletteInput()?.focus()
       return
     }
+    paletteSession++
     paletteList = 'commands'
     palette = true
     // Closing and reopening in one tick (Palette.run closes before running
@@ -3244,6 +3249,7 @@
 
   /** Lists a tapped summary notification's Reminders in the palette. */
   async function listReminders(id: number) {
+    const mine = ++paletteSession
     let reminders: ReminderView[]
     try {
       reminders = await summaryReminders(id)
@@ -3252,8 +3258,11 @@
       return
     }
     if (!reminders.length) return
-    picking = false
     listedReminders = reminders
+    // The palette was opened or closed meanwhile: leave it be; the
+    // Reminders stay a command away.
+    if (mine !== paletteSession) return
+    picking = false
     paletteList = 'reminders'
     paletteQuery = ''
     palette = true
@@ -3270,6 +3279,7 @@
   }
 
   async function snoozeListed(reminder: ReminderView) {
+    const mine = paletteSession
     try {
       await snoozeReminder(reminder)
     } catch (err) {
@@ -3277,7 +3287,9 @@
       return
     }
     listedReminders = listedReminders.filter((listed) => listed !== reminder)
-    if (!listedReminders.length) closePalette()
+    // Only the palette that asked closes, never one opened since.
+    if (!listedReminders.length && mine === paletteSession && paletteList === 'reminders')
+      closePalette()
   }
 
   /** The palette's Reminder list: each to open or snooze. */

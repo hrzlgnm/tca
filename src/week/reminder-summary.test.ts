@@ -249,3 +249,90 @@ test('arrowing through a long Reminder list keeps the chosen row in view', async
   await waitFor(() => expect(scrolled.at(-1)).toBe('Open “Planning”, Fri 18 Dec 14:00'))
   delete (Element.prototype as Partial<Element>).scrollIntoView
 })
+
+test('a summary answering late leaves a palette opened meanwhile alone', async () => {
+  let answer: (reminders: ReminderView[]) => void = () => {}
+  serve(() => [friday()], {
+    summary_reminders: () => new Promise((resolve) => (answer = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+
+  await emit('openReminders', 7)
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  const commands = await screen.findByRole('dialog', { name: 'Commands' })
+  const input = within(commands).getByRole('combobox')
+  await fireEvent.input(input, { target: { value: 'Next' } })
+  answer([reminder(friday())])
+  await new Promise((resolve) => setTimeout(resolve))
+
+  expect(screen.queryByRole('dialog', { name: 'Reminders' })).toBeNull()
+  expect((within(commands).getByRole('combobox') as HTMLInputElement).value).toBe('Next')
+  await fireEvent.input(input, { target: { value: '' } })
+  expect(within(commands).getByRole('option', { name: 'Reminders from the summary…' })).toBeTruthy()
+})
+
+test('a Snooze finishing late closes only the Reminder list that asked', async () => {
+  let snoozed: () => void = () => {}
+  serve(() => [friday()], {
+    summary_reminders: () => [reminder(friday())],
+    snooze_reminder: () => new Promise<null>((resolve) => (snoozed = () => resolve(null))),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+
+  await emit('openReminders', 7)
+  const list = await screen.findByRole('dialog', { name: 'Reminders' })
+  await fireEvent.click(within(list).getByRole('option', { name: /Snooze “Review”/ }))
+  await fireEvent.keyDown(within(list).getByRole('combobox'), { key: 'Escape' })
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  await screen.findByRole('dialog', { name: 'Commands' })
+  snoozed()
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(screen.getByRole('dialog', { name: 'Commands' })).toBeTruthy()
+})
+
+test('a summary over a long-arrowed command list still has a chosen row', async () => {
+  serve(() => [friday()], {
+    summary_reminders: () => [reminder(friday())],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  const commands = await screen.findByRole('dialog', { name: 'Commands' })
+  for (let i = 0; i < 12; i++)
+    await fireEvent.keyDown(within(commands).getByRole('combobox'), { key: 'ArrowDown' })
+
+  await emit('openReminders', 7)
+  const list = await screen.findByRole('dialog', { name: 'Reminders' })
+  await waitFor(() =>
+    expect(
+      within(list)
+        .getAllByRole('option')
+        .filter((option) => option.getAttribute('aria-selected') === 'true')
+        .map((option) => option.textContent?.trim()),
+    ).toEqual(['Snooze “Review”, Fri 18 Dec 14:00']),
+  )
+})
+
+test('filtering keeps the chosen row in view even when it stays the first', async () => {
+  const scrolled: string[] = []
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this.textContent?.trim() ?? '')
+  }
+  serve(() => [friday()], {
+    summary_reminders: () => [reminder(friday()), reminder(planning())],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+
+  await emit('openReminders', 7)
+  const input = within(await screen.findByRole('dialog', { name: 'Reminders' })).getByRole(
+    'combobox',
+  )
+  scrolled.length = 0
+  await fireEvent.input(input, { target: { value: 'Planning' } })
+  await waitFor(() => expect(scrolled.at(-1)).toBe('Open “Planning”, Fri 18 Dec 14:00'))
+  delete (Element.prototype as Partial<Element>).scrollIntoView
+})

@@ -63,8 +63,12 @@
     ),
   ])
 
-  // A long list scrolls: keep the chosen row in view as the arrows move.
+  // The chosen row stays a row when the list shrinks or is replaced
+  // (a summary's Reminders over the commands), and in view when the arrows
+  // move or filtering changes what is listed: a long list scrolls.
   $effect(() => {
+    const last = Math.max(matches.length - 1, 0)
+    if (chosen > last) chosen = last
     document.getElementById(`palette-${chosen}`)?.scrollIntoView?.({ block: 'nearest' })
   })
 
