@@ -107,7 +107,7 @@
   >
     <label>
       HOCON file
-      <input type="file" accept=".conf,text/plain" onchange={pick} />
+      <input type="file" accept=".conf,text/plain" required onchange={pick} />
     </label>
     <label>
       Key path
@@ -116,6 +116,7 @@
         placeholder="spellcheck_ignore_words"
         autocomplete="off"
         spellcheck="false"
+        required
       />
     </label>
     <button type="submit" bind:this={importButton} disabled={!file || importing}>

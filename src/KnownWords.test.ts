@@ -24,11 +24,18 @@ async function pick(contents: string, name = 'app.conf'): Promise<void> {
   const file = new File([contents], name, { type: 'text/plain' })
   const picker = screen.getByLabelText(/hocon file/i) as HTMLInputElement
   Object.defineProperty(picker, 'files', { value: [file], configurable: true })
+  // jsdom cannot build a real FileList, so the required file field would
+  // always block submission; the attribute itself is asserted in its test.
+  picker.form!.noValidate = true
   await fireEvent.change(picker)
 }
 
-async function importWith(key: string): Promise<void> {
+async function typeKey(key: string): Promise<void> {
   await fireEvent.input(screen.getByLabelText(/key path/i), { target: { value: key } })
+}
+
+async function importWith(key: string): Promise<void> {
+  await typeKey(key)
   await fireEvent.click(screen.getByRole('button', { name: /^import/i }))
 }
 
@@ -110,6 +117,7 @@ test('an oversized file is refused on Import, before it is read', async () => {
   })
   render(KnownWords)
   await pick('x'.repeat((1 << 20) + 1))
+  await typeKey('spell.knownWords')
   await fireEvent.click(screen.getByRole('button', { name: /^import/i }))
   expect(screen.getByRole('alert')).toHaveProperty(
     'textContent',
@@ -126,6 +134,7 @@ test('an empty file still reaches core, so its refusal is shown', async () => {
   })
   render(KnownWords)
   await pick('')
+  await typeKey('spell.knownWords')
   const button = screen.getByRole('button', { name: /^import/i }) as HTMLButtonElement
   expect(button.disabled).toBe(false)
   await fireEvent.click(button)
@@ -154,6 +163,7 @@ test('focus returns to Import once an import settles', async () => {
   })
   render(KnownWords)
   await pick(CONFIG)
+  await typeKey('spell.knownWords')
   const button = screen.getByRole('button', { name: /^import/i }) as HTMLButtonElement
   button.focus()
   await fireEvent.click(button)
@@ -177,6 +187,9 @@ test('the file label, key field, actions and status are all labelled', async () 
   render(KnownWords)
   expect(screen.getByLabelText(/hocon file/i)).toBeTruthy()
   expect(screen.getByLabelText(/key path/i)).toBeTruthy()
+  // Both are required to import, said natively, not only by a disabled button.
+  expect((screen.getByLabelText(/hocon file/i) as HTMLInputElement).required).toBe(true)
+  expect((screen.getByLabelText(/key path/i) as HTMLInputElement).required).toBe(true)
   expect(screen.getByRole('button', { name: /^import/i })).toBeTruthy()
   expect(screen.getByRole('button', { name: /clear known words/i })).toBeTruthy()
   expect(screen.getByText(/0 Known words/).getAttribute('aria-live')).toBe('polite')
