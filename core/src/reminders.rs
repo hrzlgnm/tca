@@ -166,25 +166,6 @@ impl Planner {
         let Ok(reminders) = source.due_in_ending_by(from, to, ended_by) else {
             return self.did_not_run(resumed_from, resumed_failed);
         };
-        // A Calendar disabled or removed since the snapshot drops out before
-        // the summary counts it; its trigger stays for a later plan. Both
-        // paths check again under the lock they settle with.
-        let reminders: Vec<ReminderView> = {
-            let store = lock(store);
-            reminders
-                .into_iter()
-                .filter(|reminder| match still_planned(&store, reminder, zone) {
-                    Ok(planned) => planned,
-                    Err(err) => {
-                        // Keep it: the settle pass rechecks under its lock and
-                        // records a retry if the error persists.
-                        log_recheck_error(reminder, &err);
-                        true
-                    }
-                })
-                .collect()
-        };
-
         let mut notifications = Vec::new();
         let mut failures = Vec::new();
         if reminders.len() > 3 {
@@ -373,9 +354,13 @@ impl Planner {
             return;
         };
         let mut failures = Vec::new();
-        let store = lock(store);
         for entry in held.entries {
-            undo_settle(&store, &entry.reminder, &entry.settled);
+            // One entry per lock hold: a large summary's undo must not block
+            // other store readers for its whole batch.
+            {
+                let store = lock(store);
+                undo_settle(&store, &entry.reminder, &entry.settled);
+            }
             if let Some(failure) = failed_identity(&entry) {
                 failures.push(failure);
             }
