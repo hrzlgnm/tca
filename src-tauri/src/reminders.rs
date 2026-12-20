@@ -240,6 +240,17 @@ fn failed(reminder: &ReminderView, source: &contract::ReminderSource) -> Option<
     })
 }
 
+/// Whether a Reminder's Calendar may still surface it: one gone, disabled
+/// or removed since the snapshot must not. Hidden is view-only and still
+/// reminds (ADR 0007).
+fn still_eligible(store: &Store, calendar_id: i64) -> bool {
+    store
+        .calendar(CalendarId::from_raw(calendar_id))
+        .ok()
+        .flatten()
+        .is_some_and(|calendar| !calendar.gone && !calendar.disabled)
+}
+
 /// What one plan leaves for the next tick: the upcoming trigger to sleep
 /// until, and the Reminders that could not be shown and are retried once.
 /// `unsettled` is `None` when the plan did not run, so an error is not
@@ -296,6 +307,19 @@ fn plan(
             unsettled: None,
         };
     };
+    // A Calendar disabled or removed since the snapshot drops out before
+    // the summary counts it; its trigger stays for a later plan. Both paths
+    // check again under the lock they settle with.
+    let reminders: Vec<ReminderView> = match accounts.store.as_ref() {
+        Ok(store) => {
+            let store = lock(store);
+            reminders
+                .into_iter()
+                .filter(|reminder| still_eligible(&store, reminder.calendar_id))
+                .collect()
+        }
+        Err(_) => reminders,
+    };
 
     // The Snooze this plan delivered, if any, is settled; a Snooze or
     // Dismiss recorded since the snapshot is newer and stays.
@@ -333,7 +357,9 @@ fn plan(
                     break;
                 };
                 let store = lock(store);
-                settle(&store, reminder);
+                if still_eligible(&store, reminder.calendar_id) {
+                    settle(&store, reminder);
+                }
             }
         } else {
             unsettled.extend(
@@ -381,12 +407,7 @@ fn plan(
         // (hidden is view-only and still reminds, ADR 0007), and settling
         // must see no newer Snooze or Dismiss.
         let store = lock(store);
-        let eligible = store
-            .calendar(CalendarId::from_raw(reminder.calendar_id))
-            .ok()
-            .flatten()
-            .is_some_and(|calendar| !calendar.gone && !calendar.disabled);
-        if !eligible {
+        if !still_eligible(&store, reminder.calendar_id) {
             continue;
         }
         let id = runtime.id();
@@ -672,6 +693,31 @@ pub fn dismiss_reminder(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tca_core::store::NewAccount;
+
+    #[test]
+    fn only_a_gone_disabled_or_removed_calendar_stops_its_reminders() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = store
+            .add_account(&NewAccount {
+                base_url: "https://dav.example.org/".into(),
+                username: "me".into(),
+                email_address: "me@example.org".into(),
+            })
+            .unwrap();
+        let calendar = store.add_calendar(account, "/cal/work/", "Work").unwrap();
+        assert!(still_eligible(&store, calendar.raw()));
+        // Hidden is view-only: it still reminds.
+        store.set_calendar_hidden(calendar, true).unwrap();
+        assert!(still_eligible(&store, calendar.raw()));
+        store.set_calendar_disabled(calendar, true).unwrap();
+        assert!(!still_eligible(&store, calendar.raw()));
+        store.set_calendar_disabled(calendar, false).unwrap();
+        store.mark_calendar_gone(calendar).unwrap();
+        assert!(!still_eligible(&store, calendar.raw()));
+        assert!(!still_eligible(&store, 9999));
+    }
 
     #[test]
     fn convergence_is_bounded_and_stops_on_an_answer_or_an_error() {
