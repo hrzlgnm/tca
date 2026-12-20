@@ -3646,12 +3646,18 @@
               <b>{duration(total.tracked)}</b> / {duration(total.planned)}
             </span>
           {/if}
-          {#if absenceBookable && !lockFor(column.day)}
+          {#if absenceBookable}
+            {@const lock = lockFor(column.day)}
             <button
               type="button"
               class="book-absence"
-              aria-label="Absence starting {date(column.day, { weekday: 'long' })}"
-              title="Book an Absence"
+              aria-label="Absence starting {date(column.day, { weekday: 'long' })}{lock
+                ? `, locked by the edit lock (editable from ${lock})`
+                : ''}"
+              title={lock
+                ? `Locked by the edit lock (${lock}): no Absence can be booked before this day`
+                : 'Book an Absence'}
+              disabled={!!lock}
               onclick={(event) => bookAbsenceFrom(column.day, event.currentTarget)}
             >
               <span aria-hidden="true">✈️</span>
@@ -5013,8 +5019,14 @@
     white-space: nowrap;
     cursor: pointer;
   }
-  .book-absence:hover {
+  .book-absence:hover:not(:disabled) {
     color: var(--fg);
+  }
+  /* A day before the edit lock (#361): the button stays, disabled, so the
+   * refusal is visible rather than silent. */
+  .book-absence:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
   }
   /* A day a non-working Absence blocks (#128): quietly hatched, with the
    * not-allowed cursor saying the refusal before a press. */

@@ -913,20 +913,36 @@ test('with no edit lock, every day header keeps its Absence button', async () =>
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: 'Absence starting Monday' })
 
-  for (const day of ['Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'])
-    expect(screen.getByRole('button', { name: `Absence starting ${day}` })).toBeTruthy()
+  for (const day of ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'])
+    expect(screen.getByRole('button', { name: `Absence starting ${day}` })).toHaveProperty(
+      'disabled',
+      false,
+    )
 })
 
-test('day-header Absence buttons show only from the edit lock’s first editable day (#361)', async () => {
+test('day-header Absence buttons are disabled before the edit lock (#361)', async () => {
   serve({ tracker: { ...ada, editLock: '2026-12-16' } })
   render(WeekView, { zone: 'UTC' })
   // The lock day itself and the days after it stay bookable.
   await screen.findByRole('button', { name: 'Absence starting Wednesday' })
 
-  expect(screen.queryByRole('button', { name: 'Absence starting Monday' })).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Absence starting Tuesday' })).toBeNull()
-  expect(screen.getByRole('button', { name: 'Absence starting Thursday' })).toBeTruthy()
-  expect(screen.getByRole('button', { name: 'Absence starting Sunday' })).toBeTruthy()
+  // Locked days keep the button, disabled, and say why in their name and title.
+  for (const day of ['Monday', 'Tuesday']) {
+    const button = screen.getByRole('button', { name: new RegExp(`Absence starting ${day}`) })
+    expect(button).toHaveProperty('disabled', true)
+    expect(button.getAttribute('aria-label')).toContain(
+      'locked by the edit lock (editable from 2026-12-16)',
+    )
+    expect(button.getAttribute('title')).toContain('Locked by the edit lock (2026-12-16)')
+  }
+  expect(screen.getByRole('button', { name: 'Absence starting Wednesday' })).toHaveProperty(
+    'disabled',
+    false,
+  )
+  expect(screen.getByRole('button', { name: 'Absence starting Sunday' })).toHaveProperty(
+    'disabled',
+    false,
+  )
 })
 
 test('a failed removal resyncs the lane and keeps the error visible', async () => {
