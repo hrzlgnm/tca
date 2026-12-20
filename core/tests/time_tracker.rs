@@ -4,10 +4,11 @@
 //! Connecting the Clockodo Time tracker (decision #26) against a fake
 //! Clockodo on this machine, with an in-memory keyring.
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::sync::mpsc::{Receiver, channel};
+mod support;
+
 use std::sync::{Arc, Mutex};
+
+use support::http::{Http, RawRequests, Reply};
 
 use keyring_core::{CredentialStore, mock};
 use tca_core::clockodo::{TimeTracker, TrackerError};
@@ -19,7 +20,7 @@ const ME: &str = r#"{"data":{"id":42,"name":"Ada Lovelace","email":"ada@example.
 
 /// Answers each request in turn with `(status, body)`, handing the raw
 /// requests back.
-fn fake_clockodo(replies: Vec<(&'static str, &'static str)>) -> (Url, Receiver<String>) {
+fn fake_clockodo(replies: Vec<(&'static str, &'static str)>) -> (Url, RawRequests) {
     fake_clockodo_with_absences(replies, ("200 OK", EMPTY_ABSENCES))
 }
 
@@ -28,42 +29,24 @@ fn fake_clockodo(replies: Vec<(&'static str, &'static str)>) -> (Url, Receiver<S
 fn fake_clockodo_with_absences(
     replies: Vec<(&'static str, &'static str)>,
     absence_reply: (&'static str, &'static str),
-) -> (Url, Receiver<String>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
-    let (sent, received) = channel();
-    std::thread::spawn(move || {
-        let mut replies = replies.into_iter();
-        loop {
-            let Ok((mut conn, _)) = listener.accept() else {
-                return;
-            };
-            let mut buf = vec![0; 16384];
-            let n = conn.read(&mut buf).unwrap_or(0);
-            let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-            let _ = sent.send(request.clone());
-            // A refresh also reads the user's Absences (#128): answer
-            // those with none, without spending a queued reply, so the
-            // Time-entry scripts above stay unchanged. Any other request
-            // with no reply left ends the thread: the connection closes
-            // and the test fails fast instead of hanging.
-            let (status, body) = if request.contains("/v4/absences") {
-                absence_reply
-            } else {
-                match replies.next() {
-                    Some(reply) => reply,
-                    None => return,
-                }
-            };
-            let _ = write!(
-                conn,
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
-                body.len()
-            );
-        }
+) -> (Url, RawRequests) {
+    let replies = Mutex::new(replies.into_iter());
+    let server = Http::serve_with(move |exchange| {
+        let request = exchange.request().raw().to_owned();
+        // A refresh also reads the user's Absences (#128): answer those
+        // without spending a queued reply, so the Time-entry scripts stay
+        // unchanged. Any other request with no reply left closes the
+        // connection: the test fails fast instead of hanging.
+        let (status, body) = if request.contains("/v4/absences") {
+            absence_reply
+        } else {
+            replies.lock().unwrap().next()?
+        };
+        let status = status.split_whitespace().next().unwrap().parse().unwrap();
+        Some(Reply::new(status, body).header("Content-Type", "application/json"))
     });
-    (base, received)
+    let base = Url::parse(&format!("{}api/", server.url())).unwrap();
+    (base, server.raw_requests())
 }
 
 /// tca's configured application identifier (`tauri.conf.json`).
@@ -121,7 +104,7 @@ fn the_development_identifier_is_sent_to_clockodo_verbatim() {
         .connect(&store, "ada@example.org", "secret-key")
         .unwrap();
 
-    let request = requests.recv().unwrap().to_lowercase();
+    let request = requests.recv().to_lowercase();
     assert!(
         request.contains(
             "x-clockodo-external-application: com.github.hrzlgnm.tca.dev;ada@example.org"
@@ -142,7 +125,7 @@ fn connecting_checks_the_key_with_clockodo_and_keeps_it_in_the_keyring_only() {
     assert_eq!(connected.user_name, "Ada Lovelace");
     assert!(!connected.needs_login);
 
-    let request = requests.recv().unwrap().to_lowercase();
+    let request = requests.recv().to_lowercase();
     assert!(request.starts_with("get /api/v4/users/me "), "{request}");
     assert!(request.contains("x-clockodoapiuser: ada@example.org"));
     assert!(request.contains("x-clockodoapikey: secret-key"));
@@ -285,12 +268,7 @@ const REVISED_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1
 
 fn connected(
     replies: Vec<(&'static str, &'static str)>,
-) -> (
-    TimeTracker,
-    tempfile::TempDir,
-    Mutex<Store>,
-    Receiver<String>,
-) {
+) -> (TimeTracker, tempfile::TempDir, Mutex<Store>, RawRequests) {
     connected_with(ME, replies)
 }
 
@@ -299,12 +277,7 @@ fn connected(
 fn connected_with(
     me: &'static str,
     replies: Vec<(&'static str, &'static str)>,
-) -> (
-    TimeTracker,
-    tempfile::TempDir,
-    Mutex<Store>,
-    Receiver<String>,
-) {
+) -> (TimeTracker, tempfile::TempDir, Mutex<Store>, RawRequests) {
     let mut all = vec![("200 OK", me)];
     all.extend(replies);
     let (base, requests) = fake_clockodo(all);
@@ -312,7 +285,7 @@ fn connected_with(
     tracker
         .connect(&store, "ada@example.org", "secret-key")
         .unwrap();
-    requests.recv().unwrap();
+    requests.recv();
     (tracker, dir, store, requests)
 }
 
@@ -347,7 +320,7 @@ fn a_refresh_reads_every_page_of_the_users_time_entries_over_a_widened_window() 
         .unwrap();
     assert_eq!(refreshed, Refresh::Changed);
 
-    let first = requests.recv().unwrap();
+    let first = requests.recv();
     let line = first
         .lines()
         .next()
@@ -366,15 +339,7 @@ fn a_refresh_reads_every_page_of_the_users_time_entries_over_a_widened_window() 
     ] {
         assert!(line.contains(part), "{part} in {line}");
     }
-    assert!(
-        requests
-            .recv()
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap()
-            .contains("page=2")
-    );
+    assert!(requests.recv().lines().next().unwrap().contains("page=2"));
 
     let range = contract::get_range(&lock(&store), &week("UTC")).unwrap();
     let entries = serde_json::to_value(range.time_entries.unwrap()).unwrap();
@@ -409,8 +374,8 @@ fn a_refresh_returns_the_customer_id_and_clockodo_color_on_each_time_entry() {
         )
         .unwrap();
 
-    requests.recv().unwrap();
-    let customers_request = requests.recv().unwrap();
+    requests.recv();
+    let customers_request = requests.recv();
     assert!(
         customers_request
             .lines()
@@ -682,7 +647,7 @@ fn a_refused_absence_read_marks_the_tracker_needing_login() {
     tracker
         .connect(&store, "ada@example.org", "secret-key")
         .unwrap();
-    requests.recv().unwrap();
+    requests.recv();
     assert_eq!(
         tracker
             .refresh(
@@ -764,30 +729,15 @@ fn logging_in_again_keeps_the_cache_and_another_user_starts_empty() {
 fn a_refusal_of_the_key_replaced_meanwhile_leaves_the_new_login_alone() {
     // Clockodo refuses the refresh's old key, but only after the user has
     // logged in again with a new one.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
-    let (refresh_asked, wait_for_refresh) = channel();
-    let (logged_in_again, wait_for_login) = channel::<()>();
-    std::thread::spawn(move || {
-        let reply = |conn: &mut std::net::TcpStream, status: &str, body: &str| {
-            let mut buf = vec![0; 16384];
-            let _ = conn.read(&mut buf);
-            let _ = write!(
-                conn,
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
-                body.len()
-            );
-        };
-        let (mut first_login, _) = listener.accept().unwrap();
-        reply(&mut first_login, "200 OK", ME);
-        let (mut refresh, _) = listener.accept().unwrap();
-        refresh_asked.send(()).unwrap();
-        let (mut second_login, _) = listener.accept().unwrap();
-        reply(&mut second_login, "200 OK", ME);
-        wait_for_login.recv().unwrap();
-        reply(&mut refresh, "401 Unauthorized", "{}");
+    let server = Http::serve_with(|exchange| match exchange.index() {
+        0 | 2 => Some(Reply::json(ME)),
+        1 => {
+            exchange.hold();
+            Some(Reply::new(401, "{}").header("Content-Type", "application/json"))
+        }
+        _ => Some(Reply::new(500, "")),
     });
+    let base = Url::parse(&format!("{}api/", server.url())).unwrap();
     let (tracker, _keyring, _dir, store) = setup(base);
     tracker
         .connect(&store, "ada@example.org", "old-key")
@@ -801,11 +751,13 @@ fn a_refusal_of_the_key_replaced_meanwhile_leaves_the_new_login_alone() {
                 at("2026-12-16T00:00:00Z"),
             )
         });
-        wait_for_refresh.recv().unwrap();
+        server
+            .arrival_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
         tracker
             .connect(&store, "ada@example.org", "new-key")
             .unwrap();
-        logged_in_again.send(()).unwrap();
+        server.release();
         assert_eq!(refreshing.join().unwrap().unwrap(), Refresh::Skipped);
     });
     assert!(!tracker.status(&store).unwrap().unwrap().needs_login);
@@ -818,41 +770,16 @@ fn an_in_flight_refresh_cannot_write_after_the_connection_changes() {
         (true, "ada@example.org"),
         (false, "ada@work.example"),
     ] {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
-        let (colors_asked, wait_for_colors) = channel();
-        let (connected_again, wait_for_reconnect) = channel::<()>();
-        let server = std::thread::spawn(move || {
-            let reply = |conn: &mut std::net::TcpStream, body: &str| {
-                let mut buf = vec![0; 16384];
-                assert!(conn.read(&mut buf).unwrap() > 0);
-                write!(
-                    conn,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                     Connection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
-            };
-            let (mut first, _) = listener.accept().unwrap();
-            reply(&mut first, ME);
-            let (mut entries, _) = listener.accept().unwrap();
-            reply(&mut entries, COLORED_ENTRY);
-            let (mut colors, _) = listener.accept().unwrap();
-            let mut buf = vec![0; 16384];
-            assert!(colors.read(&mut buf).unwrap() > 0);
-            colors_asked.send(()).unwrap();
-            let (mut second, _) = listener.accept().unwrap();
-            reply(&mut second, ME);
-            wait_for_reconnect.recv().unwrap();
-            write!(
-                colors,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{COLORED_CUSTOMERS}",
-                COLORED_CUSTOMERS.len()
-            )
-            .unwrap();
+        let server = Http::serve_with(|exchange| match exchange.index() {
+            0 | 3 => Some(Reply::json(ME)),
+            1 => Some(Reply::json(COLORED_ENTRY)),
+            2 => {
+                exchange.hold();
+                Some(Reply::json(COLORED_CUSTOMERS))
+            }
+            _ => Some(Reply::new(500, "")),
         });
+        let base = Url::parse(&format!("{}api/", server.url())).unwrap();
         let (tracker, _keyring, _dir, store) = setup(base);
         tracker.connect(&store, "ada@example.org", "key").unwrap();
         std::thread::scope(|scope| {
@@ -863,16 +790,17 @@ fn an_in_flight_refresh_cannot_write_after_the_connection_changes() {
                     at("2026-12-16T00:00:00Z"),
                 )
             });
-            wait_for_colors.recv().unwrap();
+            server
+                .arrival_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
             if disconnect {
                 tracker.disconnect(&store).unwrap();
             }
 
             tracker.connect(&store, email, "key").unwrap();
-            connected_again.send(()).unwrap();
+            server.release();
             assert_eq!(refreshing.join().unwrap().unwrap(), Refresh::Skipped);
         });
-        server.join().unwrap();
         assert!(
             contract::get_range(&lock(&store), &week("UTC"))
                 .unwrap()
@@ -890,31 +818,15 @@ fn an_in_flight_refresh_cannot_write_after_the_connection_changes() {
 
 #[test]
 fn an_old_refusal_cannot_log_out_a_reconnected_login_with_the_same_key() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
-    let (refresh_asked, wait_for_refresh) = channel();
-    let (reconnected, wait_for_reconnect) = channel::<()>();
-    let server = std::thread::spawn(move || {
-        let reply = |conn: &mut std::net::TcpStream, status: &str, body: &str| {
-            let mut buf = vec![0; 16384];
-            assert!(conn.read(&mut buf).unwrap() > 0);
-            write!(
-                conn,
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-        };
-        let (mut first, _) = listener.accept().unwrap();
-        reply(&mut first, "200 OK", ME);
-        let (mut refresh, _) = listener.accept().unwrap();
-        refresh_asked.send(()).unwrap();
-        let (mut second, _) = listener.accept().unwrap();
-        reply(&mut second, "200 OK", ME);
-        wait_for_reconnect.recv().unwrap();
-        reply(&mut refresh, "401 Unauthorized", "{}");
+    let server = Http::serve_with(|exchange| match exchange.index() {
+        0 | 2 => Some(Reply::json(ME)),
+        1 => {
+            exchange.hold();
+            Some(Reply::new(401, "{}").header("Content-Type", "application/json"))
+        }
+        _ => Some(Reply::new(500, "")),
     });
+    let base = Url::parse(&format!("{}api/", server.url())).unwrap();
     let (tracker, _keyring, _dir, store) = setup(base);
     tracker.connect(&store, "ada@example.org", "key").unwrap();
     std::thread::scope(|scope| {
@@ -925,12 +837,13 @@ fn an_old_refusal_cannot_log_out_a_reconnected_login_with_the_same_key() {
                 at("2026-12-16T00:00:00Z"),
             )
         });
-        wait_for_refresh.recv().unwrap();
+        server
+            .arrival_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
         tracker.connect(&store, "ada@example.org", "key").unwrap();
-        reconnected.send(()).unwrap();
+        server.release();
         assert_eq!(refreshing.join().unwrap().unwrap(), Refresh::Skipped);
     });
-    server.join().unwrap();
     assert!(!tracker.status(&store).unwrap().unwrap().needs_login);
 }
 
@@ -951,7 +864,7 @@ fn a_startup_refresh_updates_a_changed_rolling_edit_lock() {
         lock(&store).time_tracker().unwrap().unwrap().edit_lock_dyn,
         Some(3)
     );
-    let request = requests.recv().unwrap();
+    let request = requests.recv();
     assert!(request.starts_with("GET /api/v4/users/me "), "{request}");
 }
 
@@ -1049,42 +962,26 @@ fn a_refused_key_during_the_startup_refresh_marks_needs_login() {
 
 #[test]
 fn an_in_flight_startup_refresh_cannot_write_after_a_reconnect() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
-    let (read_asked, wait_for_read) = channel();
-    let (reconnected, wait_for_reconnect) = channel::<()>();
-    let server = std::thread::spawn(move || {
-        let reply = |conn: &mut std::net::TcpStream, body: &str| {
-            let mut buf = vec![0; 16384];
-            assert!(conn.read(&mut buf).unwrap() > 0);
-            write!(
-                conn,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-        };
-        let (mut first, _) = listener.accept().unwrap();
-        reply(&mut first, ME);
-        let (mut read, _) = listener.accept().unwrap();
-        read_asked.send(()).unwrap();
-        let (mut second, _) = listener.accept().unwrap();
-        reply(&mut second, ME);
-        wait_for_reconnect.recv().unwrap();
-        // The old connection's answer arrives after the reconnect.
-        reply(&mut read, ME_LOCK_DYN);
+    let server = Http::serve_with(|exchange| match exchange.index() {
+        0 | 2 => Some(Reply::json(ME)),
+        1 => {
+            exchange.hold();
+            Some(Reply::json(ME_LOCK_DYN))
+        }
+        _ => Some(Reply::new(500, "")),
     });
+    let base = Url::parse(&format!("{}api/", server.url())).unwrap();
     let (tracker, _keyring, _dir, store) = setup(base);
     tracker.connect(&store, "ada@example.org", "key").unwrap();
     std::thread::scope(|scope| {
         let refreshing = scope.spawn(|| tracker.refresh_edit_lock(&store));
-        wait_for_read.recv().unwrap();
+        server
+            .arrival_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
         tracker.connect(&store, "ada@example.org", "key").unwrap();
-        reconnected.send(()).unwrap();
+        server.release();
         assert_eq!(refreshing.join().unwrap().unwrap(), Refresh::Skipped);
     });
-    server.join().unwrap();
     assert_eq!(
         lock(&store).time_tracker().unwrap().unwrap().edit_lock_dyn,
         None,

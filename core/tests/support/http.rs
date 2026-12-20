@@ -165,6 +165,9 @@ fn serve_one(
     }
     head.push_str("Connection: close\r\n\r\n");
     let _ = conn.write_all(head.as_bytes());
+    if let Some(delay) = reply.body_delay {
+        std::thread::sleep(delay);
+    }
     let _ = conn.write_all(reply.body.as_bytes());
 }
 
@@ -288,6 +291,7 @@ pub struct Reply {
     status: u16,
     headers: Vec<(String, String)>,
     body: String,
+    body_delay: Option<Duration>,
 }
 
 impl Reply {
@@ -296,7 +300,14 @@ impl Reply {
             status,
             headers: Vec::new(),
             body: body.into(),
+            body_delay: None,
         }
+    }
+
+    /// Sends the headers at once and the body only after `delay`.
+    pub fn body_after(mut self, delay: Duration) -> Self {
+        self.body_delay = Some(delay);
+        self
     }
 
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
@@ -368,6 +379,14 @@ impl Route {
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         if let Answer::Reply(reply) = self.answer {
             self.answer = Answer::Reply(reply.header(name, value));
+        }
+        self
+    }
+
+    /// Sends the headers at once and the body only after `delay`.
+    pub fn body_after(mut self, delay: Duration) -> Self {
+        if let Answer::Reply(reply) = self.answer {
+            self.answer = Answer::Reply(reply.body_after(delay));
         }
         self
     }
@@ -556,6 +575,13 @@ impl Handle {
     pub fn release(&self) {
         self.inner.gate.release();
     }
+
+    /// The requests as raw text, with the usual receiver methods.
+    pub fn raw_requests(&self) -> RawRequests {
+        RawRequests {
+            handle: self.clone(),
+        }
+    }
 }
 
 /// The recorded requests, waited on without holding the lock while blocked.
@@ -607,5 +633,37 @@ impl Requests {
             .unwrap_or_else(|e| e.into_inner())
             .pop_front()
             .ok_or(TryRecvError::Empty)
+    }
+}
+
+/// A [`Receiver`]-like view over the fake's requests as raw request text.
+#[derive(Clone)]
+pub struct RawRequests {
+    handle: Handle,
+}
+
+impl RawRequests {
+    pub fn recv(&self) -> String {
+        self.handle.inner.requests.recv().raw
+    }
+
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<String, RecvTimeoutError> {
+        self.handle
+            .inner
+            .requests
+            .recv_timeout(timeout)
+            .map(|request| request.raw)
+    }
+
+    pub fn try_recv(&self) -> Result<String, TryRecvError> {
+        self.handle
+            .inner
+            .requests
+            .try_recv()
+            .map(|request| request.raw)
+    }
+
+    pub fn try_iter(&self) -> impl Iterator<Item = String> + '_ {
+        std::iter::from_fn(move || self.try_recv().ok())
     }
 }
