@@ -123,7 +123,10 @@ impl Planner {
     /// plus the next trigger to wake for. A store that is missing or a read
     /// that fails plans nothing and keeps the retries.
     pub fn plan(&mut self, store: Option<&Store>, now: Timestamp, zone: &str) -> Plan {
-        self.outstanding = 0;
+        // Anything still held from an earlier round needs its report before
+        // this round can end: counting only the new notifications would let a
+        // late report end it early and clear the retry record.
+        self.outstanding = self.held.len();
         self.round_failed = false;
         let resumed_from = self.previous;
         let (from, to) = self.next_window(now);
@@ -160,7 +163,15 @@ impl Planner {
         // paths check again under the lock they settle with.
         let reminders: Vec<ReminderView> = reminders
             .into_iter()
-            .filter(|reminder| still_planned(store, reminder, zone))
+            .filter(|reminder| match still_planned(store, reminder, zone) {
+                Ok(planned) => planned,
+                Err(err) => {
+                    // Keep it: the settle pass rechecks under its lock and
+                    // records a retry if the error persists.
+                    log_recheck_error(reminder, &err);
+                    true
+                }
+            })
             .collect();
 
         let mut notifications = Vec::new();
@@ -217,8 +228,14 @@ impl Planner {
         let mut listed = Vec::new();
         let mut entries = Vec::new();
         for reminder in reminders {
-            if !still_planned(store, reminder, zone) {
-                continue;
+            match still_planned(store, reminder, zone) {
+                Ok(false) => continue,
+                Err(err) => {
+                    log_recheck_error(reminder, &err);
+                    failures.extend(failed(reminder, source));
+                    continue;
+                }
+                Ok(true) => {}
             }
             match source.settle(store, reminder) {
                 Ok(settled) => {
@@ -284,8 +301,14 @@ impl Planner {
         failures: &mut Vec<FailedReminder>,
     ) {
         for reminder in reminders {
-            if !still_planned(store, reminder, zone) {
-                continue;
+            match still_planned(store, reminder, zone) {
+                Ok(false) => continue,
+                Err(err) => {
+                    log_recheck_error(reminder, &err);
+                    failures.extend(failed(reminder, source));
+                    continue;
+                }
+                Ok(true) => {}
             }
             let Ok(settled) = source.settle(store, reminder) else {
                 failures.extend(failed(reminder, source));
@@ -459,8 +482,19 @@ fn reminder_body(reminder: &ReminderView, zone: &str, now: Timestamp) -> String 
 /// gone, disabled or removed since the snapshot (hidden is view-only and
 /// still reminds, ADR 0007), a silence, or a changed Calendar Reminder
 /// saved after it withdraws the trigger.
-fn still_planned(store: &Store, reminder: &ReminderView, zone: &str) -> bool {
-    contract::reminder_still_planned(store, reminder, zone).unwrap_or(false)
+fn still_planned(
+    store: &Store,
+    reminder: &ReminderView,
+    zone: &str,
+) -> Result<bool, contract::ApiError> {
+    contract::reminder_still_planned(store, reminder, zone)
+}
+
+fn log_recheck_error(reminder: &ReminderView, err: &contract::ApiError) {
+    eprintln!(
+        "tca: could not recheck Reminder {} at {}: {}",
+        reminder.uid, reminder.trigger_at, err.message
+    );
 }
 
 fn failed(reminder: &ReminderView, source: &ReminderSource) -> Option<FailedReminder> {
