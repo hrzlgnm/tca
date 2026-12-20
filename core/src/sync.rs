@@ -441,6 +441,9 @@ impl Sync {
                         revert_calendar(store, calendar.id)?;
                     } else {
                         let pushed = self.push_calendar(store, creds, &calendar, now)?;
+                        // Disabled while it pushed: the rest is held, and
+                        // nothing more is asked of the server.
+                        lock_unless_dormant(store, calendar.id).map(drop)?;
                         // A write that landed (or may have: deferred includes an
                         // uncertain attempt) moved the ctag. The stored one must
                         // include this run's own writes, or the next sync
@@ -839,9 +842,13 @@ impl Sync {
             // Disabled meanwhile: this change and the rest are held until
             // the Calendar is re-enabled (ADR 0010). A change whose push
             // has begun finishes: stopping between its requests would
-            // leave the server half-written.
-            if let Err(err) = lock_unless_dormant(store, calendar.id).map(drop) {
+            // leave the server half-written. Not an error: what landed
+            // is counted, and the other Calendars still push.
+            if let Err(err) = lock_unless_dormant(store, calendar.id) {
                 let _ = lock(store).end_push(change.id);
+                if matches!(err, SyncError::Dormant) {
+                    break;
+                }
                 return Err(err);
             }
             let mut claim = InFlight {

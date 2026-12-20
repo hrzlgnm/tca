@@ -746,6 +746,104 @@ fn a_calendar_disabled_while_it_pushes_holds_the_rest_of_its_changes() {
 }
 
 #[test]
+fn a_calendar_disabled_while_it_pushes_does_not_stop_the_other_calendars() {
+    let a_body: &'static str =
+        Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
+    let b_body: &'static str =
+        Box::leak(String::from_utf8(event("b@tca")).unwrap().into_boxed_str());
+    let db = std::sync::Arc::new(std::sync::OnceLock::<(std::path::PathBuf, CalendarId)>::new());
+    let disable = std::sync::Arc::clone(&db);
+    let (base, _requests) = scripted_with(
+        vec![
+            Exchange {
+                method: "GET",
+                path: "/cal/a.ics",
+                status: "200 OK",
+                body: a_body,
+                headers: vec![("ETag", "\"1\"")],
+            },
+            Exchange {
+                method: "PUT",
+                path: "/cal/a.ics",
+                status: "204 No Content",
+                body: "",
+                headers: vec![],
+            },
+            Exchange {
+                method: "GET",
+                path: "/cal/a.ics",
+                status: "200 OK",
+                body: a_body,
+                headers: vec![("ETag", "\"2\"")],
+            },
+            Exchange {
+                method: "GET",
+                path: "/two/b.ics",
+                status: "200 OK",
+                body: b_body,
+                headers: vec![("ETag", "\"1\"")],
+            },
+            Exchange {
+                method: "PUT",
+                path: "/two/b.ics",
+                status: "204 No Content",
+                body: "",
+                headers: vec![],
+            },
+            Exchange {
+                method: "GET",
+                path: "/two/b.ics",
+                status: "200 OK",
+                body: b_body,
+                headers: vec![("ETag", "\"2\"")],
+            },
+        ],
+        // The user disables the first Calendar while the server takes a.ics.
+        move |index| {
+            if index == 1 {
+                let (path, cal) = disable.get().unwrap();
+                Store::open(path)
+                    .unwrap()
+                    .set_calendar_disabled(*cal, true)
+                    .unwrap();
+            }
+        },
+    );
+    let (dir, store, creds, cal) = fake_store(&base, "/cal/");
+    db.set((dir.path().join("tca.db"), cal)).unwrap();
+    let two = lock(&store)
+        .add_calendar(creds.account, "/two/", "Two")
+        .unwrap();
+    for (calendar, href, uid) in [
+        (cal, "/cal/a.ics", "a@tca"),
+        (cal, "/cal/c.ics", "c@tca"),
+        (two, "/two/b.ics", "b@tca"),
+    ] {
+        lock(&store)
+            .record_server_copy(calendar, href, Some("\"1\""), &event(uid))
+            .unwrap();
+        let target = Target {
+            calendar,
+            href: href.into(),
+            recurrence_id: String::new(),
+        };
+        tca_core::pending::queue_retitle(&lock(&store), &target, "Retitled").unwrap();
+    }
+
+    let report = Sync::new()
+        .push_pending(&store, &creds, now())
+        .expect("a dormant Calendar does not fail the push");
+    assert_eq!(
+        report.pushed, 2,
+        "a.ics landed, and so did b.ics: {report:?}"
+    );
+    let changes = lock(&store).pending_changes().unwrap();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].target.href, "/cal/c.ics", "c.ics is held");
+    assert!(changes[0].next_attempt_at.is_none(), "{:?}", changes[0]);
+}
+
+#[test]
 fn a_resource_hidden_but_not_deleted_is_kept_with_its_fresh_copy() {
     // SOGo's DAV time window hides Events from listings without deleting
     // them: the GET still answers, so the resource is kept, not forgotten.
