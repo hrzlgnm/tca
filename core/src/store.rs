@@ -2633,6 +2633,23 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets the action recorded for one Reminder identity, if any.
+    pub fn clear_reminder_action(
+        &self,
+        calendar: CalendarId,
+        uid: &str,
+        recurrence_id: &str,
+        trigger_at: i64,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM reminder_actions
+             WHERE calendar_id = ?1 AND uid = ?2 AND recurrence_id = ?3
+               AND trigger_at = ?4",
+            params![calendar.raw(), uid, recurrence_id, trigger_at],
+        )?;
+        Ok(())
+    }
+
     /// All locally recorded Reminder actions.
     pub fn reminder_actions(&self) -> Result<Vec<StoredReminderAction>, StoreError> {
         let mut stmt = self.conn.prepare(

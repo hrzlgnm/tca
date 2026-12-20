@@ -366,6 +366,85 @@ fn settling_a_plan_keeps_only_decisions_newer_than_its_snapshot() {
     assert_eq!(recorded_action(&f, trigger_at).action, "dismiss");
 }
 
+#[test]
+fn a_reminder_recorded_as_shown_is_due_again_once_its_record_is_undone() {
+    let f = reminder_fixture();
+    let (from, to) = ("2026-12-14T09:49:59Z", "2026-12-14T09:50:01Z");
+    let source = contract::ReminderSource::read(&f.store, from, to, "UTC").unwrap();
+    let planned = source.due().unwrap();
+    assert_eq!(planned.len(), 1);
+
+    // Recorded before its notification shows, so a crash right after the
+    // show still finds it recorded.
+    let settled = source.settle(&f.store, &planned[0]).unwrap();
+    assert!(
+        contract::get_due_reminders(&f.store, from, to, "UTC")
+            .unwrap()
+            .is_empty()
+    );
+
+    // The notification failed to show: the next plan retries it.
+    settled.undo(&f.store).unwrap();
+    let retried = contract::get_due_reminders(&f.store, from, to, "UTC").unwrap();
+    assert_eq!(retried.len(), 1);
+    assert_eq!(retried[0].uid, "reminder@tca");
+}
+
+#[test]
+fn undoing_a_settled_snooze_brings_it_back_but_keeps_a_newer_decision() {
+    let trigger = "2026-12-14T09:50:00Z";
+    let trigger_at: jiff::Timestamp = trigger.parse().unwrap();
+    let (from, to) = ("2026-12-14T09:54:59Z", "2026-12-14T09:55:01Z");
+    let snoozed = |f: &Fixture, until: &str| {
+        contract::snooze_reminder(&f.store, f.cal.raw(), "reminder@tca", None, trigger, until)
+            .unwrap();
+    };
+    let settle = |f: &Fixture| {
+        let source = contract::ReminderSource::read(&f.store, from, to, "UTC").unwrap();
+        let planned = source.due().unwrap();
+        assert_eq!(planned.len(), 1);
+        source.settle(&f.store, &planned[0]).unwrap()
+    };
+
+    // The delivered Snooze is due again at its deadline.
+    let f = reminder_fixture();
+    snoozed(&f, "2026-12-14T09:55:00Z");
+    settle(&f).undo(&f.store).unwrap();
+    assert_eq!(recorded_action(&f, trigger_at).action, "snooze");
+    assert_eq!(
+        contract::get_due_reminders(&f.store, from, to, "UTC")
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Snoozed again from the notification between settle and undo: kept.
+    let f = reminder_fixture();
+    snoozed(&f, "2026-12-14T09:55:00Z");
+    let settled = settle(&f);
+    snoozed(&f, "2026-12-14T10:00:00Z");
+    settled.undo(&f.store).unwrap();
+    let action = recorded_action(&f, trigger_at);
+    assert_eq!(action.action, "snooze");
+    assert_eq!(
+        action.snooze_until,
+        Some(
+            "2026-12-14T10:00:00Z"
+                .parse::<jiff::Timestamp>()
+                .unwrap()
+                .as_second()
+        )
+    );
+
+    // Dismissed between settle and undo: kept.
+    let f = reminder_fixture();
+    snoozed(&f, "2026-12-14T09:55:00Z");
+    let settled = settle(&f);
+    contract::dismiss_reminder(&f.store, f.cal.raw(), "reminder@tca", None, trigger).unwrap();
+    settled.undo(&f.store).unwrap();
+    assert_eq!(recorded_action(&f, trigger_at).action, "dismiss");
+}
+
 fn upcoming(f: &Fixture, from: &str, to: &str) -> Option<String> {
     let source = contract::ReminderSource::read(&f.store, from, to, "UTC").unwrap();
     source
@@ -6124,7 +6203,7 @@ fn settling_a_reminder_shown_once_for_two_calendars_settles_both() {
     let planned = source.due().unwrap();
     assert_eq!(planned.len(), 1);
     assert_eq!(planned[0].calendar_id, shared.raw());
-    source.settle(&f.store, &planned[0]).unwrap();
+    let _settled = source.settle(&f.store, &planned[0]).unwrap();
     for calendar in [f.cal, shared] {
         let action = f
             .store
