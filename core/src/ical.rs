@@ -892,16 +892,34 @@ impl EventResource {
     /// resolved: the Primary's for "all", the series cut there for "this
     /// and following".
     pub fn recurrence_view(&self, at: Option<&str>) -> RecurrenceView {
-        let no_repeat = || RecurrenceView {
+        let no_repeat = |effective_weekdays| RecurrenceView {
             kind: RecurrenceKind::None,
             rule: None,
             summary: "Does not repeat".into(),
-            effective_weekdays: None,
+            effective_weekdays,
         };
         let Some(primary) = self.primary() else {
-            return no_repeat();
+            return no_repeat(None);
         };
         let clock = self.clock_through(None).ok();
+        let start = civil_of(primary, "DTSTART");
+        // The days a weekly save resolves an untouched list to, per scope:
+        // the Primary's for "all", the cut's for "this and following" (a
+        // repeat change re-anchors the tail there). A rule already naming
+        // its weekdays keeps them for both; any other rule, or none, gets
+        // the day each scope's DTSTART carries, since switching to weekly
+        // starts from the scope's day.
+        let start_weekday = start.map(iso_weekday);
+        let cut_weekday = match (at, clock.as_ref()) {
+            (Some(at), Some(clock)) => identity_of(at, None, clock).map(iso_weekday),
+            _ => start_weekday,
+        };
+        let effective = |named: Option<Vec<u8>>| {
+            start_weekday.map(|start| EffectiveWeekdays {
+                all: named.clone().unwrap_or_else(|| vec![start]),
+                this_and_following: named.unwrap_or_else(|| vec![cut_weekday.unwrap_or(start)]),
+            })
+        };
         let mut rules: Vec<(String, Option<IcalRecurRule>)> = Vec::new();
         let (mut rdates, mut exdates) = (0usize, 0usize);
         for item in &primary.items {
@@ -920,24 +938,18 @@ impl EventResource {
             }
         }
         if rules.is_empty() && rdates == 0 && exdates == 0 {
-            return no_repeat();
+            return no_repeat(effective(None));
         }
         let editable = match (&rules[..], clock.as_ref()) {
             ([(raw, Some(rule))], Some(clock)) if rdates == 0 && exdates == 0 => {
-                civil_of(primary, "DTSTART")
-                    .and_then(|start| editable_rule(rule, start, clock, until_is_utc(raw)))
+                start.and_then(|start| editable_rule(rule, start, clock, until_is_utc(raw)))
             }
             _ => None,
         };
         let mut summary = rules
             .iter()
             .map(|(raw, rule)| match rule {
-                Some(rule) => describe_rule(
-                    rule,
-                    civil_of(primary, "DTSTART"),
-                    clock.as_ref(),
-                    until_is_utc(raw),
-                ),
+                Some(rule) => describe_rule(rule, start, clock.as_ref(), until_is_utc(raw)),
                 None => format!("Custom repeat ({raw})"),
             })
             .collect::<Vec<_>>()
@@ -961,40 +973,20 @@ impl EventResource {
         if exdates > 0 {
             add(format!("{exdates} excluded"));
         }
-        let start = civil_of(primary, "DTSTART");
         let kind = match &editable {
             Some(_) => RecurrenceKind::Editable,
             None => RecurrenceKind::Custom,
         };
-        // A weekly rule without a weekday list repeats on the start's day,
-        // resolved per scope: the Primary's for "all", the cut's for "this
-        // and following" (a repeat change re-anchors the tail there).
-        let effective_weekdays = editable
-            .as_ref()
-            .filter(|rule| rule.freq == RecurrenceFrequency::Weekly)
-            .map(|rule| {
-                let cut = match (at, clock.as_ref()) {
-                    (Some(at), Some(clock)) => identity_of(at, None, clock).map(iso_weekday),
-                    _ => None,
-                };
-                EffectiveWeekdays {
-                    all: rule
-                        .weekdays
-                        .clone()
-                        .or_else(|| start.map(|start| vec![iso_weekday(start)]))
-                        .unwrap_or_default(),
-                    this_and_following: rule
-                        .weekdays
-                        .clone()
-                        .or_else(|| cut.or_else(|| start.map(iso_weekday)).map(|day| vec![day]))
-                        .unwrap_or_default(),
-                }
-            });
+        let named = editable.as_ref().and_then(|rule| {
+            (rule.freq == RecurrenceFrequency::Weekly)
+                .then(|| rule.weekdays.clone())
+                .flatten()
+        });
         RecurrenceView {
             kind,
             rule: editable,
             summary,
-            effective_weekdays,
+            effective_weekdays: effective(named),
         }
     }
 

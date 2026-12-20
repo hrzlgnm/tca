@@ -4027,9 +4027,9 @@ async function saveWeekly(
   if (editableWeekdays) {
     expect(within(popover).queryByText(/This and following uses this occurrence's day/)).toBeNull()
   } else {
-    expect(within(popover).getByText(/All keeps the Series' day: Wed/)).toBeTruthy()
+    expect(within(popover).getByText(/All keeps the Series' day \(Wed\)/)).toBeTruthy()
     expect(
-      within(popover).getByText(/This and following uses this occurrence's day: Wed/),
+      within(popover).getByText(/This and following uses this occurrence's day \(Wed\)/),
     ).toBeTruthy()
   }
   if (pick) await fireEvent.click(within(popover).getByRole('button', { name: pick }))

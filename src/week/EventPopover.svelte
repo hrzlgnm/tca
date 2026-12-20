@@ -279,13 +279,9 @@
   }
   const weekdayName = (iso: number) => WEEKDAYS.find((weekday) => weekday.iso === iso)?.short ?? ''
   const weekdayNames = (days: number[]) => days.map(weekdayName).join(', ')
-  /** The days each scope resolves an untouched list to, from the core. */
-  const effectiveWeekdays = $derived(
-    detail?.recurrence?.effectiveWeekdays ?? {
-      all: [startWeekday],
-      thisAndFollowing: [startWeekday],
-    },
-  )
+  /** The days each scope resolves an untouched list to, from the core:
+   * absent until a rule it can read is loaded (a replaced custom one). */
+  const effectiveWeekdays = $derived(detail?.recurrence?.effectiveWeekdays ?? null)
   const REPEAT_UNITS: Record<RepeatFreq, string> = {
     none: 'period',
     custom: 'period',
@@ -1338,11 +1334,16 @@
                 {#if !occurrence?.isSeries}
                   Untouched, the day follows the start: {weekdayName(startWeekday)}.
                 {:else if occurrence.isFirst}
-                  Untouched, the day stays the Series' day: {weekdayNames(effectiveWeekdays.all)}.
+                  Untouched, the day stays the Series' day:
+                  {weekdayNames(effectiveWeekdays?.all ?? [startWeekday])}.
+                {:else if effectiveWeekdays}
+                  Untouched, All keeps the Series' day ({weekdayNames(effectiveWeekdays.all)}); This
+                  and following uses this occurrence's day ({weekdayNames(
+                    effectiveWeekdays.thisAndFollowing,
+                  )}).
                 {:else}
-                  Untouched, All keeps the Series' day: {weekdayNames(effectiveWeekdays.all)}. This
-                  and following uses this occurrence's day:
-                  {weekdayNames(effectiveWeekdays.thisAndFollowing)}.
+                  Untouched, This and following uses this occurrence's day:
+                  {weekdayName(startWeekday)}.
                 {/if}
               </p>
             {/if}

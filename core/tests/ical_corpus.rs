@@ -2729,7 +2729,14 @@ fn a_repeat_reads_as_none_editable_or_custom() {
     assert_eq!(view.kind, RecurrenceKind::None);
     assert!(view.rule.is_none());
     assert_eq!(view.summary, "Does not repeat");
-    assert!(view.effective_weekdays.is_none());
+    // Still a weekday a save switched to weekly would start from.
+    assert_eq!(
+        view.effective_weekdays,
+        Some(EffectiveWeekdays {
+            all: vec![1],
+            this_and_following: vec![1],
+        })
+    );
 
     // One rule the editor represents exactly, no extra dates.
     let simple = resource(
@@ -2751,7 +2758,15 @@ fn a_repeat_reads_as_none_editable_or_custom() {
     let view = custom.recurrence_view(None);
     assert_eq!(view.kind, RecurrenceKind::Custom);
     assert!(view.rule.is_none());
-    assert!(view.effective_weekdays.is_none());
+    // Its named weekdays are not trustworthy: Replace starts a fresh
+    // baseline, so a weekly save would use the scope's day.
+    assert_eq!(
+        view.effective_weekdays,
+        Some(EffectiveWeekdays {
+            all: vec![1],
+            this_and_following: vec![1],
+        })
+    );
 }
 
 #[test]
@@ -2764,12 +2779,16 @@ fn a_weekly_repeat_reports_the_days_each_scope_resolves_to() {
          RRULE:FREQ=WEEKLY\r\nRDATE:20261220T100000Z\r\n\
          SUMMARY:Mixed\r\nEND:VEVENT\r\n",
     );
-    // The extra date makes the rule custom, so no effective days are claimed.
-    assert!(
+    // The extra date makes the rule custom, but a weekly save still resolves:
+    // the tail re-anchors on the Sunday cut, while "all" keeps Tuesday.
+    assert_eq!(
         event
             .recurrence_view(Some("20261220T100000Z"))
-            .effective_weekdays
-            .is_none()
+            .effective_weekdays,
+        Some(EffectiveWeekdays {
+            all: vec![2],
+            this_and_following: vec![7],
+        })
     );
 
     let event = resource(
@@ -2785,13 +2804,22 @@ fn a_weekly_repeat_reports_the_days_each_scope_resolves_to() {
             this_and_following: vec![2],
         })
     );
-    // An extra-date cut resolved by the caller: the view takes its weekday.
-    let view = event.recurrence_view(Some("20261220T100000Z"));
+    // A stray Override on a day the rule never generates: cutting there
+    // re-anchors the tail on that day, while "all" keeps the Primary's.
+    let event = resource(
+        "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
+         RRULE:FREQ=WEEKLY\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+         RECURRENCE-ID:20261217T100000Z\r\nDTSTART:20261217T100000Z\r\n\
+         DTEND:20261217T110000Z\r\nSUMMARY:Stray\r\nEND:VEVENT\r\n",
+    );
+    let view = event.recurrence_view(Some("20261217T100000Z"));
     assert_eq!(
         view.effective_weekdays,
         Some(EffectiveWeekdays {
             all: vec![2],
-            this_and_following: vec![7],
+            this_and_following: vec![4],
         })
     );
 
@@ -2810,11 +2838,18 @@ fn a_weekly_repeat_reports_the_days_each_scope_resolves_to() {
         })
     );
 
-    // Only a weekly repeat has weekdays to resolve.
+    // A rule with no named weekdays still reports the scope's days: a save
+    // switched to weekly starts from them.
     let event = resource(
         "BEGIN:VEVENT\r\nUID:u@tca\r\nDTSTAMP:20261201T000000Z\r\n\
          DTSTART:20261215T100000Z\r\nDTEND:20261215T110000Z\r\n\
          RRULE:FREQ=DAILY\r\nSUMMARY:Daily\r\nEND:VEVENT\r\n",
     );
-    assert!(event.recurrence_view(None).effective_weekdays.is_none());
+    assert_eq!(
+        event.recurrence_view(None).effective_weekdays,
+        Some(EffectiveWeekdays {
+            all: vec![2],
+            this_and_following: vec![2],
+        })
+    );
 }
