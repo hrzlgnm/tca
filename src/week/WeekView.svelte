@@ -5029,11 +5029,17 @@
   }
   /* A day before the edit lock (#361): the button stays, aria-disabled and
    * still focusable, so the refusal is visible and announced rather than
-   * silent. --fg softened by opacity, not --muted: a muted label already
-   * fails AA at this size (ADR 0014). */
+   * silent. Hatching and a dashed edge match the week's other locked
+   * surfaces without dimming the label: muting text that carries meaning
+   * is a defect, not a style (ADR 0014). */
   .book-absence[aria-disabled='true'] {
+    border-style: dashed;
     color: var(--fg);
-    opacity: 0.75;
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--muted) 16%, transparent) 0 3px,
+      transparent 3px 6px
+    );
     cursor: not-allowed;
   }
   /* A day a non-working Absence blocks (#128): quietly hatched, with the
