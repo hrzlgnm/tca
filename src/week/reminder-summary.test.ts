@@ -506,3 +506,41 @@ test('the chosen row stays on its command when a row above it goes', async () =>
   )
   expect(chosen()).toMatch(/Open “Review”/)
 })
+
+test('the chosen row stays on its own command among rows with the same label', async () => {
+  vi.useFakeTimers({
+    toFake: ['Date', 'setInterval', 'clearInterval'],
+    now: new Date('2026-12-16T10:30:00Z'),
+  })
+  const standup = timed('Standup', '2026-12-16T10:00:00Z', '2026-12-16T10:45:00Z')
+  // Two Events alike in title and time: their rows read the same.
+  const twin = { ...friday(), id: { calendarId: 1, uid: 'Review-2', recurrenceId: null } }
+  serve(() => [standup, friday(), twin], {
+    recent_reminders: () => [reminder(standup), reminder(friday()), reminder(twin)],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  const commands = await screen.findByRole('dialog', { name: 'Commands' })
+  await fireEvent.click(within(commands).getByRole('option', { name: 'Recent Reminders…' }))
+  const palette = await screen.findByRole('dialog', { name: 'Reminders' })
+  const input = within(palette).getByRole('combobox')
+  // Open Standup, Snooze Standup, Open Review, Snooze Review, Open Review:
+  // choose the second Open Review.
+  for (let i = 0; i < 4; i++) await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  const chosen = () =>
+    within(palette)
+      .getAllByRole('option')
+      .findIndex((option) => option.getAttribute('aria-selected') === 'true')
+  expect(chosen()).toBe(4)
+
+  // Standup ends: its Snooze row goes, and the second Open Review, now
+  // one row up, stays chosen.
+  vi.advanceTimersByTime(16 * 60_000)
+  await waitFor(() =>
+    expect(within(palette).queryByRole('option', { name: /Snooze “Standup”/ })).toBeNull(),
+  )
+  expect(within(palette).getAllByRole('option')[3].textContent).toMatch(/Open “Review”/)
+  expect(chosen()).toBe(3)
+})

@@ -75,8 +75,14 @@
   // What the last pass saw: when the same list changes under the palette
   // (a listed Reminder's row goes), the chosen command keeps its row
   // rather than its index, so Enter never runs the row that slid into it.
-  // Typing and a new list (`resetKey`) choose by index as before.
-  let seen: { commands?: Command[]; resetKey?: unknown; label?: string } = {}
+  // Labels can repeat (two Events alike in title and time), so the row is
+  // its label and which of the rows so labelled it was. Typing and a new
+  // list (`resetKey`) choose by index as before.
+  let seen: { commands?: Command[]; resetKey?: unknown; label?: string; nth?: number } = {}
+
+  /** The indices of `list`'s rows labelled `label`, in order. */
+  const labelled = (list: Command[], label: string) =>
+    list.flatMap((command, i) => (command.label === label ? [i] : []))
 
   // The chosen row stays a row when the list shrinks or is replaced
   // (a summary's Reminders over the commands), and in view when the arrows
@@ -84,11 +90,18 @@
   $effect(() => {
     const last = Math.max(matches.length - 1, 0)
     if (commands !== seen.commands && resetKey === seen.resetKey && seen.label !== undefined) {
-      const kept = matches.findIndex((command) => command.label === seen.label)
-      if (kept >= 0) chosen = kept
+      const rows = labelled(matches, seen.label)
+      // Fewer rows so labelled now: the last of them.
+      if (rows.length) chosen = rows[Math.min(seen.nth ?? 0, rows.length - 1)]
     }
     if (chosen > last) chosen = last
-    seen = { commands, resetKey, label: matches[chosen]?.label }
+    const label = matches[chosen]?.label
+    seen = {
+      commands,
+      resetKey,
+      label,
+      nth: label === undefined ? undefined : labelled(matches, label).indexOf(chosen),
+    }
     document.getElementById(`palette-${chosen}`)?.scrollIntoView?.({ block: 'nearest' })
   })
 
