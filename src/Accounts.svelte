@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  /** A section of Accounts the keyboard can land in when it opens. */
+  export type AccountsFocus = 'subscribe'
+</script>
+
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import AccountsLoading from './AccountsLoading.svelte'
@@ -32,6 +37,7 @@
     type Failure,
     type SetupForm,
     type SubscriptionPreview,
+    SUBSCRIPTION_KIND_LABELS,
   } from './api'
 
   /** Whether a lookup, add, login or removal is still running: whoever
@@ -41,7 +47,7 @@
     working = $bindable(false),
     compact = false,
     focus = null,
-  }: { working?: boolean; compact?: boolean; focus?: 'subscribe' | null } = $props()
+  }: { working?: boolean; compact?: boolean; focus?: AccountsFocus | null } = $props()
 
   let accounts = $state<Account[]>([])
   let calendars = $state<CalendarView[]>([])
@@ -589,7 +595,7 @@
     </div>
     {#if calendar.subscription}
       <div class="meta">
-        {calendar.subscription.kind === 'feed' ? 'iCalendar feed' : 'Public CalDAV calendar'}
+        {SUBSCRIPTION_KIND_LABELS[calendar.subscription.kind]}
         · {hostOf(calendar.subscription.url)} · {refreshedText(calendar.subscription.lastRefresh)}
       </div>
     {/if}
@@ -822,9 +828,7 @@
         </label>
         {#if subscriptionPreview}
           <p class="resolved" role="status">
-            Found {subscriptionPreview.kind === 'feed'
-              ? 'an iCalendar feed'
-              : 'a public CalDAV calendar'}:
+            Found: {SUBSCRIPTION_KIND_LABELS[subscriptionPreview.kind]}
             <strong>{subscriptionPreview.name}</strong>{subscriptionPreview.events === null
               ? ''
               : `, ${subscriptionPreview.events} ${subscriptionPreview.events === 1 ? 'Event' : 'Events'}`}.

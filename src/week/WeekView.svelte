@@ -14,6 +14,7 @@
      Every change reports its result without a recovery action. -->
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from 'svelte'
+  import type { AccountsFocus } from '../Accounts.svelte'
   import { backOut, cubicOut } from 'svelte/easing'
   import { fade, fly, scale } from 'svelte/transition'
   import {
@@ -156,7 +157,7 @@
     paused?: boolean
     /** Opens Account setup, from the palette; `subscribe` lands on the
      * Subscription form. */
-    onaccounts?: (anchor: Element | null, focus?: 'subscribe') => void
+    onaccounts?: (anchor: Element | null, focus?: AccountsFocus) => void
     /** The locale's week rule; tests pin one instead of the WebView locale. */
     localeRule?: WeekRule
   } = $props()

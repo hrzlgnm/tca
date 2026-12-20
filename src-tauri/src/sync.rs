@@ -51,8 +51,8 @@ const FOCUS_QUIET: Duration = Duration::from_secs(60);
 
 pub(crate) type SharedSync<'a> = State<'a, Arc<BackgroundSync>>;
 
-/// Per-Account run coalescing: one run at a time per Account, and triggers
-/// that arrive mid-run collapse into a single follow-up run (a manual sync
+/// Per-source run coalescing: one run at a time per Account or
+/// Subscription, and triggers that arrive mid-run collapse into a single follow-up run (a manual sync
 /// or an app-start reconcile queued during a run still forces its own).
 /// Why a run was asked for. `authorized` marks a run following a just-
 /// validated login (`add_account`/`log_in_again`): it may run even when
@@ -79,28 +79,28 @@ struct Schedule {
 }
 
 impl Schedule {
-    /// Registers a run for `account`. Returns the trigger when the caller
+    /// Registers a run for `source`. Returns the trigger when the caller
     /// must start the worker, or `None` when a worker is already running
     /// and this trigger folds into it (flags OR together).
-    fn begin(&mut self, account: Source, trigger: Trigger) -> Option<Trigger> {
-        if self.running.contains(&account) {
-            let queued = self.queued.entry(account).or_default();
+    fn begin(&mut self, source: Source, trigger: Trigger) -> Option<Trigger> {
+        if self.running.contains(&source) {
+            let queued = self.queued.entry(source).or_default();
             queued.force_reconcile |= trigger.force_reconcile;
             queued.authorized |= trigger.authorized;
             None
         } else {
-            self.running.insert(account);
+            self.running.insert(source);
             Some(trigger)
         }
     }
 
     /// Ends the current run: `Some(trigger)` when a queued trigger asks
     /// for one more run, `None` when the worker should stop.
-    fn finish(&mut self, account: Source) -> Option<Trigger> {
-        match self.queued.remove(&account) {
+    fn finish(&mut self, source: Source) -> Option<Trigger> {
+        match self.queued.remove(&source) {
             Some(trigger) => Some(trigger),
             None => {
-                self.running.remove(&account);
+                self.running.remove(&source);
                 None
             }
         }
@@ -119,7 +119,7 @@ struct Activity {
     runs: HashMap<Source, RunPlan>,
 }
 
-/// One Account run's Calendar work plan: what it intends to sync and what
+/// One run's Calendar work plan: what it intends to sync and what
 /// has finished.
 #[derive(Default)]
 struct RunPlan {
@@ -141,16 +141,16 @@ impl Activity {
         self.workers > 0
     }
 
-    fn begin_run(&mut self, account: Source) {
-        self.runs.insert(account, RunPlan::default());
+    fn begin_run(&mut self, source: Source) {
+        self.runs.insert(source, RunPlan::default());
     }
 
-    fn end_run(&mut self, account: Source) {
-        self.runs.remove(&account);
+    fn end_run(&mut self, source: Source) {
+        self.runs.remove(&source);
     }
 
-    fn plan(&mut self, account: Source, calendars: &[CalendarId]) {
-        let run = self.runs.entry(account).or_default();
+    fn plan(&mut self, source: Source, calendars: &[CalendarId]) {
+        let run = self.runs.entry(source).or_default();
         run.planned = calendars.iter().map(|calendar| calendar.raw()).collect();
         run.completed
             .retain(|calendar| run.planned.contains(calendar));
@@ -158,8 +158,8 @@ impl Activity {
     }
 
     /// A re-list is in flight: the old total is no longer the plan.
-    fn plan_unknown(&mut self, account: Source) {
-        if let Some(run) = self.runs.get_mut(&account) {
+    fn plan_unknown(&mut self, source: Source) {
+        if let Some(run) = self.runs.get_mut(&source) {
             run.plan_known = false;
         }
     }
@@ -223,34 +223,33 @@ impl Activity {
     }
 }
 
-/// Ends an Account run's plan when the run returns, however it returns.
+/// Ends a run's plan when the run returns, however it returns.
 struct RunActivity<'a> {
     sync: &'a BackgroundSync,
-    account: Source,
+    source: Source,
 }
 
 impl Drop for RunActivity<'_> {
     fn drop(&mut self) {
-        self.sync
-            .activity(|activity| activity.end_run(self.account));
+        self.sync.activity(|activity| activity.end_run(self.source));
     }
 }
 
 /// Forwards one run's Calendar work to the shared Sync activity.
 struct RunObserver<'a> {
     sync: &'a BackgroundSync,
-    account: Source,
+    source: Source,
 }
 
 impl SyncActivityObserver for RunObserver<'_> {
     fn plan(&self, calendars: &[CalendarId]) {
         self.sync
-            .activity(|activity| activity.plan(self.account, calendars));
+            .activity(|activity| activity.plan(self.source, calendars));
     }
 
     fn plan_unknown(&self) {
         self.sync
-            .activity(|activity| activity.plan_unknown(self.account));
+            .activity(|activity| activity.plan_unknown(self.source));
     }
 
     fn calendar_started(&self, calendar: CalendarId) {
@@ -557,10 +556,7 @@ impl BackgroundSync {
         let source = Source::Subscription(calendar);
         let _run = self.run_activity(source);
         let Some(store) = self.store() else { return };
-        let observer = RunObserver {
-            sync: self,
-            account: source,
-        };
+        let observer = RunObserver { sync: self, source };
         observer.plan(&[calendar]);
         let outcome = {
             // Started first, finished by the guard however the refresh ends.
@@ -650,7 +646,7 @@ impl BackgroundSync {
         }
         let observer = RunObserver {
             sync: self,
-            account: Source::Account(account),
+            source: Source::Account(account),
         };
         let (reports, sync_error) = self.engine.sync_account_now_detailed_observed(
             store,
@@ -779,12 +775,9 @@ impl BackgroundSync {
         self.activity(|_| {});
     }
 
-    fn run_activity(&self, account: Source) -> RunActivity<'_> {
-        self.activity(|activity| activity.begin_run(account));
-        RunActivity {
-            sync: self,
-            account,
-        }
+    fn run_activity(&self, source: Source) -> RunActivity<'_> {
+        self.activity(|activity| activity.begin_run(source));
+        RunActivity { sync: self, source }
     }
 
     /// Counts a Time entries refresh in; the returned guard counts it out.
@@ -818,7 +811,8 @@ fn account_calendar_ids(store: &Mutex<Store>, account: AccountId) -> Vec<i64> {
 }
 
 /// "Sync now" from the command palette: queues a sync of every Account and
-/// a refresh of every enabled Subscription in the background. Infallible (ADR 0007): outcomes arrive as events.
+/// a refresh of every enabled Subscription in the background. Infallible
+/// (ADR 0007): outcomes arrive as events.
 #[tauri::command]
 pub fn sync_now(background: SharedSync<'_>) {
     background.queue_all(false);

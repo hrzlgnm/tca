@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import Accounts from './Accounts.svelte'
+  import Accounts, { type AccountsFocus } from './Accounts.svelte'
   import AccountsLoading from './AccountsLoading.svelte'
   import TimeTracker from './TimeTracker.svelte'
   import {
@@ -27,7 +27,7 @@
   let accountsAnchor = $state<Element | null>(null)
   // Where the keyboard lands when Accounts opens: the Subscription form
   // when the user asked to subscribe.
-  let accountsFocus = $state<'subscribe' | null>(null)
+  let accountsFocus = $state<AccountsFocus | null>(null)
 
   // The Display zone is the system's, which can change while tca is open
   // (travel, a manual change): looked at again on focus and every minute.

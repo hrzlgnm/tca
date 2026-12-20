@@ -104,20 +104,22 @@ pub async fn add_subscription(
     url: String,
     name: Option<String>,
 ) -> Result<SubscriptionAdded, Failure> {
-    let added = blocking(&accounts, &background, move |a, b| {
+    let (added, pull) = blocking(&accounts, &background, move |a, b| {
         let added =
             b.subscriptions
                 .add(a.store()?, &url, name.as_deref(), jiff::Timestamp::now())?;
-        Ok(SubscriptionAdded {
+        // A CalDAV collection has no Events until its first pull.
+        let pull = added.kind == SubscriptionKind::CalDav;
+        let view = SubscriptionAdded {
             calendar_id: added.calendar.raw(),
             kind: added.kind.as_str(),
             name: added.name,
-        })
+        };
+        Ok((view, pull))
     })
     .await?;
     announce(&app, vec![added.calendar_id]);
-    // A CalDAV collection has no Events until its first pull.
-    if added.kind == SubscriptionKind::CalDav.as_str() {
+    if pull {
         background.queue_subscription(CalendarId::from_raw(added.calendar_id));
     }
     Ok(added)
@@ -137,7 +139,7 @@ pub async fn remove_subscription(
             .remove(a.store()?, CalendarId::from_raw(calendar_id))?)
     })
     .await?;
-    announce(&app, Vec::new());
+    announce(&app, vec![calendar_id]);
     Ok(())
 }
 

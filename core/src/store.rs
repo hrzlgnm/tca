@@ -2603,7 +2603,13 @@ impl Store {
              ON CONFLICT (calendar_id) DO UPDATE
              SET feed_etag = excluded.feed_etag,
                  feed_last_modified = excluded.feed_last_modified",
-            params![calendar.0, validators.etag, validators.last_modified],
+            // Validators vouch for the whole body: after an unclean
+            // snapshot they would answer 304 and freeze what was skipped.
+            params![
+                calendar.0,
+                validators.etag.as_deref().filter(|_| complete),
+                validators.last_modified.as_deref().filter(|_| complete)
+            ],
         )?;
         tx.commit()?;
         Ok((changed, removed))
@@ -6092,6 +6098,38 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         );
     }
 
+    /// Gives `calendar` a resource, sync state and an Occurrence booked into
+    /// Time entry `entry`.
+    fn add_children(store: &Store, calendar: CalendarId, entry: i64) {
+        store
+            .conn
+            .execute_batch(&format!(
+                "INSERT INTO resources (calendar_id, href, uid, raw)
+                     VALUES ({c}, 'a.ics', 'a', X'00');
+                 INSERT INTO calendar_sync (calendar_id, sync_token) VALUES ({c}, 't');
+                 INSERT INTO time_entries (id, since, until, customer, service, billable)
+                     VALUES ({entry}, 0, 1, 'Acme', 'Dev', 0);
+                 INSERT INTO tracked_occurrences (calendar_id, uid, recurrence_id, entry_id)
+                     VALUES ({c}, 'a', '', {entry});",
+                c = calendar.0
+            ))
+            .unwrap();
+    }
+
+    /// How many resource, sync-state and tracked-Occurrence rows `calendar` has.
+    fn children(store: &Store, calendar: CalendarId) -> [i64; 3] {
+        ["resources", "calendar_sync", "tracked_occurrences"].map(|table| {
+            store
+                .conn
+                .query_row(
+                    &format!("SELECT count(*) FROM {table} WHERE calendar_id = ?1"),
+                    [calendar.0],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        })
+    }
+
     #[test]
     fn an_old_store_keeps_its_calendars_and_never_reuses_a_removed_id() {
         let dir = tempfile::tempdir().unwrap();
@@ -6103,12 +6141,15 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             let kept = store.add_calendar(account, "/cal/work/", "Work").unwrap();
             let removed = store.add_calendar(account, "/cal/old/", "Old").unwrap();
             store.set_calendar_hidden(kept, true).unwrap();
+            add_children(&store, kept, 1);
             store
                 .conn
                 .execute("DELETE FROM calendars WHERE id = ?1", [removed.0])
                 .unwrap();
         }
         let store = Store::open(&path).unwrap();
+        let kept = store.all_calendars().unwrap()[0].id;
+        assert_eq!(children(&store, kept), [1, 1, 1], "child rows were lost");
         let calendars = store.all_calendars().unwrap();
         assert_eq!(calendars.len(), 1);
         assert_eq!(calendars[0].display_name, "Work");
@@ -6162,7 +6203,10 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         assert_eq!(subscription.kind, SubscriptionKind::Feed);
         assert!(!store.set_calendar_read_only(id, false).unwrap());
         assert!(store.calendar(id).unwrap().unwrap().read_only);
+        add_children(&store, id, 1);
         assert!(store.remove_subscription(id).unwrap());
         assert!(store.calendar(id).unwrap().is_none());
+        // Its Events, sync state and tracking links go with it.
+        assert_eq!(children(&store, id), [0, 0, 0]);
     }
 }

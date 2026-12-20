@@ -449,9 +449,15 @@ fn an_unreadable_event_keeps_its_old_copy_while_another_updates() {
         event("a@feed", "Alpha 2", "20261215T110000Z"),
         event("b@feed", "Beta changed", "20261216T100000Z")
     ));
-    source.on("GET", "/holidays.ics", ics(&partly));
-    Subscriptions::new().refresh(&store, id, now()).unwrap();
+    source.on("GET", "/holidays.ics", ics_tagged(&partly, "\"v2\""));
+    let subscriptions = Subscriptions::new();
+    subscriptions.refresh(&store, id, now()).unwrap();
     assert_eq!(titles(&store, id), ["Alpha", "Beta changed"]);
+    // An unclean snapshot keeps no validators: the next refresh fetches the
+    // whole feed again instead of a 304 that would freeze the old copy.
+    subscriptions.refresh(&store, id, now()).unwrap();
+    let last = source.seen().pop().unwrap();
+    assert_eq!(last.headers.get("if-none-match"), None);
 }
 
 #[test]

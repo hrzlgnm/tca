@@ -50,11 +50,21 @@ export const logInAgain = (id: number, password: string) =>
   invoke<null>('log_in_again', { id, password })
 export const removeAccount = (id: number) => invoke<null>('remove_account', { id })
 
+/** What a Subscription follows: an iCalendar feed or a public CalDAV
+ * collection. */
+export type SubscriptionKind = 'feed' | 'caldav'
+
+/** A Subscription kind in words, as the UI names it. */
+export const SUBSCRIPTION_KIND_LABELS: Record<SubscriptionKind, string> = {
+  feed: 'iCalendar feed',
+  caldav: 'Public CalDAV calendar',
+}
+
 /** What a pasted URL turned out to be, before anything is saved. */
 export interface SubscriptionPreview {
   /** The normalized URL that becomes the Subscription's identity. */
   url: string
-  kind: 'feed' | 'caldav'
+  kind: SubscriptionKind
   /** The name the source publishes, or one made from the URL. */
   name: string
   /** A feed's Event count; `null` for a CalDAV collection. */
@@ -63,7 +73,7 @@ export interface SubscriptionPreview {
 
 export interface SubscriptionAdded {
   calendarId: number
-  kind: 'feed' | 'caldav'
+  kind: SubscriptionKind
   name: string
 }
 
@@ -474,7 +484,7 @@ export interface MutationResult {
 export interface SubscriptionView {
   /** The normalized URL, its identity. */
   url: string
-  kind: 'feed' | 'caldav'
+  kind: SubscriptionKind
   /** When a refresh last succeeded (RFC 3339), if ever. */
   lastRefresh: string | null
   /** Why the last refresh failed, naming the host; `null` after a success. */
