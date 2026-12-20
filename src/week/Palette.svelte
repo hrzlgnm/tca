@@ -63,6 +63,11 @@
     ),
   ])
 
+  // A long list scrolls: keep the chosen row in view as the arrows move.
+  $effect(() => {
+    document.getElementById(`palette-${chosen}`)?.scrollIntoView?.({ block: 'nearest' })
+  })
+
   function run(command: Command) {
     if (command.disabled) return
     if (command.stayOpen) {
@@ -147,10 +152,13 @@
         <span class="label">{command.label}</span>
         {#if command.shortcut}<kbd>{command.shortcut.label}</kbd>{/if}
       </li>
-    {:else}
-      <li class="empty">No matching {noun}</li>
     {/each}
   </ul>
+  <!-- Outside the listbox, which holds only options; announced as it
+       appears. -->
+  <p class="empty" role="status">
+    {#if !matches.length}No matching {noun}{/if}
+  </p>
 </div>
 
 <style>
@@ -192,6 +200,10 @@
     list-style: none;
     margin: 0;
     padding: 0;
+    /* A catch-up summary lists two rows per Reminder: never past the
+       window, so every row stays reachable. */
+    max-height: 60vh;
+    overflow-y: auto;
   }
   li {
     display: flex;
@@ -218,8 +230,12 @@
     text-overflow: ellipsis;
   }
   .empty {
+    margin: 0;
     color: var(--muted);
     cursor: default;
+  }
+  .empty:not(:empty) {
+    padding: 9px 12px;
   }
   kbd {
     /* The shortcut never shrinks away while a long label truncates. */

@@ -91,6 +91,10 @@ impl ReminderRuntime {
         }
     }
 
+    fn forget_summary(&self, id: i32) {
+        lock(&self.summaries).remove(&id);
+    }
+
     fn is_summary(&self, id: i32) -> bool {
         lock(&self.summaries).contains_key(&id)
     }
@@ -381,6 +385,8 @@ fn plan(
             // so each can still be opened or snoozed (#370).
             runtime.remember_summary(id, listed);
         } else {
+            // Never shown: nothing can tap it.
+            runtime.forget_summary(id);
             unsettled.extend(
                 reminders
                     .iter()
@@ -752,6 +758,13 @@ mod tests {
         assert!(!runtime.is_summary(first));
         assert!(runtime.summary(first).is_empty());
         assert_eq!(lock(&runtime.summaries).len(), SUMMARIES_KEPT);
+
+        // One that failed to show is dropped, keeping its slot free.
+        let unshown = runtime.id();
+        runtime.remember_summary(unshown, vec![listed("lost")]);
+        runtime.forget_summary(unshown);
+        assert!(!runtime.is_summary(unshown));
+        assert_eq!(lock(&runtime.summaries).len(), SUMMARIES_KEPT - 1);
     }
 
     #[test]

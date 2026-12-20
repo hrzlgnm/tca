@@ -203,3 +203,49 @@ test('Snooze in a summary list snoozes that Reminder and leaves the rest listed'
   await fireEvent.click(within(palette).getByRole('option', { name: /Snooze “Planning”/ }))
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Reminders' })).toBeNull())
 })
+
+test('filtering the Reminders never previews an Event behind the palette', async () => {
+  serve(() => [friday()], {
+    summary_reminders: () => [reminder(friday()), reminder(planning())],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+
+  // The commands list does preview a typed Event...
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  let input = within(await screen.findByRole('dialog', { name: 'Commands' })).getByRole('combobox')
+  await fireEvent.input(input, { target: { value: 'Lunch thu 13-14' } })
+  await waitFor(() => expect(document.querySelector('.ev.ghost')).not.toBeNull())
+  await fireEvent.keyDown(input, { key: 'Escape' })
+  await waitFor(() => expect(document.querySelector('.ev.ghost')).toBeNull())
+
+  // ...the Reminder list filters only.
+  await emit('openReminders', 7)
+  input = within(await screen.findByRole('dialog', { name: 'Reminders' })).getByRole('combobox')
+  await fireEvent.input(input, { target: { value: 'Lunch thu 13-14' } })
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(document.querySelector('.ev.ghost')).toBeNull()
+  expect(screen.getByText('No matching Reminder')).toBeTruthy()
+})
+
+test('arrowing through a long Reminder list keeps the chosen row in view', async () => {
+  // jsdom has no layout, so no scrollIntoView: record what asks for it.
+  const scrolled: string[] = []
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this.textContent?.trim() ?? '')
+  }
+  serve(() => [friday()], {
+    summary_reminders: () => [reminder(friday()), reminder(planning())],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+
+  await emit('openReminders', 7)
+  const input = within(await screen.findByRole('dialog', { name: 'Reminders' })).getByRole(
+    'combobox',
+  )
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  await waitFor(() => expect(scrolled.at(-1)).toBe('Open “Planning”, Fri 18 Dec 14:00'))
+  delete (Element.prototype as Partial<Element>).scrollIntoView
+})

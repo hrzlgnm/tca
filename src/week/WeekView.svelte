@@ -2831,7 +2831,9 @@
     }
     return calendars.length && defaultCalendars.length === 0 ? null : draft
   }
-  const quick = $derived(palette ? quickDraft(paletteQuery) : null)
+  // Only the commands list reads typing as an Event: filtering the
+  // Reminders or the week starts previews nothing behind the palette.
+  const quick = $derived(palette && paletteList === 'commands' ? quickDraft(paletteQuery) : null)
   $effect(() => {
     const draft = quick
     untrack(() => {
