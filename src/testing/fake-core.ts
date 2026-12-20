@@ -27,6 +27,11 @@ export type FakeHandler = (args: Args) => unknown
 /** What a command answers: a value as-is, or a {@link FakeHandler} for its args. */
 export type FakeOverrides = Record<string, unknown>
 
+export interface FakeOptions {
+  /** Commands still answered but kept out of `calls`, for mount-time reads. */
+  ignore?: string[]
+}
+
 export interface FakeCore {
   /** Emits a core event to the app, as the backend would. */
   emit<T = unknown>(event: CoreEventName, payload?: T): Promise<void>
@@ -192,13 +197,14 @@ const defaults = (): FakeOverrides => ({
  * Fakes the core over IPC for one test: `overrides` win over the defaults,
  * and a command in neither fails loudly instead of answering undefined.
  */
-export function fakeCore(overrides: FakeOverrides = {}): FakeCore {
+export function fakeCore(overrides: FakeOverrides = {}, options: FakeOptions = {}): FakeCore {
   const calls: [string, Args][] = []
+  const ignored = new Set(options.ignore)
   const handlers: FakeOverrides = { ...defaults(), ...overrides }
   mockIPC(
     (cmd, args) => {
       const input = (args ?? {}) as Args
-      calls.push([cmd, input])
+      if (!ignored.has(cmd)) calls.push([cmd, input])
       if (!Object.hasOwn(handlers, cmd)) throw new Error(`unexpected command ${cmd}`)
       const handler = handlers[cmd]
       return typeof handler === 'function' ? (handler as FakeHandler)(input) : handler
