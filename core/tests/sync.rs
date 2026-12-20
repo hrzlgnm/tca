@@ -5,135 +5,17 @@
 //! hermetic Radicale rig for the real sync paths, scripted fakes for the
 //! server quirks no rig reproduces.
 
+mod support;
+
 use std::sync::Mutex;
 
-use jiff::Timestamp;
+use support::http::{Http, Reply, Route};
+use support::radicale::{
+    account, creds, event, now, rig_delete, rig_put, rig_store as rig, rig_url, scratch,
+};
 use tca_core::mutex::lock;
-use tca_core::store::{AccountId, CalendarId, NewAccount, Store, SyncState, Target};
+use tca_core::store::{CalendarId, NewAccount, Store, SyncState, Target};
 use tca_core::sync::{Credentials, Sync, SyncActivityObserver, SyncError};
-
-fn rig_url() -> String {
-    std::env::var("TCA_TEST_RADICALE_URL").unwrap_or_else(|_| "http://127.0.0.1:5233".into())
-}
-
-/// The rig user the sync tests run as: `sync`, never `tca`, so their scratch
-/// Calendars never show up in another test target's principal.
-const RIG_USER: &str = "sync";
-const RIG_PASSWORD: &str = "sync";
-
-fn rig() -> (tempfile::TempDir, Mutex<Store>) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&dir.path().join("tca.db")).unwrap();
-    (dir, Mutex::new(store))
-}
-
-fn account(store: &Mutex<Store>) -> AccountId {
-    lock(store)
-        .add_account(&NewAccount {
-            base_url: format!("{}/", rig_url()),
-            username: RIG_USER.into(),
-            email_address: "Rig".into(),
-        })
-        .unwrap()
-}
-
-fn creds(account: AccountId) -> Credentials {
-    Credentials {
-        account,
-        base_url: format!("{}/", rig_url()),
-        username: RIG_USER.into(),
-        password: RIG_PASSWORD.into(),
-    }
-}
-
-/// The test clock for a push.
-fn now() -> Timestamp {
-    Timestamp::now()
-}
-
-fn event(uid: &str) -> Vec<u8> {
-    format!(
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
-         BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n\
-         DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\n\
-         SUMMARY:Synced\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-    )
-    .into_bytes()
-}
-
-fn rig_put(url: &str, body: &[u8]) {
-    let response = reqwest::blocking::Client::new()
-        .put(url)
-        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
-        .header("Content-Type", "text/calendar; charset=utf-8")
-        .body(body.to_vec())
-        .send()
-        .unwrap();
-    assert!(
-        response.status().is_success(),
-        "PUT {url}: {}",
-        response.status()
-    );
-}
-
-fn rig_delete(url: &str) {
-    let response = reqwest::blocking::Client::new()
-        .delete(url)
-        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
-        .send()
-        .unwrap();
-    assert!(
-        response.status().is_success(),
-        "DELETE {url}: {}",
-        response.status()
-    );
-}
-
-fn mkcalendar(url: &str) {
-    let body = r#"<?xml version="1.0" encoding="utf-8"?>
-<mkcalendar xmlns="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop><d:displayname>Sync test</d:displayname></d:prop></d:set></mkcalendar>"#;
-    let response = reqwest::blocking::Client::new()
-        .request(reqwest::Method::from_bytes(b"MKCALENDAR").unwrap(), url)
-        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
-        .header("Content-Type", "application/xml; charset=utf-8")
-        .body(body)
-        .send()
-        .unwrap();
-    assert!(
-        response.status().is_success(),
-        "MKCALENDAR {url}: {}",
-        response.status()
-    );
-}
-
-/// A scratch Calendar that only this test uses, so parallel tests never see
-/// each other's Events. Deleted on drop, so even a failing test leaves the
-/// rig behind as it found it.
-struct Scratch {
-    cal: CalendarId,
-    href: String,
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let url = format!("{}{}", rig_url(), self.href);
-        let _ = reqwest::blocking::Client::new()
-            .delete(&url)
-            .basic_auth(RIG_USER, Some(RIG_PASSWORD))
-            .send();
-    }
-}
-
-/// A scratch Calendar that only this test uses. The href is unique per run;
-/// leftovers from a failed run never collide.
-fn scratch(store: &Mutex<Store>, account: AccountId, tag: &str) -> Scratch {
-    let href = format!("/sync/sync-{tag}-{}/", now().as_nanosecond());
-    mkcalendar(&format!("{}{}", rig_url(), href));
-    let cal = lock(store)
-        .add_calendar(account, &href, "Sync test")
-        .unwrap();
-    Scratch { cal, href }
-}
 
 #[test]
 fn a_first_sync_pulls_every_event_with_its_etag_and_remembers_where_it_got_to() {
@@ -166,7 +48,7 @@ fn a_first_sync_pulls_every_event_with_its_etag_and_remembers_where_it_got_to() 
 fn a_second_sync_with_nothing_new_fetches_nothing_and_skips_the_reconcile() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "quiet");
+    let scratch = scratch(&store, id, "sync", "quiet");
     let cal = scratch.cal;
 
     let sync = Sync::new();
@@ -221,7 +103,7 @@ fn a_run_reports_its_plan_and_brackets_each_calendars_work() {
     lock(&store)
         .add_calendar(id, "/sync/seed/", "Seed")
         .unwrap();
-    let scratch = scratch(&store, id, "observed");
+    let scratch = scratch(&store, id, "sync", "observed");
     let observed = Observed::default();
 
     let (reports, error) =
@@ -307,7 +189,7 @@ fn a_run_reports_its_plan_and_brackets_each_calendars_work() {
 fn an_event_created_on_the_server_is_fetched_with_its_etag() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "created");
+    let scratch = scratch(&store, id, "sync", "created");
     let (cal, href) = (scratch.cal, scratch.href.clone());
     let sync = Sync::new();
     sync.sync_account(&store, &creds(id), now(), false).unwrap();
@@ -335,7 +217,7 @@ fn an_event_created_on_the_server_is_fetched_with_its_etag() {
 fn an_event_deleted_on_the_server_is_forgotten() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "deleted");
+    let scratch = scratch(&store, id, "sync", "deleted");
     let (cal, href) = (scratch.cal, scratch.href.clone());
     let sync = Sync::new();
     sync.sync_account(&store, &creds(id), now(), false).unwrap();
@@ -356,7 +238,7 @@ fn an_event_deleted_on_the_server_is_forgotten() {
 fn a_rejected_sync_token_resyncs_from_scratch() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "stale");
+    let scratch = scratch(&store, id, "sync", "stale");
     let cal = scratch.cal;
     let sync = Sync::new();
     sync.sync_account(&store, &creds(id), now(), false).unwrap();
@@ -400,71 +282,44 @@ fn scripted(exchanges: Vec<Exchange>) -> (String, std::sync::mpsc::Receiver<Vec<
 /// request arrived and before it is answered.
 fn scripted_with(
     exchanges: Vec<Exchange>,
-    before: impl Fn(usize) + Send + 'static,
+    before: impl Fn(usize) + Send + std::marker::Sync + 'static,
 ) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        sync::mpsc,
-        thread,
-        time::Duration,
-    };
+    use std::{sync::mpsc, thread};
 
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}/", server.local_addr().unwrap());
-    let (sent_requests, received_requests) = mpsc::channel();
-    thread::spawn(move || {
-        let mut seen = Vec::new();
-        for (index, exchange) in exchanges.into_iter().enumerate() {
-            let (mut conn, _) = server.accept().unwrap();
-            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut raw = Vec::new();
-            let mut buf = [0; 4096];
-            loop {
-                let n = conn.read(&mut buf).unwrap_or(0);
-                raw.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&raw);
-                let complete = text.find("\r\n\r\n").is_some_and(|end| {
-                    let headers = &text[..end];
-                    let length = headers
-                        .lines()
-                        .filter_map(|line| {
-                            line.split_once(':').and_then(|(name, value)| {
-                                name.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse::<usize>().ok())
-                            })
-                        })
-                        .flatten()
-                        .next()
-                        .unwrap_or(0);
-                    raw.len() >= end + 4 + length || n == 0
-                });
-                if complete {
-                    break;
-                }
-            }
-            let text = String::from_utf8_lossy(&raw).into_owned();
-            assert!(
-                text.starts_with(&format!("{} {} ", exchange.method, exchange.path)),
-                "expected {} {}, got {}",
-                exchange.method,
-                exchange.path,
-                text.lines().next().unwrap_or("")
-            );
-            seen.push(text);
-            before(index);
-            let mut head = format!(
-                "HTTP/1.1 {}\r\nContent-Length: {}\r\n",
-                exchange.status,
-                exchange.body.len()
-            );
-            for (name, value) in &exchange.headers {
-                head.push_str(&format!("{name}: {value}\r\n"));
-            }
-            head.push_str("Connection: close\r\n\r\n");
-            let _ = conn.write_all(head.as_bytes());
-            let _ = conn.write_all(exchange.body.as_bytes());
+    let count = exchanges.len();
+    let server = Http::serve_with(move |exchange| {
+        let index = exchange.index();
+        let Some(scripted) = exchanges.get(index) else {
+            return Some(Reply::new(500, ""));
+        };
+        let line = exchange.request().line().to_owned();
+        assert!(
+            line.starts_with(&format!("{} {} ", scripted.method, scripted.path)),
+            "expected {} {}, got {line}",
+            scripted.method,
+            scripted.path
+        );
+        before(index);
+        let status = scripted
+            .status
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut reply = Reply::new(status, scripted.body);
+        for (name, value) in &scripted.headers {
+            reply = reply.header(*name, *value);
         }
+        Some(reply)
+    });
+    let base = server.url();
+    let (sent_requests, received_requests) = mpsc::channel();
+    let requests = server.clone();
+    thread::spawn(move || {
+        let seen = (0..count)
+            .map(|_| requests.recv().raw().to_owned())
+            .collect::<Vec<_>>();
         let _ = sent_requests.send(seen);
     });
     (base, received_requests)
@@ -1421,7 +1276,7 @@ fn a_resource_url_on_another_server_is_refused_before_any_request() {
 fn a_forced_sync_reconciles_even_with_a_fresh_checkpoint() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let (_cal, _) = (scratch(&store, id, "forced"), ());
+    let (_cal, _) = (scratch(&store, id, "sync", "forced"), ());
     let sync = Sync::new();
     let first = &sync.sync_account(&store, &creds(id), now(), false).unwrap()[0];
     assert!(first.reconciled, "the first sync is a full listing");
@@ -1901,76 +1756,26 @@ fn a_network_path_href_is_refused_before_any_fetch() {
     // An absolute href whose path starts with `//` would swap the host when
     // joined back: refuse it instead of sending the password elsewhere. The
     // href needs the fake's own origin to reach that guard, so this test
-    // serves its two exchanges by hand.
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        time::Duration,
-    };
-
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}/", server.local_addr().unwrap());
-    let report: &'static str = Box::leak(
-        format!(
-            r#"<?xml version="1.0"?>
+    // answers by hand with the fake's URL.
+    let server = Http::serve_with(|exchange| {
+        let body = if exchange.index() == 0 {
+            CTAG_C2.to_owned()
+        } else {
+            format!(
+                r#"<?xml version="1.0"?>
 <d:multistatus xmlns:d="DAV:">
   <d:response><d:href>{base}/evil.example/a.ics</d:href><d:propstat><d:prop>
    <d:getetag>"1"</d:getetag></d:prop>
    <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
   <d:sync-token>tok2</d:sync-token>
-</d:multistatus>"#
-        )
-        .into_boxed_str(),
-    );
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let recorded = seen.clone();
-    std::thread::spawn(move || {
-        for body in [CTAG_C2, report] {
-            let (mut conn, _) = server.accept().unwrap();
-            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut raw = Vec::new();
-            let mut buf = [0; 4096];
-            // Headers first, then exactly the body they promise.
-            loop {
-                let n = conn.read(&mut buf).unwrap_or(0);
-                raw.extend_from_slice(&buf[..n]);
-                if n == 0 || received(&raw) {
-                    break;
-                }
-            }
-            recorded
-                .lock()
-                .unwrap()
-                .push(String::from_utf8_lossy(&raw).into_owned());
-            let head = format!(
-                "HTTP/1.1 207 Multi-Status\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = conn.write_all(head.as_bytes());
-            let _ = conn.write_all(body.as_bytes());
-        }
+</d:multistatus>"#,
+                base = exchange.url()
+            )
+        };
+        Some(Reply::xml(body))
     });
 
-    fn received(raw: &[u8]) -> bool {
-        let text = String::from_utf8_lossy(raw);
-        let Some(end) = text.find("\r\n\r\n") else {
-            return false;
-        };
-        let length = text[..end]
-            .lines()
-            .filter_map(|line| {
-                line.split_once(':').and_then(|(name, value)| {
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().ok())
-                })
-            })
-            .flatten()
-            .next()
-            .unwrap_or(0);
-        raw.len() >= end + 4 + length
-    }
-
-    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    let (_dir, store, creds, cal) = fake_store(&server.url(), "/cal/");
     lock(&store)
         .set_sync_state(
             cal,
@@ -1984,11 +1789,15 @@ fn a_network_path_href_is_refused_before_any_fetch() {
 
     let result = Sync::new().sync_account(&store, &creds, now(), false);
     assert!(matches!(result, Err(SyncError::Setup(_))));
+    let first = server
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let second = server
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
     assert!(
-        seen.lock()
-            .unwrap()
-            .iter()
-            .all(|request| !request.starts_with("GET "))
+        first.method() != "GET" && second.method() != "GET",
+        "no request may carry the password elsewhere"
     );
 }
 
@@ -2219,51 +2028,6 @@ fn a_slower_sync_does_not_roll_back_a_newer_checkpoint() {
     // Run A starts from tok1; while its REPORT is held open, run B lands
     // and saves tok9. A must still apply what it fetched, but must not
     // save its older token over B's.
-    use std::{
-        io::{Read, Write},
-        net::{TcpListener, TcpStream},
-        sync::mpsc,
-        time::Duration,
-    };
-
-    fn exchange(conn: &mut TcpStream, status: &str, body: &str) {
-        let mut raw = Vec::new();
-        let mut buf = [0; 4096];
-        loop {
-            let n = conn.read(&mut buf).unwrap_or(0);
-            // EOF first: a peer that closes before the headers end must not
-            // spin this loop on zero-byte reads.
-            if n == 0 {
-                break;
-            }
-            raw.extend_from_slice(&buf[..n]);
-            let text = String::from_utf8_lossy(&raw);
-            let done = text.find("\r\n\r\n").is_some_and(|end| {
-                let length = text[..end]
-                    .lines()
-                    .filter_map(|line| {
-                        line.split_once(':').and_then(|(name, value)| {
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().ok())
-                        })
-                    })
-                    .flatten()
-                    .next()
-                    .unwrap_or(0);
-                raw.len() >= end + 4 + length
-            });
-            if done {
-                break;
-            }
-        }
-        let head = format!(
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        let _ = conn.write_all(head.as_bytes());
-        let _ = conn.write_all(body.as_bytes());
-    }
-
     let body: &'static str = Box::leak(String::from_utf8(event("a@tca")).unwrap().into_boxed_str());
     let report_body: &'static str = r#"<?xml version="1.0"?>
 <d:multistatus xmlns:d="DAV:">
@@ -2273,56 +2037,14 @@ fn a_slower_sync_does_not_roll_back_a_newer_checkpoint() {
   <d:sync-token>tok2</d:sync-token>
 </d:multistatus>"#;
 
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}/", server.local_addr().unwrap());
-    let (report_seen_tx, report_seen_rx) = mpsc::channel::<()>();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        let (mut conn, _) = server.accept().unwrap();
-        exchange(&mut conn, "207 Multi-Status", CTAG_C1);
+    let server = Http::serve([
+        Route::new("PROPFIND", "/cal/", 207, CTAG_C1),
         // Hold the REPORT open until the main thread has landed run B.
-        let (mut conn, _) = server.accept().unwrap();
-        let mut raw = Vec::new();
-        let mut buf = [0; 4096];
-        loop {
-            let n = conn.read(&mut buf).unwrap_or(0);
-            // EOF first: a peer that closes early must not spin this loop.
-            if n == 0 {
-                break;
-            }
-            raw.extend_from_slice(&buf[..n]);
-            let text = String::from_utf8_lossy(&raw);
-            let done = text.find("\r\n\r\n").is_some_and(|end| {
-                let length = text[..end]
-                    .lines()
-                    .filter_map(|line| {
-                        line.split_once(':').and_then(|(name, value)| {
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().ok())
-                        })
-                    })
-                    .flatten()
-                    .next()
-                    .unwrap_or(0);
-                raw.len() >= end + 4 + length
-            });
-            if done {
-                break;
-            }
-        }
-        report_seen_tx.send(()).unwrap();
-        release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        let head = format!(
-            "HTTP/1.1 207 Multi-Status\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            report_body.len()
-        );
-        let _ = conn.write_all(head.as_bytes());
-        let _ = conn.write_all(report_body.as_bytes());
-        let (mut conn, _) = server.accept().unwrap();
-        exchange(&mut conn, "200 OK", body);
-    });
+        Route::new("REPORT", "/cal/", 207, report_body).held(),
+        Route::new("GET", "/cal/a.ics", 200, body).header("ETag", "\"9\""),
+    ]);
 
-    let (_dir, store, creds, cal) = fake_store(&base, "/cal/");
+    let (_dir, store, creds, cal) = fake_store(&server.url(), "/cal/");
     lock(&store)
         .record_server_copy(cal, "/cal/a.ics", Some("\"1\""), &event("a@tca"))
         .unwrap();
@@ -2340,9 +2062,7 @@ fn a_slower_sync_does_not_roll_back_a_newer_checkpoint() {
     std::thread::scope(|scope| {
         let worker = scope.spawn(|| Sync::new().sync_account(&store, &creds, now(), false));
         // Wait until run A is inside its REPORT, then land run B first.
-        report_seen_rx
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap();
+        server.arrival();
         lock(&store)
             .set_sync_state(
                 cal,
@@ -2353,7 +2073,7 @@ fn a_slower_sync_does_not_roll_back_a_newer_checkpoint() {
                 },
             )
             .unwrap();
-        release_tx.send(()).unwrap();
+        server.release();
         let report = &worker.join().unwrap().unwrap()[0];
         assert_eq!(report.fetched, 1, "run A's fetch still applies");
     });

@@ -18,52 +18,13 @@ use tca_core::{
     sync::{Credentials, Sync, SyncError},
 };
 
-fn rig_url() -> String {
-    std::env::var("TCA_TEST_RADICALE_URL").unwrap_or_else(|_| "http://127.0.0.1:5233".into())
-}
+mod support;
 
-const RIG_USER: &str = "sync";
-const RIG_PASSWORD: &str = "sync";
-
-fn rig() -> (tempfile::TempDir, Mutex<Store>) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&dir.path().join("tca.db")).unwrap();
-    (dir, Mutex::new(store))
-}
-
-fn account(store: &Mutex<Store>) -> AccountId {
-    lock(store)
-        .add_account(&NewAccount {
-            base_url: format!("{}/", rig_url()),
-            username: RIG_USER.into(),
-            email_address: "Rig".into(),
-        })
-        .unwrap()
-}
-
-fn creds(account: AccountId) -> Credentials {
-    Credentials {
-        account,
-        base_url: format!("{}/", rig_url()),
-        username: RIG_USER.into(),
-        password: RIG_PASSWORD.into(),
-    }
-}
-
-/// The test clock for a push.
-fn now() -> Timestamp {
-    Timestamp::now()
-}
-
-fn event(uid: &str) -> Vec<u8> {
-    format!(
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
-         BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n\
-         DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\n\
-         SUMMARY:Synced\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-    )
-    .into_bytes()
-}
+use support::http::{Http, Reply, Route};
+use support::radicale::{
+    account, creds, event, now, rig_delete, rig_edit, rig_get, rig_put, rig_store as rig, rig_url,
+    scratch,
+};
 
 const SERIES: &str = "BEGIN:VCALENDAR\r\n\
 VERSION:2.0\r\n\
@@ -100,122 +61,6 @@ ORGANIZER:mailto:boss@example.org\r\n\
 ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@example.com\r\n\
 END:VEVENT\r\n\
 END:VCALENDAR\r\n";
-
-fn rig_put(url: &str, body: &[u8]) {
-    let response = reqwest::blocking::Client::new()
-        .put(url)
-        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
-        .header("Content-Type", "text/calendar; charset=utf-8")
-        .body(body.to_vec())
-        .send()
-        .unwrap();
-    assert!(
-        response.status().is_success(),
-        "PUT {url}: {}",
-        response.status()
-    );
-}
-
-/// A server-side edit, the way another client makes one: read the current
-/// ETag, then PUT with If-Match.
-fn rig_edit(url: &str, edit: impl Fn(&str) -> String) {
-    let client = reqwest::blocking::Client::new();
-    let got = client
-        .get(url)
-        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
-        .send()
-        .unwrap();
-    assert!(got.status().is_success(), "GET {url}: {}", got.status());
-    let etag = got
-        .headers()
-        .get("ETag")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
-    let body = got.text().unwrap();
-    let response = client
-        .put(url)
-        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
-        .header("Content-Type", "text/calendar; charset=utf-8")
-        .header("If-Match", &etag)
-        .body(edit(&body))
-        .send()
-        .unwrap();
-    assert!(
-        response.status().is_success(),
-        "PUT {url}: {}",
-        response.status()
-    );
-}
-
-fn rig_get(url: &str) -> Option<String> {
-    let response = reqwest::blocking::Client::new()
-        .get(url)
-        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
-        .send()
-        .unwrap();
-    // Gone means 404 specifically: any other failure is a broken test,
-    // never silently read as "the resource is gone".
-    match response.status() {
-        status if status.is_success() => Some(response.text().unwrap()),
-        reqwest::StatusCode::NOT_FOUND => None,
-        other => panic!("GET {url}: {other}"),
-    }
-}
-
-fn rig_delete(url: &str) {
-    let response = reqwest::blocking::Client::new()
-        .delete(url)
-        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
-        .send()
-        .unwrap();
-    assert!(
-        response.status().is_success(),
-        "DELETE {url}: {}",
-        response.status()
-    );
-}
-
-fn mkcalendar(url: &str) {
-    let body = r#"<?xml version="1.0" encoding="utf-8"?>
-<mkcalendar xmlns="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:set><d:prop><d:displayname>Replay test</d:displayname></d:prop></d:set></mkcalendar>"#;
-    let response = reqwest::blocking::Client::new()
-        .request(reqwest::Method::from_bytes(b"MKCALENDAR").unwrap(), url)
-        .basic_auth(RIG_USER, Some(RIG_PASSWORD))
-        .header("Content-Type", "application/xml; charset=utf-8")
-        .body(body)
-        .send()
-        .unwrap();
-    assert!(
-        response.status().is_success(),
-        "MKCALENDAR {url}: {}",
-        response.status()
-    );
-}
-
-struct Scratch {
-    cal: CalendarId,
-    href: String,
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let url = format!("{}{}", rig_url(), self.href);
-        let _ = reqwest::blocking::Client::new()
-            .delete(&url)
-            .basic_auth(RIG_USER, Some(RIG_PASSWORD))
-            .send();
-    }
-}
-
-fn scratch(store: &Mutex<Store>, account: AccountId, tag: &str) -> Scratch {
-    let href = format!("/sync/replay-{tag}-{}/", now().as_nanosecond());
-    mkcalendar(&format!("{}{}", rig_url(), href));
-    let cal = lock(store)
-        .add_calendar(account, &href, "Replay test")
-        .unwrap();
-    Scratch { cal, href }
-}
 
 /// Puts one Event on the rig and pulls it into the store.
 fn seeded(
@@ -255,7 +100,7 @@ fn summaries(store: &Mutex<Store>) -> Vec<String> {
 fn a_retitle_pushes_and_stores_what_the_server_answers() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "retitle");
+    let scratch = scratch(&store, id, "replay", "retitle");
     let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
     let target = target(scratch.cal, &href);
 
@@ -279,7 +124,7 @@ fn a_retitle_pushes_and_stores_what_the_server_answers() {
 fn an_all_day_end_edit_replays_over_a_concurrent_server_edit() {
     let (_dir, store) = rig();
     let account = account(&store);
-    let scratch = scratch(&store, account, "all-day-end");
+    let scratch = scratch(&store, account, "replay", "all-day-end");
     let raw = String::from_utf8(event("all-day@tca"))
         .unwrap()
         .replace("DTSTART:20261214T090000Z", "DTSTART;VALUE=DATE:20261214")
@@ -319,7 +164,7 @@ fn an_all_day_end_edit_replays_over_a_concurrent_server_edit() {
 fn an_edit_replays_its_new_times_onto_a_concurrent_server_edit() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "edit");
+    let scratch = scratch(&store, id, "replay", "edit");
     let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
     let target = target(scratch.cal, &href);
     let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
@@ -355,7 +200,7 @@ fn an_edit_replays_its_new_times_onto_a_concurrent_server_edit() {
 fn a_move_that_no_longer_applies(name: &str, server: impl Fn(&str) -> String) {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, name);
+    let scratch = scratch(&store, id, "replay", name);
     let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
     let target = target(scratch.cal, &href);
     let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
@@ -392,7 +237,7 @@ fn a_move_replays_as_a_series_shift_onto_a_server_made_series() {
     // Primary's DTSTART/DTEND, and the server's RRULE rides along.
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "series");
+    let scratch = scratch(&store, id, "replay", "series");
     let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
     let target = target(scratch.cal, &href);
     let at = |text: &str| text.parse::<Timestamp>().unwrap().as_second();
@@ -422,7 +267,7 @@ fn a_move_replays_as_a_series_shift_onto_a_server_made_series() {
 fn a_retitle_replays_onto_a_concurrent_server_edit() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "concurrent");
+    let scratch = scratch(&store, id, "replay", "concurrent");
     let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
     let target = target(scratch.cal, &href);
     pending::queue_retitle(&lock(&store), &target, "Mine").unwrap();
@@ -446,7 +291,7 @@ fn a_retitle_replays_onto_a_concurrent_server_edit() {
 fn an_edit_to_a_server_deleted_event_conflicts_and_can_be_restored() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "gone");
+    let scratch = scratch(&store, id, "replay", "gone");
     let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
     let target = target(scratch.cal, &href);
     let change = pending::queue_retitle(&lock(&store), &target, "Mine").unwrap();
@@ -482,7 +327,7 @@ fn an_edit_to_a_server_deleted_event_conflicts_and_can_be_restored() {
 fn a_delete_that_races_a_server_edit_conflicts_until_told_to_delete_anyway() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "race");
+    let scratch = scratch(&store, id, "replay", "race");
     let href = seeded(&store, id, &scratch.href, "a.ics", &event("a@tca"));
     let change = pending::queue_delete(&mut lock(&store), &target(scratch.cal, &href), false)
         .unwrap()
@@ -683,7 +528,7 @@ fn a_refused_invitation_delete_reverts_with_a_notice() {
 fn a_created_event_pushes_its_local_row() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "create");
+    let scratch = scratch(&store, id, "replay", "create");
     Sync::new()
         .sync_account(&store, &creds(id), now(), false)
         .unwrap();
@@ -706,7 +551,7 @@ fn a_created_event_pushes_its_local_row() {
 fn a_reply_pushes_its_partstat_and_a_gone_invitation_drops_it_silently() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "reply");
+    let scratch = scratch(&store, id, "replay", "reply");
     let href = seeded(
         &store,
         id,
@@ -752,7 +597,7 @@ fn a_reply_pushes_its_partstat_and_a_gone_invitation_drops_it_silently() {
 fn a_reply_to_an_invitation_replaced_at_its_href_is_dropped_without_a_put() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "replaced");
+    let scratch = scratch(&store, id, "replay", "replaced");
     let href = seeded(
         &store,
         id,
@@ -915,7 +760,7 @@ fn a_resend_the_server_does_not_send_is_reported_failed() {
 fn a_split_truncates_first_then_creates_the_new_series() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "split");
+    let scratch = scratch(&store, id, "replay", "split");
     let href = seeded(&store, id, &scratch.href, "series.ics", SERIES.as_bytes());
     let tail_href = format!("{}tail.ics", scratch.href);
     pending::queue_split(
@@ -1001,142 +846,48 @@ fn scripted(
     String,
     std::sync::mpsc::Receiver<Vec<String>>,
     std::sync::mpsc::Receiver<String>,
-    ScriptedGuard,
+    support::Handle,
 ) {
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        thread,
-        time::Duration,
-    };
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    server.set_nonblocking(true).unwrap();
-    let addr = server.local_addr().unwrap().to_string();
-    let base = format!("http://{addr}/");
-    let (sent_requests, received_requests) = std::sync::mpsc::channel();
-    let (extra_requests, received_extra) = std::sync::mpsc::channel();
-    let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
-    let handle = thread::spawn(move || {
-        // Nonblocking accept, polling shutdown: dropping the guard
-        // wakes and joins this worker instead of leaking it.
-        let accept = |server: &TcpListener| -> Option<std::net::TcpStream> {
-            loop {
-                if shutdown_rx.try_recv().is_ok() {
-                    return None;
-                }
-                match server.accept() {
-                    Ok((conn, _)) => return Some(conn),
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(_) => return None,
-                }
-            }
+    use std::{sync::mpsc, thread};
+
+    let count = exchanges.len();
+    let (extra_requests, received_extra) = mpsc::channel();
+    let server = Http::serve_with(move |exchange| {
+        let index = exchange.index();
+        let Some(scripted) = exchanges.get(index) else {
+            let _ = extra_requests.send(exchange.request().line().to_owned());
+            return Some(Reply::new(500, ""));
         };
-        let mut seen = Vec::new();
-        for exchange in exchanges {
-            let Some(mut conn) = accept(&server) else {
-                return;
-            };
-            conn.set_nonblocking(false).unwrap();
-            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut raw = Vec::new();
-            let mut buf = [0; 4096];
-            loop {
-                let n = match conn.read(&mut buf) {
-                    Ok(0) => return,
-                    Ok(n) => n,
-                    // A timeout or reset before a complete request fails
-                    // the exchange instead of spinning on 0-byte reads.
-                    Err(_) => return,
-                };
-                raw.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&raw);
-                let complete = text.find("\r\n\r\n").is_some_and(|end| {
-                    let headers = &text[..end];
-                    let length = headers
-                        .lines()
-                        .filter_map(|line| {
-                            line.split_once(':').and_then(|(name, value)| {
-                                name.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse::<usize>().ok())
-                            })
-                        })
-                        .flatten()
-                        .next()
-                        .unwrap_or(0);
-                    raw.len() >= end + 4 + length
-                });
-                if complete {
-                    break;
-                }
-            }
-            let text = String::from_utf8_lossy(&raw).into_owned();
-            seen.push(text.clone());
-            assert!(
-                text.starts_with(&format!("{} {} ", exchange.method, exchange.path)),
-                "expected {} {}, got {}",
-                exchange.method,
-                exchange.path,
-                text.lines().next().unwrap_or("")
-            );
-            let mut head = format!(
-                "HTTP/1.1 {}\r\nContent-Length: {}\r\n",
-                exchange.status,
-                exchange.body.len()
-            );
-            for (name, value) in &exchange.headers {
-                head.push_str(&format!("{name}: {value}\r\n"));
-            }
-            head.push_str("Connection: close\r\n\r\n");
-            let _ = conn.write_all(head.as_bytes());
-            let _ = conn.write_all(exchange.body.as_bytes());
+        let line = exchange.request().line().to_owned();
+        assert!(
+            line.starts_with(&format!("{} {} ", scripted.method, scripted.path)),
+            "expected {} {}, got {line}",
+            scripted.method,
+            scripted.path
+        );
+        let status = scripted
+            .status
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut reply = Reply::new(status, scripted.body);
+        for (name, value) in &scripted.headers {
+            reply = reply.header(*name, *value);
         }
-        let _ = sent_requests.send(seen);
-        // Keep listening after the script runs out: a request the test
-        // did not script (a tail PUT after the final 412, say) is
-        // recorded on the extra channel instead of vanishing into a
-        // closed listener, so the test can fail on it.
-        while let Some(mut conn) = accept(&server) {
-            conn.set_nonblocking(false).unwrap();
-            conn.set_read_timeout(Some(Duration::from_millis(500)))
-                .unwrap();
-            let mut buf = [0u8; 8192];
-            let n = match conn.read(&mut buf) {
-                Ok(0) => continue,
-                Ok(n) => n,
-                Err(err) => panic!("fake read failed: {err}"),
-            };
-            let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-            let _ = extra_requests.send(text.lines().next().unwrap_or("").to_owned());
-            let _ = conn.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        }
+        Some(reply)
     });
-    let guard = ScriptedGuard {
-        shutdown: shutdown_tx,
-        addr: addr.clone(),
-        handle: Some(handle),
-    };
-    (base, received_requests, received_extra, guard)
-}
-
-/// Owns a scripted fake's worker thread: dropping it signals shutdown,
-/// wakes the listener with a self-connect, and joins the worker, so no
-/// test leaks a listener past its own end.
-struct ScriptedGuard {
-    shutdown: std::sync::mpsc::Sender<()>,
-    addr: String,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Drop for ScriptedGuard {
-    fn drop(&mut self) {
-        let _ = self.shutdown.send(());
-        let _ = std::net::TcpStream::connect(&self.addr);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
+    let base = server.url();
+    let (sent_requests, received_requests) = mpsc::channel();
+    let requests = server.clone();
+    thread::spawn(move || {
+        let seen = (0..count)
+            .map(|_| requests.recv().raw().to_owned())
+            .collect::<Vec<_>>();
+        let _ = sent_requests.send(seen);
+    });
+    (base, received_requests, received_extra, server)
 }
 
 /// One step of a threaded fake: assert the request line starts with
@@ -1165,148 +916,24 @@ fn held_step(
     }
 }
 
-/// Owns a threaded fake's accept loop: dropping it stops and joins the
-/// worker, and closing the release channel lets a held handler finish.
-struct ThreadedGuard {
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    addr: String,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Drop for ThreadedGuard {
-    fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        let _ = std::net::TcpStream::connect(&self.addr);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
 /// A fake server for overlapping-push tests: requests are served in
 /// order from `steps`, each on its own thread, so a held step can let
 /// a second push run to completion while the first is mid-flight.
-/// Returns the base URL, a channel signalled when a held request
-/// arrives, the release channel for held responses, and the guard.
-fn threaded_fake(
-    steps: Vec<HeldStep>,
-) -> (
-    String,
-    std::sync::mpsc::Receiver<()>,
-    std::sync::mpsc::Sender<()>,
-    ThreadedGuard,
-) {
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-            mpsc,
-        },
-        thread,
-        time::Duration,
-    };
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = server.local_addr().unwrap().to_string();
-    let base = format!("http://{addr}/");
-    let (signal_tx, signal_rx) = mpsc::channel::<()>();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
-    let next = Arc::new(AtomicUsize::new(0));
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let steps = Arc::new(steps);
-    let handle = {
-        let next = Arc::clone(&next);
-        let stop = Arc::clone(&stop);
-        let signal_tx = Arc::new(signal_tx);
-        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
-        thread::spawn(move || {
-            server.set_nonblocking(true).unwrap();
-            while !stop.load(Ordering::SeqCst) {
-                let (mut conn, _) = match server.accept() {
-                    Ok(pair) => pair,
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                        continue;
-                    }
-                    Err(_) => break,
-                };
-                conn.set_nonblocking(false).unwrap();
-                let idx = next.fetch_add(1, Ordering::SeqCst);
-                let steps = Arc::clone(&steps);
-                let signal_tx = Arc::clone(&signal_tx);
-                let release_rx = Arc::clone(&release_rx);
-                thread::spawn(move || {
-                    conn.set_read_timeout(Some(Duration::from_secs(10)))
-                        .unwrap();
-                    let mut raw = Vec::new();
-                    let mut buf = [0u8; 4096];
-                    loop {
-                        match conn.read(&mut buf) {
-                            // EOF before a complete request is a failed
-                            // exchange, never a partial one to process.
-                            Ok(0) => panic!("fake read failed: EOF before a complete request"),
-                            Ok(n) => {
-                                raw.extend_from_slice(&buf[..n]);
-                                let text = String::from_utf8_lossy(&raw);
-                                let complete = text.find("\r\n\r\n").is_some_and(|end| {
-                                    let length = text[..end]
-                                        .lines()
-                                        .filter_map(|line| {
-                                            line.split_once(':').and_then(|(name, value)| {
-                                                name.eq_ignore_ascii_case("content-length")
-                                                    .then(|| value.trim().parse::<usize>().ok())
-                                            })
-                                        })
-                                        .flatten()
-                                        .next()
-                                        .unwrap_or(0);
-                                    raw.len() >= end + 4 + length
-                                });
-                                if complete {
-                                    break;
-                                }
-                            }
-                            Err(err) => panic!("fake read failed: {err}"),
-                        }
-                    }
-                    let first_line = String::from_utf8_lossy(&raw)
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .to_owned();
-                    let step = steps
-                        .get(idx)
-                        .unwrap_or_else(|| panic!("unexpected request {idx}: {first_line}"));
-                    assert!(
-                        first_line.starts_with(step.expect),
-                        "step {idx}: expected {}, got {first_line}",
-                        step.expect
-                    );
-                    if step.hold {
-                        let _ = signal_tx.send(());
-                        let _ = release_rx.lock().unwrap().recv();
-                    }
-                    let _ = conn.write_all(
-                        format!(
-                            "HTTP/1.1 {}\r\nContent-Length: {}\r\nETag: {}\r\nConnection: close\r\n\r\n",
-                            step.status,
-                            step.body.len(),
-                            step.etag
-                        )
-                        .as_bytes(),
-                    );
-                    let _ = conn.write_all(step.body.as_bytes());
-                });
-            }
-        })
-    };
-    let guard = ThreadedGuard {
-        stop: Arc::clone(&stop),
-        addr,
-        handle: Some(handle),
-    };
-    (base, signal_rx, release_tx, guard)
+fn threaded_fake(steps: Vec<HeldStep>) -> (String, support::Handle) {
+    let routes = steps.into_iter().map(|step| {
+        let (method, path) = step.expect.split_once(' ').unwrap();
+        let status = step
+            .status
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let route = Route::new(method, path, status, step.body).header("ETag", step.etag);
+        if step.hold { route.held() } else { route }
+    });
+    let server = Http::serve(routes);
+    (server.url(), server)
 }
 
 /// A second handle on the store's file, the way another process would
@@ -1889,63 +1516,13 @@ fn a_truncate_put_whose_response_is_lost_stays_attempted() {
     // the write may have landed, so the phase must stay Attempted (the
     // 204-then-failed-GET case in the sibling test is Confirmed by
     // contrast — here no answer ever arrived to confirm with).
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        thread,
-    };
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}/", server.local_addr().unwrap());
-    thread::spawn(move || {
-        let read_request = |conn: &mut std::net::TcpStream| {
-            conn.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = match conn.read(&mut buf) {
-                    Ok(0) => panic!("fake read failed: EOF before a complete request"),
-                    Ok(n) => n,
-                    Err(err) => panic!("fake read failed: {err}"),
-                };
-                raw.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&raw);
-                let complete = text.find("\r\n\r\n").is_some_and(|end| {
-                    let length = text[..end]
-                        .lines()
-                        .filter_map(|line| {
-                            line.split_once(':').and_then(|(name, value)| {
-                                name.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse::<usize>().ok())
-                            })
-                        })
-                        .flatten()
-                        .next()
-                        .unwrap_or(0);
-                    raw.len() >= end + 4 + length
-                });
-                if complete {
-                    break;
-                }
-            }
-            raw
-        };
+    let server = Http::serve([
         // GET round 1: the fresh head.
-        let (mut conn, _) = server.accept().unwrap();
-        let _ = read_request(&mut conn);
-        let _ = conn.write_all(
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"1\"\r\nConnection: close\r\n\r\n",
-                SERIES.len()
-            )
-            .as_bytes(),
-        );
-        let _ = conn.write_all(SERIES.as_bytes());
+        Route::new("GET", "/cal/series.ics", 200, SERIES).header("ETag", "\"1\""),
         // PUT: read it fully, then vanish without answering.
-        let (mut conn, _) = server.accept().unwrap();
-        let _ = read_request(&mut conn);
-        drop(conn);
-    });
+        Route::drop_connection("PUT", "/cal/series.ics"),
+    ]);
+    let base = server.url();
 
     let (_dir, store, creds, cal) = fake_store(&base);
     lock(&store)
@@ -1981,90 +1558,21 @@ fn a_412_after_a_lost_response_does_not_clear_the_uncertain_attempt() {
     // rejection proves only this attempt landed nothing, so the earlier
     // uncertainty survives: when the cut then reads gone, the Split
     // conflicts with its tail preserved and discard still refused.
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        thread,
-    };
     let truncated_body: String = SERIES.replace(
         "RRULE:FREQ=WEEKLY;COUNT=6",
         "RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z",
     );
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}/", server.local_addr().unwrap());
-    thread::spawn(move || {
-        let read_request = |conn: &mut std::net::TcpStream| {
-            conn.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = match conn.read(&mut buf) {
-                    Ok(0) => panic!("fake read failed: EOF before a complete request"),
-                    Ok(n) => n,
-                    Err(err) => panic!("fake read failed: {err}"),
-                };
-                raw.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&raw);
-                let complete = text.find("\r\n\r\n").is_some_and(|end| {
-                    let length = text[..end]
-                        .lines()
-                        .filter_map(|line| {
-                            line.split_once(':').and_then(|(name, value)| {
-                                name.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse::<usize>().ok())
-                            })
-                        })
-                        .flatten()
-                        .next()
-                        .unwrap_or(0);
-                    raw.len() >= end + 4 + length
-                });
-                if complete {
-                    break;
-                }
-            }
-            raw
-        };
-        let respond = |method: &str, path: &str, status: &str, body: &str, etag: &str| {
-            let (mut conn, _) = server.accept().unwrap();
-            let raw = read_request(&mut conn);
-            let text = String::from_utf8_lossy(&raw);
-            assert!(
-                text.starts_with(&format!("{method} {path} ")),
-                "expected {method} {path}, got {}",
-                text.lines().next().unwrap_or("")
-            );
-            let _ = conn.write_all(
-                format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                )
-                .as_bytes(),
-            );
-            let _ = conn.write_all(body.as_bytes());
-        };
+    let server = Http::serve([
         // Push 1: fresh head, then the PUT is read and dropped.
-        respond("GET", "/cal/series.ics", "200 OK", SERIES, "\"1\"");
-        let (mut conn, _) = server.accept().unwrap();
-        let raw = read_request(&mut conn);
-        assert!(
-            String::from_utf8_lossy(&raw).starts_with("PUT /cal/series.ics "),
-            "expected the truncate PUT"
-        );
-        drop(conn);
+        Route::new("GET", "/cal/series.ics", 200, SERIES).header("ETag", "\"1\""),
+        Route::drop_connection("PUT", "/cal/series.ics"),
         // Push 2: the head still reads old, the PUT loses its race, and
         // by the next fetch the first PUT has landed (cut gone).
-        respond("GET", "/cal/series.ics", "200 OK", SERIES, "\"1\"");
-        respond(
-            "PUT",
-            "/cal/series.ics",
-            "412 Precondition Failed",
-            "",
-            "\"2\"",
-        );
-        respond("GET", "/cal/series.ics", "200 OK", &truncated_body, "\"3\"");
-    });
+        Route::new("GET", "/cal/series.ics", 200, SERIES).header("ETag", "\"1\""),
+        Route::new("PUT", "/cal/series.ics", 412, "").header("ETag", "\"2\""),
+        Route::new("GET", "/cal/series.ics", 200, truncated_body).header("ETag", "\"3\""),
+    ]);
+    let base = server.url();
 
     let (_dir, store, creds, cal) = fake_store(&base);
     lock(&store)
@@ -2453,88 +1961,22 @@ fn a_delete_queued_during_the_create_put_reconciles_instead_of_cancelling() {
     // queued the Delete: the claim persisted before the PUT went out
     // is what the delete sees, so it queues (and later reconciles)
     // instead of cancelling a row whose PUT is already on the wire.
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        sync::{Arc, mpsc},
-        thread,
-        time::Duration,
-    };
+    use std::{sync::Arc, thread};
+
     let fresh_body = String::from_utf8(event("fresh@tca")).unwrap();
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}/", server.local_addr().unwrap());
-    let (signal_tx, signal_rx) = mpsc::channel::<()>();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
-    let fresh_for_thread = fresh_body.clone();
-    thread::spawn(move || {
-        let read_request = |conn: &mut std::net::TcpStream| {
-            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = match conn.read(&mut buf) {
-                    Ok(0) => panic!("fake read failed: EOF before a complete request"),
-                    Ok(n) => n,
-                    Err(err) => panic!("fake read failed: {err}"),
-                };
-                raw.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&raw);
-                let complete = text.find("\r\n\r\n").is_some_and(|end| {
-                    let length = text[..end]
-                        .lines()
-                        .filter_map(|line| {
-                            line.split_once(':').and_then(|(name, value)| {
-                                name.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse::<usize>().ok())
-                            })
-                        })
-                        .flatten()
-                        .next()
-                        .unwrap_or(0);
-                    raw.len() >= end + 4 + length
-                });
-                if complete {
-                    break;
-                }
-            }
-            raw
-        };
-        let respond = |method: &str, path: &str, status: &str, body: &str| {
-            let (mut conn, _) = server.accept().unwrap();
-            let raw = read_request(&mut conn);
-            let text = String::from_utf8_lossy(&raw);
-            assert!(
-                text.starts_with(&format!("{method} {path} ")),
-                "expected {method} {path}, got {}",
-                text.lines().next().unwrap_or("")
-            );
-            let _ = conn.write_all(
-                format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: \"9\"\r\nConnection: close\r\n\r\n",
-                    body.len()
-                )
-                .as_bytes(),
-            );
-            let _ = conn.write_all(body.as_bytes());
-        };
-        // PUT /cal/fresh.ics: signal, hold the response, then answer.
-        let (mut conn, _) = server.accept().unwrap();
-        let raw = read_request(&mut conn);
-        assert!(
-            String::from_utf8_lossy(&raw).starts_with("PUT /cal/fresh.ics "),
-            "expected the Create PUT first"
-        );
-        let _ = signal_tx.send(());
-        // Held until the test has queued its Delete: synchronization by
-        // channel, not by a fixed sleep a slow runner can outlast.
-        let _ = release_rx.recv();
-        let _ = conn
-            .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nETag: \"9\"\r\nConnection: close\r\n\r\n");
+    let server = Http::serve([
+        // PUT /cal/fresh.ics: hold the response until the test has queued
+        // its Delete: synchronization by channel, not by a fixed sleep a
+        // slow runner can outlast.
+        Route::new("PUT", "/cal/fresh.ics", 201, "")
+            .header("ETag", "\"9\"")
+            .held(),
         // Create read-back, delete recheck fetch, DELETE.
-        respond("GET", "/cal/fresh.ics", "200 OK", &fresh_for_thread);
-        respond("GET", "/cal/fresh.ics", "200 OK", &fresh_for_thread);
-        respond("DELETE", "/cal/fresh.ics", "204 No Content", "");
-    });
+        Route::new("GET", "/cal/fresh.ics", 200, fresh_body.clone()).header("ETag", "\"9\""),
+        Route::new("GET", "/cal/fresh.ics", 200, fresh_body.clone()).header("ETag", "\"9\""),
+        Route::new("DELETE", "/cal/fresh.ics", 204, "").header("ETag", "\"9\""),
+    ]);
+    let base = server.url();
 
     let (_dir, store, creds, cal) = fake_store(&base);
     let store = Arc::new(store);
@@ -2558,14 +2000,16 @@ fn a_delete_queued_during_the_create_put_reconciles_instead_of_cancelling() {
 
     // The PUT is on the wire (its response is being held): the delete
     // must queue behind the claimed Create, never cancel it.
-    signal_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    server
+        .arrival_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
     let delete =
         pending::queue_delete(&mut lock(&store), &target(cal, "/cal/fresh.ics"), false).unwrap();
     assert!(
         delete.is_some(),
         "a claimed create is deleted, not cancelled"
     );
-    let _ = release_tx.send(());
+    server.release();
 
     let first = pusher.join().unwrap().unwrap();
     assert_eq!((first.pushed, first.conflicts), (1, 0), "the create landed");
@@ -2691,111 +2135,17 @@ fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
     // the Event; the retry adopts by UID at the edited ETag — that ETag
     // is not attributable to our Create, so the waiting Delete must
     // conflict (DELETE_RACES_EDIT) and send no DELETE.
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        sync::mpsc,
-        thread,
-        time::Duration,
-    };
     let fresh_body = String::from_utf8(event("fresh@tca")).unwrap();
     let edited_body = fresh_body.replace("SUMMARY:Synced", "SUMMARY:Edited by someone else");
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}/", server.local_addr().unwrap());
-    let (count_tx, count_rx) = mpsc::channel::<u32>();
-    let (stop_tx, stop_rx) = mpsc::channel::<()>();
-    thread::spawn(move || {
-        let read_request = |conn: &mut std::net::TcpStream| {
-            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = match conn.read(&mut buf) {
-                    Ok(0) => panic!("fake read failed: EOF before a complete request"),
-                    Ok(n) => n,
-                    Err(err) => panic!("fake read failed: {err}"),
-                };
-                raw.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&raw);
-                let complete = text.find("\r\n\r\n").is_some_and(|end| {
-                    let length = text[..end]
-                        .lines()
-                        .filter_map(|line| {
-                            line.split_once(':').and_then(|(name, value)| {
-                                name.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse::<usize>().ok())
-                            })
-                        })
-                        .flatten()
-                        .next()
-                        .unwrap_or(0);
-                    raw.len() >= end + 4 + length
-                });
-                if complete {
-                    break;
-                }
-            }
-            raw
-        };
-        let respond = |method: &str, path: &str, status: &str, body: &str, etag: &str| {
-            let (mut conn, _) = server.accept().unwrap();
-            let raw = read_request(&mut conn);
-            let text = String::from_utf8_lossy(&raw);
-            assert!(
-                text.starts_with(&format!("{method} {path} ")),
-                "expected {method} {path}, got {}",
-                text.lines().next().unwrap_or("")
-            );
-            let _ = conn.write_all(
-                format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                )
-                .as_bytes(),
-            );
-            let _ = conn.write_all(body.as_bytes());
-        };
+    let server = Http::serve([
         // PUT #1: read and vanish (response lost, write landed).
-        let (mut conn, _) = server.accept().unwrap();
-        let raw = read_request(&mut conn);
-        assert!(
-            String::from_utf8_lossy(&raw).starts_with("PUT /cal/fresh.ics "),
-            "expected the Create PUT first, got {}",
-            String::from_utf8_lossy(&raw).lines().next().unwrap_or("")
-        );
-        drop(conn);
+        Route::drop_connection("PUT", "/cal/fresh.ics"),
         // PUT #2 (retry): collision. Then adoption GET + delete fetch.
-        respond(
-            "PUT",
-            "/cal/fresh.ics",
-            "412 Precondition Failed",
-            "",
-            "\"9\"",
-        );
-        respond("GET", "/cal/fresh.ics", "200 OK", &edited_body, "\"9\"");
-        respond("GET", "/cal/fresh.ics", "200 OK", &edited_body, "\"9\"");
-        // Anything else (a DELETE) is counted, never answered 2xx. The
-        // listener stays up until the test signals stop — after
-        // push_pending has returned, so no late DELETE can slip past
-        // a fixed deadline.
-        server.set_nonblocking(true).unwrap();
-        let mut deletes = 0u32;
-        while matches!(
-            stop_rx.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Empty)
-        ) {
-            match server.accept() {
-                Ok((mut conn, _)) => {
-                    conn.set_nonblocking(false).unwrap();
-                    let _ = read_request(&mut conn);
-                    deletes += 1;
-                    let _ = conn.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                }
-                Err(_) => thread::sleep(Duration::from_millis(10)),
-            }
-        }
-        let _ = count_tx.send(deletes);
-    });
+        Route::new("PUT", "/cal/fresh.ics", 412, "").header("ETag", "\"9\""),
+        Route::new("GET", "/cal/fresh.ics", 200, edited_body.clone()).header("ETag", "\"9\""),
+        Route::new("GET", "/cal/fresh.ics", 200, edited_body.clone()).header("ETag", "\"9\""),
+    ]);
+    let base = server.url();
 
     let (_dir, store, creds, cal) = fake_store(&base);
     pending::queue_create(
@@ -2831,12 +2181,8 @@ fn a_lost_create_response_adopted_after_another_edit_conflicts_the_delete() {
         changes[0].state,
         ChangeState::Conflict(pending::DELETE_RACES_EDIT.into())
     );
-    let _ = stop_tx.send(());
-    assert_eq!(
-        count_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
-        0,
-        "no DELETE sent"
-    );
+    // Anything past the script (a DELETE) would be recorded as unscripted.
+    assert!(server.unscripted().is_err(), "no DELETE sent");
 }
 
 #[test]
@@ -2947,40 +2293,10 @@ fn an_amended_reply_is_not_charged_for_the_attempt_it_replaced() {
     // The Reply GET is held, the user amends ACCEPTED -> TENTATIVE, then
     // the GET fails (500): the old attempt's backoff must not land on
     // the amendment — it stays immediately eligible with a clean count.
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        sync::{Arc, mpsc},
-        thread,
-        time::Duration,
-    };
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}/", server.local_addr().unwrap());
-    let (signal_tx, signal_rx) = mpsc::channel::<()>();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
-    thread::spawn(move || {
-        let (mut conn, _) = server.accept().unwrap();
-        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut buf = [0u8; 4096];
-        let mut raw = Vec::new();
-        loop {
-            match conn.read(&mut buf) {
-                Ok(0) => panic!("fake read failed: EOF before a complete request"),
-                Ok(n) => {
-                    raw.extend_from_slice(&buf[..n]);
-                    if String::from_utf8_lossy(&raw).contains("\r\n\r\n") {
-                        break;
-                    }
-                }
-                Err(err) => panic!("fake read failed: {err}"),
-            }
-        }
-        let _ = signal_tx.send(());
-        let _ = release_rx.recv();
-        let _ = conn.write_all(
-            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        );
-    });
+    use std::{sync::Arc, thread};
+
+    let server = Http::serve([Route::new("GET", "/cal/a.ics", 500, "").held()]);
+    let base = server.url();
 
     let (_dir, store, creds, cal) = fake_store(&base);
     lock(&store)
@@ -3008,7 +2324,9 @@ fn an_amended_reply_is_not_charged_for_the_attempt_it_replaced() {
     let pusher = thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, at));
 
     // Amend while the first attempt's GET is in flight.
-    signal_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    server
+        .arrival_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
     let amended = pending::queue_reply(
         &lock(&store),
         &invite_target,
@@ -3017,7 +2335,7 @@ fn an_amended_reply_is_not_charged_for_the_attempt_it_replaced() {
         "TENTATIVE",
     )
     .unwrap();
-    let _ = release_tx.send(());
+    server.release();
 
     let first = pusher.join().unwrap().unwrap();
     assert_eq!(
@@ -3170,17 +2488,8 @@ fn a_delayed_404_landing_after_a_concurrent_confirm_clears_nothing() {
     // When A's stale 404 finally lands, it must stand down: the
     // Confirmed phase (and B's removal of the change) and the freshly
     // stored truncated head all survive untouched.
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-            mpsc,
-        },
-        thread,
-        time::Duration,
-    };
+    use std::{sync::Arc, thread};
+
     let truncated_body: String = SERIES.replace(
         "RRULE:FREQ=WEEKLY;COUNT=6",
         "RRULE:FREQ=WEEKLY;UNTIL=20270119T090000Z",
@@ -3195,148 +2504,18 @@ fn a_delayed_404_landing_after_a_concurrent_confirm_clears_nothing() {
             .replace("RRULE:FREQ=WEEKLY;COUNT=6", "RRULE:FREQ=WEEKLY;COUNT=3")
             .replace("EXDATE:20270119T090000Z\r\n", "")
     };
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}/", server.local_addr().unwrap());
-    let (signal_tx, signal_rx) = mpsc::channel::<()>();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
-    let next = Arc::new(AtomicUsize::new(0));
-    // Shutdown guard: signals the accept loop, wakes it with a
-    // self-connect, and joins it — dropping the test's release sender
-    // afterwards lets any held handler finish on its own.
-    struct ConcurrentGuard {
-        stop: Arc<std::sync::atomic::AtomicBool>,
-        addr: String,
-        handle: Option<thread::JoinHandle<()>>,
-    }
-    impl Drop for ConcurrentGuard {
-        fn drop(&mut self) {
-            self.stop.store(true, Ordering::SeqCst);
-            let _ = std::net::TcpStream::connect(&self.addr);
-            if let Some(handle) = self.handle.take() {
-                let _ = handle.join();
-            }
-        }
-    }
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let server_addr = server.local_addr().unwrap().to_string();
-    let server_thread = {
-        let next = Arc::clone(&next);
-        let stop = Arc::clone(&stop);
-        let signal_tx = Arc::new(signal_tx);
-        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
-        thread::spawn(move || {
-            server.set_nonblocking(true).unwrap();
-            while !stop.load(Ordering::SeqCst) {
-                let (mut conn, _) = match server.accept() {
-                    Ok(pair) => pair,
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                        continue;
-                    }
-                    Err(_) => break,
-                };
-                conn.set_nonblocking(false).unwrap();
-                let idx = next.fetch_add(1, Ordering::SeqCst);
-                let signal_tx = Arc::clone(&signal_tx);
-                let release_rx = Arc::clone(&release_rx);
-                let truncated_body = truncated_body.clone();
-                let tail_body = tail_body.clone();
-                thread::spawn(move || {
-                    conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                    let mut raw = Vec::new();
-                    let mut buf = [0u8; 4096];
-                    loop {
-                        match conn.read(&mut buf) {
-                            Ok(0) => panic!("fake read failed: EOF before a complete request"),
-                            Ok(n) => {
-                                raw.extend_from_slice(&buf[..n]);
-                                let text = String::from_utf8_lossy(&raw);
-                                let complete = text.find("\r\n\r\n").is_some_and(|end| {
-                                    let length = text[..end]
-                                        .lines()
-                                        .filter_map(|line| {
-                                            line.split_once(':').and_then(|(name, value)| {
-                                                name.eq_ignore_ascii_case("content-length")
-                                                    .then(|| value.trim().parse::<usize>().ok())
-                                            })
-                                        })
-                                        .flatten()
-                                        .next()
-                                        .unwrap_or(0);
-                                    raw.len() >= end + 4 + length
-                                });
-                                if complete {
-                                    break;
-                                }
-                            }
-                            Err(err) => panic!("fake read failed: {err}"),
-                        }
-                    }
-                    let first_line = String::from_utf8_lossy(&raw)
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .to_owned();
-                    let respond =
-                        |status: &str, body: &str, etag: &str, conn: &mut std::net::TcpStream| {
-                            let _ = conn.write_all(
-                            format!(
-                                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
-                                body.len()
-                            )
-                            .as_bytes(),
-                        );
-                            let _ = conn.write_all(body.as_bytes());
-                        };
-                    match idx {
-                        0 => {
-                            assert!(
-                                first_line.starts_with("GET /cal/series.ics"),
-                                "{first_line}"
-                            );
-                            let _ = signal_tx.send(());
-                            let _ = release_rx.lock().unwrap().recv();
-                            respond("404 Not Found", "", "\"1\"", &mut conn);
-                        }
-                        1 => {
-                            assert!(
-                                first_line.starts_with("GET /cal/series.ics"),
-                                "{first_line}"
-                            );
-                            respond("200 OK", SERIES, "\"1\"", &mut conn);
-                        }
-                        2 => {
-                            assert!(
-                                first_line.starts_with("PUT /cal/series.ics"),
-                                "{first_line}"
-                            );
-                            respond("204 No Content", "", "\"2\"", &mut conn);
-                        }
-                        3 => {
-                            assert!(
-                                first_line.starts_with("GET /cal/series.ics"),
-                                "{first_line}"
-                            );
-                            respond("200 OK", &truncated_body, "\"2\"", &mut conn);
-                        }
-                        4 => {
-                            assert!(first_line.starts_with("PUT /cal/tail.ics"), "{first_line}");
-                            respond("201 Created", "", "\"3\"", &mut conn);
-                        }
-                        _ => {
-                            assert!(first_line.starts_with("GET /cal/tail.ics"), "{first_line}");
-                            respond("200 OK", &tail_body, "\"3\"", &mut conn);
-                        }
-                    }
-                });
-            }
-        })
-    };
-    let _guard = ConcurrentGuard {
-        stop: Arc::clone(&stop),
-        addr: server_addr,
-        handle: Some(server_thread),
-    };
+    let server = Http::serve([
+        // A's fetch: the 404 is held until B has completed the Split.
+        Route::new("GET", "/cal/series.ics", 404, "")
+            .header("ETag", "\"1\"")
+            .held(),
+        Route::new("GET", "/cal/series.ics", 200, SERIES).header("ETag", "\"1\""),
+        Route::new("PUT", "/cal/series.ics", 204, "").header("ETag", "\"2\""),
+        Route::new("GET", "/cal/series.ics", 200, truncated_body.clone()).header("ETag", "\"2\""),
+        Route::new("PUT", "/cal/tail.ics", 201, "").header("ETag", "\"3\""),
+        Route::new("GET", "/cal/tail.ics", 200, tail_body.clone()).header("ETag", "\"3\""),
+    ]);
+    let base = server.url();
 
     let (_dir, store, creds, cal) = fake_store(&base);
     let store = Arc::new(store);
@@ -3365,7 +2544,9 @@ fn a_delayed_404_landing_after_a_concurrent_confirm_clears_nothing() {
 
     // A's fetch is in flight (its 404 is being held): B completes the
     // whole Split meanwhile.
-    signal_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    server
+        .arrival_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
     let mine = Sync::new()
         .push_pending(&other_process(&_dir), &creds, now())
         .unwrap();
@@ -3376,7 +2557,7 @@ fn a_delayed_404_landing_after_a_concurrent_confirm_clears_nothing() {
     );
 
     // Release A's delayed 404: it must stand down, not clear or hide.
-    let _ = release_tx.send(());
+    server.release();
     let stale_report = stale.join().unwrap().unwrap();
     assert_eq!((stale_report.pushed, stale_report.conflicts), (0, 0));
     assert!(lock(&store).pending_changes().unwrap().is_empty());
@@ -3556,40 +2737,10 @@ fn an_amend_back_to_the_same_reply_is_not_settled_by_the_old_attempt() {
     // The old attempt's failure must charge neither backoff nor a
     // Conflict to the newest revision: payload equality does not prove
     // the current revision is the one that was sent.
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        sync::{Arc, mpsc},
-        thread,
-        time::Duration,
-    };
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}/", server.local_addr().unwrap());
-    let (signal_tx, signal_rx) = mpsc::channel::<()>();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
-    thread::spawn(move || {
-        let (mut conn, _) = server.accept().unwrap();
-        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut buf = [0u8; 4096];
-        let mut raw = Vec::new();
-        loop {
-            match conn.read(&mut buf) {
-                Ok(0) => panic!("fake read failed: EOF before a complete request"),
-                Ok(n) => {
-                    raw.extend_from_slice(&buf[..n]);
-                    if String::from_utf8_lossy(&raw).contains("\r\n\r\n") {
-                        break;
-                    }
-                }
-                Err(err) => panic!("fake read failed: {err}"),
-            }
-        }
-        let _ = signal_tx.send(());
-        let _ = release_rx.recv();
-        let _ = conn.write_all(
-            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        );
-    });
+    use std::{sync::Arc, thread};
+
+    let server = Http::serve([Route::new("GET", "/cal/a.ics", 500, "").held()]);
+    let base = server.url();
 
     let (_dir, store, creds, cal) = fake_store(&base);
     lock(&store)
@@ -3616,7 +2767,9 @@ fn an_amend_back_to_the_same_reply_is_not_settled_by_the_old_attempt() {
     let at = now();
     let pusher = thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, at));
 
-    signal_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    server
+        .arrival_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
     pending::queue_reply(
         &lock(&store),
         &invite_target,
@@ -3633,7 +2786,7 @@ fn an_amend_back_to_the_same_reply_is_not_settled_by_the_old_attempt() {
         "ACCEPTED",
     )
     .unwrap();
-    let _ = release_tx.send(());
+    server.release();
 
     let first = pusher.join().unwrap().unwrap();
     assert_eq!(
@@ -3704,7 +2857,7 @@ fn a_404_while_a_truncate_put_is_outstanding_preserves_the_attempt() {
     // flight, so B must defer — phase, saved tail, and the live head
     // all survive — never clearing the phase a discard could then use
     // to strand the tail. Releasing A lets it confirm and finish.
-    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+    let (base, server) = threaded_fake(vec![
         held_step("GET /cal/series.ics", "200 OK", SERIES, "\"1\""),
         HeldStep {
             expect: "PUT /cal/series.ics",
@@ -3738,8 +2891,8 @@ fn a_404_while_a_truncate_put_is_outstanding_preserves_the_attempt() {
         std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
 
     // A's PUT is on the wire (Attempted saved); B reads a 404.
-    signal_rx
-        .recv_timeout(std::time::Duration::from_secs(10))
+    server
+        .arrival_timeout(std::time::Duration::from_secs(10))
         .unwrap();
     let mine = Sync::new()
         .push_pending(&other_process(&_dir), &creds, now())
@@ -3761,7 +2914,7 @@ fn a_404_while_a_truncate_put_is_outstanding_preserves_the_attempt() {
         .expect("the saved tail row survives");
     assert!(tail.local && !tail.deleted, "the tail stays protected");
 
-    let _ = release_tx.send(());
+    server.release();
     let first = straddling.join().unwrap().unwrap();
     assert_eq!(
         (first.pushed, first.conflicts),
@@ -3779,7 +2932,7 @@ fn a_delayed_404_after_a_confirmed_truncate_with_failed_readback_tombstones_noth
     // only the revision moved. When A's stale 404 lands, the atomic
     // settlement must stand down on the revision check: B's Confirmed
     // phase, the live head, and the saved tail all survive.
-    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+    let (base, server) = threaded_fake(vec![
         HeldStep {
             expect: "GET /cal/series.ics",
             status: "404 Not Found",
@@ -3810,8 +2963,8 @@ fn a_delayed_404_after_a_confirmed_truncate_with_failed_readback_tombstones_noth
     let stale =
         std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
 
-    signal_rx
-        .recv_timeout(std::time::Duration::from_secs(10))
+    server
+        .arrival_timeout(std::time::Duration::from_secs(10))
         .unwrap();
     let mine = Sync::new()
         .push_pending(&other_process(&_dir), &creds, now())
@@ -3823,7 +2976,7 @@ fn a_delayed_404_after_a_confirmed_truncate_with_failed_readback_tombstones_noth
     );
     assert_eq!(split_phase(&store), "confirmed");
 
-    let _ = release_tx.send(());
+    server.release();
     let stale_report = stale.join().unwrap().unwrap();
     assert_eq!(
         (stale_report.pushed, stale_report.conflicts),
@@ -3853,7 +3006,7 @@ fn an_overlapping_pushs_conflict_does_not_land_on_a_newer_split_revision() {
     // truncated head: A's cut is gone, but that Conflict was produced
     // at revision 0 and must not be applied to B's newer revision —
     // no fallback to whatever revision is current when A finishes.
-    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+    let (base, server) = threaded_fake(vec![
         HeldStep {
             expect: "GET /cal/series.ics",
             status: "200 OK",
@@ -3884,15 +3037,15 @@ fn an_overlapping_pushs_conflict_does_not_land_on_a_newer_split_revision() {
     let stale =
         std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
 
-    signal_rx
-        .recv_timeout(std::time::Duration::from_secs(10))
+    server
+        .arrival_timeout(std::time::Duration::from_secs(10))
         .unwrap();
     let mine = Sync::new()
         .push_pending(&other_process(&_dir), &creds, now())
         .unwrap();
     assert_eq!((mine.pushed, mine.conflicts, mine.deferred), (0, 0, 1));
 
-    let _ = release_tx.send(());
+    server.release();
     let stale_report = stale.join().unwrap().unwrap();
     assert_eq!(
         (stale_report.pushed, stale_report.conflicts),
@@ -4138,7 +3291,7 @@ fn a_delayed_404_with_no_etags_does_not_hide_a_replaced_copy() {
     // concurrent pull stores a different copy (still no ETag) at the
     // same href. A's delayed 404 must not settle on `None == None`:
     // the bytes moved, so the new copy and the retitle survive.
-    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+    let (base, server) = threaded_fake(vec![HeldStep {
         expect: "GET /cal/a.ics",
         status: "404 Not Found",
         body: String::new(),
@@ -4161,8 +3314,8 @@ fn a_delayed_404_with_no_etags_does_not_hide_a_replaced_copy() {
     };
     let stale =
         std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
-    signal_rx
-        .recv_timeout(std::time::Duration::from_secs(10))
+    server
+        .arrival_timeout(std::time::Duration::from_secs(10))
         .unwrap();
 
     let replacement = String::from_utf8(event("a@tca"))
@@ -4172,7 +3325,7 @@ fn a_delayed_404_with_no_etags_does_not_hide_a_replaced_copy() {
         .record_server_copy(cal, "/cal/a.ics", None, replacement.as_bytes())
         .unwrap();
 
-    let _ = release_tx.send(());
+    server.release();
     let report = stale.join().unwrap().unwrap();
     assert_eq!(
         (report.pushed, report.conflicts, report.deferred),
@@ -4225,7 +3378,7 @@ fn a_delayed_404_stands_down_when_the_same_bytes_were_stored_again() {
     // both match A's snapshot — only the row's local version moved,
     // and that alone must make the settlement stand down: the live
     // copy and the retitle survive.
-    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+    let (base, server) = threaded_fake(vec![HeldStep {
         expect: "GET /cal/a.ics",
         status: "404 Not Found",
         body: String::new(),
@@ -4248,8 +3401,8 @@ fn a_delayed_404_stands_down_when_the_same_bytes_were_stored_again() {
     };
     let stale =
         std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
-    signal_rx
-        .recv_timeout(std::time::Duration::from_secs(10))
+    server
+        .arrival_timeout(std::time::Duration::from_secs(10))
         .unwrap();
 
     // The concurrent pull stores the identical bytes again: ETag
@@ -4258,7 +3411,7 @@ fn a_delayed_404_stands_down_when_the_same_bytes_were_stored_again() {
         .record_server_copy(cal, "/cal/a.ics", None, FAKE_EVENT.as_bytes())
         .unwrap();
 
-    let _ = release_tx.send(());
+    server.release();
     let report = stale.join().unwrap().unwrap();
     assert_eq!(
         (report.pushed, report.conflicts, report.deferred),
@@ -4329,7 +3482,7 @@ fn discard_refuses_a_change_while_its_push_is_in_flight() {
     // Issue #80: the push's GET is held, so the retitle is picked up
     // but has no outcome yet (attempts still 0). The write may land, so
     // discard refuses until the failed attempt is recorded.
-    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+    let (base, server) = threaded_fake(vec![HeldStep {
         expect: "GET /cal/a.ics",
         status: "500 Internal Server Error",
         body: String::new(),
@@ -4350,8 +3503,8 @@ fn discard_refuses_a_change_while_its_push_is_in_flight() {
     };
     let push =
         std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
-    signal_rx
-        .recv_timeout(std::time::Duration::from_secs(10))
+    server
+        .arrival_timeout(std::time::Duration::from_secs(10))
         .unwrap();
 
     let err = contract::discard_pending_change(&mut lock(&store), change.raw()).unwrap_err();
@@ -4362,7 +3515,7 @@ fn discard_refuses_a_change_while_its_push_is_in_flight() {
     ));
     assert_eq!(lock(&store).pending_changes().unwrap().len(), 1);
 
-    let _ = release_tx.send(());
+    server.release();
     let report = push.join().unwrap().unwrap();
     assert_eq!((report.pushed, report.deferred), (0, 1));
     assert!(!lock(&store).is_in_flight(change), "the outcome clears it");
@@ -4555,7 +3708,7 @@ fn overlapping_runs_on_one_calendar_take_turns() {
     // Calendar waits for A instead of sending the same change again;
     // once A records its failed attempt, B finds it backing off and
     // leaves it alone. One attempt, one request.
-    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+    let (base, server) = threaded_fake(vec![HeldStep {
         expect: "GET /cal/a.ics",
         status: "500 Internal Server Error",
         body: String::new(),
@@ -4579,8 +3732,8 @@ fn overlapping_runs_on_one_calendar_take_turns() {
 
     let at = now();
     let first = run(at);
-    signal_rx
-        .recv_timeout(std::time::Duration::from_secs(10))
+    server
+        .arrival_timeout(std::time::Duration::from_secs(10))
         .unwrap();
     let second = run(at);
     // B holds a handle on the Calendar's lock (map, A, B and this one)
@@ -4595,7 +3748,7 @@ fn overlapping_runs_on_one_calendar_take_turns() {
     }
     assert!(!second.is_finished(), "B waits while A holds the Calendar");
     assert!(lock(&store).is_in_flight(change), "A still owns the claim");
-    let _ = release_tx.send(());
+    server.release();
     let first = first.join().unwrap().unwrap();
     let second = second.join().unwrap().unwrap();
     assert_eq!((first.pushed, first.deferred), (0, 1));
@@ -4611,7 +3764,7 @@ fn a_change_settled_by_another_push_mid_run_still_blocks_its_resource() {
     // another push turns the next change (on a) into a Conflict, so this
     // push finds it Gone; the later change on a must not pass it. The
     // fake answers only the one GET: a second request fails the test.
-    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+    let (base, server) = threaded_fake(vec![HeldStep {
         expect: "GET /cal/b.ics",
         status: "500 Internal Server Error",
         body: String::new(),
@@ -4637,11 +3790,11 @@ fn a_change_settled_by_another_push_mid_run_still_blocks_its_resource() {
     };
     let push =
         std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
-    signal_rx
-        .recv_timeout(std::time::Duration::from_secs(10))
+    server
+        .arrival_timeout(std::time::Duration::from_secs(10))
         .unwrap();
     lock(&store).mark_conflict(first_on_a, "theirs").unwrap();
-    let _ = release_tx.send(());
+    server.release();
 
     let report = push.join().unwrap().unwrap();
     assert_eq!(report.pushed, 0);
@@ -4657,7 +3810,7 @@ fn dismissing_a_reverted_change_refuses_while_it_is_being_sent() {
     // Another push's revert marks the change Reverted while this push
     // is still sending it: dismissing the notice would drop a write
     // that may yet land.
-    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+    let (base, server) = threaded_fake(vec![HeldStep {
         expect: "GET /cal/a.ics",
         status: "500 Internal Server Error",
         body: String::new(),
@@ -4678,14 +3831,14 @@ fn dismissing_a_reverted_change_refuses_while_it_is_being_sent() {
     };
     let push =
         std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
-    signal_rx
-        .recv_timeout(std::time::Duration::from_secs(10))
+    server
+        .arrival_timeout(std::time::Duration::from_secs(10))
         .unwrap();
     lock(&store).mark_reverted(change).unwrap();
     let err = contract::discard_pending_change(&mut lock(&store), change.raw()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::AlreadySynced);
 
-    let _ = release_tx.send(());
+    server.release();
     push.join().unwrap().unwrap();
     contract::discard_pending_change(&mut lock(&store), change.raw()).unwrap();
     assert!(lock(&store).pending_changes().unwrap().is_empty());
@@ -4789,7 +3942,7 @@ fn a_revision_mismatch_still_records_an_unconfirmed_attempt() {
     // (revision bumped). The 401 records the attempt unconditionally,
     // so the claim can release for a retry while still counting the
     // unconfirmed write against the amended intent.
-    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+    let (base, server) = threaded_fake(vec![
         HeldStep {
             expect: "GET /cal/a.ics",
             status: "200 OK",
@@ -4823,18 +3976,18 @@ fn a_revision_mismatch_still_records_an_unconfirmed_attempt() {
     let push =
         std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, now()));
     let wait = || {
-        signal_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
+        server
+            .arrival_timeout(std::time::Duration::from_secs(10))
             .unwrap()
     };
     wait(); // The fresh GET is on the wire.
-    let _ = release_tx.send(());
+    server.release();
     wait(); // The read-back GET is held, PUT already sent.
     let intent = lock(&store).pending_changes().unwrap()[0].intent.clone();
     lock(&store)
         .set_intent_bumping_revision(change, &intent)
         .unwrap();
-    let _ = release_tx.send(());
+    server.release();
     assert!(matches!(push.join().unwrap(), Err(SyncError::Unauthorized)));
     assert!(
         !lock(&store).is_in_flight(change),
@@ -4860,7 +4013,7 @@ fn an_amended_intent_backs_off_from_its_own_first_attempt() {
     // count. The unconfirmed write is still recorded, but the retry must
     // back off from the amended row's count (its first attempt, 30 s),
     // not from the claimed revision's (issue #226).
-    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+    let (base, server) = threaded_fake(vec![
         HeldStep {
             expect: "GET /cal/a.ics",
             status: "200 OK",
@@ -4910,12 +4063,12 @@ fn an_amended_intent_backs_off_from_its_own_first_attempt() {
     let push =
         std::thread::spawn(move || Sync::new().push_pending(&thread_store, &thread_creds, at));
     let wait = || {
-        signal_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
+        server
+            .arrival_timeout(std::time::Duration::from_secs(10))
             .unwrap()
     };
     wait(); // The fresh GET is on the wire.
-    let _ = release_tx.send(());
+    server.release();
     wait(); // The read-back GET is held, the PUT already sent.
     let amended = pending::queue_reply(
         &lock(&store),
@@ -4925,7 +4078,7 @@ fn an_amended_intent_backs_off_from_its_own_first_attempt() {
         "TENTATIVE",
     )
     .unwrap();
-    let _ = release_tx.send(());
+    server.release();
 
     let report = push.join().unwrap().unwrap();
     assert_eq!(report.deferred, 1);
@@ -4955,7 +4108,7 @@ fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
     // begun before A hears back). A must still know its own write went
     // out after A's 401 comes back, with the recorded attempt, even
     // once A's claim is released.
-    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![
+    let (base, server) = threaded_fake(vec![
         held_step("GET /cal2/a.ics", "200 OK", FAKE_EVENT, "\"1\""),
         held_step("PUT /cal2/a.ics", "204 No Content", "", "\"2\""),
         HeldStep {
@@ -4998,8 +4151,8 @@ fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
         std::thread::spawn(move || sync.push_pending(&store, &creds, now()))
     };
     let wait = || {
-        signal_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
+        server
+            .arrival_timeout(std::time::Duration::from_secs(10))
             .unwrap()
     };
 
@@ -5009,7 +4162,7 @@ fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
     let second = run();
     wait(); // B has begun its own change.
 
-    let _ = release_tx.send(());
+    server.release();
     assert!(matches!(
         first.join().unwrap(),
         Err(SyncError::Unauthorized)
@@ -5018,7 +4171,7 @@ fn an_overlapping_push_on_the_same_sync_does_not_hide_a_write() {
         !lock(&store).is_in_flight(change),
         "A's claim is released once its push ended"
     );
-    let _ = release_tx.send(());
+    server.release();
     let _ = second.join().unwrap();
 }
 
@@ -5168,7 +4321,7 @@ fn changes_are_not_held_while_other_events_retry() {
 
 #[test]
 fn a_change_queued_while_an_earlier_calendar_syncs_is_not_delayed() {
-    let (base, signal_rx, release_tx, _guard) = threaded_fake(vec![HeldStep {
+    let (base, server) = threaded_fake(vec![HeldStep {
         expect: "GET /cal/a.ics",
         status: "500 Internal Server Error",
         body: String::new(),
@@ -5197,12 +4350,12 @@ fn a_change_queued_while_an_earlier_calendar_syncs_is_not_delayed() {
     };
     let started = Timestamp::now();
     let run = std::thread::spawn(move || Sync::new().push_pending(&run_store, &run_creds, started));
-    signal_rx
-        .recv_timeout(std::time::Duration::from_secs(10))
+    server
+        .arrival_timeout(std::time::Duration::from_secs(10))
         .unwrap();
     // Made while the first Calendar's push is on the wire.
     pending::queue_retitle(&lock(&store), &target(second, "/cal2/b.ics"), "New").unwrap();
-    let _ = release_tx.send(());
+    server.release();
 
     let report = run.join().unwrap().unwrap();
     assert_eq!(report.deferred, 2, "both failed attempts are deferred");
@@ -5239,7 +4392,7 @@ fn a_pending_change_is_not_delayed_by_a_future_queue_timestamp() {
 fn a_this_one_edit_pushes_an_override_to_the_server() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "override");
+    let scratch = scratch(&store, id, "replay", "override");
     let href = seeded(&store, id, &scratch.href, "series.ics", SERIES.as_bytes());
     let target = target(scratch.cal, &href);
     pending::queue_override(
@@ -5267,7 +4420,7 @@ fn a_this_one_edit_pushes_an_override_to_the_server() {
 fn a_this_one_delete_pushes_an_exdate_and_drops_the_override() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "exclude");
+    let scratch = scratch(&store, id, "replay", "exclude");
     let href = seeded(&store, id, &scratch.href, "series.ics", SERIES.as_bytes());
     let target = target(scratch.cal, &href);
     pending::queue_exclude(&lock(&store), &target, "20270112T090000").unwrap();
@@ -5285,7 +4438,7 @@ fn a_this_one_delete_pushes_an_exdate_and_drops_the_override() {
 fn a_this_and_following_delete_pushes_a_truncated_series() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let scratch = scratch(&store, id, "truncate");
+    let scratch = scratch(&store, id, "replay", "truncate");
     let href = seeded(&store, id, &scratch.href, "series.ics", SERIES.as_bytes());
     let target = target(scratch.cal, &href);
     pending::queue_truncate(&lock(&store), &target, "20270126T090000").unwrap();
@@ -5311,8 +4464,8 @@ fn a_this_and_following_delete_pushes_a_truncated_series() {
 fn a_move_pushes_a_create_in_the_target_and_a_delete_in_the_source() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let source = scratch(&store, id, "move-source");
-    let target_cal = scratch(&store, id, "move-target");
+    let source = scratch(&store, id, "replay", "move-source");
+    let target_cal = scratch(&store, id, "replay", "move-target");
     let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
     let target = target(source.cal, &href);
     let moved = String::from_utf8_lossy(&event("a@tca")).replace("SUMMARY:Synced", "SUMMARY:Moved");
@@ -5356,8 +4509,8 @@ fn a_move_pushes_a_create_in_the_target_and_a_delete_in_the_source() {
 fn a_move_to_a_disabled_destination_is_held_until_re_enabled() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let source = scratch(&store, id, "move-source-disabled");
-    let target_cal = scratch(&store, id, "move-target-disabled");
+    let source = scratch(&store, id, "replay", "move-source-disabled");
+    let target_cal = scratch(&store, id, "replay", "move-target-disabled");
     let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
     let target = target(source.cal, &href);
     let moved = String::from_utf8_lossy(&event("a@tca")).replace("SUMMARY:Synced", "SUMMARY:Moved");
@@ -5404,8 +4557,8 @@ fn a_move_to_a_disabled_destination_is_held_until_re_enabled() {
 fn a_delete_queued_on_a_moves_destination_settles_after_the_move_creates_it() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let source = scratch(&store, id, "move-delete-source");
-    let target_cal = scratch(&store, id, "move-delete-target");
+    let source = scratch(&store, id, "replay", "move-delete-source");
+    let target_cal = scratch(&store, id, "replay", "move-delete-target");
     let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
     let source_target = target(source.cal, &href);
     let target_href = format!("{}a.ics", target_cal.href);
@@ -5442,8 +4595,8 @@ fn a_delete_queued_on_a_moves_destination_settles_after_the_move_creates_it() {
 fn a_move_recreates_a_destination_removed_before_its_delete_retry() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let source = scratch(&store, id, "move-recreate-source");
-    let target_cal = scratch(&store, id, "move-recreate-target");
+    let source = scratch(&store, id, "replay", "move-recreate-source");
+    let target_cal = scratch(&store, id, "replay", "move-recreate-target");
     let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
     let source_target = target(source.cal, &href);
     let target_href = format!("{}a.ics", target_cal.href);
@@ -5498,9 +4651,9 @@ fn a_move_recreates_a_destination_removed_before_its_delete_retry() {
 fn chained_moves_settle_in_order_without_losing_the_event() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let a = scratch(&store, id, "chain-a");
-    let b = scratch(&store, id, "chain-b");
-    let c = scratch(&store, id, "chain-c");
+    let a = scratch(&store, id, "replay", "chain-a");
+    let b = scratch(&store, id, "replay", "chain-b");
+    let c = scratch(&store, id, "replay", "chain-c");
     let href = seeded(&store, id, &a.href, "a.ics", &event("a@tca"));
     let a_target = target(a.cal, &href);
     let b_href = format!("{}a.ics", b.href);
@@ -5540,8 +4693,8 @@ fn chained_moves_settle_in_order_without_losing_the_event() {
 fn a_move_back_to_its_original_calendar_settles_without_losing_the_event() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let a = scratch(&store, id, "back-a");
-    let b = scratch(&store, id, "back-b");
+    let a = scratch(&store, id, "replay", "back-a");
+    let b = scratch(&store, id, "replay", "back-b");
     let a_href = seeded(&store, id, &a.href, "a.ics", &event("a@tca"));
     let b_href = format!("{}a.ics", b.href);
     pending::queue_move(
@@ -5581,8 +4734,8 @@ fn a_move_back_to_its_original_calendar_settles_without_losing_the_event() {
 fn a_move_recreates_a_destination_whose_cached_row_was_purged() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let source = scratch(&store, id, "purge-source");
-    let target_cal = scratch(&store, id, "purge-target");
+    let source = scratch(&store, id, "replay", "purge-source");
+    let target_cal = scratch(&store, id, "replay", "purge-target");
     let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
     let source_target = target(source.cal, &href);
     let target_href = format!("{}a.ics", target_cal.href);
@@ -5636,8 +4789,8 @@ fn a_move_recreates_a_destination_whose_cached_row_was_purged() {
 fn a_move_attempted_retry_recreates_a_destination_removed_with_a_stale_cached_row() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let source = scratch(&store, id, "attempt-source");
-    let target_cal = scratch(&store, id, "attempt-target");
+    let source = scratch(&store, id, "replay", "attempt-source");
+    let target_cal = scratch(&store, id, "replay", "attempt-target");
     let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
     let source_target = target(source.cal, &href);
     let target_href = format!("{}a.ics", target_cal.href);
@@ -5697,8 +4850,8 @@ fn a_move_attempted_retry_recreates_a_destination_removed_with_a_stale_cached_ro
 fn a_move_with_a_missing_destination_releases_its_claim_when_a_date_edit_no_longer_applies() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let source = scratch(&store, id, "kind-source");
-    let target_cal = scratch(&store, id, "kind-target");
+    let source = scratch(&store, id, "replay", "kind-source");
+    let target_cal = scratch(&store, id, "replay", "kind-target");
     let raw = String::from_utf8(event("a@tca"))
         .unwrap()
         .replace("DTSTART:20261214T090000Z", "DTSTART;VALUE=DATE:20261214")
@@ -5752,8 +4905,8 @@ fn a_move_with_a_missing_destination_releases_its_claim_when_a_date_edit_no_long
 fn a_move_with_a_landed_destination_keeps_its_claim_when_a_date_edit_no_longer_applies() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let source = scratch(&store, id, "landed-kind-source");
-    let target_cal = scratch(&store, id, "landed-kind-target");
+    let source = scratch(&store, id, "replay", "landed-kind-source");
+    let target_cal = scratch(&store, id, "replay", "landed-kind-target");
     let raw = String::from_utf8(event("a@tca"))
         .unwrap()
         .replace("DTSTART:20261214T090000Z", "DTSTART;VALUE=DATE:20261214")
@@ -5808,8 +4961,8 @@ fn a_move_with_a_landed_destination_keeps_its_claim_when_a_date_edit_no_longer_a
 fn a_move_whose_recreate_landed_but_source_vanished_completes_not_releases() {
     let (_dir, store) = rig();
     let id = account(&store);
-    let source = scratch(&store, id, "lost-source");
-    let target_cal = scratch(&store, id, "lost-target");
+    let source = scratch(&store, id, "replay", "lost-source");
+    let target_cal = scratch(&store, id, "replay", "lost-target");
     let href = seeded(&store, id, &source.href, "a.ics", &event("a@tca"));
     let source_target = target(source.cal, &href);
     let target_href = format!("{}a.ics", target_cal.href);

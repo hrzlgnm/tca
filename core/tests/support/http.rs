@@ -52,7 +52,10 @@ impl Http {
             if route.hold {
                 exchange.hold();
             }
-            Some(route.reply.clone())
+            match &route.answer {
+                Answer::Reply(reply) => Some(reply.clone()),
+                Answer::Drop => None,
+            }
         })
     }
 
@@ -73,15 +76,14 @@ impl Http {
         let requests = Arc::new(Requests::default());
         let (unscripted_tx, unscripted_rx) = mpsc::channel();
         let (arrival_tx, arrival_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel::<()>();
-        let release_rx = Arc::new(Mutex::new(release_rx));
+        let gate = Arc::new(Gate::default());
 
         let requests_for_inner = Arc::clone(&requests);
         let join = {
             let stop = Arc::clone(&stop);
             let next = Arc::clone(&next);
             let handler = Arc::clone(&handler);
-            let release_rx = Arc::clone(&release_rx);
+            let gate = Arc::clone(&gate);
             thread::spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
                     let (conn, _) = match listener.accept() {
@@ -97,7 +99,7 @@ impl Http {
                     let requests = Arc::clone(&requests);
                     let unscripted_tx = unscripted_tx.clone();
                     let arrival_tx = arrival_tx.clone();
-                    let release_rx = Arc::clone(&release_rx);
+                    let gate = Arc::clone(&gate);
                     thread::spawn(move || {
                         serve_one(
                             conn,
@@ -106,7 +108,7 @@ impl Http {
                             &requests,
                             &unscripted_tx,
                             &arrival_tx,
-                            &release_rx,
+                            &gate,
                         );
                     });
                 }
@@ -120,7 +122,7 @@ impl Http {
                 requests: requests_for_inner,
                 unscripted: Mutex::new(unscripted_rx),
                 arrival: Mutex::new(arrival_rx),
-                release: Mutex::new(Some(release_tx)),
+                gate,
                 join: Mutex::new(Some(join)),
             }),
         }
@@ -135,18 +137,20 @@ fn serve_one(
     requests: &Requests,
     unscripted_tx: &Sender<String>,
     arrival_tx: &Sender<()>,
-    release_rx: &Mutex<Receiver<()>>,
+    gate: &Gate,
 ) {
     let Some(request) = read_request(&mut conn) else {
         return;
     };
+    let base = format!("http://{}/", conn.local_addr().unwrap());
     requests.send(request.clone());
     let exchange = Exchange {
         request: &request,
         index,
+        base: &base,
         unscripted_tx,
         arrival_tx,
-        release_rx,
+        gate,
     };
     let Some(reply) = handler(&exchange) else {
         return;
@@ -317,8 +321,14 @@ impl Reply {
 pub struct Route {
     method: &'static str,
     path: &'static str,
-    reply: Reply,
+    answer: Answer,
     hold: bool,
+}
+
+enum Answer {
+    Reply(Reply),
+    /// Read the request, then close without answering.
+    Drop,
 }
 
 impl Route {
@@ -331,7 +341,7 @@ impl Route {
         Route {
             method,
             path,
-            reply: Reply::new(status, body),
+            answer: Answer::Reply(Reply::new(status, body)),
             hold: false,
         }
     }
@@ -340,13 +350,25 @@ impl Route {
         Route {
             method,
             path,
-            reply,
+            answer: Answer::Reply(reply),
+            hold: false,
+        }
+    }
+
+    /// Reads the request, then closes the connection without answering.
+    pub fn drop_connection(method: &'static str, path: &'static str) -> Self {
+        Route {
+            method,
+            path,
+            answer: Answer::Drop,
             hold: false,
         }
     }
 
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.reply = self.reply.header(name, value);
+        if let Answer::Reply(reply) = self.answer {
+            self.answer = Answer::Reply(reply.header(name, value));
+        }
         self
     }
 
@@ -362,9 +384,10 @@ impl Route {
 pub struct Exchange<'a> {
     request: &'a Request,
     index: usize,
+    base: &'a str,
     unscripted_tx: &'a Sender<String>,
     arrival_tx: &'a Sender<()>,
-    release_rx: &'a Mutex<Receiver<()>>,
+    gate: &'a Gate,
 }
 
 impl<'a> Exchange<'a> {
@@ -376,6 +399,12 @@ impl<'a> Exchange<'a> {
         self.index
     }
 
+    /// The fake's origin, with a trailing slash, for answers that must name
+    /// absolute URLs.
+    pub fn url(&self) -> &'a str {
+        self.base
+    }
+
     /// Marks this request as one the script did not cover.
     pub fn unscripted(&self) {
         let _ = self.unscripted_tx.send(self.request.line().to_owned());
@@ -384,12 +413,58 @@ impl<'a> Exchange<'a> {
     /// Signals that this request arrived and waits for [`Handle::release`]
     /// (or for the handle to drop, which unblocks too).
     pub fn hold(&self) {
+        // The place in line is taken before the signal, so a release
+        // always follows the order holds were announced in.
+        let ticket = self.gate.ticket();
         let _ = self.arrival_tx.send(());
-        let _ = self
-            .release_rx
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .recv();
+        self.gate.wait(ticket);
+    }
+}
+
+/// Hands releases to held exchanges in the order they started holding,
+/// so two concurrent holds never swap their answers.
+#[derive(Default)]
+struct Gate {
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    issued: usize,
+    released: usize,
+    closed: bool,
+}
+
+impl Gate {
+    /// Takes a place in line, before the arrival signal.
+    fn ticket(&self) -> usize {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let ticket = state.issued;
+        state.issued += 1;
+        ticket
+    }
+
+    fn wait(&self, ticket: usize) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !state.closed && state.released <= ticket {
+            state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn release(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.closed {
+            state.released += 1;
+        }
+        self.changed.notify_all();
+    }
+
+    /// Unblocks every outstanding hold, for shutdown.
+    fn release_all(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        self.changed.notify_all();
     }
 }
 
@@ -399,7 +474,7 @@ struct Inner {
     requests: Arc<Requests>,
     unscripted: Mutex<Receiver<String>>,
     arrival: Mutex<Receiver<()>>,
-    release: Mutex<Option<Sender<()>>>,
+    gate: Arc<Gate>,
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -408,10 +483,7 @@ impl Drop for Inner {
         self.stop.store(true, Ordering::SeqCst);
         // Wake the nonblocking accept loop, then unblock any held exchange.
         let _ = TcpStream::connect(self.addr);
-        self.release
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        self.gate.release_all();
         if let Some(join) = self.join.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = join.join();
         }
@@ -471,17 +543,18 @@ impl Handle {
             .recv();
     }
 
-    /// Releases the next held exchange.
-    pub fn release(&self) {
-        if let Some(release) = self
-            .inner
-            .release
+    /// [`arrival`](Self::arrival), bounded.
+    pub fn arrival_timeout(&self, timeout: Duration) -> Result<(), RecvTimeoutError> {
+        self.inner
+            .arrival
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
-            let _ = release.send(());
-        }
+            .recv_timeout(timeout)
+    }
+
+    /// Releases the next held exchange.
+    pub fn release(&self) {
+        self.inner.gate.release();
     }
 }
 
