@@ -22,8 +22,6 @@ use crate::{
 
 /// The update `contract::update_event` runs: changes an Event's fields at
 /// the asked scope, or moves it to another Calendar of the same Account.
-/// The update `contract::update_event` runs: changes an Event's fields at
-/// the asked scope, or moves it to another Calendar of the same Account.
 pub fn update(
     store: &mut Store,
     id: &OccurrenceId,
