@@ -908,6 +908,27 @@ test('a tracker that needs login greys Absences and offers no booking', async ()
   expect(screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeNull()
 })
 
+test('with no edit lock, every day header keeps its Absence button', async () => {
+  serve({ tracker: ada })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: 'Absence starting Monday' })
+
+  for (const day of ['Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'])
+    expect(screen.getByRole('button', { name: `Absence starting ${day}` })).toBeTruthy()
+})
+
+test('day-header Absence buttons show only from the edit lock’s first editable day (#361)', async () => {
+  serve({ tracker: { ...ada, editLock: '2026-12-16' } })
+  render(WeekView, { zone: 'UTC' })
+  // The lock day itself and the days after it stay bookable.
+  await screen.findByRole('button', { name: 'Absence starting Wednesday' })
+
+  expect(screen.queryByRole('button', { name: 'Absence starting Monday' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Absence starting Tuesday' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Absence starting Thursday' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Absence starting Sunday' })).toBeTruthy()
+})
+
 test('a failed removal resyncs the lane and keeps the error visible', async () => {
   const calls = serve({
     tracker: ada,

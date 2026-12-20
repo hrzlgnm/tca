@@ -3646,7 +3646,7 @@
               <b>{duration(total.tracked)}</b> / {duration(total.planned)}
             </span>
           {/if}
-          {#if absenceBookable}
+          {#if absenceBookable && !lockFor(column.day)}
             <button
               type="button"
               class="book-absence"
