@@ -124,13 +124,12 @@ function spanIsKnown(word: string): boolean {
   return parts.length > 1 && parts.every((part) => isKnownWord(part))
 }
 
-/** The core's suggestion spans, as flags over the current text. A span that
- * is exactly a Known word is dropped: the model cannot re-flag declared
- * vocabulary any more than the dictionaries can. */
+/** The core's suggestion spans, as flags over the current text. Known spans
+ * are kept here and filtered when consumed (`flags()`), so Clear can bring
+ * the model's answer back without another check. */
 function toFlags(text: string, suggestions: SpellingSuggestion[]): Flag[] {
   return suggestions
     .filter((suggestion) => !spanIsSkipped(text, suggestion.start, suggestion.end))
-    .filter((suggestion) => !spanIsKnown(sliceCodePoints(text, suggestion.start, suggestion.end)))
     .map((suggestion) => {
       const word = sliceCodePoints(text, suggestion.start, suggestion.end)
       return {
@@ -573,7 +572,12 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   // A Known word added or cleared anywhere (Ignore, settings) re-checks this
   // field at once, instead of waiting for its next keystroke.
   const stopKnownWords = onKnownWordsChange(() => {
-    if (!destroyed) render()
+    if (destroyed) return
+    // The open menu's options were filtered when it opened: a change can
+    // make the opened word or one of its suggestions Known, so close it
+    // rather than let a stale option be chosen.
+    close()
+    render()
   })
   input.addEventListener('input', onInput)
   input.addEventListener('scroll', onScroll)

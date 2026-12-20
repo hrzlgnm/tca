@@ -472,6 +472,28 @@ test('a model compound with an unknown part still shows', async () => {
   expect(flags(input)).toEqual(['Qwertzuiop-Asdfghjkl'])
 })
 
+test('a Known change closes an open menu so its options cannot go stale', () => {
+  const input = field('recieve')
+  open(input)
+  expect(menu(input).hidden).toBe(false)
+  rememberKnownWord('recieve')
+  expect(menu(input).hidden).toBe(true)
+})
+
+test('Clear restores a model compound when its parts were Known', async () => {
+  rememberKnownWord('Qwertzuiop')
+  rememberKnownWord('Asdfghjkl')
+  serve({ answer: () => [{ start: 0, end: 20, replacement: 'Quartz-Something' }] })
+  const input = field('Qwertzuiop-Asdfghjkl')
+  const button = await aiReady(input)
+  button.click()
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  expect(flags(input)).toEqual([])
+  // The model's answer stayed cached: Clear brings the whole span back.
+  clearKnownWords()
+  expect(flags(input)).toEqual(['Qwertzuiop-Asdfghjkl'])
+})
+
 test('accepting an AI suggestion replaces exactly its span and fires input', async () => {
   serve({ answer: () => [{ start: 4, end: 11, replacement: 'receive' }] })
   const input = field('Das recieve Haus')
