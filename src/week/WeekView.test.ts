@@ -1245,11 +1245,11 @@ test('a syncStatusChanged event shows and clears the syncing note in the header'
   expect(screen.queryByText('Syncing…')).toBeNull()
 })
 
-test('a live sync outcome acknowledges with the serialized lowercase change key', async () => {
+test('a live sync outcome acknowledges its id', async () => {
   let acknowledged: unknown
   serve(() => [], {
     acknowledge_sync_outcome: (args) => {
-      acknowledged = (args as { key: string }).key
+      acknowledged = (args as { id: number }).id
       return true
     },
   })
@@ -1257,6 +1257,7 @@ test('a live sync outcome acknowledges with the serialized lowercase change key'
   await screen.findByRole('button', { name: /W51/ })
 
   await emit('syncOutcome', {
+    id: 7,
     accounts: [
       {
         account: 1,
@@ -1265,7 +1266,7 @@ test('a live sync outcome acknowledges with the serialized lowercase change key'
     ],
   })
 
-  expect(acknowledged).toBe('1:2:Home:failed:offline')
+  expect(acknowledged).toBe(7)
   expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
 })
 
@@ -1275,6 +1276,7 @@ test('a sync outcome reports both a deleted Calendar and a failed Calendar', asy
   await screen.findByRole('button', { name: /W51/ })
 
   await emit('syncOutcome', {
+    id: 2,
     accounts: [
       {
         account: 1,
@@ -1295,6 +1297,7 @@ test('an outcome produced before mounting is shown once and every missed Account
   serve(() => [], {
     sync_outcomes: () => [
       {
+        id: 3,
         accounts: [
           {
             account: 1,
@@ -1303,6 +1306,7 @@ test('an outcome produced before mounting is shown once and every missed Account
         ],
       },
       {
+        id: 4,
         accounts: [
           {
             account: 2,
@@ -1352,6 +1356,7 @@ test('a live outcome arriving during the initial drain is kept with drained outc
   await screen.findByRole('button', { name: /W51/ })
 
   await emit('syncOutcome', {
+    id: 5,
     accounts: [
       {
         account: 1,
@@ -1363,6 +1368,7 @@ test('a live outcome arriving during the initial drain is kept with drained outc
 
   settleDrain?.([
     {
+      id: 6,
       accounts: [
         {
           account: 2,
@@ -1377,12 +1383,42 @@ test('a live outcome arriving during the initial drain is kept with drained outc
   ).toBeTruthy()
 })
 
+test('drained and live copies of one emission are shown once, identical emissions twice', async () => {
+  let settleDrain: ((outcomes: unknown[]) => void) | undefined
+  serve(() => [], {
+    sync_outcomes: () =>
+      new Promise((resolve) => {
+        settleDrain = resolve as (outcomes: unknown[]) => void
+      }),
+    acknowledge_sync_outcome: () => false,
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const failed = (id: number) => ({
+    id,
+    accounts: [
+      {
+        account: 1,
+        calendars: [{ calendarId: 1, name: 'Work', change: 'failed', message: 'offline' }],
+      },
+    ],
+  })
+
+  await emit('syncOutcome', failed(1))
+  expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
+
+  settleDrain?.([failed(1), failed(2)])
+
+  expect(await screen.findByText(/2 Calendars could not sync/)).toBeTruthy()
+})
+
 test('an informational sync outcome does not clear another Account failure', async () => {
   serve(() => [])
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /W51/ })
 
   await emit('syncOutcome', {
+    id: 1,
     accounts: [
       {
         account: 1,
@@ -1393,6 +1429,7 @@ test('an informational sync outcome does not clear another Account failure', asy
   expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
 
   await emit('syncOutcome', {
+    id: 2,
     accounts: [
       {
         account: 2,

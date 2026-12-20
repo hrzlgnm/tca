@@ -87,6 +87,9 @@ pub struct SyncActivity {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncOutcome {
+    /// Opaque, unique per emission within a session: the live event and the
+    /// queued copy of one emission share it, two identical syncs don't.
+    pub id: u64,
     pub accounts: Vec<crate::sync::AccountSyncReport>,
 }
 
