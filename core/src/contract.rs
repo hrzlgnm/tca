@@ -1312,7 +1312,12 @@ impl ReminderSource {
                 Err(err) => {
                     // Left half-recorded, the Reminder would be held back
                     // without ever having been shown.
-                    let _ = settled.undo(store);
+                    if let Err(undo_err) = settled.undo(store) {
+                        eprintln!(
+                            "tca: Reminder {} at {} stays recorded as shown though it never showed: {}",
+                            reminder.uid, reminder.trigger_at, undo_err.message
+                        );
+                    }
                     return Err(err);
                 }
             }
