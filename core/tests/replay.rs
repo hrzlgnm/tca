@@ -12,6 +12,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use tca_core::{
     contract::{self, ErrorKind},
     ical::{Changes, EventResource, When},
+    mutex::lock,
     pending,
     store::{AccountId, CalendarId, ChangeState, NewAccount, Store, Target},
     sync::{Credentials, Sync, SyncError},
@@ -28,12 +29,6 @@ fn rig() -> (tempfile::TempDir, Mutex<Store>) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
     (dir, Mutex::new(store))
-}
-
-fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
-    store
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn account(store: &Mutex<Store>) -> AccountId {

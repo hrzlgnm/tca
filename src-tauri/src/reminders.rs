@@ -12,10 +12,13 @@ use std::{
 use jiff::Timestamp;
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_notification::{Action, ActionPerformed, ActionType, NotificationExt};
-use tca_core::contract::{self, ApiError, ErrorKind, OccurrenceId, ReminderView};
-use tca_core::store::{CalendarId, Store};
+use tca_core::{
+    contract::{self, ApiError, ErrorKind, OccurrenceId, ReminderView},
+    mutex::lock,
+    store::{CalendarId, Store},
+};
 
-use crate::accounts::{Accounts, lock};
+use crate::accounts::Accounts;
 
 #[derive(Clone)]
 struct Identity {

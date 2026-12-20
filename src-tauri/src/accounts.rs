@@ -4,13 +4,14 @@
 //! Account setup commands (ADR 0007): two-phase setup, listing, re-login and
 //! removal. The password crosses IPC once, as an input, and is never returned.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State, async_runtime::spawn_blocking};
 use tca_core::{
     account::{AccountSetup, SetupError, SetupForm, Via},
     clockodo::TimeTracker,
+    mutex::lock,
     store::{AccountId, Store},
 };
 
@@ -31,12 +32,6 @@ impl Accounts {
             tried: vec![],
         })
     }
-}
-
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[derive(Deserialize)]

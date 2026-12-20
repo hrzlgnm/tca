@@ -14,7 +14,7 @@
 
 use std::{
     fmt,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex},
 };
 
 use jiff::{SignedDuration, Timestamp};
@@ -26,8 +26,12 @@ use reqwest::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::Url;
 
-use crate::store::{
-    Store, StoreError, StoredAbsence, StoredTimeCustomerColor, StoredTimeEntry, StoredTimeTracker,
+use crate::{
+    mutex::lock,
+    store::{
+        Store, StoreError, StoredAbsence, StoredTimeCustomerColor, StoredTimeEntry,
+        StoredTimeTracker,
+    },
 };
 
 /// Clockodo's API root; versions sit below it (`v2/entries`, `v4/users/me`).
@@ -1848,12 +1852,6 @@ impl TimeTracker {
     fn keyring(&self) -> Result<&Arc<CredentialStore>, TrackerError> {
         self.keyring.as_ref().ok_or(TrackerError::NoKeyring)
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn reconcile_if_same_user(

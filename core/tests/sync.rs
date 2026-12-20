@@ -8,6 +8,7 @@
 use std::sync::Mutex;
 
 use jiff::Timestamp;
+use tca_core::mutex::lock;
 use tca_core::store::{AccountId, CalendarId, NewAccount, Store, SyncState, Target};
 use tca_core::sync::{Credentials, Sync, SyncActivityObserver, SyncError};
 
@@ -24,12 +25,6 @@ fn rig() -> (tempfile::TempDir, Mutex<Store>) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tca.db")).unwrap();
     (dir, Mutex::new(store))
-}
-
-fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
-    store
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn account(store: &Mutex<Store>) -> AccountId {

@@ -30,6 +30,7 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, State, async_runtime::spawn_blocking};
 use tca_core::{
     contract::{SyncActivity, SyncOutcome, events},
+    mutex::lock,
     store::{AccountId, CalendarId, Store},
     subscription::Subscriptions,
     sync::{
@@ -38,10 +39,7 @@ use tca_core::{
     },
 };
 
-use crate::{
-    accounts::{Accounts, lock},
-    calendar::announce,
-};
+use crate::{accounts::Accounts, calendar::announce};
 
 /// How often every Account syncs while tca runs (ADR 0004).
 const PERIOD: Duration = Duration::from_secs(5 * 60);

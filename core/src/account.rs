@@ -6,7 +6,7 @@
 
 use std::{
     fmt,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex},
 };
 
 use keyring_core::{CredentialStore, Entry};
@@ -15,6 +15,7 @@ use url::Url;
 
 use crate::{
     dav::{self, DavError, Login},
+    mutex::lock,
     store::{AccountId, NewAccount, Store, StoreError, StoredAccount},
 };
 
@@ -344,12 +345,6 @@ impl AccountSetup {
         }
         Err(SetupError::NeedsServerUrl { tried })
     }
-}
-
-fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
-    store
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// One keyring entry per Account, keyed by its login and server.

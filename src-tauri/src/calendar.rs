@@ -5,7 +5,7 @@
 //! Reads answer with joined data; mutations are applied by the core and
 //! then announced as events, so every open view re-pulls.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
 use tca_core::{
@@ -14,6 +14,7 @@ use tca_core::{
         MutationResult, NewEvent, OccurrenceDetail, OccurrenceId, PendingChangeView, RangeQuery,
         RangeView, Scope, SyncStatus, events,
     },
+    mutex::lock,
     store::{CalendarId, Store},
 };
 
@@ -36,12 +37,6 @@ pub(crate) async fn with_store<T: Send + 'static>(
     })
     .await
     .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?
-}
-
-fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
-    store
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Tells every view that a Calendar's Occurrences and the Pending changes
