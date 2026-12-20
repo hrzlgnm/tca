@@ -6653,7 +6653,7 @@ fn a_reminder_shown_in_the_last_day_stays_listed_until_acted_on() {
     let source = contract::ReminderSource::read(&f.store, &from, &to, "UTC").unwrap();
     let shown = source.due().unwrap();
     assert_eq!(shown.len(), 1);
-    source.settle(&f.store, &shown[0]).unwrap();
+    let _settled = source.settle(&f.store, &shown[0]).unwrap();
     let listed = recent(jiff::Timestamp::now());
     assert_eq!(listed, shown);
 
@@ -6732,7 +6732,7 @@ fn show_around(f: &Fixture, trigger: jiff::Timestamp) -> Vec<contract::ReminderV
     .unwrap();
     let shown = source.due().unwrap();
     for reminder in &shown {
-        source.settle(&f.store, reminder).unwrap();
+        let _settled = source.settle(&f.store, reminder).unwrap();
     }
     shown
 }
