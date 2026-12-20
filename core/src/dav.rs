@@ -721,7 +721,7 @@ fn path_of(calendar: &Url, href: &str) -> String {
 
 /// A resource as fetched: its exact bytes and the ETag the server sent, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Fetched {
+pub struct Resource {
     pub raw: Vec<u8>,
     pub etag: Option<String>,
     /// The ETag the PUT itself answered with, when the write was
@@ -739,7 +739,7 @@ pub(crate) fn get(
     client: &Client,
     url: &Url,
     login: Option<&Login<'_>>,
-) -> Result<Option<Fetched>, DavError> {
+) -> Result<Option<Resource>, DavError> {
     let sent = exchange(client, Method::GET, url, None, None, None, &[], login)?;
     let response = sent.response;
     match response.status() {
@@ -751,7 +751,7 @@ pub(crate) fn get(
                 .map(str::trim)
                 .filter(|etag| !etag.is_empty())
                 .map(str::to_owned);
-            Ok(Some(Fetched {
+            Ok(Some(Resource {
                 raw: response.bytes()?.to_vec(),
                 etag,
                 put_etag: None,
@@ -807,7 +807,7 @@ pub(crate) fn put_then_get(
     login: &Login<'_>,
     body: &[u8],
     etag: Option<&str>,
-) -> Result<Fetched, DavError> {
+) -> Result<Resource, DavError> {
     let outcome = put(client, url, login, body, etag, false)?;
     let mut fetched = get(client, &outcome.url, Some(login))?
         .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))?;
@@ -823,7 +823,7 @@ pub(crate) fn create_then_get(
     url: &Url,
     login: &Login<'_>,
     body: &[u8],
-) -> Result<Fetched, DavError> {
+) -> Result<Resource, DavError> {
     let outcome = put(client, url, login, body, None, true)?;
     let mut fetched = get(client, &outcome.url, Some(login))?
         .ok_or_else(|| DavError::Unexpected("the resource vanished right after its PUT".into()))?;
