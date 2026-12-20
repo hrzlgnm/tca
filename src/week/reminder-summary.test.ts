@@ -144,6 +144,7 @@ test('after opening one, the rest of a summary stay a palette command away', asy
   serve(() => [friday(), planning()], {
     get_occurrence: () => detail(friday()),
     summary_reminders: () => [reminder(friday()), reminder(planning())],
+    recent_reminders: () => [reminder(friday()), reminder(planning())],
   })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Review/ })
@@ -158,9 +159,7 @@ test('after opening one, the rest of a summary stay a palette command away', asy
 
   await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
   const commands = await screen.findByRole('dialog', { name: 'Commands' })
-  await fireEvent.click(
-    within(commands).getByRole('option', { name: 'Reminders from the summary…' }),
-  )
+  await fireEvent.click(within(commands).getByRole('option', { name: 'Recent Reminders…' }))
   palette = await screen.findByRole('dialog', { name: 'Reminders' })
   expect(within(palette).getByRole('option', { name: /Open “Planning”/ })).toBeTruthy()
 })
@@ -269,7 +268,7 @@ test('a summary answering late leaves a palette opened meanwhile alone', async (
   expect(screen.queryByRole('dialog', { name: 'Reminders' })).toBeNull()
   expect((within(commands).getByRole('combobox') as HTMLInputElement).value).toBe('Next')
   await fireEvent.input(input, { target: { value: '' } })
-  expect(within(commands).getByRole('option', { name: 'Reminders from the summary…' })).toBeTruthy()
+  expect(within(commands).getByRole('option', { name: 'Recent Reminders…' })).toBeTruthy()
 })
 
 test('a Snooze finishing late closes only the Reminder list that asked', async () => {
@@ -335,4 +334,37 @@ test('filtering keeps the chosen row in view even when it stays the first', asyn
   await fireEvent.input(input, { target: { value: 'Planning' } })
   await waitFor(() => expect(scrolled.at(-1)).toBe('Open “Planning”, Fri 18 Dec 14:00'))
   delete (Element.prototype as Partial<Element>).scrollIntoView
+})
+
+test('Recent Reminders lists those shown lately, without any notification', async () => {
+  // As after a restart: no summary is known, the store still has them.
+  const calls = serve(() => [friday(), planning()], {
+    get_occurrence: () => detail(planning()),
+    recent_reminders: () => [reminder(planning()), reminder(friday())],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  const commands = await screen.findByRole('dialog', { name: 'Commands' })
+  await fireEvent.click(within(commands).getByRole('option', { name: 'Recent Reminders…' }))
+  const palette = await screen.findByRole('dialog', { name: 'Reminders' })
+  expect(calls.filter(([cmd]) => cmd === 'recent_reminders').map(([, args]) => args)).toEqual([
+    { zoneName: 'UTC' },
+  ])
+  await fireEvent.click(within(palette).getByRole('option', { name: /Open “Planning”/ }))
+  expect(await screen.findByRole('dialog', { name: 'Planning' })).toBeTruthy()
+})
+
+test('Recent Reminders with none says so and closes the palette', async () => {
+  serve(() => [friday()], { recent_reminders: () => [] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  const commands = await screen.findByRole('dialog', { name: 'Commands' })
+  await fireEvent.click(within(commands).getByRole('option', { name: 'Recent Reminders…' }))
+  expect(await screen.findByText('No Reminders shown in the last day')).toBeTruthy()
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Commands' })).toBeNull())
+  expect(screen.queryByRole('dialog', { name: 'Reminders' })).toBeNull()
 })

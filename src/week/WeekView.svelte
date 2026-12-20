@@ -42,6 +42,7 @@
     replyEvent,
     snoozeReminder,
     summaryReminders,
+    recentReminders,
     retryReply,
     setAutostart,
     setCalendarHidden,
@@ -3091,18 +3092,14 @@
         paletteQuery = ''
       },
     },
-    ...(listedReminders.length
-      ? [
-          {
-            label: 'Reminders from the summary…',
-            stayOpen: true,
-            run: () => {
-              paletteList = 'reminders'
-              paletteQuery = ''
-            },
-          },
-        ]
-      : []),
+    {
+      label: 'Recent Reminders…',
+      // Read from the store, not a notification, so a Reminder shown
+      // before a restart is still reachable (#374).
+      stayOpen: true,
+      run: () =>
+        void listReminders(() => recentReminders(zone), 'No Reminders shown in the last day'),
+    },
     ...(tracker
       ? [
           // The cycle owns `w`; the View commands jump directly.
@@ -3247,17 +3244,25 @@
     void openPopover(target)
   }
 
-  /** Lists a tapped summary notification's Reminders in the palette. */
-  async function listReminders(id: number) {
+  /** Lists Reminders in the palette: a tapped summary notification's, or
+   * the recently shown ones. With none, says `none` if given and closes the
+   * palette that asked. */
+  async function listReminders(load: () => Promise<ReminderView[]>, none?: string) {
     const mine = ++paletteSession
     let reminders: ReminderView[]
     try {
-      reminders = await summaryReminders(id)
+      reminders = await load()
     } catch (err) {
       fail(err)
       return
     }
-    if (!reminders.length) return
+    if (!reminders.length) {
+      if (none && mine === paletteSession) {
+        if (palette) closePalette()
+        say(none)
+      }
+      return
+    }
     listedReminders = reminders
     // The palette was opened or closed meanwhile: leave it be; the
     // Reminders stay a command away.
@@ -3498,7 +3503,9 @@
     // The login entry is the system's, so read it rather than remember it.
     void readAutostart()
     const stopOpen = onCoreEvent<OccurrenceId>(CoreEvent.openOccurrence, revealOccurrence)
-    const stopReminders = onCoreEvent<number>(CoreEvent.openReminders, listReminders)
+    const stopReminders = onCoreEvent<number>(CoreEvent.openReminders, (id) =>
+      listReminders(() => summaryReminders(id)),
+    )
     const stopIcs = onCoreEvent(CoreEvent.icsOpened, () => void drainOpenedIcs())
     const stopJoin = onCoreEvent<string>(CoreEvent.joinMeeting, (url) => {
       window.open(url, '_blank', 'noopener,noreferrer')

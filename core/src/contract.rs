@@ -1060,25 +1060,7 @@ impl ReminderSource {
                 (!action.recurrence_id.is_empty()).then(|| action.recurrence_id.clone()),
                 action.trigger_at,
             );
-            found.keep(
-                key,
-                ReminderView {
-                    calendar_id: local.calendar.raw(),
-                    uid: action.uid.clone(),
-                    recurrence_id: (!action.recurrence_id.is_empty())
-                        .then(|| action.recurrence_id.clone()),
-                    trigger_at: Timestamp::from_second(action.trigger_at)
-                        .ok()
-                        .map(|timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
-                        .unwrap_or_default(),
-                    title: local.event.summary().unwrap_or(action.uid.clone()),
-                    location: local.event.location(action.recurrence_id.as_str()),
-                    meeting_url: meeting_url(&local.event.to_bytes()),
-                    start_at: span
-                        .map(|(start, _)| start.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
-                    end_at: span.map(|(_, end)| end.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
-                },
-            );
+            found.keep(key, action_view(local, action, span));
         }
         if let Some(projected) = &self.projected {
             // Serializing an Event costs as much as parsing it: once per
@@ -1309,6 +1291,84 @@ impl ReminderSource {
             })?
             .snooze_until
     }
+}
+
+/// The Reminder a recorded action names, as its notification showed it.
+fn action_view(
+    local: &LocalEvent,
+    action: &StoredReminderAction,
+    span: Option<(Timestamp, Timestamp)>,
+) -> ReminderView {
+    let instant = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    ReminderView {
+        calendar_id: local.calendar.raw(),
+        uid: action.uid.clone(),
+        recurrence_id: (!action.recurrence_id.is_empty()).then(|| action.recurrence_id.clone()),
+        trigger_at: Timestamp::from_second(action.trigger_at)
+            .ok()
+            .map(instant)
+            .unwrap_or_default(),
+        title: local.event.summary().unwrap_or(action.uid.clone()),
+        location: local.event.location(action.recurrence_id.as_str()),
+        meeting_url: meeting_url(&local.event.to_bytes()),
+        start_at: span.map(|(start, _)| instant(start)),
+        end_at: span.map(|(_, end)| instant(end)),
+    }
+}
+
+/// How far back [`recent_reminders`] reaches.
+pub const RECENT_REMINDERS: SignedDuration = SignedDuration::from_hours(24);
+
+/// The Reminders shown in the [`RECENT_REMINDERS`] before `now` and not
+/// acted on since, newest first, one per Event across Calendars as they
+/// were shown: a notification's buttons live only as long as the app that
+/// showed it, so these stay reachable from the palette after a restart
+/// (#374). A Snoozed or Dismissed one is not listed, nor one whose Event
+/// or Calendar is gone or disabled.
+pub fn recent_reminders(
+    store: &Store,
+    now: Timestamp,
+    zone_name: &str,
+) -> Result<Vec<ReminderView>, ApiError> {
+    let display = display_zone(zone_name)?;
+    let calendars = store.all_calendars()?;
+    let live: HashSet<CalendarId> = calendars
+        .iter()
+        .filter(|calendar| !calendar.gone && !calendar.disabled)
+        .map(|calendar| calendar.id)
+        .collect();
+    let mut found = OneCopyEach {
+        found: Vec::new(),
+        at: HashMap::new(),
+        hidden: calendars
+            .iter()
+            .filter(|calendar| calendar.hidden)
+            .map(|calendar| calendar.id)
+            .collect(),
+    };
+    for action in store.reminders_fired_since((now - RECENT_REMINDERS).as_second())? {
+        if !live.contains(&action.calendar) {
+            continue;
+        }
+        let Some(local) = store.local_event(action.calendar, &action.uid)? else {
+            continue;
+        };
+        let recurrence_id = action.recurrence_id.as_str();
+        if local.event.occurrence_cancelled(recurrence_id) {
+            continue;
+        }
+        let Ok(trigger) = Timestamp::from_second(action.trigger_at) else {
+            continue;
+        };
+        let span = reminder_span(&local, recurrence_id, &display, trigger, trigger);
+        let key = (
+            action.uid.clone(),
+            (!recurrence_id.is_empty()).then(|| action.recurrence_id.clone()),
+            action.trigger_at,
+        );
+        found.keep(key, action_view(&local, &action, span));
+    }
+    Ok(found.found)
 }
 
 /// When a Snooze asked for at `now` ends: five minutes later, but never

@@ -6557,3 +6557,73 @@ fn import_ics_previews_a_floating_time_as_its_wall_clock() {
     assert_eq!(preview["events"][0]["start"], "2026-12-18T10:00");
     assert_eq!(preview["events"][0]["end"], "2026-12-18T11:00");
 }
+
+#[test]
+fn a_reminder_shown_in_the_last_day_stays_listed_until_acted_on() {
+    let f = fixture();
+    let start = from_now(120);
+    let shared = copied_to_a_visible_calendar(&f, "shown@tca", start);
+    let trigger = minutes(start, -10);
+    let recent = |at: jiff::Timestamp| contract::recent_reminders(&f.store, at, "UTC").unwrap();
+    assert!(recent(jiff::Timestamp::now()).is_empty());
+
+    // Shown once for both copies: listed once, from the visible one, with
+    // what its notification showed.
+    let from = due_instant(minutes(trigger, -1));
+    let to = due_instant(minutes(trigger, 1));
+    let source = contract::ReminderSource::read(&f.store, &from, &to, "UTC").unwrap();
+    let shown = source.due().unwrap();
+    assert_eq!(shown.len(), 1);
+    source.settle(&f.store, &shown[0]).unwrap();
+    let listed = recent(jiff::Timestamp::now());
+    assert_eq!(listed, shown);
+
+    // A day later it has aged out.
+    assert!(recent(minutes(jiff::Timestamp::now(), 24 * 60 + 1)).is_empty());
+
+    // Snoozed, it comes back as a notification instead; shown again, it is
+    // listed again.
+    contract::snooze_reminder(
+        &f.store,
+        shared.raw(),
+        "shown@tca",
+        None,
+        &due_instant(trigger),
+        &due_instant(minutes(trigger, 5)),
+    )
+    .unwrap();
+    assert!(recent(jiff::Timestamp::now()).is_empty());
+    for calendar in [f.cal, shared] {
+        contract::mark_reminder_fired(
+            &f.store,
+            calendar.raw(),
+            "shown@tca",
+            None,
+            &due_instant(trigger),
+            Some(minutes(trigger, 5).as_second()),
+        )
+        .unwrap();
+    }
+    assert_eq!(recent(jiff::Timestamp::now()).len(), 1);
+
+    // A disabled Calendar's copy no longer stands for it; the other does.
+    f.store.set_calendar_disabled(shared, true).unwrap();
+    let listed = recent(jiff::Timestamp::now());
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].calendar_id, f.cal.raw());
+    f.store.set_calendar_disabled(f.cal, true).unwrap();
+    assert!(recent(jiff::Timestamp::now()).is_empty());
+    f.store.set_calendar_disabled(f.cal, false).unwrap();
+    f.store.set_calendar_disabled(shared, false).unwrap();
+
+    // Dismissed, it is done with.
+    contract::dismiss_reminder(
+        &f.store,
+        shared.raw(),
+        "shown@tca",
+        None,
+        &due_instant(trigger),
+    )
+    .unwrap();
+    assert!(recent(jiff::Timestamp::now()).is_empty());
+}

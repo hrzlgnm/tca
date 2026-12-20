@@ -796,6 +796,10 @@ export const snoozeReminder = (reminder: ReminderView) =>
 /** The Reminders a tapped summary notification covered (`openReminders`
  * names it); none once the app no longer keeps it. */
 export const summaryReminders = (id: number) => invoke<ReminderView[]>('summary_reminders', { id })
+/** The Reminders shown in the last day and not snoozed or dismissed since,
+ * newest first: kept in the store, so still listed after a restart. */
+export const recentReminders = (zoneName: string) =>
+  invoke<ReminderView[]>('recent_reminders', { zoneName })
 export const dismissReminder = (
   calendarId: number,
   uid: string,
