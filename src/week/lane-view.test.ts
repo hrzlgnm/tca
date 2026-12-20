@@ -786,24 +786,24 @@ test('the Time entries view draws the lane full width on every day, with hatchin
   expect(within(tuesday).getByTitle('Tracked 0m, planned 1h').textContent).toContain('0m / 1h')
 })
 
-test('untrackable Events plan no time: no hatch and no planned total (ADR 0020)', async () => {
+test('a non-public Event plans no time: no hatch and no planned total (ADR 0019)', async () => {
   localStorage.setItem('tca.weekView', 'entries')
   serve({
     tracker: ada,
     entries: [mockups],
     occurrences: [
-      { ...timed('Private', '2026-12-14T12:00:00Z', '2026-12-14T13:00:00Z'), class: 'private' },
+      { ...timed('Private', '2026-12-15T10:00:00Z', '2026-12-15T11:00:00Z'), class: 'private' },
       {
-        ...timed('Uncategorised', '2026-12-15T10:00:00Z', '2026-12-15T11:00:00Z'),
+        ...timed('Planning', '2026-12-16T10:00:00Z', '2026-12-16T11:00:00Z'),
         categories: [],
       },
-      timed('Planning', '2026-12-16T10:00:00Z', '2026-12-16T11:00:00Z'),
     ],
   })
   render(WeekView, { zone: 'UTC' })
 
   await screen.findByRole('button', { name: /Acme · Website/ })
-  // Only Wednesday's Trackable Planning hatches and plans time.
+  // Only Wednesday's public Planning hatches and plans time, with or
+  // without a Category.
   expect(screen.getAllByText('not tracked')).toHaveLength(1)
   const [, tuesday, wednesday] = screen.getAllByRole('columnheader')
   expect(within(tuesday).queryByTitle(/planned 1h/)).toBeNull()

@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 import type { EventClass } from '../api'
-import { ENTRY_TEXT_LIMIT, leadingCategory, seedText, trackable } from './trackable'
+import { ENTRY_TEXT_LIMIT, calendarEntry, leadingCategory, seedText } from './trackable'
 
 const event = (eventClass: EventClass, categories: string[]) => ({
   class: eventClass,
@@ -22,12 +22,12 @@ describe('leadingCategory', () => {
   })
 })
 
-describe('trackable', () => {
-  it('needs a public class and a Category', () => {
-    expect(trackable(event('public', ['Work']))).toBe(true)
-    expect(trackable(event('public', []))).toBe(false)
-    expect(trackable(event('private', ['Work']))).toBe(false)
-    expect(trackable(event('confidential', ['Work']))).toBe(false)
+describe('calendarEntry', () => {
+  it('is Trackable only when public, with or without a Category', () => {
+    expect(calendarEntry(event('public', ['Work'])).trackable()).toBe(true)
+    expect(calendarEntry(event('public', [])).trackable()).toBe(true)
+    expect(calendarEntry(event('private', ['Work'])).trackable()).toBe(false)
+    expect(calendarEntry(event('confidential', ['Work'])).trackable()).toBe(false)
   })
 })
 

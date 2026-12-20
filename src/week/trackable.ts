@@ -1,25 +1,30 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-// The Trackable rule (ADR 0020) and the booking text an Event seeds. One
-// predicate serves the track action, the tracked marker, the untracked
-// hatch and the day totals, so they cannot drift apart. The rule lives
-// here alone: the core books whatever Category the dialog sends.
+// What may be booked into a Time entry, and the booking text an Event
+// seeds. Each kind of entry answers for itself whether it is Trackable, so
+// another kind can become Trackable later without the track action, the
+// tracked marker or the lane learning about it. The rule lives here alone:
+// the core books whatever the dialog sends (ADR 0020).
 
 import type { OccurrenceView } from '../api'
 
-type TrackingFacts = Pick<OccurrenceView, 'class' | 'categories'>
+/** Something tca may book into a Time entry. */
+export interface Trackable {
+  trackable(): boolean
+}
 
-/** An Occurrence's Leading Category: the first in written order (the
- * read already trimmed them and dropped duplicates), or null. */
-export const leadingCategory = (occurrence: TrackingFacts): string | null =>
+/** A calendar entry: Trackable when its class is public, so a Private or
+ * Confidential Event never reaches the Time tracker (ADR 0019). */
+export const calendarEntry = (occurrence: Pick<OccurrenceView, 'class'>): Trackable => ({
+  trackable: () => occurrence.class === 'public',
+})
+
+/** An Occurrence's Leading Category, which its Tracking mapping is kept
+ * under: the first in written order (the read already trimmed them and
+ * dropped duplicates), or null, when a booking from it keeps no mapping. */
+export const leadingCategory = (occurrence: Pick<OccurrenceView, 'categories'>): string | null =>
   occurrence.categories[0] ?? null
-
-/** Whether an Occurrence may be booked from: public, with a leading
- * Category. A Private or Confidential Event never reaches the Time
- * tracker, and an uncategorised one has no mapping to book by. */
-export const trackable = (occurrence: TrackingFacts): boolean =>
-  occurrence.class === 'public' && leadingCategory(occurrence) !== null
 
 /** Clockodo's entry-text limit (`maxLength` of an entry's `text` in its
  * OpenAPI document). */

@@ -107,8 +107,8 @@
 
   // Read once: the dialog is remounted for each booking ({#key}).
   const occurrence = untrack(() => (target.kind === 'event' ? target.occurrence : null))
-  /** The Leading Category the mapping is read and written under; the
-   * week view only opens the dialog on a Trackable Event (ADR 0020). */
+  /** The Leading Category the mapping is read and written under; none
+   * for an Event without a Category, which keeps no mapping (ADR 0020). */
   const category = occurrence ? leadingCategory(occurrence) : null
   const manualSpan = untrack(() => (target.kind === 'manual' ? target.span : null))
   const entryTarget = untrack(() => (target.kind === 'entry' ? target : null))

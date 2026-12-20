@@ -41,7 +41,8 @@ pub struct Choice {
 #[serde(rename_all = "camelCase")]
 pub struct Booking {
     /// The Leading Category of the Event booked from, which the week view
-    /// alone judges Trackable (ADR 0020); none for a manual booking.
+    /// alone judges Trackable (ADR 0020); none for a manual booking or an
+    /// Event without a Category, which keeps no mapping.
     pub category: Option<String>,
     pub choice: Choice,
     /// RFC 3339 instants; the Event's own times unless edited.

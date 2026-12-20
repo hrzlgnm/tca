@@ -2621,8 +2621,8 @@ test('an Event opened from a hidden Calendar is judged covered too', async () =>
   expect(within(popover).queryByRole('button', { name: 'Track in Clockodo' })).toBeNull()
 })
 
-test('an uncategorised Event is never tracked nor offered for booking (ADR 0020)', async () => {
-  serve({
+test('an uncategorised public Event is booked without a mapping (ADR 0020)', async () => {
+  const calls = serve({
     tracker: ada,
     occurrences: [
       {
@@ -2630,15 +2630,15 @@ test('an uncategorised Event is never tracked nor offered for booking (ADR 0020)
         categories: [],
       },
     ],
-    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
   })
   render(WeekView, { zone: 'UTC' })
 
-  const card = await screen.findByRole('article', { name: /Planning/ })
-  expect(within(card).queryByTitle('Tracked in Clockodo')).toBeNull()
+  await screen.findByRole('article', { name: /Planning/ })
   await fireEvent.keyDown(window, { key: 'Tab' })
   await fireEvent.keyDown(window, { key: 'c' })
-  expect(screen.queryByRole('dialog')).toBeNull()
+  await screen.findByRole('dialog', { name: /Track “Planning”/ })
+  // No Category, so no mapping to suggest.
+  expect(calls.map(([cmd]) => cmd)).not.toContain('get_tracking_suggestion')
 })
 
 test('booking from an Event seeds its text from Summary and Description (ADR 0020)', async () => {
@@ -2662,30 +2662,6 @@ test('booking from an Event seeds its text from Summary and Description (ADR 002
   expect(await screen.findByRole('textbox', { name: 'Description' })).toHaveProperty(
     'value',
     'Planning. Sprint goals and risks',
-  )
-})
-
-test('an open Event that loses its last Category loses its booking offer on refresh (ADR 0020)', async () => {
-  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
-  const occurrences = [planning]
-  serve({ tracker: ada, occurrences })
-  render(WeekView, { zone: 'UTC' })
-
-  await screen.findByRole('article', { name: /Planning/ })
-  await fireEvent.keyDown(window, { key: 'Tab' })
-  await fireEvent.keyDown(window, { key: 'Enter' })
-  const popover = await screen.findByRole('dialog', { name: 'Planning' })
-  expect(within(popover).getByRole('button', { name: 'Track in Clockodo' })).toBeTruthy()
-
-  occurrences.splice(0, 1, { ...planning, categories: [] })
-  await emit('timeEntriesChanged', null)
-
-  await waitFor(() =>
-    expect(
-      within(screen.getByRole('dialog', { name: 'Planning' })).queryByRole('button', {
-        name: 'Track in Clockodo',
-      }),
-    ).toBeNull(),
   )
 })
 

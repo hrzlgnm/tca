@@ -8,7 +8,7 @@
 import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
 import { absenceBlocksWork, absenceCovers } from './absence'
 import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from './layout'
-import { trackable } from './trackable'
+import { calendarEntry } from './trackable'
 
 /** The lane's share of a day that has Time entries, on its right. */
 export const LANE_SHARE = 0.36
@@ -114,7 +114,8 @@ const entrySpan = (entry: TimeEntryView): Span => [Date.parse(entry.start), Date
  * (ADR 0020). */
 function planned(occurrence: OccurrenceView): Span | null {
   const { start, end } = occurrence
-  if (occurrence.allDay || occurrence.declined || !trackable(occurrence)) return null
+  if (occurrence.allDay || occurrence.declined || !calendarEntry(occurrence).trackable())
+    return null
   if (typeof start === 'string' || typeof end === 'string') return null
   return [Date.parse(start.instantUtc), Date.parse(end.instantUtc)]
 }

@@ -195,7 +195,8 @@ export interface Suggestion {
 
 export interface Booking {
   /** The Leading Category of the Trackable Event booked from (ADR 0020);
-   * null for a manual Time entry booked without an Event (#126). */
+   * null for an Event without one, and for a manual Time entry booked
+   * without an Event (#126). */
   category: string | null
   choice: Choice
   /** RFC 3339 instants. */

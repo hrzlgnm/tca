@@ -135,7 +135,7 @@
   import { parseQuick } from './quick'
   import { startingReminders } from './default-reminder'
   import { CLASS_LABEL, CLASS_SYMBOL, classMark } from './event-class'
-  import { trackable } from './trackable'
+  import { calendarEntry } from './trackable'
   import ScopePrompt from './ScopePrompt.svelte'
   import ImportDialog from './ImportDialog.svelte'
   import Spinner from '../Spinner.svelte'
@@ -833,8 +833,9 @@
     setView(order[(order.indexOf(view) + 1) % order.length])
   }
 
-  /** An open popover follows a reload's read-only state, and the class
-   * and Categories its tracking offer reads (ADR 0020); its draft stays.
+  /** An open popover follows a reload's read-only state, its class (which
+   * decides its tracking offer) and its Categories (which decide the
+   * mapping a booking keeps); its draft stays.
    * A Calendar that turns Disabled closes the popover and the tracking
    * dialog for its Occurrences outright: dormant means not shown. */
   function refreshOpen(fresh: OccurrenceView[]) {
@@ -882,7 +883,7 @@
       // A Calendar that turns Disabled, or an Event that stops being
       // Trackable, takes the tracking offer away: dormant means not shown,
       // and a non-public title must not travel to the Time tracker.
-      if (tracked?.calendarDisabled || (tracked && !trackable(tracked))) {
+      if (tracked?.calendarDisabled || (tracked && !calendarEntry(tracked).trackable())) {
         tracking = null
       }
     }
@@ -1601,7 +1602,7 @@
     view !== 'calendar' &&
     !!tracker &&
     !tracker.needsLogin &&
-    trackable(occurrence) &&
+    calendarEntry(occurrence).trackable() &&
     !occurrence.allDay &&
     !isGhost(occurrence) &&
     !isTracked(occurrence) &&
