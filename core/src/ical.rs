@@ -482,11 +482,39 @@ pub enum RecurrenceChange {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecurrenceView {
+    /// Which of the three shapes the repeat takes.
+    pub kind: RecurrenceKind,
     /// The structured rule, when the Primary has exactly one rule the
     /// editor can represent and no extra dates or exclusions.
-    pub editable: Option<Recurrence>,
+    pub rule: Option<Recurrence>,
     /// A human sentence for whatever the Primary writes, always present.
     pub summary: String,
+    /// The days a weekly save resolves an untouched weekday list to, for
+    /// each Edit scope; `None` only without a start.
+    pub effective_weekdays: Option<EffectiveWeekdays>,
+}
+
+/// The three shapes a repeat reads as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecurrenceKind {
+    /// Nothing repeats.
+    None,
+    /// One rule the editor can represent exactly.
+    Editable,
+    /// Anything else the Primary writes: shown by its summary.
+    Custom,
+}
+
+/// The days a weekly save with no weekday list resolves to, per Edit scope.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveWeekdays {
+    /// Scope "all": the rule's named weekdays, else the Primary start's day.
+    pub all: Vec<u8>,
+    /// Scope "this and following": the rule's named weekdays, else this
+    /// Occurrence's day.
+    pub this_and_following: Vec<u8>,
 }
 
 /// Fields an [`Edit::Update`] replaces; `None` leaves one as written.
@@ -860,16 +888,39 @@ impl EventResource {
 
     /// How the Primary repeats: the structured rule when it is exactly one
     /// the editor can represent (no extra dates or exclusions), and always
-    /// a readable summary.
-    pub fn recurrence_view(&self) -> RecurrenceView {
-        let no_repeat = || RecurrenceView {
-            editable: None,
+    /// a readable summary. `at` is the viewed Occurrence's recurrence
+    /// identity, so the weekly days each Edit scope would use can be
+    /// resolved: the Primary's for "all", the series cut there for "this
+    /// and following".
+    pub fn recurrence_view(&self, at: Option<&str>) -> RecurrenceView {
+        let no_repeat = |effective_weekdays| RecurrenceView {
+            kind: RecurrenceKind::None,
+            rule: None,
             summary: "Does not repeat".into(),
+            effective_weekdays,
         };
         let Some(primary) = self.primary() else {
-            return no_repeat();
+            return no_repeat(None);
         };
         let clock = self.clock_through(None).ok();
+        let start = civil_of(primary, "DTSTART");
+        // The days a weekly save resolves an untouched list to, per scope:
+        // the Primary's for "all", the cut's for "this and following" (a
+        // repeat change re-anchors the tail there). A rule already naming
+        // its weekdays keeps them for both; any other rule, or none, gets
+        // the day each scope's DTSTART carries, since switching to weekly
+        // starts from the scope's day.
+        let start_weekday = start.map(iso_weekday);
+        let cut_weekday = match (at, clock.as_ref()) {
+            (Some(at), Some(clock)) => identity_of(at, None, clock).map(iso_weekday),
+            _ => start_weekday,
+        };
+        let effective = |named: Option<Vec<u8>>| {
+            start_weekday.map(|start| EffectiveWeekdays {
+                all: named.clone().unwrap_or_else(|| vec![start]),
+                this_and_following: named.unwrap_or_else(|| vec![cut_weekday.unwrap_or(start)]),
+            })
+        };
         let mut rules: Vec<(String, Option<IcalRecurRule>)> = Vec::new();
         let (mut rdates, mut exdates) = (0usize, 0usize);
         for item in &primary.items {
@@ -888,24 +939,18 @@ impl EventResource {
             }
         }
         if rules.is_empty() && rdates == 0 && exdates == 0 {
-            return no_repeat();
+            return no_repeat(effective(None));
         }
         let editable = match (&rules[..], clock.as_ref()) {
             ([(raw, Some(rule))], Some(clock)) if rdates == 0 && exdates == 0 => {
-                civil_of(primary, "DTSTART")
-                    .and_then(|start| editable_rule(rule, start, clock, until_is_utc(raw)))
+                start.and_then(|start| editable_rule(rule, start, clock, until_is_utc(raw)))
             }
             _ => None,
         };
         let mut summary = rules
             .iter()
             .map(|(raw, rule)| match rule {
-                Some(rule) => describe_rule(
-                    rule,
-                    civil_of(primary, "DTSTART"),
-                    clock.as_ref(),
-                    until_is_utc(raw),
-                ),
+                Some(rule) => describe_rule(rule, start, clock.as_ref(), until_is_utc(raw)),
                 None => format!("Custom repeat ({raw})"),
             })
             .collect::<Vec<_>>()
@@ -929,7 +974,21 @@ impl EventResource {
         if exdates > 0 {
             add(format!("{exdates} excluded"));
         }
-        RecurrenceView { editable, summary }
+        let kind = match &editable {
+            Some(_) => RecurrenceKind::Editable,
+            None => RecurrenceKind::Custom,
+        };
+        let named = editable.as_ref().and_then(|rule| {
+            (rule.freq == RecurrenceFrequency::Weekly)
+                .then(|| rule.weekdays.clone())
+                .flatten()
+        });
+        RecurrenceView {
+            kind,
+            rule: editable,
+            summary,
+            effective_weekdays: effective(named),
+        }
     }
 
     /// Whether the Primary already carries `change`'s effect: no rule, extra
@@ -958,7 +1017,7 @@ impl EventResource {
                     days.sort_unstable();
                     days.dedup();
                 }
-                self.recurrence_view().editable.as_ref() == Some(&wanted)
+                self.recurrence_view(None).rule.as_ref() == Some(&wanted)
             }
         }
     }

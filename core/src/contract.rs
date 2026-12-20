@@ -564,8 +564,9 @@ pub struct OccurrenceDetail {
     /// lists them: the Event's own, or its Read-only Calendar's (#375),
     /// already resolved so the UI does not re-derive the rule.
     pub reminder_plan: Vec<PlannedReminder>,
-    /// How the Event repeats: a summary always, and the structured rule
-    /// when the editor can represent it.
+    /// How the Event repeats: its kind, a summary, the structured rule when
+    /// the editor can represent it, and the days a weekly save resolves to
+    /// per scope.
     pub recurrence: RecurrenceView,
     pub meeting_url: Option<String>,
 }
@@ -2021,7 +2022,7 @@ pub fn get_occurrence(
         reply_supported,
         reminders: local.event.reminder_offsets(&written),
         reminder_plan,
-        recurrence: local.event.recurrence_view(),
+        recurrence: local.event.recurrence_view(one.recurrence_id.as_deref()),
         meeting_url: meeting_url(&local.event.to_bytes()),
     })
 }
