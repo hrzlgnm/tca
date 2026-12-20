@@ -121,10 +121,16 @@ test('a tapped summary lists its Reminders, and Open opens that Occurrence', asy
     .map((option) => option.textContent?.trim())
   expect(options).toEqual([
     'Open “Review”, Fri 18 Dec 14:00',
-    'Snooze “Review”',
+    'Snooze “Review”, Fri 18 Dec 14:00',
     'Open “Planning”, Fri 18 Dec 14:00',
-    'Snooze “Planning”',
+    'Snooze “Planning”, Fri 18 Dec 14:00',
   ])
+  // Assistive technology hears the list it is on, not the commands.
+  expect(within(palette).getByRole('combobox', { name: 'Reminder' })).toBeTruthy()
+  expect(within(palette).getByRole('listbox', { name: 'Matching Reminders' })).toBeTruthy()
+  await fireEvent.input(within(palette).getByRole('combobox'), { target: { value: 'zzz' } })
+  expect(within(palette).getByText('No matching Reminder')).toBeTruthy()
+  await fireEvent.input(within(palette).getByRole('combobox'), { target: { value: '' } })
 
   await fireEvent.click(within(palette).getByRole('option', { name: /Open “Planning”/ }))
   expect(await screen.findByRole('dialog', { name: 'Planning' })).toBeTruthy()

@@ -3291,7 +3291,7 @@
           }),
       },
       {
-        label: `Snooze “${reminder.title}”`,
+        label: `Snooze “${reminder.title}”${reminderWhen(reminder)}`,
         stayOpen: true,
         run: () => void snoozeListed(reminder),
       },
@@ -3301,7 +3301,7 @@
   /** What the palette shows for the list it is on. */
   const paletteView = $derived(
     paletteList === 'reminders'
-      ? { commands: reminderCommands, label: 'Reminders', placeholder: 'Filter the Reminders' }
+      ? { commands: reminderCommands, noun: 'Reminder', placeholder: 'Filter the Reminders' }
       : {
           commands: paletteList === 'weekStarts' ? weekStartCommands : commands,
           create: createFromPalette,

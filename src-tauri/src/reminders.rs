@@ -348,6 +348,9 @@ fn plan(
 
     if reminders.len() > 3 {
         let id = runtime.id();
+        // Known before it shows, so a tap while it settles still lists
+        // them; replaced below by exactly those it settled.
+        runtime.remember_summary(id, reminders.clone());
         let shown = app
             .notification()
             .builder()

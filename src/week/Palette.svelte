@@ -30,13 +30,14 @@
     commands,
     create,
     query = $bindable(''),
-    label = 'Commands',
+    noun = 'command',
     placeholder = 'Type a command, or an Event like “Lunch fri 13-14 @Café”',
     onclose,
   }: {
     commands: Command[]
-    /** What the list is, for assistive technology. */
-    label?: string
+    /** What one row is ("command", "Reminder"): the dialog, input, list
+     *  and empty row are named after it for assistive technology. */
+    noun?: string
     placeholder?: string
     /** What is typed; bound, so the view can preview it. */
     query?: string
@@ -45,6 +46,7 @@
     onclose: () => void
   } = $props()
 
+  const Noun = $derived(noun.charAt(0).toUpperCase() + noun.slice(1))
   let chosen = $state(0)
   // A command typed out in full runs, even when it also reads as an
   // Event ("Edit “Friday planning”" names a day).
@@ -106,7 +108,7 @@
 <div
   class="palette"
   role="dialog"
-  aria-label={label}
+  aria-label={`${Noun}s`}
   onintrostart={refocus}
   transition:fly={{ x: '-50%', y: -8, duration: motion(160), easing: cubicOut }}
 >
@@ -117,7 +119,7 @@
     oninput={() => (chosen = 0)}
     {onkeydown}
     role="combobox"
-    aria-label="Command"
+    aria-label={Noun}
     aria-expanded="true"
     aria-controls="palette-matches"
     aria-activedescendant={matches[chosen] ? `palette-${chosen}` : undefined}
@@ -126,7 +128,7 @@
   />
   <!-- No key on the rows: a label is not an identity (two Calendars can
        share a name), and every command is rebuilt on each change anyway. -->
-  <ul id="palette-matches" role="listbox" aria-label="Matching commands">
+  <ul id="palette-matches" role="listbox" aria-label={`Matching ${noun}s`}>
     {#each matches as command, i}
       <li
         id="palette-{i}"
@@ -146,7 +148,7 @@
         {#if command.shortcut}<kbd>{command.shortcut.label}</kbd>{/if}
       </li>
     {:else}
-      <li class="empty">No matching command</li>
+      <li class="empty">No matching {noun}</li>
     {/each}
   </ul>
 </div>
