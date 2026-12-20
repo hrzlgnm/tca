@@ -1085,6 +1085,51 @@ fn a_caldav_collection_disabled_while_its_name_is_asked_keeps_its_name() {
 }
 
 #[test]
+fn a_caldav_collection_disabled_while_it_is_pulled_stores_nothing_more() {
+    let source = Source::start();
+    let (_dir, store) = new_store();
+    let store = Arc::new(store);
+    let base = "/dav/public/team/";
+    source.on(
+        "PROPFIND",
+        base,
+        reply(207, "application/xml", &collection("Team", "c1")),
+    );
+    source.on(
+        "REPORT",
+        base,
+        reply(
+            207,
+            "application/xml",
+            &sync_report("t1", &[("/dav/public/team/a.ics", "\"a1\"")], &[]),
+        ),
+    );
+    source.on(
+        "GET",
+        "/dav/public/team/a.ics",
+        ics(&calendar(&event("a@dav", "Alpha", "20261215T100000Z"))),
+    );
+    let id = Subscriptions::new()
+        .add(&store, &source.url(base), None, now())
+        .unwrap()
+        .calendar;
+    // Disabled after the probe's re-check, while the Event is fetched.
+    source.during(
+        "GET",
+        "/dav/public/team/a.ics",
+        disable_when_asked(&store, id),
+    );
+    Subscriptions::new().refresh(&store, id, now()).unwrap();
+    contract::set_calendar_disabled(&store.lock().unwrap(), id.raw(), false).unwrap();
+    assert!(titles(&store, id).is_empty());
+    assert_eq!(
+        store.lock().unwrap().sync_state(id).unwrap().sync_token,
+        None
+    );
+    assert_eq!(listed(&store, id).subscription.unwrap().last_refresh, None);
+}
+
+#[test]
 fn broken_xml_from_a_caldav_collection_is_not_quoted_in_its_error() {
     let source = Source::start();
     let (_dir, store) = new_store();

@@ -398,6 +398,15 @@ struct Exchange {
 /// Serves each canned response in order, checking the request line, and sends
 /// every raw request it saw.
 fn scripted(exchanges: Vec<Exchange>) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
+    scripted_with(exchanges, |_| {})
+}
+
+/// [`scripted`], calling `before` with each exchange's index once its
+/// request arrived and before it is answered.
+fn scripted_with(
+    exchanges: Vec<Exchange>,
+    before: impl Fn(usize) + Send + 'static,
+) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -411,7 +420,7 @@ fn scripted(exchanges: Vec<Exchange>) -> (String, std::sync::mpsc::Receiver<Vec<
     let (sent_requests, received_requests) = mpsc::channel();
     thread::spawn(move || {
         let mut seen = Vec::new();
-        for exchange in exchanges {
+        for (index, exchange) in exchanges.into_iter().enumerate() {
             let (mut conn, _) = server.accept().unwrap();
             conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut raw = Vec::new();
@@ -448,6 +457,7 @@ fn scripted(exchanges: Vec<Exchange>) -> (String, std::sync::mpsc::Receiver<Vec<
                 text.lines().next().unwrap_or("")
             );
             seen.push(text);
+            before(index);
             let mut head = format!(
                 "HTTP/1.1 {}\r\nContent-Length: {}\r\n",
                 exchange.status,
@@ -587,6 +597,73 @@ fn a_deletion_the_report_misses_but_the_listing_confirms_is_forgotten() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn a_calendar_disabled_while_it_is_pulled_stores_nothing_more() {
+    let db = std::sync::Arc::new(std::sync::OnceLock::<(std::path::PathBuf, CalendarId)>::new());
+    let disable = std::sync::Arc::clone(&db);
+    let (base, _requests) = scripted_with(
+        vec![
+            Exchange {
+                method: "PROPFIND",
+                path: "/cal/",
+                status: "207 Multi-Status",
+                body: CTAG_C2,
+                headers: vec![],
+            },
+            Exchange {
+                method: "REPORT",
+                path: "/cal/",
+                status: "207 Multi-Status",
+                body: partial_report(),
+                headers: vec![],
+            },
+            Exchange {
+                method: "PROPFIND",
+                path: "/cal/",
+                status: "207 Multi-Status",
+                body: listing_without_a(),
+                headers: vec![],
+            },
+            Exchange {
+                method: "GET",
+                path: "/cal/a.ics",
+                status: "404 Not Found",
+                body: "",
+                headers: vec![],
+            },
+        ],
+        // The user disables the Calendar while the server answers the GET
+        // that would confirm a.ics gone.
+        move |index| {
+            if index == 3 {
+                let (path, cal) = disable.get().unwrap();
+                Store::open(path)
+                    .unwrap()
+                    .set_calendar_disabled(*cal, true)
+                    .unwrap();
+            }
+        },
+    );
+    let (dir, store, creds, cal) = fake_store(&base, "/cal/");
+    db.set((dir.path().join("tca.db"), cal)).unwrap();
+    state_with_a(&store, cal);
+
+    let reports = Sync::new()
+        .sync_account(&store, &creds, now(), false)
+        .unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].failed, None, "a dormant Calendar is no failure");
+    assert!(
+        lock(&store)
+            .server_copy(cal, "/cal/a.ics")
+            .unwrap()
+            .is_some_and(|kept| !kept.deleted),
+        "Disable stops the pull before its next write"
+    );
+    let state = lock(&store).sync_state(cal).unwrap();
+    assert_eq!(state.sync_token.as_deref(), Some("tok1"), "{state:?}");
 }
 
 #[test]
