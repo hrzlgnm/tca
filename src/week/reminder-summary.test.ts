@@ -564,3 +564,37 @@ test('Recent Reminders answering late never replaces the week-start list', async
   expect(screen.queryByRole('dialog', { name: 'Reminders' })).toBeNull()
   expect(screen.getAllByRole('option')[0].textContent).toMatch(/Automatic/)
 })
+
+test('a chosen row that goes hands the choice to the row before it', async () => {
+  vi.useFakeTimers({
+    toFake: ['Date', 'setInterval', 'clearInterval'],
+    now: new Date('2026-12-16T10:30:00Z'),
+  })
+  const standup = timed('Standup', '2026-12-16T10:00:00Z', '2026-12-16T10:45:00Z')
+  serve(() => [standup, friday()], {
+    recent_reminders: () => [reminder(standup), reminder(friday())],
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  const commands = await screen.findByRole('dialog', { name: 'Commands' })
+  await fireEvent.click(within(commands).getByRole('option', { name: 'Recent Reminders…' }))
+  const palette = await screen.findByRole('dialog', { name: 'Reminders' })
+  const input = within(palette).getByRole('combobox')
+  // Open Standup, Snooze Standup, Open Review: choose Snooze Standup.
+  await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  const chosen = () =>
+    within(palette)
+      .getAllByRole('option')
+      .find((option) => option.getAttribute('aria-selected') === 'true')?.textContent
+  expect(chosen()).toMatch(/Snooze “Standup”/)
+
+  // Standup ends: the chosen row goes, and its own Reminder's Open row,
+  // not the next Event's, is chosen.
+  vi.advanceTimersByTime(16 * 60_000)
+  await waitFor(() =>
+    expect(within(palette).queryByRole('option', { name: /Snooze “Standup”/ })).toBeNull(),
+  )
+  expect(chosen()).toMatch(/Open “Standup”/)
+})

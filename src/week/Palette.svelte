@@ -91,8 +91,11 @@
     const last = Math.max(matches.length - 1, 0)
     if (commands !== seen.commands && resetKey === seen.resetKey && seen.label !== undefined) {
       const rows = labelled(matches, seen.label)
-      // Fewer rows so labelled now: the last of them.
+      // Fewer rows so labelled now: the last of them. None left: the row
+      // before it, rather than whichever slid into its place (a Reminder's
+      // Snooze row follows its own Open row).
       if (rows.length) chosen = rows[Math.min(seen.nth ?? 0, rows.length - 1)]
+      else chosen = Math.max(chosen - 1, 0)
     }
     if (chosen > last) chosen = last
     const label = matches[chosen]?.label
