@@ -451,6 +451,9 @@ const calendarRow = (over: Partial<CalendarView> = {}): CalendarView => ({
   serverName: 'Work',
   displayNameOverride: null,
   defaultReminder: null,
+  calendarReminderTimed: null,
+  calendarReminderAllDay: null,
+  sourceRemindersSilenced: false,
   gone: false,
   disabled: false,
   readOnly: false,
@@ -1315,6 +1318,9 @@ const subscribed = (over: Partial<CalendarView> = {}): CalendarView => ({
   serverName: 'Holidays',
   displayNameOverride: null,
   defaultReminder: null,
+  calendarReminderTimed: null,
+  calendarReminderAllDay: null,
+  sourceRemindersSilenced: false,
   gone: false,
   disabled: false,
   readOnly: true,
@@ -1580,4 +1586,117 @@ test('focus follows the Subscription form when Check and Subscribe settle', asyn
   await fireEvent.click(subscribe)
   // Done: back to the empty URL field for the next one.
   await vi.waitFor(() => expect(document.activeElement).toBe(url))
+})
+
+test('Calendar Reminder controls show on Read-only Calendars and Subscriptions, never beside a Default Reminder', async () => {
+  serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => [
+      calendarRow({ readOnly: true }),
+      calendarRow({
+        id: 2,
+        name: 'Holidays',
+        accountId: null,
+        readOnly: true,
+        subscription: {
+          url: 'https://example.org/holidays.ics',
+          kind: 'feed',
+          lastRefresh: null,
+          lastError: null,
+        },
+      }),
+      calendarRow({ id: 3, name: 'Writable' }),
+    ],
+  })
+  render(Accounts)
+
+  expect(await screen.findByLabelText('Reminder for timed Events in Work')).toBeTruthy()
+  expect(screen.getByLabelText('Reminder for All-day Events in Work')).toBeTruthy()
+  expect(screen.getAllByText("Silence the source's Reminders").length).toBe(2)
+  expect(screen.queryByLabelText('Default Reminder for Work')).toBeNull()
+
+  expect(screen.getByLabelText('Reminder for timed Events in Holidays')).toBeTruthy()
+  expect(screen.queryByLabelText('Default Reminder for Holidays')).toBeNull()
+
+  expect(screen.queryByLabelText('Reminder for timed Events in Writable')).toBeNull()
+  expect(screen.getByLabelText('Default Reminder for Writable')).toBeTruthy()
+})
+
+test('Calendar Reminder choices and Off are sent', async () => {
+  let calendars = [calendarRow({ readOnly: true })]
+  const calls = serve({
+    list_accounts: () => [oneAccount],
+    list_calendars: () => calendars,
+    set_calendar_reminder: (args) => {
+      const { calendarId, timed, allDay, silenced } = args as Args
+      calendars = calendars.map((calendar) =>
+        calendar.id === calendarId
+          ? {
+              ...calendar,
+              calendarReminderTimed: timed as number | null,
+              calendarReminderAllDay: allDay as number | null,
+              sourceRemindersSilenced: silenced as boolean,
+            }
+          : calendar,
+      )
+      return null
+    },
+  })
+  render(Accounts)
+
+  const timed = await screen.findByLabelText('Reminder for timed Events in Work')
+  await fireEvent.click(timed)
+  await fireEvent.click(screen.getByRole('option', { name: '15 min' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Save Reminders for Work' }))
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_calendar_reminder',
+      { calendarId: 1, timed: 15, allDay: null, silenced: false },
+    ]),
+  )
+
+  await fireEvent.click(timed)
+  await fireEvent.click(screen.getByRole('option', { name: 'Off' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Save Reminders for Work' }))
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_calendar_reminder',
+      { calendarId: 1, timed: null, allDay: null, silenced: false },
+    ]),
+  )
+
+  const allDay = screen.getByLabelText('Reminder for All-day Events in Work')
+  await fireEvent.click(allDay)
+  await fireEvent.click(screen.getByRole('option', { name: '1 day before, 09:00' }))
+  await fireEvent.click(screen.getByLabelText("Silence the source's Reminders for Work"))
+  await fireEvent.click(screen.getByRole('button', { name: 'Save Reminders for Work' }))
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_calendar_reminder',
+      { calendarId: 1, timed: null, allDay: 900, silenced: true },
+    ]),
+  )
+
+  // A custom offset is a string draft until it is sent as minutes.
+  await fireEvent.click(timed)
+  await fireEvent.click(screen.getByRole('option', { name: 'Custom…' }))
+  await fireEvent.input(screen.getByLabelText('Custom minutes for timed Events in Work'), {
+    target: { value: '90' },
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Save Reminders for Work' }))
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual([
+      'set_calendar_reminder',
+      { calendarId: 1, timed: 90, allDay: 900, silenced: true },
+    ]),
+  )
+
+  // A blank Custom field is incomplete input, not a silent clear.
+  await fireEvent.click(screen.getByLabelText('Reminder for timed Events in Work'))
+  await fireEvent.click(screen.getByRole('option', { name: 'Custom…' }))
+  await fireEvent.input(screen.getByLabelText('Custom minutes for timed Events in Work'), {
+    target: { value: '' },
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Save Reminders for Work' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('Enter the custom minutes')
 })

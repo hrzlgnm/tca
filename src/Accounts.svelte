@@ -7,6 +7,13 @@
   import { onMount, tick } from 'svelte'
   import AccountsLoading from './AccountsLoading.svelte'
   import KnownWords from './KnownWords.svelte'
+  import ListPicker from './week/ListPicker.svelte'
+  import type { Choice } from './week/choice'
+  import {
+    ALL_DAY_REMINDER_OFFSETS,
+    TIMED_REMINDER_OFFSETS,
+    reminderOffsetLabel,
+  } from './week/reminder-offsets'
   import {
     addAccount,
     addSubscription,
@@ -30,6 +37,7 @@
     setCalendarDisabled,
     setCalendarDisplayName,
     setCalendarHidden,
+    setCalendarReminder,
     setCategoryColor,
     type Account,
     type CalendarView,
@@ -60,6 +68,17 @@
   // Default Reminder drafts per Calendar, seeded like the Display names: a
   // refresh never clobbers typing.
   let defaultReminders = $state<Record<number, string>>({})
+  // A Read-only Calendar's own Reminders (#375), as the pickers hold them:
+  // 'off', a preset as its number string, or 'custom' with its minutes in
+  // the field beside it. Seeded once per Calendar, like the drafts above.
+  type ReminderDraft = {
+    timed: string
+    timedCustom: string
+    allDay: string
+    allDayCustom: string
+    silenced: boolean
+  }
+  let reminderDrafts = $state<Record<number, ReminderDraft>>({})
   let address = $state('')
   let username = $state('')
   let usernameEdited = $state(false)
@@ -133,6 +152,15 @@
         if (!(calendar.id in defaultReminders)) {
           defaultReminders[calendar.id] =
             calendar.defaultReminder === null ? '' : String(calendar.defaultReminder)
+        }
+        if (!(calendar.id in reminderDrafts)) {
+          reminderDrafts[calendar.id] = {
+            timed: seedReminder(calendar.calendarReminderTimed, TIMED_REMINDER_OFFSETS),
+            timedCustom: seedCustom(calendar.calendarReminderTimed, TIMED_REMINDER_OFFSETS),
+            allDay: seedReminder(calendar.calendarReminderAllDay, ALL_DAY_REMINDER_OFFSETS),
+            allDayCustom: seedCustom(calendar.calendarReminderAllDay, ALL_DAY_REMINDER_OFFSETS),
+            silenced: calendar.sourceRemindersSilenced,
+          }
         }
       }
     }
@@ -389,6 +417,67 @@
       await refresh()
     })
 
+  const timedReminderChoices: Choice<string>[] = [
+    { value: 'off', label: 'Off' },
+    ...TIMED_REMINDER_OFFSETS.map((minutes) => ({
+      value: String(minutes),
+      label: reminderOffsetLabel(minutes, false),
+    })),
+    { value: 'custom', label: 'Custom…' },
+  ]
+  const allDayReminderChoices: Choice<string>[] = [
+    { value: 'off', label: 'Off' },
+    ...ALL_DAY_REMINDER_OFFSETS.map((minutes) => ({
+      value: String(minutes),
+      label: reminderOffsetLabel(minutes, true),
+    })),
+    { value: 'custom', label: 'Custom…' },
+  ]
+  /** The picker value a stored offset seeds: off, a preset, or custom. */
+  function seedReminder(minutes: number | null, presets: number[]): string {
+    if (minutes === null) return 'off'
+    return presets.includes(minutes) ? String(minutes) : 'custom'
+  }
+  /** The custom field a stored offset seeds, empty unless it is no preset. */
+  function seedCustom(minutes: number | null, presets: number[]): string {
+    return minutes !== null && !presets.includes(minutes) ? String(minutes) : ''
+  }
+  /** A picker's offset in minutes; `null` is off. */
+  function reminderMinutes(choice: string, custom: string): number | null {
+    if (choice === 'off') return null
+    if (choice !== 'custom') return Number(choice)
+    const text = custom.trim()
+    if (text === '') {
+      throw {
+        kind: 'validation',
+        message: 'Enter the custom minutes, or choose Off',
+        tried: [],
+      }
+    }
+    const minutes = Number(text)
+    // The core owns the range; a non-integer would otherwise cross the
+    // bridge as null and silently clear instead of being refused.
+    if (!Number.isInteger(minutes)) {
+      throw {
+        kind: 'validation',
+        message: 'A Calendar Reminder must be whole minutes',
+        tried: [],
+      }
+    }
+    return minutes
+  }
+  const saveCalendarReminder = (calendar: CalendarView) =>
+    run(async () => {
+      const draft = reminderDrafts[calendar.id]
+      await setCalendarReminder(
+        calendar.id,
+        reminderMinutes(draft.timed, draft.timedCustom),
+        reminderMinutes(draft.allDay, draft.allDayCustom),
+        draft.silenced,
+      )
+      await refresh()
+    })
+
   /** What a Default Reminder offset reads as, in plain words. */
   function reminderSummary(value: string): string {
     const text = value.trim()
@@ -635,36 +724,89 @@
           <button type="submit">Save</button>
         </form>
       </div>
-      {#if !calendar.subscription}
+      {#if calendar.readOnly && reminderDrafts[calendar.id]}
+        {@const reminder = reminderDrafts[calendar.id]}
         <form
-          class="row reminder-default"
-          onsubmit={(e) => (e.preventDefault(), saveDefaultReminder(calendar))}
+          class="row reminder-calendar"
+          onsubmit={(e) => (e.preventDefault(), saveCalendarReminder(calendar))}
         >
-          <input
-            id={`default-reminder-${calendar.id}`}
-            type="number"
-            aria-label={`Default Reminder for ${calendar.name}`}
-            aria-describedby={`default-reminder-summary-${calendar.id}`}
-            placeholder="No default"
-            value={defaultReminders[calendar.id] ?? ''}
-            oninput={(event) => (defaultReminders[calendar.id] = event.currentTarget.value)}
-          />
-          <span id={`default-reminder-summary-${calendar.id}`}>
-            {reminderSummary(defaultReminders[calendar.id] ?? '')}
-          </span>
-          <button type="submit" aria-label={`Save Default Reminder for ${calendar.name}`}>
-            Save reminder
+          <div class="reminder-kind">
+            <span>Timed</span>
+            <ListPicker
+              label={`Reminder for timed Events in ${calendar.name}`}
+              choices={timedReminderChoices}
+              bind:value={reminder.timed}
+            />
+            {#if reminder.timed === 'custom'}
+              <input
+                type="number"
+                aria-label={`Custom minutes for timed Events in ${calendar.name}`}
+                value={reminder.timedCustom}
+                oninput={(event) => (reminder.timedCustom = event.currentTarget.value)}
+              />
+            {/if}
+          </div>
+          <div class="reminder-kind">
+            <span>All-day</span>
+            <ListPicker
+              label={`Reminder for All-day Events in ${calendar.name}`}
+              choices={allDayReminderChoices}
+              bind:value={reminder.allDay}
+            />
+            {#if reminder.allDay === 'custom'}
+              <input
+                type="number"
+                aria-label={`Custom minutes from midnight for All-day Events in ${calendar.name}`}
+                value={reminder.allDayCustom}
+                oninput={(event) => (reminder.allDayCustom = event.currentTarget.value)}
+              />
+            {/if}
+          </div>
+          <label class="row">
+            <input
+              type="checkbox"
+              aria-label={`Silence the source's Reminders for ${calendar.name}`}
+              bind:checked={reminder.silenced}
+            />
+            Silence the source's Reminders
+          </label>
+          <button type="submit" aria-label={`Save Reminders for ${calendar.name}`}>
+            Save reminders
           </button>
-          {#if calendar.defaultReminder !== null}
-            <button
-              type="button"
-              aria-label={`Clear Default Reminder for ${calendar.name}`}
-              onclick={() => clearDefaultReminder(calendar)}
-            >
-              Clear
-            </button>
-          {/if}
         </form>
+      {/if}
+      {#if !calendar.subscription}
+        {#if !calendar.readOnly}
+          <form
+            class="row reminder-default"
+            onsubmit={(e) => (e.preventDefault(), saveDefaultReminder(calendar))}
+          >
+            <input
+              id={`default-reminder-${calendar.id}`}
+              type="number"
+              aria-label={`Default Reminder for ${calendar.name}`}
+              aria-describedby={`default-reminder-summary-${calendar.id}`}
+              placeholder="No default"
+              value={defaultReminders[calendar.id] ?? ''}
+              oninput={(event) => (defaultReminders[calendar.id] = event.currentTarget.value)}
+            />
+            <span id={`default-reminder-summary-${calendar.id}`}>
+              {reminderSummary(defaultReminders[calendar.id] ?? '')}
+            </span>
+            <button type="submit" aria-label={`Save Default Reminder for ${calendar.name}`}>
+              Save reminder
+            </button>
+            {#if calendar.defaultReminder !== null}
+              <button
+                type="button"
+                aria-label={`Clear Default Reminder for ${calendar.name}`}
+                onclick={() => clearDefaultReminder(calendar)}
+              >
+                Clear
+              </button>
+            {/if}
+          </form>
+        {/if}
         <label class="row">
           <input
             type="radio"
@@ -1211,6 +1353,23 @@
      wrapping keeps the field readable instead of squeezing it to nothing. */
   .accounts.compact .calendar form.reminder-default {
     flex-wrap: wrap;
+  }
+  /* Two pickers, a silence switch and Save never fit one compact line either. */
+  .accounts.compact .calendar form.reminder-calendar {
+    flex-wrap: wrap;
+  }
+  /* Each kind takes an equal share, and its picker fills it: a long chosen
+     label must not squeeze the other picker. */
+  .reminder-kind {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+  }
+  .reminder-kind :global(.picker) {
+    flex: 1;
+    min-width: 0;
   }
   .accounts.compact .calendar form.row input {
     min-width: 0;

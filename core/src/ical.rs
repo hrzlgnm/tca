@@ -179,20 +179,68 @@ pub struct Reminder {
     pub acknowledged: Option<Timestamp>,
 }
 
+/// One Reminder that will fire for an Occurrence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedReminder {
+    /// Minutes before the start, or relative to an All-day Occurrence's
+    /// midnight.
+    pub minutes: i64,
+    /// It comes from the Calendar, not the Event's own VALARM.
+    pub from_calendar: bool,
+}
+
+/// A Read-only Calendar's own Reminder (issue #375): a Reminder kept on this
+/// machine that the Calendar gives its Events, never written to the source.
+/// Offsets are minutes before an Occurrence's start, or relative to an
+/// All-day Occurrence's midnight in the event editor's encoding (so `-540`
+/// is on the day at 09:00 and `900` is 1 day before at 09:00).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CalendarReminder {
+    /// For timed Events; `None` is off.
+    pub timed: Option<i64>,
+    /// For All-day Events; `None` is off.
+    pub all_day: Option<i64>,
+    /// The source's own VALARMs are dropped from the plan.
+    pub silenced: bool,
+}
+
+impl CalendarReminder {
+    /// The offset for an Occurrence of this kind, if one is set.
+    pub fn offset_for(&self, all_day: bool) -> Option<i64> {
+        if all_day { self.all_day } else { self.timed }
+    }
+
+    /// Whether any offset is set: the only way it can produce a firing.
+    pub fn is_set(&self) -> bool {
+        self.timed.is_some() || self.all_day.is_some()
+    }
+}
+
 impl EventResource {
     /// Relative Reminder offsets in minutes for the named occurrence.
     pub fn reminder_offsets(&self, recurrence_id: &str) -> Vec<i64> {
         let mut offsets = Vec::new();
-        let component = self.vevents().find(|event| {
-            let written = prop_line(event, "RECURRENCE-ID")
-                .map(|line| line.raw_value_str().trim_end_matches('Z').to_owned());
-            match written {
-                None => recurrence_id.is_empty(),
-                Some(written) => written == recurrence_id.trim_end_matches('Z'),
-            }
-        });
+        let component = self
+            .vevents()
+            .find(|event| {
+                let written = prop_line(event, "RECURRENCE-ID")
+                    .map(|line| line.raw_value_str().trim_end_matches('Z').to_owned());
+                match written {
+                    None => recurrence_id.is_empty(),
+                    Some(written) => written == recurrence_id.trim_end_matches('Z'),
+                }
+            })
+            // A generated Occurrence has no Override: the Primary's alarms
+            // are the ones that fire for it.
+            .or_else(|| self.primary());
         let Some(component) = component else {
             return offsets;
+        };
+        // An alarm may be relative to the Occurrence's end: offsets are
+        // reported from the start, so its length shifts them.
+        let length = match (civil_of(component, "DTSTART"), civil_of(component, "DTEND")) {
+            (Some(start), Some(end)) => (end.seconds() - start.seconds()) / 60,
+            _ => 0,
         };
         for item in &component.items {
             let IcalItem::Component(alarm) = item else {
@@ -216,7 +264,14 @@ impl EventResource {
             };
             let text = trigger.raw_value_str();
             if let Some(offset) = parse_relative_trigger(&text) {
-                offsets.push(offset);
+                let from_end = trigger.params.iter().any(|param| {
+                    param.name.get().eq_ignore_ascii_case("RELATED")
+                        && param
+                            .values
+                            .iter()
+                            .any(|value| value.get().eq_ignore_ascii_case("END"))
+                });
+                offsets.push(if from_end { offset - length } else { offset });
             }
         }
         offsets.sort_unstable();
@@ -1042,6 +1097,167 @@ impl EventResource {
         self.reminders_inner(window, display, true)
     }
 
+    /// [`EventResource::reminders`] with `calendar`'s Calendar Reminder
+    /// standing in: it applies only to an Event with no VALARM of its own,
+    /// or to every Event when the source's Reminders are silenced (#375).
+    pub fn reminders_with_calendar(
+        &self,
+        window: Range<Timestamp>,
+        display: &TimeZone,
+        calendar: CalendarReminder,
+    ) -> Vec<Reminder> {
+        self.reminders_with_calendar_inner(window, display, calendar, false)
+            .into_iter()
+            .map(|clocked| clocked.reminder)
+            .collect()
+    }
+
+    /// [`EventResource::reminders_with_calendar`], each with the wall clock
+    /// it follows when it does (see [`EventResource::reminders_clocked`]).
+    pub fn reminders_with_calendar_clocked(
+        &self,
+        window: Range<Timestamp>,
+        display: &TimeZone,
+        calendar: CalendarReminder,
+    ) -> Vec<ClockedReminder> {
+        self.reminders_with_calendar_inner(window, display, calendar, true)
+    }
+
+    fn reminders_with_calendar_inner(
+        &self,
+        window: Range<Timestamp>,
+        display: &TimeZone,
+        calendar: CalendarReminder,
+        clocks: bool,
+    ) -> Vec<ClockedReminder> {
+        let has_alarms = self.has_alarms();
+        // The source's own Reminders win while they exist and are not
+        // silenced: the Calendar Reminder is only a fallback then.
+        if has_alarms && !calendar.silenced {
+            return self.reminders_inner(window, display, clocks);
+        }
+        let mut found = if calendar.silenced {
+            Vec::new()
+        } else {
+            self.reminders_inner(window.clone(), display, clocks)
+        };
+        if !calendar.is_set() {
+            return found;
+        }
+        found.extend(self.calendar_reminder_firings(&window, display, calendar, clocks));
+        found.sort_by_key(|clocked| clocked.reminder.at);
+        found
+    }
+
+    /// What will fire for the Occurrence `recurrence_id` names, in minutes
+    /// and in order: the Event's own Reminders, or its Calendar's when it has
+    /// none (or the source's are silenced). One rule for details and plans.
+    pub fn reminder_plan(
+        &self,
+        recurrence_id: &str,
+        all_day: bool,
+        calendar: CalendarReminder,
+    ) -> Vec<PlannedReminder> {
+        let mut plan = Vec::new();
+        if !calendar.silenced {
+            plan.extend(
+                self.reminder_offsets(recurrence_id)
+                    .into_iter()
+                    .map(|minutes| PlannedReminder {
+                        minutes,
+                        from_calendar: false,
+                    }),
+            );
+        }
+        if (calendar.silenced || !self.has_alarms())
+            && let Some(minutes) = calendar.offset_for(all_day)
+        {
+            plan.push(PlannedReminder {
+                minutes,
+                from_calendar: true,
+            });
+        }
+        plan.sort_by_key(|one| one.minutes);
+        plan
+    }
+
+    /// One firing per Occurrence in reach of `window`, for the Calendar
+    /// Reminder of its kind. A trigger can precede its Occurrence by up to
+    /// 366 days, so the Occurrences are expanded that much wider.
+    fn calendar_reminder_firings(
+        &self,
+        window: &Range<Timestamp>,
+        display: &TimeZone,
+        calendar: CalendarReminder,
+        clocks: bool,
+    ) -> Vec<ClockedReminder> {
+        // A trigger can precede its Occurrence by up to 366 days, and a wall
+        // clock can add a zone offset on top: expand that much wider.
+        let reach = SignedDuration::from_secs(366 * 86_400 + CLOCK_SLACK.as_secs());
+        let span_from = window.start.saturating_sub(reach).unwrap_or(Timestamp::MIN);
+        let span_to = window.end.saturating_add(reach).unwrap_or(Timestamp::MAX);
+        // Wall firings are kept widened, as the source's are: a zone change
+        // at query time may move them into the window.
+        let slack = CLOCK_SLACK.as_secs();
+        let wide_from = window.start.as_second().saturating_sub(slack);
+        let wide_to = window.end.as_second().saturating_add(slack);
+        let mut found = Vec::new();
+        for one in self.placed(span_from..span_to, display) {
+            let all_day = matches!(one.occurrence.when, When::AllDay { .. });
+            let Some(offset) = calendar.offset_for(all_day) else {
+                continue;
+            };
+            let Some((start, _)) = span(one.occurrence.when, display) else {
+                continue;
+            };
+            let wall_start = match one.occurrence.when {
+                When::AllDay { start, .. } => wall_date(start),
+                When::Timed { .. } if one.zone.is_none() => {
+                    one.local.and_then(|(start, _)| wall_seconds(start))
+                }
+                _ => None,
+            };
+            let (at, wall) = match wall_start {
+                Some(wall_start) => {
+                    let wall = wall_start.saturating_sub(offset.saturating_mul(60));
+                    let Some(at) =
+                        resolve_wall(display, wall).and_then(|at| Timestamp::from_second(at).ok())
+                    else {
+                        continue;
+                    };
+                    (at, Some(wall))
+                }
+                None => {
+                    let at = start.as_second().saturating_sub(offset.saturating_mul(60));
+                    let Some(at) = Timestamp::from_second(at).ok() else {
+                        continue;
+                    };
+                    (at, None)
+                }
+            };
+            // Only a projection storing wall clocks keeps them widened: a
+            // plain plan answers exactly the window it was asked for.
+            let inside = if wall.is_some() && clocks {
+                (wide_from..wide_to).contains(&at.as_second())
+            } else {
+                (window.start.as_second()..window.end.as_second()).contains(&at.as_second())
+            };
+            if !inside {
+                continue;
+            }
+            found.push(ClockedReminder {
+                reminder: Reminder {
+                    at,
+                    summary: one.occurrence.summary,
+                    recurrence_id: one.recurrence_id,
+                    acknowledged: None,
+                },
+                wall,
+            });
+        }
+        found
+    }
+
     fn reminders_inner(
         &self,
         window: Range<Timestamp>,
@@ -1162,6 +1378,32 @@ fn wall_of(display: &TimeZone, at: Timestamp) -> i64 {
         .to_zoned_datetime(TimeZone::UTC)
         .map(|zoned| zoned.timestamp().as_second())
         .unwrap_or_else(|_| at.as_second())
+}
+
+/// A civil date's midnight as a wall-clock reading (seconds as if on UTC).
+pub(crate) fn wall_date(date: Date) -> Option<i64> {
+    date.to_zoned_datetime(TimeZone::UTC)
+        .ok()
+        .map(|zoned| zoned.timestamp().as_second())
+}
+
+/// A civil date-time as a wall-clock reading (seconds as if on UTC).
+pub(crate) fn wall_seconds(at: DateTime) -> Option<i64> {
+    at.to_zoned_datetime(TimeZone::UTC)
+        .ok()
+        .map(|zoned| zoned.timestamp().as_second())
+}
+
+/// The instant a wall-clock reading names in `display`, resolved as the
+/// iCalendar expansion resolves a written time: a gap or a fold takes the
+/// offset in force before it (RFC 5545 3.3.5).
+pub(crate) fn resolve_wall(display: &TimeZone, wall: i64) -> Option<i64> {
+    let civil = TimeZone::UTC.to_datetime(Timestamp::from_second(wall).ok()?);
+    display
+        .to_ambiguous_timestamp(civil)
+        .compatible()
+        .ok()
+        .map(|at| at.as_second())
 }
 
 /// One firing of a Reminder with the wall clock it follows, if any.
@@ -5545,6 +5787,45 @@ END:VEVENT\r\n",
         );
         assert!(running.search_span().overlaps(&week()));
         assert!(!running.placed(week(), &jiff::tz::TimeZone::UTC).is_empty());
+    }
+
+    #[test]
+    fn a_generated_occurrence_reads_the_primary_alarms() {
+        let series = event(
+            "BEGIN:VEVENT\r\n\
+UID:series@tca\r\n\
+DTSTAMP:20260101T000000Z\r\n\
+DTSTART:20261201T100000Z\r\n\
+DTEND:20261201T110000Z\r\n\
+RRULE:FREQ=DAILY\r\n\
+BEGIN:VALARM\r\n\
+ACTION:DISPLAY\r\n\
+TRIGGER:-PT15M\r\n\
+END:VALARM\r\n\
+END:VEVENT\r\n",
+        );
+        // A generated Occurrence has no Override, but the Primary's alarm
+        // fires for it.
+        assert_eq!(series.reminder_offsets("20261214T100000Z"), vec![15]);
+        assert_eq!(series.reminder_offsets(""), vec![15]);
+    }
+
+    #[test]
+    fn an_end_relative_alarm_reads_from_the_start() {
+        let one = event(
+            "BEGIN:VEVENT\r\n\
+UID:end@tca\r\n\
+DTSTAMP:20260101T000000Z\r\n\
+DTSTART:20261214T140000Z\r\n\
+DTEND:20261214T150000Z\r\n\
+BEGIN:VALARM\r\n\
+ACTION:DISPLAY\r\n\
+TRIGGER;RELATED=END:-PT5M\r\n\
+END:VALARM\r\n\
+END:VEVENT\r\n",
+        );
+        // Five minutes before the end of the hour is 55 after the start.
+        assert_eq!(one.reminder_offsets(""), vec![-55]);
     }
 
     #[test]

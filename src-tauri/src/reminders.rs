@@ -293,6 +293,12 @@ fn still_eligible(store: &Store, calendar_id: i64) -> bool {
         .is_some_and(|calendar| !calendar.gone && !calendar.disabled)
 }
 
+/// Whether the Event's current policy still plans `reminder`: a silence or
+/// a changed Calendar Reminder saved after the snapshot withdraws it.
+fn still_planned(store: &Store, reminder: &ReminderView) -> bool {
+    contract::reminder_still_planned(store, reminder, &display_zone()).unwrap_or(false)
+}
+
 /// What one plan leaves for the next tick: the upcoming trigger to sleep
 /// until, and the Reminders that could not be shown and are retried once.
 /// `unsettled` is `None` when the plan did not run, so an error is not
@@ -357,7 +363,9 @@ fn plan(
             let store = lock(store);
             reminders
                 .into_iter()
-                .filter(|reminder| still_eligible(&store, reminder.calendar_id))
+                .filter(|reminder| {
+                    still_eligible(&store, reminder.calendar_id) && still_planned(&store, reminder)
+                })
                 .collect()
         }
         Err(_) => reminders,
@@ -390,7 +398,7 @@ fn plan(
         // still be counted in the summary.
         let store = lock(store);
         for reminder in &reminders {
-            if !still_eligible(&store, reminder.calendar_id) {
+            if !still_eligible(&store, reminder.calendar_id) || !still_planned(&store, reminder) {
                 continue;
             }
             match source.settle(&store, reminder) {
@@ -469,7 +477,7 @@ fn plan(
         // (hidden is view-only and still reminds, ADR 0007), and settling
         // must see no newer Snooze or Dismiss.
         let store = lock(store);
-        if !still_eligible(&store, reminder.calendar_id) {
+        if !still_eligible(&store, reminder.calendar_id) || !still_planned(&store, reminder) {
             continue;
         }
         let Ok(settled) = source.settle(&store, reminder) else {

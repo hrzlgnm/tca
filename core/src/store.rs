@@ -20,7 +20,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::{
-    ical::{ClockedReminder, EventResource, Occurrence, ParseError, When},
+    ical::{CalendarReminder, ClockedReminder, EventResource, Occurrence, ParseError, When},
     intent::Intent,
 };
 
@@ -517,6 +517,15 @@ ALTER TABLE calendar_sync ADD COLUMN last_error TEXT;
 -- other action, and for those shown before this was kept.
 ALTER TABLE reminder_actions ADD COLUMN fired_at INTEGER;
 "#,
+    r#"
+-- A Read-only Calendar's own Reminders (issue #375): kept on this machine,
+-- never written to the source. Offsets are minutes from the start (timed)
+-- or from an All-day Occurrence's midnight, NULL when off; silencing drops
+-- the source's own VALARMs from the plan.
+ALTER TABLE calendars ADD COLUMN calendar_reminder_timed INTEGER;
+ALTER TABLE calendars ADD COLUMN calendar_reminder_all_day INTEGER;
+ALTER TABLE calendars ADD COLUMN source_reminders_silenced INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Where a Tracking mapping is filed: under a Series' UID, or under an
@@ -973,6 +982,9 @@ pub struct StoredCalendar {
     /// The Reminder offset new Events in this Calendar start with (#290),
     /// in minutes before the start; `None` means no default.
     pub default_reminder: Option<i64>,
+    /// This Calendar's own Reminders for its Events (#375), applied only
+    /// while it is read-only. A local preference, never written.
+    pub calendar_reminder: CalendarReminder,
     /// The one default Calendar for new Events (#238); at most one
     /// Calendar of the whole store has it.
     pub is_default: bool,
@@ -986,6 +998,16 @@ impl StoredCalendar {
             .as_deref()
             .filter(|name| !name.is_empty())
             .unwrap_or(&self.display_name)
+    }
+
+    /// The Calendar Reminders that apply to its Events: only a Read-only
+    /// Calendar's (a Subscription's included) ever do.
+    pub fn reminder_in_effect(&self) -> CalendarReminder {
+        if self.read_only {
+            self.calendar_reminder
+        } else {
+            CalendarReminder::default()
+        }
     }
 }
 
@@ -2137,23 +2159,29 @@ impl Store {
         display_name: &str,
         read_only: bool,
     ) -> Result<CalendarId, StoreError> {
-        let existing = self
-            .conn
+        // A read-only change and the re-projection it requires commit together.
+        let tx = self.conn.unchecked_transaction()?;
+        let existing = tx
             .query_row(
-                "SELECT id FROM calendars WHERE account_id = ?1 AND href = ?2",
+                "SELECT id, read_only FROM calendars WHERE account_id = ?1 AND href = ?2",
                 params![account.0, href],
-                |row| row.get::<_, i64>(0).map(CalendarId),
+                |row| Ok((CalendarId(row.get(0)?), row.get::<_, bool>(1)?)),
             )
             .optional()?;
-        if let Some(id) = existing {
-            self.conn.execute(
+        if let Some((id, was_read_only)) = existing {
+            tx.execute(
                 "UPDATE calendars SET display_name = ?3, gone = 0, read_only = ?4
                  WHERE id = ?1 AND account_id = ?2",
                 params![id.0, account.0, display_name, read_only],
             )?;
+            // Its own Reminders apply only while it is read-only.
+            if was_read_only != read_only {
+                Self::invalidate_reminder_projection(&tx, id)?;
+            }
+            tx.commit()?;
             return Ok(id);
         }
-        self.conn.execute(
+        tx.execute(
             "INSERT INTO calendars (account_id, href, display_name, read_only, color)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -2161,10 +2189,12 @@ impl Store {
                 href,
                 display_name,
                 read_only,
-                first_unused_color(&self.conn)?
+                first_unused_color(&tx)?
             ],
         )?;
-        Ok(CalendarId(self.conn.last_insert_rowid()))
+        let id = CalendarId(tx.last_insert_rowid());
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Marks a Calendar gone and every Pending change or Conflict in it as a
@@ -2250,18 +2280,24 @@ impl Store {
     }
 
     /// Records whether the server lets the user write to a Calendar.
-    /// Returns whether the flag changed.
+    /// Returns whether the flag changed. A Read-only Calendar applies its
+    /// own Reminders, so a real change re-projects them.
     pub fn set_calendar_read_only(
         &self,
         calendar: CalendarId,
         read_only: bool,
     ) -> Result<bool, StoreError> {
-        let changed = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = tx.execute(
             // A Subscription's Calendar is read-only by being one.
             "UPDATE calendars SET read_only = ?2
              WHERE id = ?1 AND read_only <> ?2 AND subscription_url IS NULL",
             params![calendar.0, read_only],
         )?;
+        if changed == 1 {
+            Self::invalidate_reminder_projection(&tx, calendar)?;
+        }
+        tx.commit()?;
         Ok(changed == 1)
     }
 
@@ -2423,6 +2459,58 @@ impl Store {
             params![calendar.0, default_reminder],
         )?;
         Ok(changed == 1)
+    }
+
+    /// Sets a Read-only Calendar's own Reminders (#375); `None` offsets turn
+    /// one off. A local preference: never written to the source. Returns
+    /// whether anything changed, re-projecting the Calendar's Reminders when
+    /// it did.
+    pub fn set_calendar_reminder(
+        &self,
+        calendar: CalendarId,
+        reminder: CalendarReminder,
+    ) -> Result<bool, StoreError> {
+        // The setting and the cache invalidation it requires commit together:
+        // a half-applied save would leave stale firings no retry could fix.
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = tx.execute(
+            "UPDATE calendars
+                SET calendar_reminder_timed = ?2,
+                    calendar_reminder_all_day = ?3,
+                    source_reminders_silenced = ?4
+              WHERE id = ?1
+                AND (calendar_reminder_timed IS NOT ?2
+                  OR calendar_reminder_all_day IS NOT ?3
+                  OR source_reminders_silenced <> ?4)",
+            params![
+                calendar.0,
+                reminder.timed,
+                reminder.all_day,
+                i64::from(reminder.silenced)
+            ],
+        )?;
+        if changed == 1 {
+            Self::invalidate_reminder_projection(&tx, calendar)?;
+        }
+        tx.commit()?;
+        Ok(changed == 1)
+    }
+
+    /// Forgets a Calendar's projected Reminder firings, so the next query
+    /// rebuilds them from the current settings (ADR 0015: a derived cache).
+    fn invalidate_reminder_projection(
+        conn: &Connection,
+        calendar: CalendarId,
+    ) -> Result<(), StoreError> {
+        conn.execute(
+            "UPDATE resources SET reminder_known = 0 WHERE calendar_id = ?1",
+            [calendar.0],
+        )?;
+        conn.execute(
+            "DELETE FROM reminder_firings WHERE calendar_id = ?1",
+            [calendar.0],
+        )?;
+        Ok(())
     }
 
     /// Makes one Calendar the default for new Events, replacing any
@@ -2844,7 +2932,13 @@ impl Store {
             )?;
             self.conn.execute(
                 "UPDATE resources SET reminder_known = 0
-                  WHERE deleted_at IS NULL AND reminder_has_alarms = 1 AND reminder_known = 1",
+                  WHERE deleted_at IS NULL AND reminder_known = 1
+                    AND (reminder_has_alarms = 1
+                      OR calendar_id IN (
+                          SELECT id FROM calendars
+                           WHERE read_only = 1
+                             AND (calendar_reminder_timed IS NOT NULL
+                               OR calendar_reminder_all_day IS NOT NULL)))",
                 [],
             )?;
         }
@@ -2932,7 +3026,7 @@ impl Store {
             let trigger_at: i64 = row.get(4)?;
             let trigger_at = match row.get::<_, i64>(10)? {
                 0 => trigger_at,
-                _ => match resolve_wall(display, trigger_at) {
+                _ => match crate::ical::resolve_wall(display, trigger_at) {
                     Some(at) => at,
                     // A wall clock this zone cannot place is no firing in
                     // this window; the expansion path would skip it too.
@@ -3050,8 +3144,17 @@ impl Store {
             "DELETE FROM reminder_firings WHERE calendar_id = ?1 AND href = ?2",
             params![local.calendar.0, local.href],
         )?;
-        let alarms = local.event.has_alarms();
-        if alarms {
+        // A Read-only Calendar's own Reminder stands in for its Events'
+        // alarms, or replaces them when the source's are silenced (#375).
+        let calendar = self
+            .calendar(local.calendar)?
+            .map(|calendar| calendar.reminder_in_effect())
+            .unwrap_or_default();
+        let has_alarms = local.event.has_alarms();
+        // Whether anything can fire: the source's alarms unless silenced,
+        // or the Calendar's Reminder for a kind that has an offset.
+        let may_fire = (has_alarms && !calendar.silenced) || calendar.is_set();
+        if may_fire {
             // One expansion of the Occurrences gives every firing its span
             // and clock. A firing can precede its Occurrence, so look wider
             // than the firing window: the same year the fallback search uses.
@@ -3123,7 +3226,11 @@ impl Store {
             let slack = jiff::SignedDuration::from_secs(REMINDER_CLOCK_SLACK);
             let wide_from = from.saturating_sub(slack).unwrap_or(Timestamp::MIN);
             let wide_to = to.saturating_add(slack).unwrap_or(Timestamp::MAX);
-            for clocked in local.event.reminders_clocked(wide_from..wide_to, display) {
+            for clocked in
+                local
+                    .event
+                    .reminders_with_calendar_clocked(wide_from..wide_to, display, calendar)
+            {
                 let ClockedReminder { reminder, wall } = clocked;
                 if wall.is_none() && (reminder.at < from || reminder.at >= to) {
                     continue;
@@ -3178,7 +3285,7 @@ impl Store {
             "UPDATE resources
                 SET reminder_known = 1, reminder_has_alarms = ?3, reminder_pending = ?4
               WHERE calendar_id = ?1 AND href = ?2",
-            params![local.calendar.0, local.href, i64::from(alarms), pending,],
+            params![local.calendar.0, local.href, i64::from(has_alarms), pending,],
         )?;
         Ok(())
     }
@@ -4694,14 +4801,9 @@ struct OccurrenceInfo {
 /// The span and clock of one Occurrence, zone-independent for Floating and
 /// All-day times so a Display-zone change rebuilds nothing (#328).
 fn occurrence_info(one: &crate::ical::Placed, display: &TimeZone) -> Option<OccurrenceInfo> {
-    let wall_seconds = |at: jiff::civil::DateTime| {
-        at.to_zoned_datetime(TimeZone::UTC)
-            .ok()
-            .map(|zoned| zoned.timestamp().as_second())
-    };
     match one.occurrence.when {
         When::AllDay { start, end } => Some(OccurrenceInfo {
-            span: Some((wall_date(start)?, wall_date(end)?)),
+            span: Some((crate::ical::wall_date(start)?, crate::ical::wall_date(end)?)),
             wall: 2,
         }),
         // Floating times belong to no zone: their wall clock is what the
@@ -4709,7 +4811,10 @@ fn occurrence_info(one: &crate::ical::Placed, display: &TimeZone) -> Option<Occu
         When::Timed { .. } if one.zone.is_none() => {
             let (start, end) = one.local?;
             Some(OccurrenceInfo {
-                span: Some((wall_seconds(start)?, wall_seconds(end)?)),
+                span: Some((
+                    crate::ical::wall_seconds(start)?,
+                    crate::ical::wall_seconds(end)?,
+                )),
                 wall: 1,
             })
         }
@@ -4720,32 +4825,13 @@ fn occurrence_info(one: &crate::ical::Placed, display: &TimeZone) -> Option<Occu
     }
 }
 
-/// A date's midnight as a wall-clock reading (seconds as if on UTC).
-fn wall_date(date: jiff::civil::Date) -> Option<i64> {
-    date.to_zoned_datetime(TimeZone::UTC)
-        .ok()
-        .map(|zoned| zoned.timestamp().as_second())
-}
-
-/// The instant a wall-clock reading names in `display`, resolved as the
-/// iCalendar expansion resolves a written time: a gap or a fold takes the
-/// offset in force before it (RFC 5545 3.3.5).
-fn resolve_wall(display: &TimeZone, wall: i64) -> Option<i64> {
-    let civil = TimeZone::UTC.to_datetime(Timestamp::from_second(wall).ok()?);
-    display
-        .to_ambiguous_timestamp(civil)
-        .compatible()
-        .ok()
-        .map(|at| at.as_second())
-}
-
 /// A projected span in `display`: an instant stays, a wall clock resolves,
 /// an All-day date starts its day.
 fn resolve_span(display: &TimeZone, at: Option<i64>, wall: i64) -> Option<i64> {
     let at = at?;
     match wall {
         0 => Some(at),
-        1 => resolve_wall(display, at),
+        1 => crate::ical::resolve_wall(display, at),
         _ => {
             let date = TimeZone::UTC
                 .to_datetime(Timestamp::from_second(at).ok()?)
@@ -5184,7 +5270,8 @@ const CALENDAR_COLUMNS: &str = "id, account_id, href, display_name, gone, read_o
      id IN (SELECT calendar_id FROM default_calendar),
      subscription_url, subscription_kind,
      (SELECT last_refresh FROM calendar_sync WHERE calendar_id = calendars.id),
-     (SELECT last_error FROM calendar_sync WHERE calendar_id = calendars.id)";
+     (SELECT last_error FROM calendar_sync WHERE calendar_id = calendars.id),
+     calendar_reminder_timed, calendar_reminder_all_day, source_reminders_silenced";
 
 fn calendar_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCalendar> {
     let subscription = match row.get::<_, Option<String>>(12)? {
@@ -5219,6 +5306,11 @@ fn calendar_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCalendar
         disabled: row.get(8)?,
         display_name_override: row.get(9)?,
         default_reminder: row.get(10)?,
+        calendar_reminder: CalendarReminder {
+            timed: row.get(16)?,
+            all_day: row.get(17)?,
+            silenced: row.get::<_, i64>(18)? != 0,
+        },
         is_default: row.get(11)?,
     })
 }
@@ -5550,7 +5642,7 @@ mod tests {
     }
 
     #[test]
-    fn upgrading_gives_existing_calendars_no_default_reminder() {
+    fn upgrading_keeps_calendar_reminder_firings_with_the_new_settings_off() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tca.db");
         {
@@ -5564,9 +5656,36 @@ mod tests {
                     params![account.0],
                 )
                 .unwrap();
+            let calendar = store.conn.last_insert_rowid();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO resources (calendar_id, href, uid, raw)
+                     VALUES (?1, '/cal/e.ics', 'event@tca', x'00')",
+                    [calendar],
+                )
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO reminder_firings
+                     (calendar_id, href, uid, recurrence_id, trigger_at, title, cancelled)
+                     VALUES (?1, '/cal/e.ics', 'event@tca', '', 0, 'Event', 0)",
+                    [calendar],
+                )
+                .unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.all_calendars().unwrap()[0].default_reminder, None);
+        let calendar = &store.all_calendars().unwrap()[0];
+        assert_eq!(calendar.default_reminder, None);
+        assert_eq!(calendar.calendar_reminder, CalendarReminder::default());
+        let firings: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM reminder_firings", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(firings, 1);
     }
 
     #[test]
@@ -6506,5 +6625,105 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
         assert!(store.calendar(id).unwrap().is_none());
         // Its Events, sync state and tracking links go with it.
         assert_eq!(children(&store, id), [0, 0, 0]);
+    }
+
+    #[test]
+    fn a_calendar_reminder_change_or_read_only_flip_invalidates_only_that_calendar() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let account = add_account_at(&store, "me@example.org");
+        let mut calendars = Vec::new();
+        for href in ["/cal/one/", "/cal/two/"] {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO calendars (account_id, href, display_name)
+                     VALUES (?1, ?2, 'Calendar')",
+                    params![account.0, href],
+                )
+                .unwrap();
+            let cal = CalendarId(store.conn.last_insert_rowid());
+            store
+                .conn
+                .execute(
+                    "INSERT INTO resources (calendar_id, href, uid, raw, reminder_known)
+                     VALUES (?1, 'e.ics', 'event@tca', x'00', 1)",
+                    [cal.0],
+                )
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO reminder_firings
+                     (calendar_id, href, uid, recurrence_id, trigger_at, title, cancelled)
+                     VALUES (?1, 'e.ics', 'event@tca', '', 0, 'Event', 0)",
+                    [cal.0],
+                )
+                .unwrap();
+            calendars.push(cal);
+        }
+        let known = |cal: CalendarId| -> i64 {
+            store
+                .conn
+                .query_row(
+                    "SELECT reminder_known FROM resources WHERE calendar_id = ?1",
+                    [cal.0],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let firings = |cal: CalendarId| -> i64 {
+            store
+                .conn
+                .query_row(
+                    "SELECT count(*) FROM reminder_firings WHERE calendar_id = ?1",
+                    [cal.0],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+
+        // A setting change re-projects just its Calendar.
+        assert!(
+            store
+                .set_calendar_reminder(
+                    calendars[0],
+                    CalendarReminder {
+                        timed: Some(15),
+                        ..CalendarReminder::default()
+                    }
+                )
+                .unwrap()
+        );
+        assert_eq!(known(calendars[0]), 0);
+        assert_eq!(firings(calendars[0]), 0);
+        assert_eq!(known(calendars[1]), 1);
+        assert_eq!(firings(calendars[1]), 1);
+
+        // A real read-only flip through discovery does the same.
+        store
+            .conn
+            .execute(
+                "UPDATE resources SET reminder_known = 1 WHERE calendar_id = ?1",
+                [calendars[0].0],
+            )
+            .unwrap();
+        store
+            .refresh_calendar(account, "/cal/one/", "Calendar", true)
+            .unwrap();
+        assert_eq!(known(calendars[0]), 0);
+
+        // An unchanged flag invalidates nothing.
+        store
+            .conn
+            .execute(
+                "UPDATE resources SET reminder_known = 1 WHERE calendar_id = ?1",
+                [calendars[0].0],
+            )
+            .unwrap();
+        store
+            .refresh_calendar(account, "/cal/one/", "Renamed", true)
+            .unwrap();
+        assert_eq!(known(calendars[0]), 1);
     }
 }

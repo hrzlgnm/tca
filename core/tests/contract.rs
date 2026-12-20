@@ -9,7 +9,7 @@ use tca_core::{
     contract::{self, ErrorKind, EventFields, NewEvent, OccurrenceId, RangeQuery, Scope},
     ical::{EventClass, Recurrence, RecurrenceChange, RecurrenceEnd, RecurrenceFrequency},
     pending,
-    store::{CalendarId, NewAccount, Store, Target},
+    store::{CalendarId, NewAccount, Store, SubscriptionKind, Target},
 };
 
 const STANDUP_HREF: &str = "/dav/calendars/me/work/standup.ics";
@@ -6883,4 +6883,444 @@ fn a_snooze_left_in_a_deleted_copy_does_not_hide_the_reminder_shown_again() {
     // showing, so the Reminder stays listed.
     record(&f, href, &alarm_event("again@tca", start, 10, ""));
     assert_eq!(recent(&f).len(), 1);
+}
+
+// ---- Calendar Reminders for Read-only Calendars (#375) ----
+
+/// A timed UTC Event with no alarm of its own.
+fn plain_event(uid: &str, start: jiff::Timestamp, extra: &str) -> String {
+    let end = minutes(start, 60);
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nSUMMARY:{uid}\r\n{extra}\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(end)
+    )
+}
+
+/// Whether a plan holds a Reminder of `uid` at `at`.
+fn plans(found: &[contract::ReminderView], uid: &str, at: jiff::Timestamp) -> bool {
+    found
+        .iter()
+        .any(|one| one.uid == uid && one.trigger_at == due_instant(at))
+}
+
+#[test]
+fn a_read_only_calendars_reminder_is_a_fallback_for_events_without_their_own() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(10), None, false).unwrap();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/plain.ics",
+        &plain_event("plain@tca", start, ""),
+    );
+    record(
+        &f,
+        "/dav/calendars/me/work/own.ics",
+        &alarm_event("own@tca", start, 30, ""),
+    );
+
+    // The Event without an alarm gets the Calendar's Reminder.
+    assert!(plans(
+        &around(&f, minutes(start, -10), "UTC"),
+        "plain@tca",
+        minutes(start, -10)
+    ));
+    // The one with its own keeps it, and gets no second one.
+    let own = around(&f, minutes(start, -30), "UTC");
+    assert!(plans(&own, "own@tca", minutes(start, -30)));
+    assert!(!plans(
+        &around(&f, minutes(start, -10), "UTC"),
+        "own@tca",
+        minutes(start, -10)
+    ));
+}
+
+#[test]
+fn silencing_a_read_only_calendars_source_drops_its_own_reminders_and_applies_the_calendars() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(10), None, true).unwrap();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/plain.ics",
+        &plain_event("plain@tca", start, ""),
+    );
+    record(
+        &f,
+        "/dav/calendars/me/work/own.ics",
+        &alarm_event("own@tca", start, 30, ""),
+    );
+
+    // Both fire the Calendar's Reminder; the source's 30-minute one is gone.
+    let at_ten = around(&f, minutes(start, -10), "UTC");
+    assert!(plans(&at_ten, "plain@tca", minutes(start, -10)));
+    assert!(plans(&at_ten, "own@tca", minutes(start, -10)));
+    assert!(around(&f, minutes(start, -30), "UTC").is_empty());
+
+    // Silenced with no Calendar Reminder: nothing fires at all.
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), None, None, true).unwrap();
+    assert!(around(&f, minutes(start, -10), "UTC").is_empty());
+    assert!(around(&f, minutes(start, -30), "UTC").is_empty());
+}
+
+#[test]
+fn a_read_only_calendars_all_day_reminder_counts_from_midnight() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), None, Some(-540), false).unwrap();
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .tomorrow()
+        .unwrap();
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:holiday@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART;VALUE=DATE:{}\r\nDTEND;VALUE=DATE:{}\r\nSUMMARY:Holiday\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        day.strftime("%Y%m%d"),
+        day.tomorrow().unwrap().strftime("%Y%m%d"),
+    );
+    record(&f, "/dav/calendars/me/work/holiday.ics", &raw);
+    let midnight = day
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .unwrap()
+        .timestamp();
+    // -540 is on the day at 09:00.
+    let nine = midnight + jiff::SignedDuration::from_mins(540);
+    assert!(plans(&around(&f, nine, "UTC"), "holiday@tca", nine));
+}
+
+#[test]
+fn a_hidden_read_only_calendar_still_reminds_but_a_disabled_one_stops() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(10), None, false).unwrap();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/plain.ics",
+        &plain_event("plain@tca", start, ""),
+    );
+    let at = minutes(start, -10);
+    assert!(plans(&around(&f, at, "UTC"), "plain@tca", at));
+
+    contract::set_calendar_hidden(&f.store, f.cal.raw(), true).unwrap();
+    assert!(plans(&around(&f, at, "UTC"), "plain@tca", at));
+
+    contract::set_calendar_disabled(&f.store, f.cal.raw(), true).unwrap();
+    assert!(around(&f, at, "UTC").is_empty());
+}
+
+#[test]
+fn a_writable_calendar_has_no_calendar_reminder_and_a_read_only_flip_switches_it() {
+    let f = fixture();
+    let err =
+        contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(10), None, false).unwrap_err();
+    assert_eq!(err.kind, contract::ErrorKind::Validation);
+
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/plain.ics",
+        &plain_event("plain@tca", start, ""),
+    );
+    let at = minutes(start, -10);
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(10), None, false).unwrap();
+    assert!(plans(&around(&f, at, "UTC"), "plain@tca", at));
+
+    // Writable again: kept but inactive.
+    f.store.set_calendar_read_only(f.cal, false).unwrap();
+    assert!(around(&f, at, "UTC").is_empty());
+    assert_eq!(
+        contract::list_calendars(&f.store).unwrap()[0].calendar_reminder_timed,
+        Some(10)
+    );
+
+    // Read-only again: back in effect.
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    assert!(plans(&around(&f, at, "UTC"), "plain@tca", at));
+}
+
+#[test]
+fn a_calendar_reminder_is_range_checked() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    let span = 366 * 24 * 60;
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(span), Some(-span), false).unwrap();
+    let err = contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(span + 1), None, false)
+        .unwrap_err();
+    assert_eq!(err.kind, contract::ErrorKind::Validation);
+    let err = contract::set_calendar_reminder(&f.store, f.cal.raw(), None, Some(-span - 1), false)
+        .unwrap_err();
+    assert_eq!(err.kind, contract::ErrorKind::Validation);
+    let err = contract::set_calendar_reminder(&f.store, 9999, Some(5), None, false).unwrap_err();
+    assert_eq!(err.kind, contract::ErrorKind::NotFound);
+}
+
+#[test]
+fn a_calendar_reminder_answers_past_the_projection_horizon_by_expansion() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(10), None, false).unwrap();
+    let start = from_now(400 * 24 * 60);
+    record(
+        &f,
+        "/dav/calendars/me/work/far.ics",
+        &plain_event("far@tca", start, ""),
+    );
+    assert!(plans(
+        &around(&f, minutes(start, -10), "UTC"),
+        "far@tca",
+        minutes(start, -10)
+    ));
+}
+
+#[test]
+fn occurrence_detail_lists_what_will_fire_and_marks_the_calendars_own() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(15), None, false).unwrap();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/plain.ics",
+        &plain_event("plain@tca", start, ""),
+    );
+    let detail = contract::get_occurrence(&f.store, &id(f.cal, "plain@tca", None), "UTC").unwrap();
+    assert_eq!(
+        detail.reminder_plan,
+        vec![contract::PlannedReminder {
+            minutes: 15,
+            from_calendar: true
+        }]
+    );
+
+    // An Event with its own Reminder lists that one instead.
+    record(
+        &f,
+        "/dav/calendars/me/work/own.ics",
+        &alarm_event("own@tca", start, 30, ""),
+    );
+    let detail = contract::get_occurrence(&f.store, &id(f.cal, "own@tca", None), "UTC").unwrap();
+    assert_eq!(
+        detail.reminder_plan,
+        vec![contract::PlannedReminder {
+            minutes: 30,
+            from_calendar: false
+        }]
+    );
+
+    // Silenced: the source's 30 minutes is left out, the Calendar's shown.
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(15), None, true).unwrap();
+    let detail = contract::get_occurrence(&f.store, &id(f.cal, "own@tca", None), "UTC").unwrap();
+    assert_eq!(
+        detail.reminder_plan,
+        vec![contract::PlannedReminder {
+            minutes: 15,
+            from_calendar: true
+        }]
+    );
+}
+
+#[test]
+fn a_calendar_reminder_projects_and_expands_alike() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(10), None, false).unwrap();
+    // An unbounded daily Series with no alarm, running from long ago: the
+    // same Event can be asked about inside the projection and past it.
+    let start = from_now(-400 * 24 * 60);
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:daily@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Daily\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 30)),
+    );
+    record(&f, "/dav/calendars/me/work/daily.ics", &raw);
+
+    // Near now the derived projection answers.
+    let near = minutes(from_now(0), -10);
+    assert!(plans(&around(&f, near, "UTC"), "daily@tca", near));
+    // Past the horizon it falls back to expansion: the same firing.
+    let far = minutes(from_now(400 * 24 * 60), -10);
+    assert!(plans(&around(&f, far, "UTC"), "daily@tca", far));
+}
+
+#[test]
+fn a_subscriptions_calendar_reminder_fires_for_its_events() {
+    let mut f = fixture();
+    let subscription = f
+        .store
+        .add_subscription(
+            "https://example.org/holidays.ics",
+            SubscriptionKind::Feed,
+            "Holidays",
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    contract::set_calendar_reminder(&f.store, subscription.raw(), Some(10), None, false).unwrap();
+    let start = from_now(120);
+    f.store
+        .record_server_copy(
+            subscription,
+            "/feed/holiday.ics",
+            None,
+            plain_event("holiday@tca", start, "").as_bytes(),
+        )
+        .unwrap();
+    let at = minutes(start, -10);
+    assert!(plans(&around(&f, at, "UTC"), "holiday@tca", at));
+}
+
+#[test]
+fn the_window_roll_forward_re_projects_calendar_reminders() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(10), None, false).unwrap();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/plain.ics",
+        &plain_event("plain@tca", start, ""),
+    );
+    let at = minutes(start, -10);
+    // Builds the projection window around now.
+    assert!(plans(&around(&f, at, "UTC"), "plain@tca", at));
+
+    // Age the window past its horizon, as a long-running session would:
+    // the next query must roll it forward and re-project this Calendar.
+    let Fixture {
+        _dir,
+        store,
+        cal,
+        account,
+    } = f;
+    let path = _dir.path().join("tca.db");
+    drop(store);
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE reminder_projection_state SET built_at = built_at - ?1 WHERE singleton = 1",
+            [400 * 86_400],
+        )
+        .unwrap();
+    }
+    let f = Fixture {
+        _dir,
+        store: Store::open(&path).unwrap(),
+        cal,
+        account,
+    };
+    assert!(plans(&around(&f, at, "UTC"), "plain@tca", at));
+}
+
+#[test]
+fn a_snooze_of_a_silenced_source_reminder_stays_quiet() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/own.ics",
+        &alarm_event("own@tca", start, 30, ""),
+    );
+    let trigger = minutes(start, -30);
+    let deadline = minutes(trigger, 5);
+    contract::snooze_reminder(
+        &f.store,
+        f.cal.raw(),
+        "own@tca",
+        None,
+        &due_instant(trigger),
+        &due_instant(deadline),
+    )
+    .unwrap();
+    // The Snooze is delivered at its deadline.
+    assert!(
+        around(&f, deadline, "UTC")
+            .iter()
+            .any(|one| one.uid == "own@tca")
+    );
+
+    // Silenced with no Calendar Reminder: the source's Reminder is gone, so
+    // its pending Snooze must not notify again.
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), None, None, true).unwrap();
+    assert!(
+        !around(&f, deadline, "UTC")
+            .iter()
+            .any(|one| one.uid == "own@tca")
+    );
+}
+
+#[test]
+fn occurrence_detail_omits_reminders_that_cannot_fire() {
+    let f = fixture();
+    f.store.set_calendar_read_only(f.cal, true).unwrap();
+    contract::set_calendar_reminder(&f.store, f.cal.raw(), Some(15), None, false).unwrap();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/cancelled.ics",
+        &plain_event("cancelled@tca", start, "STATUS:CANCELLED\r\n"),
+    );
+    let detail =
+        contract::get_occurrence(&f.store, &id(f.cal, "cancelled@tca", None), "UTC").unwrap();
+    assert!(detail.reminder_plan.is_empty());
+
+    // A declined Invitation does not remind either.
+    let declined = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:declined@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART:{}\r\nDTEND:{}\r\nSUMMARY:Declined\r\n\
+ORGANIZER:mailto:other@example.org\r\n\
+ATTENDEE;PARTSTAT=DECLINED:mailto:me@example.org\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical_instant(start),
+        ical_instant(minutes(start, 60)),
+    );
+    record(&f, "/dav/calendars/me/work/declined.ics", &declined);
+    let detail =
+        contract::get_occurrence(&f.store, &id(f.cal, "declined@tca", None), "UTC").unwrap();
+    assert!(detail.reminder_plan.is_empty());
+
+    // The final dispatch check agrees: neither may surface after planning.
+    let view = |uid: &str, at: jiff::Timestamp| contract::ReminderView {
+        calendar_id: f.cal.raw(),
+        uid: uid.into(),
+        recurrence_id: None,
+        trigger_at: due_instant(at),
+        title: uid.into(),
+        location: None,
+        meeting_url: None,
+        start_at: None,
+        end_at: None,
+    };
+    assert!(
+        !contract::reminder_still_planned(
+            &f.store,
+            &view("cancelled@tca", minutes(start, -15)),
+            "UTC"
+        )
+        .unwrap()
+    );
+    assert!(
+        !contract::reminder_still_planned(
+            &f.store,
+            &view("declined@tca", minutes(start, -10)),
+            "UTC"
+        )
+        .unwrap()
+    );
 }
