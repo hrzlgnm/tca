@@ -288,6 +288,19 @@ struct OneCopyEach {
 }
 
 impl OneCopyEach {
+    /// None found yet, among `calendars`' copies.
+    fn new(calendars: &[StoredCalendar]) -> Self {
+        Self {
+            found: Vec::new(),
+            at: HashMap::new(),
+            hidden: calendars
+                .iter()
+                .filter(|calendar| calendar.hidden)
+                .map(|calendar| calendar.id)
+                .collect(),
+        }
+    }
+
     /// Adds `view` unless its Reminder is already found; a copy in a
     /// visible Calendar replaces one found in a hidden Calendar.
     fn keep(&mut self, key: ReminderKey, view: ReminderView) {
@@ -984,20 +997,10 @@ impl ReminderSource {
             }
         }
 
-        let hidden: HashSet<CalendarId> = self
-            .calendars
-            .iter()
-            .filter(|calendar| calendar.hidden)
-            .map(|calendar| calendar.id)
-            .collect();
         // One Reminder per Event, Occurrence and trigger, whichever
         // Calendars hold copies: the copy in a visible Calendar is shown,
         // and settling it settles them all.
-        let mut found = OneCopyEach {
-            found: Vec::new(),
-            at: HashMap::new(),
-            hidden,
-        };
+        let mut found = OneCopyEach::new(&self.calendars);
         let actions = &self.actions;
         for action in actions {
             if action.action != "snooze" {
@@ -1317,9 +1320,9 @@ fn action_view(
 }
 
 /// How far back [`recent_reminders`] reaches.
-pub const RECENT_REMINDERS: SignedDuration = SignedDuration::from_hours(24);
+const RECENT_REMINDERS_REACH: SignedDuration = SignedDuration::from_hours(24);
 
-/// The Reminders shown in the [`RECENT_REMINDERS`] before `now` and not
+/// The Reminders shown in the [`RECENT_REMINDERS_REACH`] before `now` and not
 /// acted on since, newest first, one per Event across Calendars as they
 /// were shown: a notification's buttons live only as long as the app that
 /// showed it, so these stay reachable from the palette after a restart
@@ -1337,16 +1340,8 @@ pub fn recent_reminders(
         .filter(|calendar| !calendar.gone && !calendar.disabled)
         .map(|calendar| calendar.id)
         .collect();
-    let mut found = OneCopyEach {
-        found: Vec::new(),
-        at: HashMap::new(),
-        hidden: calendars
-            .iter()
-            .filter(|calendar| calendar.hidden)
-            .map(|calendar| calendar.id)
-            .collect(),
-    };
-    for action in store.reminders_fired_since((now - RECENT_REMINDERS).as_second())? {
+    let mut found = OneCopyEach::new(&calendars);
+    for action in store.reminders_fired_since((now - RECENT_REMINDERS_REACH).as_second())? {
         if !live.contains(&action.calendar) {
             continue;
         }

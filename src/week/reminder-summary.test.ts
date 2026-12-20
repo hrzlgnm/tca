@@ -140,7 +140,7 @@ test('a tapped summary lists its Reminders, and Open opens that Occurrence', asy
   ])
 })
 
-test('after opening one, the rest of a summary stay a palette command away', async () => {
+test('after opening one from a summary, the rest stay listed under Recent Reminders', async () => {
   serve(() => [friday(), planning()], {
     get_occurrence: () => detail(friday()),
     summary_reminders: () => [reminder(friday()), reminder(planning())],
