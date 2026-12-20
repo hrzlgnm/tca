@@ -20,7 +20,6 @@ use crate::{
     contract::{
         self, AbsenceView, ApiError, ErrorKind, OccurrenceId, TimeEntrySnapshot, TimeEntryView,
     },
-    ical::EventClass,
     store::{
         MappingKey, Store, StoredAbsence, StoredCustomerBookingPreference, StoredMapping,
         StoredTimeEntry,
@@ -463,27 +462,6 @@ pub fn book(
         Some(id) => {
             let store = lock(store);
             let local = contract::find_event(&store, id)?;
-            // Only a public Event may be booked: its title and mapping keys
-            // travel to the Time tracker, so the class is rechecked here, not
-            // only in the popover that offered it.
-            // An identity the Series cannot map is read as given, never as
-            // the primary component, so an Override's class still applies.
-            let written = id
-                .recurrence_id
-                .as_deref()
-                .map(|identity| {
-                    local
-                        .event
-                        .written_recurrence_id(identity)
-                        .unwrap_or_else(|| identity.to_owned())
-                })
-                .unwrap_or_default();
-            if local.event.class(&written) != EventClass::Public {
-                return Err(ApiError::validation("only public Events can be tracked"));
-            }
-            // Read once, here: a CalDAV refresh can change the class while
-            // the Clockodo call runs (the sync path does not take
-            // `refreshing`), so this narrows the window without closing it.
             let overlapping =
                 store.time_entries_overlapping(since.as_second(), until.as_second())?;
             if covered(&overlapping, since.as_second(), until.as_second()) {
