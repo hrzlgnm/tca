@@ -14,8 +14,8 @@ use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 
 use crate::{
     contract::{self, ReminderSource, ReminderView, Settled},
-    store::Store,
     mutex::lock,
+    store::Store,
 };
 
 /// The delivery window for a tick that woke at `now` for `next_trigger`.
