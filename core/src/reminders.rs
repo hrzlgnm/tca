@@ -72,11 +72,11 @@ struct HeldEntry {
     delivered: Option<Timestamp>,
 }
 
-/// What makes a failed Reminder distinct: a trigger time alone is not an
-/// identity, since different Reminders can share one.
+/// What makes a failed Reminder distinct: the logical Reminder (its Event,
+/// Occurrence and delivery instant), whichever Calendar copy planned it.
+/// Settling already treats the copies as one.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct FailedReminder {
-    calendar_id: i64,
     uid: String,
     recurrence_id: Option<String>,
     trigger: Timestamp,
@@ -170,6 +170,7 @@ impl Planner {
                 store,
                 &source,
                 zone,
+                now,
                 &reminders,
                 &mut notifications,
                 &mut failures,
@@ -185,7 +186,7 @@ impl Planner {
                 &mut failures,
             );
         }
-        self.outstanding = notifications.len();
+        self.outstanding = self.held.len();
         self.record_failures(failures);
         if self.outstanding == 0 && !self.round_failed {
             self.retried.clear();
@@ -198,12 +199,17 @@ impl Planner {
         }
     }
 
-    /// Batches several due Reminders into one summary, settling each.
+    /// Batches several due Reminders into one summary, settling each. A
+    /// batch the recheck or a settle failure shrinks to three or fewer is
+    /// shown as single notifications instead, which carry their own title,
+    /// meeting actions and body.
+    #[allow(clippy::too_many_arguments)]
     fn plan_summary(
         &mut self,
         store: &Store,
         source: &ReminderSource,
         zone: &str,
+        now: Timestamp,
         reminders: &[ReminderView],
         notifications: &mut Vec<Notification>,
         failures: &mut Vec<FailedReminder>,
@@ -227,6 +233,30 @@ impl Planner {
             }
         }
         if listed.is_empty() {
+            return;
+        }
+        if listed.len() <= 3 {
+            for entry in entries {
+                let title = entry.reminder.title.clone();
+                let body = reminder_body(&entry.reminder, zone, now);
+                let meeting = entry.reminder.meeting_url.is_some();
+                let reminders = vec![entry.reminder.clone()];
+                let id = self.id();
+                notifications.push(Notification {
+                    id,
+                    title,
+                    body,
+                    meeting,
+                    summary: false,
+                    reminders,
+                });
+                self.held.insert(
+                    id,
+                    Held {
+                        entries: vec![entry],
+                    },
+                );
+            }
             return;
         }
         let id = self.id();
@@ -435,7 +465,6 @@ fn still_planned(store: &Store, reminder: &ReminderView, zone: &str) -> bool {
 
 fn failed(reminder: &ReminderView, source: &ReminderSource) -> Option<FailedReminder> {
     Some(FailedReminder {
-        calendar_id: reminder.calendar_id,
         uid: reminder.uid.clone(),
         recurrence_id: reminder.recurrence_id.clone(),
         trigger: source.delivered_at(reminder)?,
@@ -444,7 +473,6 @@ fn failed(reminder: &ReminderView, source: &ReminderSource) -> Option<FailedRemi
 
 fn failed_identity(entry: &HeldEntry) -> Option<FailedReminder> {
     Some(FailedReminder {
-        calendar_id: entry.reminder.calendar_id,
         uid: entry.reminder.uid.clone(),
         recurrence_id: entry.reminder.recurrence_id.clone(),
         trigger: entry.delivered?,
