@@ -83,8 +83,15 @@
   $effect(() => {
     let current = true
     if (file.problem || !file.bytes) return
+    // A new attempt replaces the last answer, error included: a recovered
+    // preview must not stay hidden behind an older error.
+    previewError = ''
     previewIcsImport(file.bytes, zone).then(
-      (answer) => current && (preview = answer),
+      (answer) => {
+        if (!current) return
+        preview = answer
+        previewError = ''
+      },
       (cause) => current && (previewError = apiError(cause).message),
     )
     return () => {

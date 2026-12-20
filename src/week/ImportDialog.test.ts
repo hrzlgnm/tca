@@ -215,3 +215,38 @@ test('a failed import keeps the preview and shows the reason', async () => {
   expect(screen.getByRole('button', { name: 'Import' })).toBeTruthy()
   expect(screen.queryByText('Imported')).toBeNull()
 })
+
+test('a recovered preview replaces the error', async () => {
+  let attempts = 0
+  mockIPC((cmd) => {
+    if (cmd !== 'preview_ics_import') throw new Error(`unexpected command ${cmd}`)
+    attempts += 1
+    if (attempts === 1) throw { kind: 'validation', message: 'not a calendar' }
+    return {
+      events: [
+        {
+          uid: 'u@example.org',
+          summary: 'Lunch',
+          allDay: false,
+          series: false,
+          start: '2026-12-18T13:00',
+          end: '2026-12-18T14:00',
+        },
+      ],
+      skipped: [],
+    }
+  })
+  const shown = render(ImportDialog, {
+    beside: null,
+    file,
+    calendars,
+    defaultCalendarId: null,
+    zone: 'UTC',
+    onclose: () => {},
+  })
+  expect(await screen.findByText('not a calendar')).toBeTruthy()
+  // A new zone is a new attempt: its answer replaces the error.
+  await shown.rerender({ zone: 'Europe/Berlin' })
+  expect(await screen.findByText('Lunch')).toBeTruthy()
+  expect(screen.queryByText('not a calendar')).toBeNull()
+})
