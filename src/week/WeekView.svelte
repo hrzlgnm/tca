@@ -1477,6 +1477,11 @@
   const absenceBookable = $derived(!!tracker && !tracker.needsLogin && view !== 'calendar')
   function bookAbsenceFrom(day: IsoDate, anchor: Element | null) {
     if (!absenceBookable) return
+    const lock = lockFor(day)
+    if (lock) {
+      say(`Absences before ${lock} are locked by the edit lock`)
+      return
+    }
     absenceOpen = null
     bookingAbsence = { start: day, anchor, login: tracker?.email ?? null, epoch: loginEpoch }
   }
@@ -3717,14 +3722,21 @@
             </span>
           {/if}
           {#if absenceBookable}
+            {@const lock = lockFor(column.day)}
             <button
               type="button"
               class="book-absence"
-              aria-label="Absence starting {date(column.day, { weekday: 'long' })}"
-              title="Book an Absence"
+              aria-label="Absence starting {date(column.day, { weekday: 'long' })}{lock
+                ? `, locked by the edit lock (editable from ${lock})`
+                : ''}"
+              title={lock
+                ? `Locked by the edit lock (${lock}): no Absence can be booked before this day`
+                : 'Book an Absence'}
+              aria-disabled={!!lock}
               onclick={(event) => bookAbsenceFrom(column.day, event.currentTarget)}
             >
               <span aria-hidden="true">✈️</span>
+              {#if lock}<span class="lock-badge" aria-hidden="true">🔒</span>{/if}
             </button>
           {/if}
         </div>
@@ -5097,6 +5109,7 @@
   /* Booking an Absence from a day's header (#128): a compact airplane that
    * fits a narrow column, its aria-label naming the day. */
   .book-absence {
+    position: relative;
     flex: none;
     align-self: center;
     min-width: 24px;
@@ -5111,8 +5124,33 @@
     white-space: nowrap;
     cursor: pointer;
   }
-  .book-absence:hover {
+  .book-absence:hover:not([aria-disabled='true']) {
     color: var(--fg);
+  }
+  /* A day before the edit lock (#361): the button stays, aria-disabled and
+   * still focusable, so the refusal is visible and announced rather than
+   * silent. Hatching and a dashed edge match the week's other locked
+   * surfaces without dimming the label: muting text that carries meaning
+   * is a defect, not a style (ADR 0014). */
+  .book-absence[aria-disabled='true'] {
+    border-style: dashed;
+    color: var(--fg);
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--muted) 16%, transparent) 0 3px,
+      transparent 3px 6px
+    );
+    cursor: not-allowed;
+  }
+  /* The lock badge sits on the airplane's corner: the refusal reads at a
+   * glance without widening the button or hiding what it books. */
+  .book-absence .lock-badge {
+    position: absolute;
+    top: -5px;
+    right: -5px;
+    font-size: 0.8em;
+    line-height: 1;
+    pointer-events: none;
   }
   /* A day a non-working Absence blocks (#128): quietly hatched, with the
    * not-allowed cursor saying the refusal before a press. */

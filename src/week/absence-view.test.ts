@@ -908,6 +908,82 @@ test('a tracker that needs login greys Absences and offers no booking', async ()
   expect(screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeNull()
 })
 
+test('with no edit lock, every day header keeps its Absence button', async () => {
+  serve({ tracker: ada })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: 'Absence starting Monday' })
+
+  for (const day of ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'])
+    expect(screen.getByRole('button', { name: `Absence starting ${day}` })).toHaveProperty(
+      'disabled',
+      false,
+    )
+})
+
+test('day-header Absence buttons are disabled before the edit lock (#361)', async () => {
+  serve({ tracker: { ...ada, editLock: '2026-12-16' } })
+  render(WeekView, { zone: 'UTC' })
+  // The lock day itself and the days after it stay bookable.
+  await screen.findByRole('button', { name: 'Absence starting Wednesday' })
+
+  // Locked days keep the button, aria-disabled but focusable, and say why.
+  for (const day of ['Monday', 'Tuesday']) {
+    const button = screen.getByRole('button', { name: new RegExp(`Absence starting ${day}`) })
+    expect(button).toHaveProperty('disabled', false)
+    expect(button.getAttribute('aria-disabled')).toBe('true')
+    expect(button.getAttribute('aria-label')).toContain(
+      'locked by the edit lock (editable from 2026-12-16)',
+    )
+    expect(button.getAttribute('title')).toContain('Locked by the edit lock (2026-12-16)')
+    // The lock badge marks the refusal at a glance.
+    expect(button.textContent).toContain('🔒')
+  }
+  expect(screen.getByRole('button', { name: 'Absence starting Wednesday' })).toHaveProperty(
+    'disabled',
+    false,
+  )
+  expect(
+    screen
+      .getByRole('button', { name: 'Absence starting Wednesday' })
+      .getAttribute('aria-disabled'),
+  ).not.toBe('true')
+  expect(
+    screen.getByRole('button', { name: 'Absence starting Wednesday' }).textContent,
+  ).not.toContain('🔒')
+  expect(screen.getByRole('button', { name: 'Absence starting Sunday' })).toHaveProperty(
+    'disabled',
+    false,
+  )
+})
+
+test('pressing a locked day-header Absence button announces the edit lock (#361)', async () => {
+  serve({ tracker: { ...ada, editLock: '2026-12-16' } })
+  render(WeekView, { zone: 'UTC' })
+  const monday = await screen.findByRole('button', { name: /Absence starting Monday/ })
+
+  // Focusable, so a keyboard user reaches the explanation before pressing it.
+  monday.focus()
+  expect(document.activeElement).toBe(monday)
+  await fireEvent.click(monday)
+
+  expect(screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeNull()
+  const toast = await screen.findByTestId('toast')
+  expect(toast.textContent).toContain('Absences before 2026-12-16 are locked by the edit lock')
+})
+
+test('the shortcut on a locked day announces the edit lock instead of opening the form (#361)', async () => {
+  serve({ tracker: { ...ada, editLock: '2026-12-18' } })
+  render(WeekView, { zone: 'UTC' })
+  // Today, Wednesday the 16th, is before the Friday lock.
+  await screen.findByRole('button', { name: /Absence starting Wednesday/ })
+
+  await fireEvent.keyDown(window, { key: 'a' })
+
+  expect(screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeNull()
+  const toast = await screen.findByTestId('toast')
+  expect(toast.textContent).toContain('Absences before 2026-12-18 are locked by the edit lock')
+})
+
 test('a failed removal resyncs the lane and keeps the error visible', async () => {
   const calls = serve({
     tracker: ada,
