@@ -3662,7 +3662,7 @@
               title={lock
                 ? `Locked by the edit lock (${lock}): no Absence can be booked before this day`
                 : 'Book an Absence'}
-              disabled={!!lock}
+              aria-disabled={!!lock}
               onclick={(event) => bookAbsenceFrom(column.day, event.currentTarget)}
             >
               <span aria-hidden="true">✈️</span>
@@ -5024,13 +5024,14 @@
     white-space: nowrap;
     cursor: pointer;
   }
-  .book-absence:hover:not(:disabled) {
+  .book-absence:hover:not([aria-disabled='true']) {
     color: var(--fg);
   }
-  /* A day before the edit lock (#361): the button stays, disabled, so the
-   * refusal is visible rather than silent. --fg softened by opacity, not
-   * --muted: a muted label already fails AA at this size (ADR 0014). */
-  .book-absence:disabled {
+  /* A day before the edit lock (#361): the button stays, aria-disabled and
+   * still focusable, so the refusal is visible and announced rather than
+   * silent. --fg softened by opacity, not --muted: a muted label already
+   * fails AA at this size (ADR 0014). */
+  .book-absence[aria-disabled='true'] {
     color: var(--fg);
     opacity: 0.75;
     cursor: not-allowed;

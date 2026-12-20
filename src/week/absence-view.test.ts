@@ -926,10 +926,11 @@ test('day-header Absence buttons are disabled before the edit lock (#361)', asyn
   // The lock day itself and the days after it stay bookable.
   await screen.findByRole('button', { name: 'Absence starting Wednesday' })
 
-  // Locked days keep the button, disabled, and say why in their name and title.
+  // Locked days keep the button, aria-disabled but focusable, and say why.
   for (const day of ['Monday', 'Tuesday']) {
     const button = screen.getByRole('button', { name: new RegExp(`Absence starting ${day}`) })
-    expect(button).toHaveProperty('disabled', true)
+    expect(button).toHaveProperty('disabled', false)
+    expect(button.getAttribute('aria-disabled')).toBe('true')
     expect(button.getAttribute('aria-label')).toContain(
       'locked by the edit lock (editable from 2026-12-16)',
     )
@@ -939,10 +940,30 @@ test('day-header Absence buttons are disabled before the edit lock (#361)', asyn
     'disabled',
     false,
   )
+  expect(
+    screen
+      .getByRole('button', { name: 'Absence starting Wednesday' })
+      .getAttribute('aria-disabled'),
+  ).not.toBe('true')
   expect(screen.getByRole('button', { name: 'Absence starting Sunday' })).toHaveProperty(
     'disabled',
     false,
   )
+})
+
+test('pressing a locked day-header Absence button announces the edit lock (#361)', async () => {
+  serve({ tracker: { ...ada, editLock: '2026-12-16' } })
+  render(WeekView, { zone: 'UTC' })
+  const monday = await screen.findByRole('button', { name: /Absence starting Monday/ })
+
+  // Focusable, so a keyboard user reaches the explanation before pressing it.
+  monday.focus()
+  expect(document.activeElement).toBe(monday)
+  await fireEvent.click(monday)
+
+  expect(screen.queryByRole('dialog', { name: 'Book an Absence in Clockodo' })).toBeNull()
+  const toast = await screen.findByTestId('toast')
+  expect(toast.textContent).toContain('Absences before 2026-12-16 are locked by the edit lock')
 })
 
 test('the shortcut on a locked day announces the edit lock instead of opening the form (#361)', async () => {
