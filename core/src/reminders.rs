@@ -13,7 +13,7 @@ use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 
 use crate::{
     contract::{self, ReminderSource, ReminderView, Settled},
-    store::{CalendarId, Store},
+    store::Store,
 };
 
 /// The delivery window for a tick that woke at `now` for `next_trigger`.
@@ -125,6 +125,7 @@ impl Planner {
     pub fn plan(&mut self, store: Option<&Store>, now: Timestamp, zone: &str) -> Plan {
         self.outstanding = 0;
         self.round_failed = false;
+        let resumed_from = self.previous;
         let (from, to) = self.next_window(now);
         // The look-ahead is one refresh interval wide, plus the one second
         // the half-open, second-granular windows need to still see a trigger
@@ -137,7 +138,7 @@ impl Planner {
         // which Events count as over.
         let ended_by = to.min(now);
         let Some(store) = store else {
-            return self.did_not_run();
+            return self.did_not_run(resumed_from);
         };
         // The store takes whole seconds: reach the end of the second that
         // holds `ahead`, so a trigger or Snooze deadline there is in the
@@ -149,19 +150,17 @@ impl Planner {
             zone,
         );
         let Ok(source) = read else {
-            return self.did_not_run();
+            return self.did_not_run(resumed_from);
         };
         let Ok(reminders) = source.due_in_ending_by(from, to, ended_by) else {
-            return self.did_not_run();
+            return self.did_not_run(resumed_from);
         };
         // A Calendar disabled or removed since the snapshot drops out before
         // the summary counts it; its trigger stays for a later plan. Both
         // paths check again under the lock they settle with.
         let reminders: Vec<ReminderView> = reminders
             .into_iter()
-            .filter(|reminder| {
-                still_eligible(store, reminder.calendar_id) && still_planned(store, reminder, zone)
-            })
+            .filter(|reminder| still_planned(store, reminder, zone))
             .collect();
 
         let mut notifications = Vec::new();
@@ -212,8 +211,7 @@ impl Planner {
         let mut listed = Vec::new();
         let mut entries = Vec::new();
         for reminder in reminders {
-            if !still_eligible(store, reminder.calendar_id) || !still_planned(store, reminder, zone)
-            {
+            if !still_planned(store, reminder, zone) {
                 continue;
             }
             match source.settle(store, reminder) {
@@ -256,8 +254,7 @@ impl Planner {
         failures: &mut Vec<FailedReminder>,
     ) {
         for reminder in reminders {
-            if !still_eligible(store, reminder.calendar_id) || !still_planned(store, reminder, zone)
-            {
+            if !still_planned(store, reminder, zone) {
                 continue;
             }
             let Ok(settled) = source.settle(store, reminder) else {
@@ -288,7 +285,11 @@ impl Planner {
 
     /// Reports a planned notification as shown: its settled records stay.
     pub fn shown(&mut self, id: i32) {
-        self.held.remove(&id);
+        // A duplicate or stale report must not count a notification down
+        // twice: it could end the round early and clear the retry record.
+        if self.held.remove(&id).is_none() {
+            return;
+        }
         self.finish_one(false);
     }
 
@@ -324,10 +325,12 @@ impl Planner {
         window
     }
 
-    /// A plan that did not run: keep the retry record and plan its earliest
+    /// A plan that did not run: keep its window for the next tick instead of
+    /// skipping whatever came due inside it, and plan its earliest retry
     /// trigger again, so an error is not mistaken for a tick that showed
     /// everything.
-    fn did_not_run(&mut self) -> Plan {
+    fn did_not_run(&mut self, resumed_from: Timestamp) -> Plan {
+        self.previous = resumed_from;
         if let Some(trigger) = self.retried.iter().map(|failure| failure.trigger).min() {
             self.previous = self.previous.min(trigger);
         }
@@ -422,19 +425,10 @@ fn reminder_body(reminder: &ReminderView, zone: &str, now: Timestamp) -> String 
     parts.join(" · ")
 }
 
-/// Whether a Reminder's Calendar may still surface it: one gone, disabled
-/// or removed since the snapshot must not. Hidden is view-only and still
-/// reminds (ADR 0007).
-fn still_eligible(store: &Store, calendar_id: i64) -> bool {
-    store
-        .calendar(CalendarId::from_raw(calendar_id))
-        .ok()
-        .flatten()
-        .is_some_and(|calendar| !calendar.gone && !calendar.disabled)
-}
-
-/// Whether the Event's current policy still plans `reminder`: a silence or
-/// a changed Calendar Reminder saved after the snapshot withdraws it.
+/// Whether the Event's current policy still plans `reminder`: a Calendar
+/// gone, disabled or removed since the snapshot (hidden is view-only and
+/// still reminds, ADR 0007), a silence, or a changed Calendar Reminder
+/// saved after it withdraws the trigger.
 fn still_planned(store: &Store, reminder: &ReminderView, zone: &str) -> bool {
     contract::reminder_still_planned(store, reminder, zone).unwrap_or(false)
 }

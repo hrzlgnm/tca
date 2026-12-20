@@ -237,3 +237,17 @@ fn the_look_ahead_wakes_for_the_next_trigger_within_the_cap() {
     assert!(plan.notifications.is_empty());
     assert_eq!(plan.next_wake, Some(at("2026-12-14T09:51:10Z")));
 }
+
+#[test]
+fn a_plan_that_could_not_run_keeps_its_window_for_the_next_tick() {
+    let f = fixture();
+    f.record("a@tca", "20261214T100000Z", "20261214T110000Z", 10);
+    let mut planner = planner("2026-12-14T09:49:00Z");
+    // No store: nothing is planned, and the due Reminder must not be skipped.
+    let plan = planner.plan(None, at("2026-12-14T09:51:00Z"), "UTC");
+    assert!(plan.notifications.is_empty());
+    // The store is back: the same window is planned again.
+    let plan = planner.plan(Some(&f.store), at("2026-12-14T09:52:00Z"), "UTC");
+    assert_eq!(plan.notifications.len(), 1);
+    assert_eq!(plan.notifications[0].title, "a@tca");
+}
