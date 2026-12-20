@@ -99,8 +99,15 @@ pub fn ics_paths(args: impl IntoIterator<Item = String>, cwd: &Path) -> Vec<Path
     args.filter(|arg| !arg.starts_with('-'))
         .map(|arg| cwd.join(arg))
         .filter(|path| is_ics_file(path))
-        .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
+        .map(canonical)
         .collect()
+}
+
+/// One spelling per file, so the queue's dedup sees `sub/../event.ics` and
+/// `event.ics` as one. A path that can't be resolved stays as given: the
+/// read that follows explains why.
+fn canonical(path: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&path).unwrap_or(path)
 }
 
 /// The files among opened URLs: only `file:` URLs are files.
@@ -108,6 +115,7 @@ pub fn ics_paths(args: impl IntoIterator<Item = String>, cwd: &Path) -> Vec<Path
 pub fn url_paths(urls: impl IntoIterator<Item = tauri::Url>) -> Vec<PathBuf> {
     urls.into_iter()
         .filter_map(|url| url.to_file_path().ok())
+        .map(canonical)
         .collect()
 }
 

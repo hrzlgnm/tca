@@ -288,19 +288,17 @@
   let importQueue = $state<OpenedIcs[]>([])
   const importFile = $derived(importQueue[0] ?? null)
   let icsInput = $state<HTMLInputElement>()
-  let drainingIcs = false
   /** Reads the files the shell queued, once there is a Calendar to import
-   * into: before that they wait, so a fresh install does not drop them. */
+   * into: before that they wait, so a fresh install does not drop them.
+   * Every drain takes what waits, so none needs to know of another: a file
+   * advertised during a drain is taken by that drain's next take. */
   async function drainOpenedIcs() {
-    if (drainingIcs || !calendarsLoaded || calendars.length === 0) return
-    drainingIcs = true
+    if (!calendarsLoaded || calendars.length === 0) return
     try {
       const opened = await takeOpenedIcs()
       if (opened.length) importQueue = [...importQueue, ...opened]
     } catch {
       // The queue could not be read: nothing to import this time.
-    } finally {
-      drainingIcs = false
     }
   }
   // A file arriving before the webview listened is kept by the shell's
@@ -313,6 +311,9 @@
   function closeImport() {
     importBusy = false
     importQueue = importQueue.slice(1)
+    // The dialog's last control is gone: back to a control that stays, as
+    // Accounts does when it closes.
+    if (importQueue.length === 0) commandsButton?.focus()
   }
   function pickIcs() {
     if (!icsInput) return
@@ -323,8 +324,16 @@
     const input = event.currentTarget as HTMLInputElement
     const file = input.files?.[0]
     if (!file) return
-    const bytes = Array.from(new Uint8Array(await file.arrayBuffer()))
-    importQueue = [...importQueue, { name: file.name, bytes, problem: null }]
+    let entry: OpenedIcs
+    try {
+      const bytes = Array.from(new Uint8Array(await file.arrayBuffer()))
+      entry = { name: file.name, bytes, problem: null }
+    } catch (err) {
+      // The file vanished or changed since it was picked: say so in the
+      // dialog, as the shell does for a file it cannot read.
+      entry = { name: file.name, bytes: null, problem: `The file can't be read: ${err}` }
+    }
+    importQueue = [...importQueue, entry]
   }
   let occurrences = $state<OccurrenceView[]>([])
   let timeEntries = $state<TimeEntryView[]>([])

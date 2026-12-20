@@ -44,6 +44,9 @@ fn main() {
     // An autostart launch starts in the tray, not with a window in front.
     let hidden = tray::starts_hidden(std::env::args());
     tauri::Builder::default()
+        // Managed before any plugin runs: the single-instance callback can
+        // queue an .ics file during setup, before the app's own setup code.
+        .manage(import::IcsQueue::default())
         // Must be registered first: a second launch focuses the running instance and exits.
         .plugin(
             tauri_plugin_single_instance::Builder::new()
@@ -87,7 +90,6 @@ fn main() {
             app.manage(spell::SpellConfig::from_env());
             // Files the desktop opened at launch: read now, in case they are
             // deleted before the window drains them.
-            app.manage(import::IcsQueue::default());
             let cwd = std::env::current_dir().unwrap_or_default();
             let opening = import::queue_launch_args(app.handle(), std::env::args(), &cwd);
             // Booking choices for an already-connected tracker, warmed

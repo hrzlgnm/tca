@@ -1802,6 +1802,9 @@ test('opened .ics files drain into one import dialog at a time', async () => {
   expect(screen.queryByRole('dialog', { name: 'Import second.ics' })).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(await screen.findByRole('dialog', { name: 'Import second.ics' })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  // The last dialog is gone: focus is back on a control that stays.
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: /Commands/ }))
 })
 
 test('an icsOpened event arriving later opens its dialog', async () => {
@@ -1886,4 +1889,15 @@ test('Escape does not close the import dialog while an import runs', async () =>
   expect(screen.getByRole('dialog', { name: 'Import one.ics' })).toBeTruthy()
   settle({ imported: [], skipped: [] })
   expect(await screen.findByText('Imported')).toBeTruthy()
+})
+
+test('a picked file that cannot be read is explained, not dropped', async () => {
+  serve(() => [])
+  const { container } = render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]')!
+  const file = new File(['BEGIN:VCALENDAR'], 'broken.ics', { type: 'text/calendar' })
+  vi.spyOn(file, 'arrayBuffer').mockRejectedValue(new Error('not readable'))
+  await fireEvent.change(input, { target: { files: [file] } })
+  expect(await screen.findByText(/The file can't be read/)).toBeTruthy()
 })

@@ -3158,14 +3158,21 @@ impl EventResource {
     /// narrow window and a pathological rule stays bounded.
     pub fn first_occurrence(&self, display: &TimeZone) -> Option<When> {
         let (start, _) = self.times()?;
-        for reach in [2 * 3_600_i64, 2 * 86_400, 366 * 86_400] {
-            let from = Timestamp::from_second(start.saturating_sub(reach)).ok()?;
-            let to = Timestamp::from_second(start.saturating_add(reach)).ok()?;
-            if let Some(placed) = self.placed(from..to, display).into_iter().next() {
-                return Some(placed.occurrence.when);
-            }
-        }
-        None
+        // An Override, an RDATE or an EXDATE can place an instance before
+        // DTSTART: search a year either way then. Otherwise DTSTART is the
+        // first, and a narrow window around it keeps a frequent rule cheap.
+        let moves = self.vevents().any(has_recurrence_id)
+            || self.primary().is_some_and(|primary| {
+                prop_line(primary, "RDATE").is_some() || prop_line(primary, "EXDATE").is_some()
+            });
+        let reach = if moves { 366 * 86_400 } else { 2 * 3_600 };
+        let from = Timestamp::from_second(start.saturating_sub(reach)).ok()?;
+        let to = Timestamp::from_second(start.saturating_add(reach)).ok()?;
+        // `placed` sorts by start, so this is the earliest in the window.
+        self.placed(from..to, display)
+            .into_iter()
+            .next()
+            .map(|placed| placed.occurrence.when)
     }
 
     /// The Primary's start and end as instants (Unix seconds), read on
@@ -3596,19 +3603,24 @@ fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
 /// `skipped`, never silently lost.
 pub fn import_calendar(raw: &[u8]) -> Result<CalendarImport, ParseError> {
     let text = calendar_text(raw)?;
+    let mut skipped = Vec::new();
     let cst = match IcalCst::parse(text.as_bytes()) {
         Ok(cst) => cst,
         // One unreadable line must not cost the file's other Events: recover,
         // but only take the recovered calendar when it holds an Event at all,
         // so garbage text is still refused. The broken group fails its own
-        // EventResource::parse later and is reported there.
+        // EventResource::parse later and is reported there; a line outside
+        // any group is reported from the recovery problems.
         Err(err) => {
-            let recovered = IcalCst::parse_recovering(text.as_bytes())
-                .calendars
-                .into_iter()
-                .next();
-            match recovered {
-                Some(cst) if cst.items.iter().any(holds_vevent) => cst,
+            let recovery = IcalCst::parse_recovering(text.as_bytes());
+            match recovery.calendars.into_iter().next() {
+                Some(cst) if cst.items.iter().any(holds_vevent) => {
+                    skipped.extend(recovery.problems.into_iter().map(|problem| ImportSkip {
+                        summary: None,
+                        reason: format!("a line the file holds can't be read: {problem}"),
+                    }));
+                    cst
+                }
                 _ => return Err(ParseError(err.to_string())),
             }
         }
@@ -3642,7 +3654,6 @@ pub fn import_calendar(raw: &[u8]) -> Result<CalendarImport, ParseError> {
     let mut groups: Vec<(String, Vec<&IcalCst<'_>>)> = Vec::new();
     let mut timezones: Vec<&IcalCst<'_>> = Vec::new();
     let mut others: Vec<(String, Option<String>)> = Vec::new();
-    let mut skipped = Vec::new();
     for item in &cst.items {
         let IcalItem::Component(component) = item else {
             continue;
@@ -5783,6 +5794,47 @@ END:VEVENT\r\n",
         );
         // Garbage is still refused, not recovered into an empty calendar.
         assert!(super::import_calendar(b"not a calendar").is_err());
+    }
+
+    #[test]
+    fn a_malformed_calendar_line_is_reported_not_dropped() {
+        let file = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+                    this line has no colon\r\n\
+                    BEGIN:VEVENT\r\nUID:good@tca\r\nDTSTAMP:20260101T000000Z\r\n\
+                    DTSTART:20261218T100000Z\r\nDTEND:20261218T110000Z\r\nEND:VEVENT\r\n\
+                    END:VCALENDAR\r\n";
+        let import = super::import_calendar(file.as_bytes()).unwrap();
+        assert_eq!(import.events.len(), 1);
+        assert!(
+            import
+                .skipped
+                .iter()
+                .any(|skip| skip.reason.contains("can't be read"))
+        );
+    }
+
+    #[test]
+    fn the_first_occurrence_sees_an_override_moved_earlier() {
+        let event = event(
+            "BEGIN:VEVENT\r\n\
+             UID:m@tca\r\n\
+             DTSTAMP:20260101T000000Z\r\n\
+             DTSTART:20261214T100000Z\r\n\
+             DTEND:20261214T110000Z\r\n\
+             RRULE:FREQ=DAILY;COUNT=4\r\n\
+             END:VEVENT\r\n\
+             BEGIN:VEVENT\r\n\
+             UID:m@tca\r\n\
+             DTSTAMP:20260101T000000Z\r\n\
+             RECURRENCE-ID:20261215T100000Z\r\n\
+             DTSTART:20261213T090000Z\r\n\
+             DTEND:20261213T100000Z\r\n\
+             END:VEVENT\r\n",
+        );
+        match event.first_occurrence(&jiff::tz::TimeZone::UTC) {
+            Some(super::When::Timed { start, .. }) => assert_eq!(start.as_second(), 1_797_152_400),
+            other => panic!("unexpected first occurrence: {other:?}"),
+        }
     }
 
     #[test]
