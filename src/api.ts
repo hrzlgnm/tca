@@ -50,6 +50,36 @@ export const logInAgain = (id: number, password: string) =>
   invoke<null>('log_in_again', { id, password })
 export const removeAccount = (id: number) => invoke<null>('remove_account', { id })
 
+/** What a pasted URL turned out to be, before anything is saved. */
+export interface SubscriptionPreview {
+  /** The normalized URL that becomes the Subscription's identity. */
+  url: string
+  kind: 'feed' | 'caldav'
+  /** The name the source publishes, or one made from the URL. */
+  name: string
+  /** A feed's Event count; `null` for a CalDAV collection. */
+  events: number | null
+}
+
+export interface SubscriptionAdded {
+  calendarId: number
+  kind: 'feed' | 'caldav'
+  name: string
+}
+
+/** Says what a URL is (feed or CalDAV, name, Event count); saves nothing. */
+export const previewSubscription = (url: string) =>
+  invoke<SubscriptionPreview>('preview_subscription', { url })
+/** Re-checks the URL and saves the Subscription; a blank name keeps the source's. */
+export const addSubscription = (url: string, name: string | null) =>
+  invoke<SubscriptionAdded>('add_subscription', { url, name })
+/** Removes a Subscription with its Calendar, Events and local tracking links. */
+export const removeSubscription = (calendarId: number) =>
+  invoke<null>('remove_subscription', { calendarId })
+/** Retry: queues a refresh; the outcome arrives as `calendarChanged`. */
+export const refreshSubscription = (calendarId: number) =>
+  invoke<null>('refresh_subscription', { calendarId })
+
 /** The connected Clockodo Time tracker; never its API key. */
 export interface TimeTrackerStatus {
   email: string
@@ -440,9 +470,23 @@ export interface MutationResult {
   removed: OccurrenceId[]
 }
 
+/** The Subscription a Calendar belongs to. */
+export interface SubscriptionView {
+  /** The normalized URL, its identity. */
+  url: string
+  kind: 'feed' | 'caldav'
+  /** When a refresh last succeeded (RFC 3339), if ever. */
+  lastRefresh: string | null
+  /** Why the last refresh failed, naming the host; `null` after a success. */
+  lastError: string | null
+}
+
 export interface CalendarView {
   id: number
-  accountId: number
+  /** The owning Account; `null` for a Subscription's Calendar. */
+  accountId: number | null
+  /** The owning Subscription; `null` (or absent) for an Account's Calendar. */
+  subscription?: SubscriptionView | null
   /** The name to show everywhere: the Display name when set, else the server name. */
   name: string
   /** The server-given name, for when the two differ. */

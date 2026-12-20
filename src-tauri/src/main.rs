@@ -12,6 +12,7 @@ mod import;
 mod navigation;
 mod reminders;
 mod spell;
+mod subscriptions;
 mod sync;
 mod time_tracker;
 mod tray;
@@ -142,6 +143,10 @@ fn main() {
             accounts::list_accounts,
             accounts::log_in_again,
             accounts::remove_account,
+            subscriptions::preview_subscription,
+            subscriptions::add_subscription,
+            subscriptions::remove_subscription,
+            subscriptions::refresh_subscription,
             calendar::list_calendars,
             calendar::set_calendar_color,
             calendar::get_category_colors,

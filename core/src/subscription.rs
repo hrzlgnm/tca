@@ -1,0 +1,591 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+//! Subscriptions (issue #366): public calendars tca follows by URL, with no
+//! Account, login or keyring entry. Each owns exactly one read-only Calendar
+//! and is either an iCalendar feed or a public CalDAV collection.
+//!
+//! A feed refresh is a conditional GET whose body replaces the Calendar's
+//! Events as a snapshot; a public CalDAV refresh reuses the sync engine's
+//! pull half without a login. Nothing is ever written to the source.
+//!
+//! A feed URL may be a secret capability: messages name the host only, and
+//! the URL is never logged.
+
+use std::{fmt, sync::Mutex};
+
+use jiff::Timestamp;
+use reqwest::blocking::Client;
+use url::Url;
+
+use crate::{
+    account::{SetupError, checked_url},
+    dav::{self, DavCollection, DavError, FeedAnswer},
+    ical::{FeedSnapshot, SnapshotError, feed_snapshot},
+    store::{CalendarId, FeedValidators, Store, StoreError, StoredCalendar, SubscriptionKind},
+    sync::{Sync, SyncError, exclusive},
+};
+
+/// Why a Subscription could not be previewed, added, removed or refreshed.
+/// Every message names the host at most, never the URL.
+#[derive(Debug)]
+pub enum SubscriptionError {
+    /// Not a URL tca can follow.
+    InvalidUrl,
+    /// Plain http to another machine.
+    Insecure {
+        host: String,
+    },
+    /// A user name or password in the URL; it is not repeated.
+    CredentialsInUrl,
+    /// The source wants a login (401/403): add it as an Account instead.
+    NeedsLogin {
+        host: String,
+    },
+    /// Neither a readable iCalendar document nor a CalDAV Calendar.
+    NotACalendar {
+        host: String,
+        what: String,
+    },
+    /// A CalDAV home or principal: the URL must name one Calendar.
+    NotOneCalendar {
+        host: String,
+    },
+    /// A calendar message (`METHOD:CANCEL`…), never a whole calendar.
+    Message {
+        host: String,
+        method: String,
+    },
+    /// That URL is already a Subscription.
+    AlreadySubscribed,
+    /// The source could not be reached or answered with a failure.
+    Unreachable {
+        host: String,
+        why: String,
+    },
+    /// The Calendar is no Subscription, or no longer exists.
+    UnknownSubscription,
+    Store(StoreError),
+}
+
+impl fmt::Display for SubscriptionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidUrl => f.write_str(
+                "that is not a calendar URL: paste an https://, webcal:// or webcals:// link",
+            ),
+            Self::Insecure { host } => write!(
+                f,
+                "{host} is reached over plain http; only https is allowed, except to this computer"
+            ),
+            Self::CredentialsInUrl => f.write_str(
+                "the URL contains a user name or password; a calendar that needs a login is \
+                 added as an Account",
+            ),
+            Self::NeedsLogin { host } => write!(
+                f,
+                "this calendar on {host} needs a login; add it as an Account"
+            ),
+            Self::NotACalendar { host, what } => {
+                write!(f, "{host} answered with {what}, not a calendar")
+            }
+            Self::NotOneCalendar { host } => write!(
+                f,
+                "that URL on {host} holds more than one calendar; name one calendar"
+            ),
+            Self::Message { host, method } => write!(
+                f,
+                "{host} sent a calendar message ({method}), not a calendar"
+            ),
+            Self::AlreadySubscribed => f.write_str("you are already subscribed to this calendar"),
+            Self::Unreachable { host, why } => write!(f, "{host} could not be refreshed: {why}"),
+            Self::UnknownSubscription => f.write_str("that Subscription no longer exists"),
+            Self::Store(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for SubscriptionError {}
+
+impl From<StoreError> for SubscriptionError {
+    fn from(err: StoreError) -> Self {
+        Self::Store(err)
+    }
+}
+
+/// What a URL turned out to be, before anything is saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preview {
+    /// The normalized URL that will be the Subscription's identity.
+    pub url: String,
+    pub kind: SubscriptionKind,
+    /// The name the source publishes, or one made from the URL.
+    pub name: String,
+    /// How many Events a feed holds; `None` for a CalDAV collection,
+    /// which is not counted.
+    pub events: Option<u32>,
+}
+
+/// A Subscription just added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    pub calendar: CalendarId,
+    pub kind: SubscriptionKind,
+    pub name: String,
+}
+
+/// What one refresh did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Refreshed {
+    /// Resources stored or replaced.
+    pub changed: u32,
+    /// Resources forgotten.
+    pub removed: u32,
+}
+
+/// What [`Subscriptions::inspect`] found at a URL.
+enum Found {
+    Feed {
+        snapshot: FeedSnapshot,
+        validators: FeedValidators,
+    },
+    CalDav {
+        name: Option<String>,
+    },
+}
+
+/// Previews, adds, removes and refreshes Subscriptions.
+pub struct Subscriptions {
+    client: Client,
+    engine: Sync,
+}
+
+impl Default for Subscriptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Subscriptions {
+    pub fn new() -> Self {
+        Self {
+            client: dav::client(),
+            engine: Sync::new(),
+        }
+    }
+
+    /// Says what `url` is without saving anything.
+    pub fn preview(&self, store: &Mutex<Store>, url: &str) -> Result<Preview, SubscriptionError> {
+        let url = normalized_url(url)?;
+        if lock(store).subscription_calendar(url.as_str())?.is_some() {
+            return Err(SubscriptionError::AlreadySubscribed);
+        }
+        let found = self.inspect(&url)?;
+        Ok(match found {
+            Found::Feed { snapshot, .. } => Preview {
+                name: snapshot.name.clone().unwrap_or_else(|| fallback_name(&url)),
+                events: Some(snapshot.events.len() as u32),
+                kind: SubscriptionKind::Feed,
+                url: url.into(),
+            },
+            Found::CalDav { name } => Preview {
+                name: name.unwrap_or_else(|| fallback_name(&url)),
+                events: None,
+                kind: SubscriptionKind::CalDav,
+                url: url.into(),
+            },
+        })
+    }
+
+    /// Checks `url` again (a preview is never trusted as saved state) and
+    /// saves the Subscription with its Calendar. `display_name`, when not
+    /// blank, becomes the Calendar's Display name override. A feed's Events
+    /// are stored at once; a CalDAV collection is pulled by the first
+    /// refresh. A failed check saves nothing.
+    pub fn add(
+        &self,
+        store: &Mutex<Store>,
+        url: &str,
+        display_name: Option<&str>,
+        now: Timestamp,
+    ) -> Result<Added, SubscriptionError> {
+        let url = normalized_url(url)?;
+        if lock(store).subscription_calendar(url.as_str())?.is_some() {
+            return Err(SubscriptionError::AlreadySubscribed);
+        }
+        let found = self.inspect(&url)?;
+        let override_name = display_name.map(str::trim).filter(|name| !name.is_empty());
+        let (kind, source_name) = match &found {
+            Found::Feed { snapshot, .. } => (SubscriptionKind::Feed, snapshot.name.clone()),
+            Found::CalDav { name } => (SubscriptionKind::CalDav, name.clone()),
+        };
+        let source_name = source_name.unwrap_or_else(|| fallback_name(&url));
+        let mut guard = lock(store);
+        let calendar = guard
+            .add_subscription(url.as_str(), kind, &source_name, override_name)?
+            .ok_or(SubscriptionError::AlreadySubscribed)?;
+        if let Found::Feed {
+            snapshot,
+            validators,
+        } = found
+        {
+            let resources = feed_resources(&snapshot);
+            guard.apply_feed_snapshot(calendar, &resources, snapshot.complete, &validators)?;
+            guard.record_subscription_refresh(calendar, now, None)?;
+        }
+        Ok(Added {
+            calendar,
+            kind,
+            name: override_name.map_or(source_name, str::to_owned),
+        })
+    }
+
+    /// Removes a Subscription with its Calendar, Events and local tracking
+    /// links. Booked Time entries stay in the Time tracker.
+    pub fn remove(
+        &self,
+        store: &Mutex<Store>,
+        calendar: CalendarId,
+    ) -> Result<(), SubscriptionError> {
+        if lock(store).remove_subscription(calendar)? {
+            Ok(())
+        } else {
+            Err(SubscriptionError::UnknownSubscription)
+        }
+    }
+
+    /// Refreshes one Subscription under its Calendar's sync lock, and
+    /// records the outcome: a failure keeps every stored Event. A disabled
+    /// Subscription is skipped.
+    pub fn refresh(
+        &self,
+        store: &Mutex<Store>,
+        calendar: CalendarId,
+        now: Timestamp,
+    ) -> Result<Refreshed, SubscriptionError> {
+        exclusive(store, calendar, now, |now| {
+            let stored = lock(store)
+                .calendar(calendar)?
+                .filter(|stored| stored.subscription.is_some())
+                .ok_or(SubscriptionError::UnknownSubscription)?;
+            if stored.disabled {
+                return Ok(Refreshed::default());
+            }
+            let outcome = self.refresh_now(store, &stored, now);
+            let message = outcome.as_ref().err().map(ToString::to_string);
+            lock(store).record_subscription_refresh(calendar, now, message.as_deref())?;
+            outcome
+        })
+    }
+
+    fn refresh_now(
+        &self,
+        store: &Mutex<Store>,
+        calendar: &StoredCalendar,
+        now: Timestamp,
+    ) -> Result<Refreshed, SubscriptionError> {
+        let subscription = calendar
+            .subscription
+            .as_ref()
+            .ok_or(SubscriptionError::UnknownSubscription)?;
+        let url = Url::parse(&subscription.url).map_err(|_| SubscriptionError::InvalidUrl)?;
+        let host = host_of(&url);
+        match subscription.kind {
+            SubscriptionKind::Feed => {
+                let known = lock(store).feed_validators(calendar.id)?;
+                let answer = dav::fetch_feed(
+                    &self.client,
+                    &url,
+                    known.etag.as_deref(),
+                    known.last_modified.as_deref(),
+                )
+                .map_err(|err| dav_failure(&host, err))?;
+                let FeedAnswer::Body {
+                    raw,
+                    content_type,
+                    etag,
+                    last_modified,
+                } = answer
+                else {
+                    return Ok(Refreshed::default());
+                };
+                let snapshot = read_snapshot(&host, &raw, content_type.as_deref())?;
+                let resources = feed_resources(&snapshot);
+                let mut guard = lock(store);
+                let (changed, removed) = guard.apply_feed_snapshot(
+                    calendar.id,
+                    &resources,
+                    snapshot.complete,
+                    &FeedValidators {
+                        etag,
+                        last_modified,
+                    },
+                )?;
+                if let Some(name) = &snapshot.name {
+                    guard.set_subscription_name(calendar.id, name)?;
+                }
+                Ok(Refreshed { changed, removed })
+            }
+            SubscriptionKind::CalDav => {
+                let probe = dav::calendar_probe(&self.client, &url, None)
+                    .map_err(|err| dav_failure(&host, err))?;
+                if let Some(name) = probe_name(&self.client, &url) {
+                    lock(store).set_subscription_name(calendar.id, &name)?;
+                }
+                let report = self
+                    .engine
+                    .sync_calendar(store, None, &url, calendar, probe.ctag, now, false)
+                    .map_err(|err| sync_failure(&host, err))?;
+                Ok(Refreshed {
+                    changed: report.fetched,
+                    removed: report.removed,
+                })
+            }
+        }
+    }
+
+    /// Fetches `url` without credentials: a readable iCalendar body is a
+    /// feed; otherwise a Depth-0 PROPFIND looks for one CalDAV Calendar.
+    fn inspect(&self, url: &Url) -> Result<Found, SubscriptionError> {
+        let host = host_of(url);
+        let what = match dav::fetch_feed(&self.client, url, None, None) {
+            Ok(FeedAnswer::Body {
+                raw,
+                content_type,
+                etag,
+                last_modified,
+            }) => match feed_snapshot(&raw) {
+                Ok(snapshot) => {
+                    return Ok(Found::Feed {
+                        snapshot,
+                        validators: FeedValidators {
+                            etag,
+                            last_modified,
+                        },
+                    });
+                }
+                Err(SnapshotError::Message(method)) => {
+                    return Err(SubscriptionError::Message { host, method });
+                }
+                Err(SnapshotError::NotCalendar(_)) => describe(content_type.as_deref()),
+            },
+            Ok(FeedAnswer::NotModified) => "an empty answer".to_owned(),
+            Err(DavError::Unauthorized | DavError::Forbidden) => {
+                return Err(SubscriptionError::NeedsLogin { host });
+            }
+            Err(DavError::NotFound) => "nothing there (404)".to_owned(),
+            Err(DavError::Unexpected(status)) => status,
+            Err(err) => return Err(dav_failure(&host, err)),
+        };
+        match dav::subscription_probe(&self.client, url) {
+            Ok(DavCollection::Calendar { name }) => Ok(Found::CalDav { name }),
+            Ok(DavCollection::NotOneCalendar) => Err(SubscriptionError::NotOneCalendar { host }),
+            Err(DavError::Unauthorized | DavError::Forbidden) => {
+                Err(SubscriptionError::NeedsLogin { host })
+            }
+            Ok(DavCollection::NotDav) | Err(_) => {
+                Err(SubscriptionError::NotACalendar { host, what })
+            }
+        }
+    }
+}
+
+/// Trims, parses and normalizes a pasted URL: `webcal://` and `webcals://`
+/// become `https://`, the fragment is dropped, scheme and host are
+/// normalized by the parser, and the query is kept exactly. The TLS rule
+/// of Account setup applies, and a URL with credentials is refused without
+/// repeating it.
+pub fn normalized_url(text: &str) -> Result<Url, SubscriptionError> {
+    let text = text.trim();
+    let text = ["webcal://", "webcals://"]
+        .iter()
+        .find_map(|scheme| {
+            text.get(..scheme.len())
+                .filter(|head| head.eq_ignore_ascii_case(scheme))
+                .map(|_| format!("https://{}", &text[scheme.len()..]))
+        })
+        .unwrap_or_else(|| text.to_owned());
+    checked_url(&text).map_err(|err| match err {
+        SetupError::CredentialsInUrl => SubscriptionError::CredentialsInUrl,
+        SetupError::Insecure(_) => SubscriptionError::Insecure {
+            host: Url::parse(&text)
+                .ok()
+                .as_ref()
+                .map(host_of)
+                .unwrap_or_default(),
+        },
+        _ => SubscriptionError::InvalidUrl,
+    })
+}
+
+/// A feed body as a snapshot, or why it is none.
+fn read_snapshot(
+    host: &str,
+    raw: &[u8],
+    content_type: Option<&str>,
+) -> Result<FeedSnapshot, SubscriptionError> {
+    feed_snapshot(raw).map_err(|err| match err {
+        SnapshotError::Message(method) => SubscriptionError::Message {
+            host: host.to_owned(),
+            method,
+        },
+        SnapshotError::NotCalendar(_) => SubscriptionError::NotACalendar {
+            host: host.to_owned(),
+            what: describe(content_type),
+        },
+    })
+}
+
+/// Each snapshot Event as a stored resource: a stable synthetic href from
+/// its UID, the UID, and its bytes.
+fn feed_resources(snapshot: &FeedSnapshot) -> Vec<(String, String, Vec<u8>)> {
+    snapshot
+        .events
+        .iter()
+        .map(|event| {
+            let uid = event.uid().to_owned();
+            let href = format!(
+                "feed/{}.ics",
+                url::form_urlencoded::byte_serialize(uid.as_bytes()).collect::<String>()
+            );
+            (href, uid, event.to_bytes())
+        })
+        .collect()
+}
+
+/// A public CalDAV collection's `DAV:displayname`, when it answers.
+fn probe_name(client: &Client, url: &Url) -> Option<String> {
+    match dav::subscription_probe(client, url) {
+        Ok(DavCollection::Calendar { name }) => name,
+        _ => None,
+    }
+}
+
+/// What answered instead of a calendar, from its content type.
+fn describe(content_type: Option<&str>) -> String {
+    let essence = content_type
+        .and_then(|value| value.split(';').next())
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match essence.as_str() {
+        "text/html" | "application/xhtml+xml" => "an HTML page".to_owned(),
+        "" => "something unreadable".to_owned(),
+        "text/calendar" => "an unreadable calendar file".to_owned(),
+        other => format!("{other} content"),
+    }
+}
+
+/// The name a source without one gets: its host and last path segment.
+fn fallback_name(url: &Url) -> String {
+    let host = host_of(url);
+    let segment = url
+        .path_segments()
+        .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))
+        .map(|segment| {
+            url::form_urlencoded::parse(format!("x={segment}").as_bytes())
+                .next()
+                .map(|(_, value)| value.into_owned())
+                .unwrap_or_else(|| segment.to_owned())
+        });
+    match segment {
+        Some(segment) => format!("{host} {segment}"),
+        None => host,
+    }
+}
+
+fn host_of(url: &Url) -> String {
+    url.host_str().unwrap_or_default().to_owned()
+}
+
+/// A transport failure, phrased without the URL.
+fn dav_failure(host: &str, err: DavError) -> SubscriptionError {
+    let host = host.to_owned();
+    match err {
+        DavError::Unauthorized | DavError::Forbidden => SubscriptionError::NeedsLogin { host },
+        DavError::NotFound => SubscriptionError::Unreachable {
+            host,
+            why: "the calendar is no longer there (404)".into(),
+        },
+        DavError::BadRedirect(_) => SubscriptionError::Unreachable {
+            host,
+            why: "it redirected somewhere tca does not follow".into(),
+        },
+        DavError::Http(err) => SubscriptionError::Unreachable {
+            host,
+            why: err.to_string(),
+        },
+        DavError::Unexpected(why) => SubscriptionError::Unreachable { host, why },
+        other => SubscriptionError::Unreachable {
+            host,
+            why: other.to_string(),
+        },
+    }
+}
+
+/// A pull failure, phrased without the URL or any href.
+fn sync_failure(host: &str, err: SyncError) -> SubscriptionError {
+    let host = host.to_owned();
+    match err {
+        SyncError::Unauthorized | SyncError::Forbidden => SubscriptionError::NeedsLogin { host },
+        SyncError::NotFound => SubscriptionError::Unreachable {
+            host,
+            why: "the calendar is no longer there (404)".into(),
+        },
+        SyncError::Store(err) => SubscriptionError::Store(err),
+        SyncError::Setup(_) => SubscriptionError::Unreachable {
+            host,
+            why: "it listed an Event tca can't resolve".into(),
+        },
+        SyncError::Server(why) if why.starts_with("redirected to") => {
+            SubscriptionError::Unreachable {
+                host,
+                why: "it redirected somewhere tca does not follow".into(),
+            }
+        }
+        other => SubscriptionError::Unreachable {
+            host,
+            why: other.to_string(),
+        },
+    }
+}
+
+fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
+    store
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webcal_and_its_https_form_are_the_same_url_and_the_query_is_kept() {
+        let webcal = normalized_url("  webcal://Example.ORG/a/cal.ics?token=AbC#frag ").unwrap();
+        let https = normalized_url("https://example.org/a/cal.ics?token=AbC").unwrap();
+        assert_eq!(webcal, https);
+        assert_eq!(webcal.as_str(), "https://example.org/a/cal.ics?token=AbC");
+        assert_eq!(
+            normalized_url("WEBCALS://example.org/x.ics")
+                .unwrap()
+                .as_str(),
+            "https://example.org/x.ics"
+        );
+    }
+
+    #[test]
+    fn credentials_and_remote_http_are_refused_without_echoing_the_url() {
+        let err = normalized_url("https://me:s3cret@example.org/cal.ics").unwrap_err();
+        assert!(matches!(err, SubscriptionError::CredentialsInUrl));
+        assert!(!err.to_string().contains("s3cret"));
+        let err = normalized_url("http://example.org/cal.ics?token=hush").unwrap_err();
+        assert!(matches!(err, SubscriptionError::Insecure { .. }));
+        assert!(err.to_string().contains("example.org"));
+        assert!(!err.to_string().contains("hush"));
+        assert!(normalized_url("http://127.0.0.1:8080/cal.ics").is_ok());
+        assert!(matches!(
+            normalized_url("not a url"),
+            Err(SubscriptionError::InvalidUrl)
+        ));
+    }
+}

@@ -421,7 +421,7 @@ impl Sync {
                     }
                     let url = calendar_url(&base, &calendar.href)?;
                     let probed = std::time::Instant::now();
-                    let probe = dav::calendar_probe(&self.client, &url, &login(creds))?;
+                    let probe = dav::calendar_probe(&self.client, &url, Some(&login(creds)))?;
                     // Disabled during the probe: this run must not push or pull
                     // for a Calendar that is now dormant.
                     if lock(store)
@@ -453,10 +453,19 @@ impl Sync {
                         // include this run's own writes, or the next sync
                         // reconciles for nothing.
                         if pushed.pushed > 0 || pushed.deferred > 0 {
-                            ctag = dav::calendar_probe(&self.client, &url, &login(creds))?.ctag;
+                            ctag =
+                                dav::calendar_probe(&self.client, &url, Some(&login(creds)))?.ctag;
                         }
                     }
-                    self.sync_calendar(store, creds, &url, &calendar, ctag, now, force_reconcile)
+                    self.sync_calendar(
+                        store,
+                        Some(&login(creds)),
+                        &url,
+                        &calendar,
+                        ctag,
+                        now,
+                        force_reconcile,
+                    )
                 })
             };
             match report {
@@ -1965,7 +1974,7 @@ impl Sync {
                     store
                         .accounts()?
                         .into_iter()
-                        .find(|account| account.id == calendar.account)
+                        .find(|account| Some(account.id) == calendar.account)
                         .map(|account| account_addresses(&account))
                         .unwrap_or_default()
                 };
@@ -2472,17 +2481,16 @@ impl Sync {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn sync_calendar(
+    pub(crate) fn sync_calendar(
         &self,
         store: &Mutex<Store>,
-        creds: &Credentials,
+        login: Option<&Login<'_>>,
         url: &Url,
         calendar: &StoredCalendar,
         ctag: Option<String>,
         now: Timestamp,
         force_reconcile: bool,
     ) -> Result<SyncReport, SyncError> {
-        let login = login(creds);
         let state = lock(store).sync_state(calendar.id)?;
         let full_due = state.last_reconcile.is_none_or(|last| {
             // A checkpoint in the future means the clock moved backward:
@@ -2494,17 +2502,17 @@ impl Sync {
         let mut removed = 0;
         let mut reconciled = false;
         let (token, ctag) =
-            match dav::sync_collection(&self.client, url, &login, state.sync_token.as_deref()) {
+            match dav::sync_collection(&self.client, url, login, state.sync_token.as_deref()) {
                 Ok((url, report)) => {
                     // The answering URL: after a redirect, relative hrefs
                     // resolve against the collection that answered, not the
                     // one that was asked.
                     let deleted = deleted_hrefs(&url, &report.changes);
-                    let (f, r) = self.apply(store, &url, &login, calendar.id, &report.changes)?;
+                    let (f, r) = self.apply(store, &url, login, calendar.id, &report.changes)?;
                     fetched += f;
                     removed += r;
                     if force_reconcile || full_due || ctag != state.ctag {
-                        let (f, r) = self.reconcile(store, &url, &login, calendar.id, &deleted)?;
+                        let (f, r) = self.reconcile(store, &url, login, calendar.id, &deleted)?;
                         fetched += f;
                         removed += r;
                         reconciled = true;
@@ -2515,16 +2523,16 @@ impl Sync {
                     // Only Radicale says so; the others silently return a partial
                     // list. A tokenless report lists everything present, but a
                     // stored href it omits is only confirmed by the reconcile.
-                    let (url, report) = dav::sync_collection(&self.client, url, &login, None)?;
+                    let (url, report) = dav::sync_collection(&self.client, url, login, None)?;
                     let deleted = deleted_hrefs(&url, &report.changes);
-                    let (f, r) = self.apply(store, &url, &login, calendar.id, &report.changes)?;
+                    let (f, r) = self.apply(store, &url, login, calendar.id, &report.changes)?;
                     fetched += f;
                     removed += r;
-                    let (f, r) = self.reconcile(store, &url, &login, calendar.id, &deleted)?;
+                    let (f, r) = self.reconcile(store, &url, login, calendar.id, &deleted)?;
                     fetched += f;
                     removed += r;
                     reconciled = true;
-                    let ctag = dav::calendar_probe(&self.client, &url, &login)?.ctag;
+                    let ctag = dav::calendar_probe(&self.client, &url, login)?.ctag;
                     (Some(report.token), ctag)
                 }
                 Err(DavError::SyncUnsupported) => {
@@ -2532,7 +2540,7 @@ impl Sync {
                     // reconcile, which is all the change detection there is.
                     if force_reconcile || full_due || ctag != state.ctag {
                         let (f, r) =
-                            self.reconcile(store, url, &login, calendar.id, &HashSet::new())?;
+                            self.reconcile(store, url, login, calendar.id, &HashSet::new())?;
                         fetched += f;
                         removed += r;
                         reconciled = true;
@@ -2576,7 +2584,7 @@ impl Sync {
         &self,
         store: &Mutex<Store>,
         url: &Url,
-        login: &Login<'_>,
+        login: Option<&Login<'_>>,
         calendar: CalendarId,
         changes: &[dav::SyncChange],
     ) -> Result<(u32, u32), SyncError> {
@@ -2655,7 +2663,7 @@ impl Sync {
         &self,
         store: &Mutex<Store>,
         url: &Url,
-        login: &Login<'_>,
+        login: Option<&Login<'_>>,
         calendar: CalendarId,
         reported_deleted: &HashSet<String>,
     ) -> Result<(u32, u32), SyncError> {
@@ -2764,7 +2772,7 @@ impl Sync {
         url: &Url,
     ) -> Result<Option<Resource>, SyncError> {
         check_origin(creds, url)?;
-        Ok(dav::get(&self.client, url, &login(creds))?.map(Resource::from))
+        Ok(dav::get(&self.client, url, Some(&login(creds)))?.map(Resource::from))
     }
 
     /// PUTs a resource and returns what the server stored: the body is
@@ -3084,7 +3092,7 @@ fn eligible_calendars(calendars: &[StoredCalendar]) -> Vec<CalendarId> {
         .collect()
 }
 
-fn exclusive<T>(
+pub(crate) fn exclusive<T>(
     store: &Mutex<Store>,
     calendar: CalendarId,
     now: Timestamp,

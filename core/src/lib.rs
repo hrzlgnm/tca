@@ -13,5 +13,6 @@ pub mod known_words;
 pub mod pending;
 pub mod spell;
 pub mod store;
+pub mod subscription;
 pub mod sync;
 pub mod tracking;

@@ -3614,14 +3614,30 @@ fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
         .ok()
 }
 
-/// Reads a calendar file (`.ics`) into importable Events: each UID's VEVENTs
-/// become one resource, keeping the file's VEVENTs and every VTIMEZONE, with
-/// the calendar-level `METHOD` dropped (it is message metadata, not Event
-/// data). Non-Event components and groups that can't be read are reported in
-/// `skipped`, never silently lost.
-pub fn import_calendar(raw: &[u8]) -> Result<CalendarImport, ParseError> {
+/// A calendar file read and grouped, before import or a feed refresh decides
+/// what to make of it.
+struct CalendarRead {
+    /// Lines a recovering parse had to drop.
+    problems: Vec<String>,
+    /// The calendar-level `METHOD`, as written.
+    method: Option<String>,
+    /// The calendar's published name (`X-WR-CALNAME`), trimmed.
+    name: Option<String>,
+    /// One entry per UID, in the order the file first names it: the
+    /// resource, or why it can't be read.
+    groups: Vec<Result<EventResource, ImportSkip>>,
+    /// The SUMMARY of each VEVENT without a UID.
+    uidless: Vec<Option<String>>,
+    /// Non-Event components (not VTIMEZONE): name and SUMMARY.
+    others: Vec<(String, Option<String>)>,
+}
+
+/// Parses a calendar file and groups its VEVENTs by UID: each UID's
+/// VEVENTs become one resource with every VTIMEZONE of the file and no
+/// calendar-level `METHOD` (message metadata, not Event data).
+fn read_calendar(raw: &[u8]) -> Result<CalendarRead, ParseError> {
     let text = calendar_text(raw)?;
-    let mut skipped = Vec::new();
+    let mut problems = Vec::new();
     let cst = match IcalCst::parse(text.as_bytes()) {
         Ok(cst) => cst,
         // One unreadable line must not cost the file's other Events: recover,
@@ -3633,10 +3649,7 @@ pub fn import_calendar(raw: &[u8]) -> Result<CalendarImport, ParseError> {
             let recovery = IcalCst::parse_recovering(text.as_bytes());
             match recovery.calendars.into_iter().next() {
                 Some(cst) if cst.items.iter().any(holds_vevent) => {
-                    skipped.extend(recovery.problems.into_iter().map(|problem| ImportSkip {
-                        summary: None,
-                        reason: format!("a line the file holds can't be read: {problem}"),
-                    }));
+                    problems.extend(recovery.problems.into_iter().map(|p| p.to_string()));
                     cst
                 }
                 _ => return Err(ParseError(err.to_string())),
@@ -3644,34 +3657,27 @@ pub fn import_calendar(raw: &[u8]) -> Result<CalendarImport, ParseError> {
         }
     };
     let cal = cst.decode();
-    let method = cal.props.iter().find_map(|prop| {
-        if !prop.name.eq_ignore_ascii_case("METHOD") {
-            return None;
-        }
-        match &prop.value {
-            IcalValue::Text(text) => Some(text.0.to_string()),
-            _ => None,
-        }
-    });
-    if let Some(method) = method
-        && !method.eq_ignore_ascii_case("PUBLISH")
-        && !method.eq_ignore_ascii_case("REQUEST")
-    {
-        return Ok(CalendarImport {
-            events: Vec::new(),
-            skipped: vec![ImportSkip {
-                summary: None,
-                reason: format!(
-                    "This is a calendar message ({method}), not a file that adds Events"
-                ),
-            }],
-        });
-    }
+    let text_prop = |wanted: &str| {
+        cal.props.iter().find_map(|prop| {
+            if !prop.name.eq_ignore_ascii_case(wanted) {
+                return None;
+            }
+            match &prop.value {
+                IcalValue::Text(text) => Some(text.0.to_string()),
+                _ => None,
+            }
+        })
+    };
+    let method = text_prop("METHOD");
+    let name = prop_line(&cst, "X-WR-CALNAME")
+        .map(|line| line.raw_value_str().trim().to_owned())
+        .filter(|name| !name.is_empty());
 
     // One UID's VEVENTs stay together, in the order the file first names it.
-    let mut groups: Vec<(String, Vec<&IcalCst<'_>>)> = Vec::new();
+    let mut grouped: Vec<(String, Vec<&IcalCst<'_>>)> = Vec::new();
     let mut timezones: Vec<&IcalCst<'_>> = Vec::new();
     let mut others: Vec<(String, Option<String>)> = Vec::new();
+    let mut uidless = Vec::new();
     for item in &cst.items {
         let IcalItem::Component(component) = item else {
             continue;
@@ -3692,16 +3698,101 @@ pub fn import_calendar(raw: &[u8]) -> Result<CalendarImport, ParseError> {
             .map(|line| line.raw_value_str().trim().to_owned())
             .filter(|uid| !uid.is_empty())
         {
-            Some(uid) => match groups.iter_mut().find(|(seen, _)| *seen == uid) {
+            Some(uid) => match grouped.iter_mut().find(|(seen, _)| *seen == uid) {
                 Some((_, components)) => components.push(component),
-                None => groups.push((uid, vec![component])),
+                None => grouped.push((uid, vec![component])),
             },
-            None => skipped.push(ImportSkip {
-                summary: raw_summary(component),
-                reason: "an Event without a UID can't be imported".into(),
-            }),
+            None => uidless.push(raw_summary(component)),
         }
     }
+
+    let version = prop_line(&cst, "VERSION").cloned();
+    let prodid = prop_line(&cst, "PRODID").cloned();
+    let calscale = prop_line(&cst, "CALSCALE").cloned();
+    let mut groups = Vec::new();
+    for (_, components) in grouped {
+        let mut split = IcalCst::empty("VCALENDAR");
+        split.items.push(IcalItem::Prop(
+            version
+                .clone()
+                .unwrap_or_else(|| IcalLine::text("VERSION", "2.0")),
+        ));
+        split.items.push(IcalItem::Prop(
+            prodid
+                .clone()
+                .unwrap_or_else(|| IcalLine::text("PRODID", "-//tca//tca//EN")),
+        ));
+        if let Some(calscale) = &calscale {
+            split.items.push(IcalItem::Prop(calscale.clone()));
+        }
+        for zone in &timezones {
+            split
+                .items
+                .push(IcalItem::Component(Box::new((*zone).clone())));
+        }
+        for component in &components {
+            split
+                .items
+                .push(IcalItem::Component(Box::new((*component).clone())));
+        }
+        groups.push(match EventResource::parse(split.to_bytes()) {
+            // An Event with no readable start cannot be placed in a calendar.
+            Ok(resource) if resource.times().is_some() => Ok(resource),
+            Ok(resource) => Err(ImportSkip {
+                summary: resource.summary(),
+                reason: "this Event has no readable start".into(),
+            }),
+            Err(err) => Err(ImportSkip {
+                summary: raw_summary(components[0]),
+                reason: format!("this Event can't be read: {err}"),
+            }),
+        });
+    }
+    Ok(CalendarRead {
+        problems,
+        method,
+        name,
+        groups,
+        uidless,
+        others,
+    })
+}
+
+/// Reads a calendar file (`.ics`) into importable Events: each UID's VEVENTs
+/// become one resource, keeping the file's VEVENTs and every VTIMEZONE, with
+/// the calendar-level `METHOD` dropped (it is message metadata, not Event
+/// data). Non-Event components and groups that can't be read are reported in
+/// `skipped`, never silently lost.
+pub fn import_calendar(raw: &[u8]) -> Result<CalendarImport, ParseError> {
+    let read = read_calendar(raw)?;
+    if let Some(method) = read.method
+        && !method.eq_ignore_ascii_case("PUBLISH")
+        && !method.eq_ignore_ascii_case("REQUEST")
+    {
+        return Ok(CalendarImport {
+            events: Vec::new(),
+            skipped: vec![ImportSkip {
+                summary: None,
+                reason: format!(
+                    "This is a calendar message ({method}), not a file that adds Events"
+                ),
+            }],
+        });
+    }
+    let mut skipped: Vec<ImportSkip> = read
+        .problems
+        .into_iter()
+        .map(|problem| ImportSkip {
+            summary: None,
+            reason: format!("a line the file holds can't be read: {problem}"),
+        })
+        .collect();
+    skipped.extend(read.uidless.into_iter().map(|summary| ImportSkip {
+        summary,
+        reason: "an Event without a UID can't be imported".into(),
+    }));
+    let groups = read.groups;
+    let others = read.others;
     if groups.is_empty() && others.is_empty() && skipped.is_empty() {
         skipped.push(ImportSkip {
             summary: None,
@@ -3729,55 +3820,63 @@ pub fn import_calendar(raw: &[u8]) -> Result<CalendarImport, ParseError> {
             });
         }
     }
-
-    let version = prop_line(&cst, "VERSION").cloned();
-    let prodid = prop_line(&cst, "PRODID").cloned();
-    let calscale = prop_line(&cst, "CALSCALE").cloned();
     let mut events = Vec::new();
-    for (_, components) in groups {
-        let mut split = IcalCst::empty("VCALENDAR");
-        split.items.push(IcalItem::Prop(
-            version
-                .clone()
-                .unwrap_or_else(|| IcalLine::text("VERSION", "2.0")),
-        ));
-        split.items.push(IcalItem::Prop(
-            prodid
-                .clone()
-                .unwrap_or_else(|| IcalLine::text("PRODID", "-//tca//tca//EN")),
-        ));
-        if let Some(calscale) = &calscale {
-            split.items.push(IcalItem::Prop(calscale.clone()));
-        }
-        for zone in &timezones {
-            split
-                .items
-                .push(IcalItem::Component(Box::new((*zone).clone())));
-        }
-        for component in &components {
-            split
-                .items
-                .push(IcalItem::Component(Box::new((*component).clone())));
-        }
-        match EventResource::parse(split.to_bytes()) {
-            // An Event with no readable start cannot be placed in a calendar.
-            Ok(resource) => {
-                if resource.times().is_some() {
-                    events.push(resource);
-                } else {
-                    skipped.push(ImportSkip {
-                        summary: resource.summary(),
-                        reason: "this Event has no readable start".into(),
-                    });
-                }
-            }
-            Err(err) => skipped.push(ImportSkip {
-                summary: raw_summary(components[0]),
-                reason: format!("this Event can't be read: {err}"),
-            }),
+    for group in groups {
+        match group {
+            Ok(resource) => events.push(resource),
+            Err(skip) => skipped.push(skip),
         }
     }
     Ok(CalendarImport { events, skipped })
+}
+
+/// A feed's body read as a calendar snapshot (a Subscription refresh).
+#[derive(Debug)]
+pub struct FeedSnapshot {
+    /// The published name (`X-WR-CALNAME`), when the feed gives one.
+    pub name: Option<String>,
+    /// One resource per UID, grouped as import groups them.
+    pub events: Vec<EventResource>,
+    /// Every Event group was readable. When not, the readable ones still
+    /// apply, but nothing absent may be forgotten: a parse failure must
+    /// never delete an Event.
+    pub complete: bool,
+}
+
+/// Why a feed body is not a snapshot.
+#[derive(Debug)]
+pub enum SnapshotError {
+    /// Not a readable iCalendar document at all.
+    NotCalendar(ParseError),
+    /// A calendar message (`METHOD` other than `PUBLISH`), never a whole
+    /// calendar: applying it would empty the Calendar.
+    Message(String),
+}
+
+/// Reads a feed body as a whole-calendar snapshot. An absent `METHOD` and
+/// `PUBLISH` are snapshots; any other `METHOD` is a message and refused.
+/// Non-Event components (VTODO, VJOURNAL, VFREEBUSY) are ignored, not
+/// errors; an Event that can't be read leaves the snapshot incomplete.
+pub fn feed_snapshot(raw: &[u8]) -> Result<FeedSnapshot, SnapshotError> {
+    let read = read_calendar(raw).map_err(SnapshotError::NotCalendar)?;
+    if let Some(method) = read.method
+        && !method.eq_ignore_ascii_case("PUBLISH")
+    {
+        return Err(SnapshotError::Message(method));
+    }
+    let mut complete = read.problems.is_empty() && read.uidless.is_empty();
+    let mut events = Vec::new();
+    for group in read.groups {
+        match group {
+            Ok(resource) => events.push(resource),
+            Err(_) => complete = false,
+        }
+    }
+    Ok(FeedSnapshot {
+        name: read.name,
+        events,
+        complete,
+    })
 }
 
 /// Whether a calendar-level item is a VEVENT component.
@@ -5921,5 +6020,91 @@ END:VEVENT\r\n",
         let (start, end) = import.events[0].times().unwrap();
         assert_eq!(start, 1_797_552_000);
         assert_eq!(end, 1_797_638_400);
+    }
+
+    #[test]
+    fn a_feed_snapshot_keeps_one_resource_per_uid_with_every_zone_and_its_name() {
+        let zones = "BEGIN:VTIMEZONE\r\nTZID:Custom/One\r\n\
+                     BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0200\r\n\
+                     TZOFFSETTO:+0200\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n\
+                     BEGIN:VTIMEZONE\r\nTZID:Custom/Two\r\n\
+                     BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:-0500\r\n\
+                     TZOFFSETTO:-0500\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+        let file = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+             X-WR-CALNAME:Public holidays\r\nMETHOD:PUBLISH\r\n{zones}\
+             BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20260101T000000Z\r\n\
+             DTSTART;TZID=Custom/One:20261214T100000\r\nDTEND;TZID=Custom/One:20261214T110000\r\n\
+             RRULE:FREQ=WEEKLY;COUNT=4\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:d@tca\r\nDTSTAMP:20260101T000000Z\r\n\
+             DTSTART;VALUE=DATE:20261225\r\nDTEND;VALUE=DATE:20261226\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:s@tca\r\nDTSTAMP:20260101T000000Z\r\n\
+             RECURRENCE-ID;TZID=Custom/One:20261221T100000\r\n\
+             DTSTART;TZID=Custom/One:20261221T120000\r\nDTEND;TZID=Custom/One:20261221T130000\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let snapshot = super::feed_snapshot(file.as_bytes()).unwrap();
+        assert_eq!(snapshot.name.as_deref(), Some("Public holidays"));
+        assert!(snapshot.complete);
+        let uids: Vec<_> = snapshot.events.iter().map(|e| e.uid().to_owned()).collect();
+        assert_eq!(uids, ["s@tca", "d@tca"]);
+        let series = String::from_utf8(snapshot.events[0].to_bytes()).unwrap();
+        assert!(series.contains("TZID:Custom/One") && series.contains("TZID:Custom/Two"));
+        assert!(series.contains("RECURRENCE-ID"));
+        assert!(!series.contains("METHOD"));
+        assert!(snapshot.events[1].is_all_day());
+    }
+
+    #[test]
+    fn a_feed_snapshot_refuses_a_calendar_message() {
+        for method in ["CANCEL", "REPLY", "REQUEST", "COUNTER", "REFRESH"] {
+            let file = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\nMETHOD:{method}\r\n\
+                 BEGIN:VEVENT\r\nUID:m@tca\r\nDTSTAMP:20260101T000000Z\r\n\
+                 DTSTART:20261218T100000Z\r\nDTEND:20261218T110000Z\r\nEND:VEVENT\r\n\
+                 END:VCALENDAR\r\n"
+            );
+            match super::feed_snapshot(file.as_bytes()) {
+                Err(super::SnapshotError::Message(found)) => assert_eq!(found, method),
+                other => panic!("{method}: {other:?}"),
+            }
+        }
+        let empty = calendar("");
+        let snapshot = super::feed_snapshot(empty.as_bytes()).unwrap();
+        assert!(snapshot.events.is_empty());
+        assert!(snapshot.complete);
+    }
+
+    #[test]
+    fn a_feed_snapshot_ignores_other_components_but_marks_an_unreadable_event() {
+        let tasks = calendar(
+            "BEGIN:VTODO\r\nUID:t@tca\r\nSUMMARY:Task\r\nEND:VTODO\r\n\
+             BEGIN:VEVENT\r\nUID:fine@tca\r\nDTSTAMP:20260101T000000Z\r\n\
+             DTSTART:20261220T100000Z\r\nDTEND:20261220T110000Z\r\nEND:VEVENT\r\n",
+        );
+        let snapshot = super::feed_snapshot(tasks.as_bytes()).unwrap();
+        assert!(snapshot.complete);
+        assert_eq!(snapshot.events.len(), 1);
+
+        let broken = calendar(
+            "BEGIN:VEVENT\r\nUID:broken@tca\r\nDTSTAMP:20260101T000000Z\r\n\
+             DTSTART:20261218T100000Z\r\nDTEND:20261218T110000Z\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:broken@tca\r\nDTSTAMP:20260101T000000Z\r\n\
+             DTSTART:20261219T100000Z\r\nDTEND:20261219T110000Z\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:fine@tca\r\nDTSTAMP:20260101T000000Z\r\n\
+             DTSTART:20261220T100000Z\r\nDTEND:20261220T110000Z\r\nEND:VEVENT\r\n",
+        );
+        let snapshot = super::feed_snapshot(broken.as_bytes()).unwrap();
+        assert!(!snapshot.complete);
+        assert_eq!(snapshot.events.len(), 1);
+        assert_eq!(snapshot.events[0].uid(), "fine@tca");
+    }
+
+    #[test]
+    fn a_feed_snapshot_refuses_what_is_no_calendar() {
+        assert!(matches!(
+            super::feed_snapshot(b"<!DOCTYPE html><html></html>"),
+            Err(super::SnapshotError::NotCalendar(_))
+        ));
     }
 }

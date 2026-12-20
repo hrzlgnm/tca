@@ -240,6 +240,14 @@ test('a connected Time tracker alone opens the week view', async () => {
   expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull()
 })
 
+test('a Subscription alone opens the week view on a fresh install', async () => {
+  const holidays = { id: 7, accountId: null, name: 'Holidays', gone: false, color: '#0b8fd6' }
+  serve([], { list_calendars: () => [holidays] })
+  render(App)
+  expect(await screen.findByRole('button', { name: /Commands/ })).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: 'Accounts' })).toBeNull()
+})
+
 test('with a Time tracker and no Account, Accounts still opens from the week view', async () => {
   serve([], { get_clockodo_status: () => tracker })
   render(App)

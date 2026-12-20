@@ -9,8 +9,12 @@ One login on one CalDAV server; it owns one or more Calendars.
 _Avoid_: Server, connection, profile
 
 **Calendar**:
-A named, colored collection of Events living under one Account.
+A named, colored collection of Events living under one Account or owned by one Subscription.
 _Avoid_: Collection, list
+
+**Subscription**:
+A public calendar tca follows by URL, with no Account or login, owning exactly one read-only **Calendar**. It is either an iCalendar feed (an `.ics` or `webcal://` link) or a public CalDAV collection, refreshed in the background; its Calendar is never written to. Not an Account, and not a shared Calendar inside one.
+_Avoid_: Feed (for the whole concept), public account, webcal
 
 **Active Calendar**:
 A **Calendar** whose own sync work is in flight right now. A hidden Calendar can be active; a Disabled or gone one never is.
@@ -33,8 +37,8 @@ A **Calendar** the user has switched off in Accounts. It stays in the store with
 _Avoid_: Offline calendar, muted calendar, excluded calendar
 
 **Read-only Calendar**:
-A Calendar the server doesn't let the user write to, by its `current-user-privilege-set`; tca shows it and refuses every change to its Events. Local display preferences (its colour, visibility or Display name) are not changes to it and stay allowed.
-_Avoid_: Locked calendar, shared calendar, subscription
+A Calendar the server doesn't let the user write to, by its `current-user-privilege-set`; tca shows it and refuses every change to its Events. A **Subscription**'s Calendar is always read-only, by being one. Local display preferences (its colour, visibility or Display name) are not changes to it and stay allowed.
+_Avoid_: Locked calendar, shared calendar
 
 **Event**:
 A single scheduled thing as stored on the server: either one-off or a Series.
