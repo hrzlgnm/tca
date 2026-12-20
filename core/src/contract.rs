@@ -3085,8 +3085,9 @@ pub fn set_calendar_display_name(
 
 /// Sets the Reminder offset new Events in a Calendar start with (#290), in
 /// minutes before the start; `None` clears it. A local preference, never
-/// written to the server, and allowed on Disabled and Read-only Calendars.
-/// The offset may lie within 366 days of the start, either side.
+/// written to the server, and allowed on Disabled and Read-only Calendars
+/// but not on a Subscription's. The offset may lie within 366 days of the
+/// start, either side.
 pub fn set_calendar_default_reminder(
     store: &Store,
     calendar_id: i64,

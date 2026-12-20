@@ -376,6 +376,7 @@ pub(crate) fn calendar_probe(
     match response.status() {
         StatusCode::MULTI_STATUS => probe_in(&response.text()?),
         StatusCode::UNAUTHORIZED => Err(DavError::Unauthorized),
+        StatusCode::FORBIDDEN => Err(DavError::Forbidden),
         StatusCode::NOT_FOUND => Err(DavError::NotFound),
         status => Err(DavError::Unexpected(format!(
             "the server answered {status}"
@@ -499,7 +500,7 @@ pub(crate) enum DavCollection {
     /// A WebDAV collection or principal that is not one calendar: a
     /// calendar home, say.
     NotOneCalendar,
-    /// Not WebDAV at all.
+    /// Not WebDAV at all, or a plain resource rather than a collection.
     NotDav,
 }
 
@@ -530,6 +531,11 @@ pub(crate) fn subscription_probe(client: &Client, url: &Url) -> Result<DavCollec
                 return Ok(DavCollection::Calendar {
                     name: prop_text(response, DAV, "displayname"),
                 });
+            }
+            // An empty `resourcetype` is a plain resource, not a
+            // collection or principal that might hold calendars.
+            if types.is_empty() {
+                return Ok(DavCollection::NotDav);
             }
             Ok(DavCollection::NotOneCalendar)
         }

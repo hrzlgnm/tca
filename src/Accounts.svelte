@@ -245,6 +245,12 @@
     try {
       await removeSubscription(calendar.id)
       await refresh()
+      // The focused Remove button left with its row: keep the keyboard
+      // in the section instead of on the page.
+      await tick()
+      if (document.activeElement === document.body) {
+        document.getElementById('subscription-url')?.focus()
+      }
     } catch (err) {
       subscriptionErrors[calendar.id] = failure(err).message
     } finally {
@@ -720,7 +726,8 @@
         <p class="error" role="alert">{subscriptionErrors[calendar.id]}</p>
       {/if}
       <div class="row">
-        {#if subscription.lastError}
+        <!-- A Disabled Subscription is not refreshed, so Retry would do nothing. -->
+        {#if subscription.lastError && !calendar.disabled}
           <button
             type="button"
             aria-label={`Retry ${calendar.name}`}

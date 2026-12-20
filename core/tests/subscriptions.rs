@@ -605,6 +605,30 @@ fn a_caldav_home_is_refused_as_more_than_one_calendar() {
     assert!(err.to_string().contains("name one calendar"));
 }
 
+const PLAIN_RESOURCE: &str = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:"><d:response><d:href>/notes.txt</d:href><d:propstat><d:prop>
+<d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status>
+</d:propstat></d:response></d:multistatus>"#;
+
+#[test]
+fn a_plain_webdav_file_is_not_a_calendar_rather_than_many() {
+    let source = Source::start();
+    let (_dir, store) = new_store();
+    source.on("GET", "/notes.txt", reply(200, "text/plain", "hello"));
+    source.on(
+        "PROPFIND",
+        "/notes.txt",
+        reply(207, "application/xml", PLAIN_RESOURCE),
+    );
+    let err = Subscriptions::new()
+        .add(&store, &source.url("/notes.txt"), None, now())
+        .unwrap_err();
+    assert!(
+        matches!(err, SubscriptionError::NotACalendar { .. }),
+        "{err}"
+    );
+}
+
 fn collection(name: &str, ctag: &str) -> String {
     format!(
         r#"<?xml version="1.0"?>
@@ -754,6 +778,26 @@ fn a_gone_caldav_collection_keeps_its_events_and_records_the_error() {
     let view = listed(&store, id);
     assert!(view.subscription.unwrap().last_error.is_some());
     assert!(!view.gone);
+}
+
+#[test]
+fn a_public_caldav_collection_that_starts_refusing_asks_for_a_login() {
+    let source = Source::start();
+    let (_dir, store) = new_store();
+    let base = "/dav/public/team/";
+    source.on(
+        "PROPFIND",
+        base,
+        reply(207, "application/xml", &collection("Team", "c1")),
+    );
+    let subscriptions = Subscriptions::new();
+    let id = subscriptions
+        .add(&store, &source.url(base), None, now())
+        .unwrap()
+        .calendar;
+    source.on("PROPFIND", base, reply(403, "text/plain", "forbidden"));
+    let err = subscriptions.refresh(&store, id, now()).unwrap_err();
+    assert!(matches!(err, SubscriptionError::NeedsLogin { .. }), "{err}");
 }
 
 #[test]

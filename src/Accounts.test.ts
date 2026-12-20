@@ -1514,6 +1514,47 @@ test('Remove asks first, saying the Events go and booked Time entries stay', asy
   await vi.waitFor(() => expect(within(subscriptions()).queryByText('Holidays')).toBeNull())
 })
 
+test('a Disabled Subscription shows its last error but offers no Retry', async () => {
+  serve({
+    list_accounts: () => [],
+    list_calendars: () => [
+      subscribed({
+        disabled: true,
+        subscription: {
+          url: 'https://example.org/holidays.ics',
+          kind: 'feed',
+          lastRefresh: null,
+          lastError: 'example.org could not be refreshed: the server answered 500',
+        },
+      }),
+    ],
+  })
+  render(Accounts)
+  const region = await screen.findByRole('region', { name: 'Subscriptions' })
+  expect((await within(region).findByRole('alert')).textContent).toContain('example.org')
+  expect(within(region).queryByRole('button', { name: 'Retry Holidays' })).toBeNull()
+})
+
+test('removing a Subscription leaves focus on the URL field, not the page', async () => {
+  let calendars = [subscribed()]
+  serve({
+    list_accounts: () => [],
+    list_calendars: () => calendars,
+    remove_subscription: () => {
+      calendars = []
+      return null
+    },
+  })
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  render(Accounts)
+  const region = await screen.findByRole('region', { name: 'Subscriptions' })
+  const remove = await within(region).findByRole('button', { name: 'Remove Holidays' })
+  remove.focus()
+  await fireEvent.click(remove)
+  const url = within(region).getByLabelText(/calendar url/i)
+  await vi.waitFor(() => expect(document.activeElement).toBe(url))
+})
+
 test('focus follows the Subscription form when Check and Subscribe settle', async () => {
   serve({
     list_accounts: () => [],

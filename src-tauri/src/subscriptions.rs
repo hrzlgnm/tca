@@ -95,7 +95,8 @@ pub async fn preview_subscription(
 }
 
 /// Re-checks the URL and saves the Subscription; nothing is saved when the
-/// check fails. Its first refresh follows in the background.
+/// check fails. A feed's Events are stored with it; a CalDAV collection
+/// has none until its first pull, which follows in the background.
 #[tauri::command]
 pub async fn add_subscription(
     app: AppHandle,
