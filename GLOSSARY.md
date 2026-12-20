@@ -49,7 +49,7 @@ A single scheduled thing as stored on the server: either one-off or a Series.
 _Avoid_: Appointment, entry, item
 
 **Event class**:
-An Event's iCalendar `CLASS`: public, private or confidential. A Private Event's card shows a lock and a Confidential one a closed lock with a key, while a Public Event carries no mark; a non-public Event's read-only details show the same mark and name the class, and its editable form sets it like any other field. An absent `CLASS` is public, and a value tca does not know reads as confidential. An indication only: tca never hides a private Event's title or details.
+An Event's iCalendar `CLASS`: public, private or confidential. A Private Event's card shows a lock and a Confidential one a closed lock with a key, while a Public Event carries no mark; a non-public Event's read-only details show the same mark and name the class, and its editable form sets it like any other field. An absent `CLASS` is public, and a value tca does not know reads as confidential. An indication only for display: tca never hides a private Event's title or details. For tracking it is a gate: a non-public Event is never Trackable.
 _Avoid_: Visibility, privacy flag, ACL
 
 **Description**:
@@ -59,6 +59,10 @@ _Avoid_: Notes, details, body
 **Category**:
 A free-text label an Event carries, as the iCalendar CATEGORIES property stores it (`Work`, `Private`, a project name). Event data, written to the server; an Event may have several, and `Work` and `work` are the same Category. Not a Clockodo **Service**, which the glossary also never calls a Category.
 _Avoid_: Tag, label
+
+**Leading Category**:
+The first Category an Event carries, in written order. It decides the Event's Tracking mapping.
+_Avoid_: Primary Category (Primary is a Series' defining component), main Category
 
 **Category colour**:
 A local display preference mapping a Category to a colour: one of the Calendar colour swatches, or any custom opaque hex value picked in Accounts. Never written to the server, and global across Accounts and Calendars, so the same Category looks the same everywhere.
@@ -172,8 +176,16 @@ _Avoid_: Job
 One of the active services in the Time tracker's picker lists the connected login may book, that a **Time entry** is booked against — or, when exactly one is available for the chosen Customer, Project and Subproject, the one preselected for the booking. Lump-sum entries are not Services.
 _Avoid_: Category, activity
 
+**Trackable**:
+An Occurrence tca may book into a Time entry: its Event is public and has a Leading Category. Only a Trackable Occurrence counts as planned time in the lane; an untrackable one is ignored for tracking.
+_Avoid_: Tracked, bookable
+
+**Tracked**:
+An Occurrence covered by cached Time entries, so the week view shows its check mark and `c` opens the covering entry. Derived from time, never stored as a relation.
+_Avoid_: Trackable, booked
+
 **Tracking mapping**:
-The customer, project, service and billable choice remembered for an Event, so tracking it again books the same way.
+The customer, project, service and billable choice remembered for a Leading Category under one Time tracker login, so tracking any Event in that Category books the same way.
 _Avoid_: Assignment, rule, template
 
 **Coffee break**:
