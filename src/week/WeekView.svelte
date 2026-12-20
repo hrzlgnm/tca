@@ -5048,9 +5048,9 @@
    * glance without widening the button or hiding what it books. */
   .book-absence .lock-badge {
     position: absolute;
-    top: -4px;
-    right: -4px;
-    font-size: 0.6em;
+    top: -5px;
+    right: -5px;
+    font-size: 0.8em;
     line-height: 1;
     pointer-events: none;
   }
