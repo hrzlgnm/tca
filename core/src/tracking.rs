@@ -49,8 +49,8 @@ pub struct Booking {
     pub end: String,
     /// The entry's description.
     pub text: String,
-    /// The Display zone (`tzdata` name): day boundaries for the lock
-    /// and single-day checks are the user's days, not UTC's (#126 review).
+    /// The Display zone (`tzdata` name): day boundaries for the edit lock
+    /// and the Absence guard are the user's days, not UTC's (#126 review).
     #[serde(default = "utc_zone")]
     pub zone: String,
 }
