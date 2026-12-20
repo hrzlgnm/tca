@@ -7,8 +7,8 @@
 
 import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
 import { absenceBlocksWork, absenceCovers } from './absence'
-import { trackableClass } from './event-class'
 import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from './layout'
+import { calendarEntry } from './trackable'
 
 /** The lane's share of a day that has Time entries, on its right. */
 export const LANE_SHARE = 0.36
@@ -126,7 +126,7 @@ export function covered(
   clip?: [number, number],
 ): boolean {
   const span = planned(occurrence)
-  if (!span || !trackableClass(occurrence.class)) return false
+  if (!span || !calendarEntry(occurrence).trackable()) return false
   // A range read clips Time entries to itself, so only the part of the
   // Occurrence inside that range can be established from them.
   const start = clip ? Math.max(span[0], clip[0]) : span[0]

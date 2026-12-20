@@ -134,7 +134,8 @@
   import Popover from './Popover.svelte'
   import { parseQuick } from './quick'
   import { startingReminders } from './default-reminder'
-  import { CLASS_LABEL, CLASS_SYMBOL, classMark, trackableClass } from './event-class'
+  import { CLASS_LABEL, CLASS_SYMBOL, classMark } from './event-class'
+  import { calendarEntry } from './trackable'
   import ScopePrompt from './ScopePrompt.svelte'
   import ImportDialog from './ImportDialog.svelte'
   import Spinner from '../Spinner.svelte'
@@ -878,7 +879,7 @@
       // A Calendar that turns Disabled, or an Event that stops being public,
       // takes the tracking offer away: dormant means not shown, and a
       // non-public title must not travel to the Time tracker.
-      if (tracked?.calendarDisabled || (tracked && !trackableClass(tracked.class))) {
+      if (tracked?.calendarDisabled || (tracked && !calendarEntry(tracked).trackable())) {
         tracking = null
       }
     }
@@ -1597,7 +1598,7 @@
     view !== 'calendar' &&
     !!tracker &&
     !tracker.needsLogin &&
-    trackableClass(occurrence.class) &&
+    calendarEntry(occurrence).trackable() &&
     !occurrence.allDay &&
     !isGhost(occurrence) &&
     !isTracked(occurrence) &&

@@ -25,8 +25,3 @@ export const CLASS_SYMBOL: Record<EventClass, string | null> = {
 /** The word a card marks a non-public Event with; null for a public one. */
 export const classMark = (eventClass: EventClass): string | null =>
   eventClass === 'public' ? null : CLASS_LABEL[eventClass]
-
-/** Whether an Event of this class may be tracked: only public ones are,
- * so a Private or Confidential Event is never inferred tracked from a
- * covering Time entry, nor offered for booking. */
-export const trackableClass = (eventClass: EventClass): boolean => eventClass === 'public'
