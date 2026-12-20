@@ -7,6 +7,7 @@ pub mod account;
 pub mod clockodo;
 pub mod contract;
 mod dav;
+mod editing;
 pub mod ical;
 pub mod intent;
 pub mod known_words;
