@@ -5,10 +5,12 @@
 //! #17, #18, #26, #27) against a fake Clockodo on this machine, asserted on
 //! the JSON the UI receives.
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
+mod support;
+
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+
+use support::http::{Handle, Http, Reply};
 
 use jiff::Timestamp;
 use keyring_core::{CredentialStore, mock};
@@ -79,75 +81,36 @@ fn fake_clockodo_gated(
     replies: Vec<(&'static str, &'static str)>,
     pause_at: Option<usize>,
     auto_absences: Option<&'static str>,
-) -> (Url, Receiver<String>, Option<Sender<()>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
+) -> (Url, Receiver<String>, Option<Sender<()>>, Handle) {
     let (sent, received) = channel();
     let (release, wait) = channel();
-    std::thread::spawn(move || {
-        let mut replies = replies.into_iter();
-        let mut index = 0;
-        loop {
-            let Ok((mut conn, _)) = listener.accept() else {
-                return;
-            };
-            let request = read_request(&mut conn);
-            let (status, body) = if request.starts_with("GET /api/v4/absences")
-                && let Some(body) = auto_absences
-            {
-                ("200 OK", body)
-            } else {
-                let Some(next) = replies.next() else {
-                    return;
-                };
-                let _ = sent.send(request);
-                if pause_at == Some(index) {
-                    let _ = wait.recv();
-                }
-                index += 1;
-                next
-            };
-            // A request that never gets an answer: the connection drops.
-            if status == "DROP" {
-                continue;
+    let replies = Mutex::new(replies.into_iter());
+    let wait = Mutex::new(wait);
+    let index = std::sync::atomic::AtomicUsize::new(0);
+    let server = Http::serve_with(move |exchange| {
+        let request = exchange.request().raw().to_owned();
+        let (status, body) = if request.starts_with("GET /api/v4/absences")
+            && let Some(body) = auto_absences
+        {
+            ("200 OK", body)
+        } else {
+            let next = replies.lock().unwrap().next()?;
+            let _ = sent.send(request);
+            let current = index.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if pause_at == Some(current) {
+                let _ = wait.lock().unwrap().recv();
             }
-            let _ = write!(
-                conn,
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
-                body.len()
-            );
+            next
+        };
+        // A request that never gets an answer: the connection drops.
+        if status == "DROP" {
+            return None;
         }
+        let status = status.split_whitespace().next().unwrap().parse().unwrap();
+        Some(Reply::new(status, body).header("Content-Type", "application/json"))
     });
-    (base, received, pause_at.map(|_| release))
-}
-
-/// One whole request: its headers, then as much body as they announce.
-fn read_request(conn: &mut std::net::TcpStream) -> String {
-    let mut raw = Vec::new();
-    let mut buf = [0; 4096];
-    loop {
-        let n = conn.read(&mut buf).unwrap_or(0);
-        if n == 0 {
-            break;
-        }
-        raw.extend_from_slice(&buf[..n]);
-        let text = String::from_utf8_lossy(&raw);
-        if let Some(end) = text.find("\r\n\r\n") {
-            let length = text[..end]
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().ok())?
-                })
-                .unwrap_or(0);
-            if raw.len() >= end + 4 + length {
-                break;
-            }
-        }
-    }
-    String::from_utf8_lossy(&raw).into_owned()
+    let base = Url::parse(&format!("{}api/", server.url())).unwrap();
+    (base, received, pause_at.map(|_| release), server)
 }
 
 /// The request's first line and its JSON body, if any.
@@ -172,6 +135,7 @@ struct Fixture {
     cal: CalendarId,
     requests: Receiver<String>,
     release: Option<Sender<()>>,
+    _server: Handle,
 }
 
 /// A store holding the Standup, the weekly Series and a second Standup,
@@ -229,7 +193,7 @@ fn fixture_with(
             .record_server_copy(cal, href, Some("\"1\""), raw.as_bytes())
             .unwrap();
     }
-    let (base, requests, release) = fake_clockodo_gated(
+    let (base, requests, release, server) = fake_clockodo_gated(
         [vec![("200 OK", me)], replies].concat(),
         pause_at,
         auto_absences,
@@ -248,6 +212,7 @@ fn fixture_with(
         cal,
         requests,
         release,
+        _server: server,
     }
 }
 
@@ -451,43 +416,18 @@ fn a_hidden_customer_still_books() {
 
 #[test]
 fn a_preference_save_cannot_commit_after_reconnecting_as_the_same_login() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
-    let (customer_started, wait_for_customer) = channel();
-    let (release_customer, wait_to_release) = channel();
-    let server = std::thread::spawn(move || {
-        let reply = |conn: &mut std::net::TcpStream, body: &str| {
-            write!(
-                conn,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-        };
-        let (mut initial_login, _) = listener.accept().unwrap();
-        let _ = read_request(&mut initial_login);
-        reply(&mut initial_login, ME);
-
-        let (mut customers, _) = listener.accept().unwrap();
-        let _ = read_request(&mut customers);
-        customer_started.send(()).unwrap();
-        let customer_response = std::thread::spawn(move || {
-            wait_to_release.recv().unwrap();
-            reply(&mut customers, CUSTOMERS);
-        });
-
-        let (mut reconnected_login, _) = listener.accept().unwrap();
-        let _ = read_request(&mut reconnected_login);
-        reply(&mut reconnected_login, ME);
-
-        for body in [PROJECTS, SUBPROJECTS, SERVICES] {
-            let (mut picker, _) = listener.accept().unwrap();
-            let _ = read_request(&mut picker);
-            reply(&mut picker, body);
+    let server = Http::serve_with(|exchange| match exchange.index() {
+        0 | 2 => Some(Reply::json(ME)),
+        1 => {
+            exchange.hold();
+            Some(Reply::json(CUSTOMERS))
         }
-        customer_response.join().unwrap();
+        3 => Some(Reply::json(PROJECTS)),
+        4 => Some(Reply::json(SUBPROJECTS)),
+        5 => Some(Reply::json(SERVICES)),
+        _ => Some(Reply::new(500, "")),
     });
+    let base = Url::parse(&format!("{}api/", server.url())).unwrap();
 
     let dir = tempfile::tempdir().unwrap();
     let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
@@ -500,17 +440,18 @@ fn a_preference_save_cannot_commit_after_reconnecting_as_the_same_login() {
     std::thread::scope(|scope| {
         let saving =
             scope.spawn(|| tracking::set_customer_project_default(&tracker, &store, 1, Some(10)));
-        wait_for_customer.recv().unwrap();
+        server
+            .arrival_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
         tracker.disconnect(&store).unwrap();
         tracker
             .connect(&store, "ada@example.org", "secret-key")
             .unwrap();
-        release_customer.send(()).unwrap();
+        server.release();
         let error = saving.join().unwrap().unwrap_err();
         assert_eq!(error.kind, ErrorKind::Validation);
         assert!(error.message.contains("reconnected"));
     });
-    server.join().unwrap();
     assert!(
         tracking::customer_booking_preferences(&store)
             .unwrap()
@@ -1983,54 +1924,21 @@ fn a_warmup_replaced_mid_fetch_answers_for_the_new_login_not_the_old() {
     const OTHER_CUSTOMERS: &str = r#"{"paging":{"items_per_page":5000,"current_page":1,"count_pages":1,"count_items":1},
 "data":[{"id":9,"name":"Initech","active":true,"billable_default":true,"service_assignments":[]}]}"#;
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
-    let (customer_started, wait_for_customer) = channel();
-    let (release_customer, wait_to_release) = channel();
-    let (seen, requests) = channel::<String>();
-    let server = std::thread::spawn(move || {
-        let reply = |conn: &mut std::net::TcpStream, body: &str| {
-            write!(
-                conn,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-        };
-        let (mut initial_login, _) = listener.accept().unwrap();
-        seen.send(read_request(&mut initial_login)).unwrap();
-        reply(&mut initial_login, ME);
-
-        let (mut customers, _) = listener.accept().unwrap();
-        seen.send(read_request(&mut customers)).unwrap();
-        customer_started.send(()).unwrap();
-        let customer_response = std::thread::spawn(move || {
-            wait_to_release.recv().unwrap();
-            reply(&mut customers, CUSTOMERS);
-        });
-
-        let (mut reconnected_login, _) = listener.accept().unwrap();
-        seen.send(read_request(&mut reconnected_login)).unwrap();
-        reply(&mut reconnected_login, ME_OTHER);
-
-        // The replaced warm-up's remaining lists, then the new login's
-        // own round, its customers naming Initech.
-        for body in [
-            PROJECTS,
-            SUBPROJECTS,
-            SERVICES,
-            OTHER_CUSTOMERS,
-            PROJECTS,
-            SUBPROJECTS,
-            SERVICES,
-        ] {
-            let (mut picker, _) = listener.accept().unwrap();
-            seen.send(read_request(&mut picker)).unwrap();
-            reply(&mut picker, body);
+    let server = Http::serve_with(|exchange| match exchange.index() {
+        0 => Some(Reply::json(ME)),
+        1 => {
+            exchange.hold();
+            Some(Reply::json(CUSTOMERS))
         }
-        customer_response.join().unwrap();
+        2 => Some(Reply::json(ME_OTHER)),
+        3 | 7 => Some(Reply::json(PROJECTS)),
+        4 | 8 => Some(Reply::json(SUBPROJECTS)),
+        5 | 9 => Some(Reply::json(SERVICES)),
+        6 => Some(Reply::json(OTHER_CUSTOMERS)),
+        _ => Some(Reply::new(500, "")),
     });
+    let base = Url::parse(&format!("{}api/", server.url())).unwrap();
+    let requests = server.raw_requests();
 
     let dir = tempfile::tempdir().unwrap();
     let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
@@ -2042,15 +1950,16 @@ fn a_warmup_replaced_mid_fetch_answers_for_the_new_login_not_the_old() {
 
     std::thread::scope(|scope| {
         let warming = scope.spawn(|| tracker.prefetch_pickers(&store));
-        wait_for_customer.recv().unwrap();
+        server
+            .arrival_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
         tracker.disconnect(&store).unwrap();
         tracker
             .connect(&store, "grace@example.org", "other-key")
             .unwrap();
-        release_customer.send(()).unwrap();
+        server.release();
         warming.join().unwrap().unwrap();
     });
-    server.join().unwrap();
 
     // By the time the warm-up returned it had fetched the new login's
     // lists itself: the replaced login's four lists, then its own four.
@@ -2087,44 +1996,20 @@ fn a_refused_replaced_login_does_not_report_needs_login_for_the_new_one() {
     const OTHER_CUSTOMERS: &str = r#"{"paging":{"items_per_page":5000,"current_page":1,"count_pages":1,"count_items":1},
 "data":[{"id":9,"name":"Initech","active":true,"billable_default":true,"service_assignments":[]}]}"#;
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = Url::parse(&format!("http://{}/api/", listener.local_addr().unwrap())).unwrap();
-    let (customer_started, wait_for_customer) = channel();
-    let (release_customer, wait_to_release) = channel();
-    let server = std::thread::spawn(move || {
-        let reply = |conn: &mut std::net::TcpStream, status: &str, body: &str| {
-            write!(
-                conn,
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-        };
-        let (mut initial_login, _) = listener.accept().unwrap();
-        let _ = read_request(&mut initial_login);
-        reply(&mut initial_login, "200 OK", ME);
-
-        let (mut customers, _) = listener.accept().unwrap();
-        let _ = read_request(&mut customers);
-        customer_started.send(()).unwrap();
-        let customer_response = std::thread::spawn(move || {
-            wait_to_release.recv().unwrap();
-            // The old login's key is gone: Clockodo refuses it.
-            reply(&mut customers, "401 Unauthorized", "{}");
-        });
-
-        let (mut reconnected_login, _) = listener.accept().unwrap();
-        let _ = read_request(&mut reconnected_login);
-        reply(&mut reconnected_login, "200 OK", ME_OTHER);
-
-        for body in [OTHER_CUSTOMERS, PROJECTS, SUBPROJECTS, SERVICES] {
-            let (mut picker, _) = listener.accept().unwrap();
-            let _ = read_request(&mut picker);
-            reply(&mut picker, "200 OK", body);
+    let server = Http::serve_with(|exchange| match exchange.index() {
+        0 => Some(Reply::json(ME)),
+        1 => {
+            exchange.hold();
+            Some(Reply::new(401, "{}").header("Content-Type", "application/json"))
         }
-        customer_response.join().unwrap();
+        2 => Some(Reply::json(ME_OTHER)),
+        3 => Some(Reply::json(OTHER_CUSTOMERS)),
+        4 => Some(Reply::json(PROJECTS)),
+        5 => Some(Reply::json(SUBPROJECTS)),
+        6 => Some(Reply::json(SERVICES)),
+        _ => Some(Reply::new(500, "")),
     });
+    let base = Url::parse(&format!("{}api/", server.url())).unwrap();
 
     let dir = tempfile::tempdir().unwrap();
     let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
@@ -2136,12 +2021,14 @@ fn a_refused_replaced_login_does_not_report_needs_login_for_the_new_one() {
 
     std::thread::scope(|scope| {
         let dialog = scope.spawn(|| tracking::pickers(&tracker, &store));
-        wait_for_customer.recv().unwrap();
+        server
+            .arrival_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
         tracker.disconnect(&store).unwrap();
         tracker
             .connect(&store, "grace@example.org", "other-key")
             .unwrap();
-        release_customer.send(()).unwrap();
+        server.release();
 
         let listed = dialog.join().unwrap().unwrap();
         assert_eq!(
@@ -2153,7 +2040,6 @@ fn a_refused_replaced_login_does_not_report_needs_login_for_the_new_one() {
             ["Initech"]
         );
     });
-    server.join().unwrap();
 }
 
 #[test]

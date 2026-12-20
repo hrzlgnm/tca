@@ -4,11 +4,9 @@
 //! The spelling client talks to the configured model server directly, never
 //! through a proxy the environment names (which would see the field's text).
 
-use std::{
-    io::{Read, Write},
-    net::TcpListener,
-    thread,
-};
+mod support;
+
+use support::http::{Http, Route};
 
 #[test]
 fn an_environment_proxy_is_not_used() {
@@ -25,21 +23,11 @@ fn an_environment_proxy_is_not_used() {
         std::env::set_var("NO_PROXY", "");
         std::env::set_var("no_proxy", "");
     }
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = server.local_addr().unwrap();
-    thread::spawn(move || {
-        let (mut stream, _) = server.accept().unwrap();
-        let mut buffer = [0_u8; 4096];
-        let _ = stream.read(&mut buffer);
-        let body = "{\"content\": \"\"}";
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(response.as_bytes()).unwrap();
-    });
-    let config = tca_core::spell::Config::new(format!("http://{address}"), "m");
+    let server = Http::serve([
+        Route::new("POST", "/completion", 200, "{\"content\": \"\"}")
+            .header("Content-Type", "application/json"),
+    ]);
+    let config = tca_core::spell::Config::new(server.url().trim_end_matches('/').to_owned(), "m");
     assert_eq!(
         tca_core::spell::check(&config, "Das Haus"),
         Some(Vec::new())
