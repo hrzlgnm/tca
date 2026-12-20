@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { expect, test } from 'vitest'
+import { afterEach, expect, test } from 'vitest'
 import {
   checkText,
   mergeSuggestions,
@@ -10,6 +10,12 @@ import {
   spanIsSkipped,
   suggestFor,
 } from './check'
+import { clearKnownWords, forgetKnownWords, rememberKnownWord } from './known'
+
+afterEach(() => {
+  clearKnownWords()
+  forgetKnownWords()
+})
 
 const flagged = (text: string) => checkText(text).map((misspelling) => misspelling.word)
 
@@ -46,6 +52,43 @@ test('identifiers, URLs, addresses, times, dates and numbers are left alone', ()
 test('hyphenated words are checked part by part', () => {
   expect(flagged('well-known')).toEqual([])
   expect(flagged('qwertzuiop-known')).toEqual(['qwertzuiop'])
+})
+
+test('a Known word is never flagged, whatever its casing', () => {
+  // In neither bundled dictionary before the user declares it real.
+  expect(flagged('Qwertzuiop')).toEqual(['Qwertzuiop'])
+  rememberKnownWord('Qwertzuiop')
+  expect(flagged('Qwertzuiop qwertzuiop QWERTZUIOP')).toEqual([])
+  // A word not in the set keeps being flagged exactly as before.
+  expect(flagged('Qwertzuiop asdfghjkl')).toEqual(['asdfghjkl'])
+})
+
+test('a Known hyphenated compound suppresses the whole token', () => {
+  expect(flagged('Qwertzuiop-Asdfghjkl')).toEqual(['Qwertzuiop', 'Asdfghjkl'])
+  rememberKnownWord('Qwertzuiop-Asdfghjkl')
+  expect(flagged('Qwertzuiop-Asdfghjkl')).toEqual([])
+  // A whole compound is not a lesson about its parts.
+  expect(flagged('Qwertzuiop')).toEqual(['Qwertzuiop'])
+})
+
+test('a Known compound ending in a combining mark still matches', () => {
+  rememberKnownWord('Qwertzuiop-Bü')
+  // The last letter is decomposed (u + combining diaeresis): it must not be
+  // trimmed away before NFC normalization.
+  expect(flagged('Qwertzuiop-Bu\u0308')).toEqual([])
+})
+
+test('a known hyphen part is left alone while the rest is still checked', () => {
+  rememberKnownWord('Qwertzuiop')
+  expect(flagged('Qwertzuiop-known')).toEqual([])
+  expect(flagged('Qwertzuiop-asdfghjkl')).toEqual(['asdfghjkl'])
+})
+
+test('Known words are never offered as suggestions', () => {
+  const offered = suggestFor('recieve')
+  expect(offered.length).toBeGreaterThan(0)
+  rememberKnownWord(offered[0])
+  expect(suggestFor('recieve')).not.toContain(offered[0])
 })
 
 test('a model span over an identifier is skipped like a dictionary token', () => {

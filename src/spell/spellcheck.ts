@@ -20,6 +20,7 @@ import {
   spanIsSkipped,
   suggestFor,
 } from './check'
+import { isKnownWord, onKnownWordsChange, rememberKnownWord } from './known'
 
 interface Flag {
   /** Character (code point) indices, like the core's. */
@@ -115,7 +116,17 @@ function ensureStyles(): void {
   document.head.append(style)
 }
 
-/** The core's suggestion spans, as flags over the current text. */
+/** Whether a span is already Known: the whole span, or every hyphen-separated
+ * part of it (checking compares hyphenated text part by part). */
+function spanIsKnown(word: string): boolean {
+  if (isKnownWord(word)) return true
+  const parts = word.split('-').filter((part) => part.trim())
+  return parts.length > 1 && parts.every((part) => isKnownWord(part))
+}
+
+/** The core's suggestion spans, as flags over the current text. Known spans
+ * are kept here and filtered when consumed (`flags()`), so Clear can bring
+ * the model's answer back without another check. */
 function toFlags(text: string, suggestions: SpellingSuggestion[]): Flag[] {
   return suggestions
     .filter((suggestion) => !spanIsSkipped(text, suggestion.start, suggestion.end))
@@ -181,7 +192,10 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
 
   const flags = (): Flag[] => {
     const dictionary = checkText(input.value)
-    const shown = fromModel === null ? dictionary : mergeFlags(fromModel, dictionary)
+    // The model's answer is cached per text, but a Known word may have been
+    // added since it arrived: re-check membership now, not only on arrival.
+    const model = fromModel?.filter((flag) => !spanIsKnown(flag.word)) ?? null
+    const shown = model === null ? dictionary : mergeFlags(model, dictionary)
     return shown.filter((flag) => !dismissed.has(flag.word.toLocaleLowerCase()))
   }
 
@@ -361,6 +375,9 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     // Dictionary suggestions are computed here, when the word is opened,
     // never on every keystroke.
     flag.suggestions ??= suggestFor(flag.word)
+    // Known words are suppressions only, never offered as replacements,
+    // whichever source proposed them.
+    flag.suggestions = flag.suggestions.filter((suggestion) => !isKnownWord(suggestion))
     opened = flag
     active = 0
     renderMenu()
@@ -369,7 +386,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   function choose(index: number): void {
     if (!opened) return
     if (index >= (opened.suggestions ?? []).length) {
-      dismiss(opened)
+      ignore(opened)
       return
     }
     const replacement = (opened.suggestions ?? [])[index]
@@ -382,8 +399,20 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     input.focus()
   }
 
+  /** Closes the menu for this field only: Escape is a dismissal, not a
+   * decision about the word, so it lasts as long as the attachment. */
   function dismiss(flag: Flag): void {
     dismissed.add(flag.word.toLocaleLowerCase())
+    close()
+    render()
+  }
+
+  /** The menu's Ignore: a decision about the word, so it joins the one Known
+   * words set and stays ignored in every field and after a restart. The whole
+   * span is stored; checking matches a whole hyphenated token first, so its
+   * parts are covered too, and the cached model answer stays intact. */
+  function ignore(flag: Flag): void {
+    rememberKnownWord(flag.word)
     close()
     render()
   }
@@ -540,6 +569,16 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
 
   styleMirror()
   render()
+  // A Known word added or cleared anywhere (Ignore, settings) re-checks this
+  // field at once, instead of waiting for its next keystroke.
+  const stopKnownWords = onKnownWordsChange(() => {
+    if (destroyed) return
+    // The open menu's options were filtered when it opened: a change can
+    // make the opened word or one of its suggestions Known, so close it
+    // rather than let a stale option be chosen.
+    close()
+    render()
+  })
   input.addEventListener('input', onInput)
   input.addEventListener('scroll', onScroll)
   input.addEventListener('click', onClick)
@@ -549,6 +588,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
 
   return () => {
     destroyed = true
+    stopKnownWords()
     input.removeEventListener('input', onInput)
     input.removeEventListener('scroll', onScroll)
     input.removeEventListener('click', onClick)

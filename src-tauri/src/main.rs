@@ -194,6 +194,7 @@ fn main() {
             reminders::dismiss_reminder,
             spell::check_spelling,
             spell::spell_model_enabled,
+            spell::import_known_words,
             autostart::get_autostart,
             autostart::set_autostart,
             import::preview_ics_import,

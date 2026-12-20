@@ -9,6 +9,7 @@ pub mod contract;
 mod dav;
 pub mod ical;
 pub mod intent;
+pub mod known_words;
 pub mod pending;
 pub mod spell;
 pub mod store;

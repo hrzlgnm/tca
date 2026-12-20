@@ -1568,6 +1568,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hocon-parser"
+version = "1.14.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4bcbedca8d331f141d35bc276aac5e9c1a15e49bc124c269c3d71908e1cc0c43"
+dependencies = [
+ "indexmap 2.15.0",
+]
+
+[[package]]
 name = "html5ever"
 version = "0.40.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4218,6 +4227,7 @@ dependencies = [
 name = "tca-core"
 version = "0.1.0"
 dependencies = [
+ "hocon-parser",
  "ical-rs",
  "jiff",
  "keyring-core",
