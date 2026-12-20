@@ -17,10 +17,7 @@ use crate::{
         ABSENCE_TYPES, NewAbsence, NewEntry, Pickers, TimeTracker, TrackerError,
         absence_blocks_work, absence_type_label, allows_sick_note, is_hour_based,
     },
-    contract::{
-        self, AbsenceView, ApiError, ErrorKind, OccurrenceId, TimeEntrySnapshot, TimeEntryView,
-    },
-    ical::{EventClass, EventResource},
+    contract::{self, AbsenceView, ApiError, ErrorKind, TimeEntrySnapshot, TimeEntryView},
     store::{
         Store, StoredAbsence, StoredCustomerBookingPreference, StoredMapping, StoredTimeEntry,
     },
@@ -38,13 +35,14 @@ pub struct Choice {
     pub billable: bool,
 }
 
-/// One booking from the tracking dialog. Without an Occurrence (#126)
-/// it is a manual Time entry: same fields, no Tracking mapping read or
-/// written.
+/// One booking from the tracking dialog. Without a Category (#126) it is
+/// a manual Time entry: same fields, no Tracking mapping read or written.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Booking {
-    pub occurrence_id: Option<OccurrenceId>,
+    /// The Leading Category of the Event booked from, which the week view
+    /// alone judges Trackable (ADR 0020); none for a manual booking.
+    pub category: Option<String>,
     pub choice: Choice,
     /// RFC 3339 instants; the Event's own times unless edited.
     pub start: String,
@@ -385,54 +383,23 @@ fn ensure_same_tracker(
     Ok(())
 }
 
-/// Whether the Occurrence `id` names is Trackable (ADR 0020), and if so
-/// its Leading Category: the first of its effective Categories, when its
-/// effective class is public. `Err` says why it is not Trackable.
-fn trackable_category(event: &EventResource, id: &OccurrenceId) -> Result<String, &'static str> {
-    // An identity the Series cannot map is read as given, never as the
-    // primary component, so an Override's class and Categories still apply.
-    let written = id
-        .recurrence_id
-        .as_deref()
-        .map(|identity| {
-            event
-                .written_recurrence_id(identity)
-                .unwrap_or_else(|| identity.to_owned())
-        })
-        .unwrap_or_default();
-    if event.class(&written) != EventClass::Public {
-        return Err("only public Events can be tracked");
-    }
-    event
-        .categories(&written)
-        .into_iter()
-        .next()
-        .ok_or("only Events with a Category can be tracked")
-}
-
 /// The Tracking mapping to pre-fill the dialog with: the connected
-/// login's for the Occurrence's Leading Category. None for an Occurrence
-/// that is not Trackable, or while nothing is connected.
-pub fn suggestion(store: &Store, id: &OccurrenceId) -> Result<Option<Suggestion>, ApiError> {
-    let local = contract::find_event(store, id)?;
-    let Ok(category) = trackable_category(&local.event, id) else {
-        return Ok(None);
-    };
-    Ok(store
-        .tracking_mapping(&category)?
-        .map(|mapping| Suggestion {
-            choice: Choice {
-                customer_id: mapping.customer_id,
-                project_id: mapping.project_id,
-                subproject_id: mapping.subproject_id,
-                service_id: mapping.service_id,
-                billable: mapping.billable,
-            },
-            customer: mapping.customer,
-            project: mapping.project,
-            subproject: mapping.subproject,
-            service: mapping.service,
-        }))
+/// login's for an Event's Leading Category; none while nothing is
+/// connected.
+pub fn suggestion(store: &Store, category: &str) -> Result<Option<Suggestion>, ApiError> {
+    Ok(store.tracking_mapping(category)?.map(|mapping| Suggestion {
+        choice: Choice {
+            customer_id: mapping.customer_id,
+            project_id: mapping.project_id,
+            subproject_id: mapping.subproject_id,
+            service_id: mapping.service_id,
+            billable: mapping.billable,
+        },
+        customer: mapping.customer,
+        project: mapping.project,
+        subproject: mapping.subproject,
+        service: mapping.service,
+    }))
 }
 
 /// The Choice of the most recent successful booking — manual or from an
@@ -448,8 +415,8 @@ pub fn last_used_choice(store: &Store) -> Result<Option<Choice>, ApiError> {
     }))
 }
 
-/// Books one Time entry, once: from an Occurrence, or manually without
-/// one (#126). A span already covered by cached Time entries is refused
+/// Books one Time entry, once: from an Event, or manually without one
+/// (#126). A span already covered by cached Time entries is refused
 /// (`doubleBooking`), and so is a choice Clockodo no longer offers
 /// (`staleMapping`). On success the entry joins the lane; from an Event
 /// the choice becomes its Tracking mapping, while a manual entry writes
@@ -461,41 +428,29 @@ pub fn book(
 ) -> Result<Booked, ApiError> {
     let _one_at_a_time = lock(&tracker.refreshing);
     let (since, until) = span_of(&booking.start, &booking.end)?;
-    // An Event holds the booking together: the double-booking guard and
-    // the Tracking mapping's Category. Without one (#126) neither applies.
-    let category = match &booking.occurrence_id {
-        Some(id) => {
-            let store = lock(store);
-            let local = contract::find_event(&store, id)?;
-            // Only a Trackable Event may be booked: its text and mapping
-            // travel to the Time tracker, so the rule is rechecked here, not
-            // only in the popover that offered it.
-            let category = trackable_category(&local.event, id).map_err(ApiError::validation)?;
-            // Read once, here: a CalDAV refresh can change the class or
-            // Categories while the Clockodo call runs (the sync path does not
-            // take `refreshing`), so this narrows the window without closing
-            // it.
-            let overlapping =
-                store.time_entries_overlapping(since.as_second(), until.as_second())?;
-            if covered(&overlapping, since.as_second(), until.as_second()) {
-                return Err(ApiError::new(
-                    ErrorKind::DoubleBooking,
-                    format!(
-                        "{} is already tracked",
-                        span_text(since, until, &booking.zone)
-                    ),
-                ));
-            }
-            Some(category)
+    // An Event booking, told by its Category, holds the double-booking
+    // guard and the Tracking mapping. A manual one (#126) has neither.
+    let category = booking.category.as_deref().map(str::trim);
+    if category == Some("") {
+        return Err(ApiError::validation("the Category must not be empty"));
+    }
+    if category.is_some() {
+        let overlapping =
+            lock(store).time_entries_overlapping(since.as_second(), until.as_second())?;
+        if covered(&overlapping, since.as_second(), until.as_second()) {
+            return Err(ApiError::new(
+                ErrorKind::DoubleBooking,
+                format!(
+                    "{} is already tracked",
+                    span_text(since, until, &booking.zone)
+                ),
+            ));
         }
-        None => None,
-    };
+    }
     // A manual Time entry is single-day: never created into a span of
     // a day or more (#126). An Event's own overnight span books as it
     // always has.
-    if booking.occurrence_id.is_none()
-        && spans_days(since.as_second(), until.as_second(), &booking.zone)
-    {
+    if category.is_none() && spans_days(since.as_second(), until.as_second(), &booking.zone) {
         return Err(ApiError::validation(
             "a Time entry cannot span more than a day",
         ));
@@ -503,7 +458,7 @@ pub fn book(
     // A manual Time entry is single-day: never created into a span of
     // a day or more (#126 review). An Event's overnight span books as
     // it always has.
-    if booking.occurrence_id.is_none() && (until - since).as_secs() >= 86_400 {
+    if category.is_none() && (until - since).as_secs() >= 86_400 {
         return Err(ApiError::validation(
             "a Time entry cannot span more than a day",
         ));
@@ -576,7 +531,7 @@ pub fn book(
                  check its Time entries in Clockodo",
             ));
         }
-        store.record_booking(&entry, category.as_deref(), &mapping)
+        store.record_booking(&entry, category, &mapping)
     };
     if recorded.is_err() {
         // Reconnected meanwhile: adopt and the retry would run under
@@ -609,7 +564,7 @@ pub fn book(
             return Err(switched());
         }
         store
-            .record_booking(&entry, category.as_deref(), &mapping)
+            .record_booking(&entry, category, &mapping)
             .map_err(|_| {
                 ApiError::new(
                     ErrorKind::BookingUncertain,

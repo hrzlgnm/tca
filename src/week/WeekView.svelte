@@ -2708,7 +2708,7 @@
           serviceId: choice.serviceId,
         })
         const result = await bookTracking({
-          occurrenceId: null,
+          category: null,
           choice,
           start: span.start,
           end: span.end,

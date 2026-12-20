@@ -13,9 +13,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
 use tca_core::{
     clockodo::{Pickers, Refresh, TrackerError},
-    contract::{
-        self, AbsenceView, ApiError, ErrorKind, OccurrenceId, TimeCustomerColorView, events,
-    },
+    contract::{self, AbsenceView, ApiError, ErrorKind, TimeCustomerColorView, events},
     store::StoredTimeTracker,
     tracking::{
         self, AbsenceBooking, Booked, Booking, Choice, CustomerBookingPreference, EntryEdit,
@@ -395,18 +393,18 @@ pub async fn set_time_customer_color(
     Ok(())
 }
 
-/// The connected login's Tracking mapping for an Occurrence's Leading
-/// Category; none when the Occurrence is not Trackable (ADR 0020).
+/// The connected login's Tracking mapping for an Event's Leading
+/// Category (ADR 0020).
 #[tauri::command]
 pub async fn get_tracking_suggestion(
     app: AppHandle,
     accounts: Shared<'_>,
-    occurrence_id: OccurrenceId,
+    category: String,
 ) -> Result<Option<Suggestion>, ApiError> {
     tracking(&app, &accounts, move |a| {
         tracking::suggestion(
             &store_of(a)?.lock().unwrap_or_else(|p| p.into_inner()),
-            &occurrence_id,
+            &category,
         )
     })
     .await

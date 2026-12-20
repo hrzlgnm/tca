@@ -107,6 +107,9 @@
 
   // Read once: the dialog is remounted for each booking ({#key}).
   const occurrence = untrack(() => (target.kind === 'event' ? target.occurrence : null))
+  /** The Leading Category the mapping is read and written under; the
+   * week view only opens the dialog on a Trackable Event (ADR 0020). */
+  const category = occurrence ? leadingCategory(occurrence) : null
   const manualSpan = untrack(() => (target.kind === 'manual' ? target.span : null))
   const entryTarget = untrack(() => (target.kind === 'entry' ? target : null))
   /** The entry's own booked choice: the editor pre-fills from the
@@ -435,8 +438,8 @@
   function readChoices() {
     if (entryChoice) offerSeed(entryChoice)
     readLists()
-    if (occurrence) {
-      void getTrackingSuggestion(occurrence.id)
+    if (category) {
+      void getTrackingSuggestion(category)
         .then((suggested) => {
           suggestion = suggested
           if (suggested) offerSeed(suggested.choice)
@@ -663,7 +666,7 @@
     !userPicked && !!(suggestion ?? lastUsed ?? entryChoice) && !changing,
   )
   /** Where a suggestion came from: the Event's Leading Category. */
-  const mappingNote = `Mapping from Category ${occurrence ? leadingCategory(occurrence) : ''}`
+  const mappingNote = `Mapping from Category ${category}`
   /** The confirm line's note under the choice: why this service, if the
    * suggestion or last-used choice named a different one. */
   const confirmNote = $derived.by(() => {
@@ -950,7 +953,7 @@
       } else {
         onbooked(
           await bookTracking({
-            occurrenceId: occurrence?.id ?? null,
+            category,
             choice,
             start: times.start,
             end: times.end,

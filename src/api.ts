@@ -194,8 +194,9 @@ export interface Suggestion {
 }
 
 export interface Booking {
-  /** Null for a manual Time entry booked without an Event (#126). */
-  occurrenceId: OccurrenceId | null
+  /** The Leading Category of the Trackable Event booked from (ADR 0020);
+   * null for a manual Time entry booked without an Event (#126). */
+  category: string | null
   choice: Choice
   /** RFC 3339 instants. */
   start: string
@@ -214,8 +215,8 @@ export interface Booked {
 export const getClockodoPickers = () => invoke<Pickers>('get_clockodo_pickers')
 /** The customer list for a new booking, excluding Customers hidden from it locally. */
 export const getClockodoBookingPickers = () => invoke<Pickers>('get_clockodo_booking_pickers')
-export const getTrackingSuggestion = (occurrenceId: OccurrenceId) =>
-  invoke<Suggestion | null>('get_tracking_suggestion', { occurrenceId })
+export const getTrackingSuggestion = (category: string) =>
+  invoke<Suggestion | null>('get_tracking_suggestion', { category })
 /** The most recent successful booking's choice (#126); null before the first. */
 export const getLastUsedChoice = () => invoke<Choice | null>('get_last_used_choice')
 /** Books once; `timeEntriesChanged` follows. */

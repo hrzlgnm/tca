@@ -208,6 +208,8 @@ function serve(served: Served) {
           }
         }
         case 'get_tracking_suggestion':
+          // The dialog asks by the Event's Leading Category (ADR 0020).
+          expect(args).toEqual({ category: 'Work' })
           return served.suggestionGate
             ? served.suggestionGate.then(() => served.suggestion ?? null)
             : (served.suggestion ?? null)
@@ -344,7 +346,6 @@ const booked = {
     subprojectId: null,
     serviceId: 5,
   },
-  occurrenceId: { calendarId: 1, uid: 'Planning', recurrenceId: null },
 }
 
 test('an Event end picked at its start books a quarter hour, not a whole day (#207)', async () => {
@@ -416,7 +417,7 @@ test('c on a selected Event books it through the stepper and reports what Clocko
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
-    occurrenceId: planning.id,
+    category: 'Work',
     choice: { customerId: 1, projectId: null, serviceId: 5 },
     start: '2026-12-14T10:00:00Z',
     end: '2026-12-14T11:00:00Z',
@@ -951,7 +952,7 @@ test('b books a Time entry without an Event, pre-filled from the last-used choic
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
-    occurrenceId: null,
+    category: null,
     choice: lastUsed,
     start: '2026-12-16T10:30:00Z',
     end: '2026-12-16T11:30:00Z',
@@ -1391,7 +1392,7 @@ test('a plain click in the empty lane opens a one-hour Time entry from the click
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
-    occurrenceId: null,
+    category: null,
     start: '2026-12-14T12:00:00Z',
     end: '2026-12-14T13:00:00Z',
     text: '',
@@ -1422,7 +1423,7 @@ test('dragging in the empty lane opens a Time entry spanning the drag (#126)', a
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
-    occurrenceId: null,
+    category: null,
     start: '2026-12-14T12:00:00Z',
     end: '2026-12-14T14:00:00Z',
   })
@@ -1769,7 +1770,7 @@ test('Ctrl+dragging a lane entry copies it on drop, unlinked (#126)', async () =
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
-    occurrenceId: null,
+    category: null,
     start: '2026-12-14T11:30:00Z',
     end: '2026-12-14T12:30:00Z',
     text: 'Mockups',
@@ -1812,7 +1813,7 @@ test('Ctrl+Shift+drop lets you edit a copied Time entry description before booki
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
-    occurrenceId: null,
+    category: null,
     start: '2026-12-14T11:30:00Z',
     end: '2026-12-14T12:30:00Z',
     text: 'Reviewed mockups',
@@ -2236,7 +2237,7 @@ test('editing a 23:30 manual span times stays on the same day (#126 review)', as
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
   expect(args.booking).toMatchObject({
-    occurrenceId: null,
+    category: null,
     start: '2026-12-16T09:00:00Z',
     end: '2026-12-16T10:00:00Z',
   })

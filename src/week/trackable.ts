@@ -3,8 +3,8 @@
 
 // The Trackable rule (ADR 0020) and the booking text an Event seeds. One
 // predicate serves the track action, the tracked marker, the untracked
-// hatch and the day totals, so they cannot drift apart; the core enforces
-// the same rule when it suggests or books.
+// hatch and the day totals, so they cannot drift apart. The rule lives
+// here alone: the core books whatever Category the dialog sends.
 
 import type { OccurrenceView } from '../api'
 
