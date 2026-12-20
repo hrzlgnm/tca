@@ -884,7 +884,11 @@
       // Trackable, takes the tracking offer away: dormant means not shown,
       // and a non-public title must not travel to the Time tracker.
       if (tracked?.calendarDisabled || (tracked && !calendarEntry(tracked).trackable())) {
+        // The dialog unmounts under the keyboard: keep its user on a
+        // control that remains, as a view switch does.
+        const focused = document.activeElement as HTMLElement | null
         tracking = null
+        void keepFocus(focused)
       }
     }
   }

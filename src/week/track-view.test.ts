@@ -2665,6 +2665,28 @@ test('booking from an Event seeds its text from Summary and Description (ADR 002
   )
 })
 
+test('a booking dialog closed by a refresh hands focus to the view switch', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  const occurrences = [planning]
+  serve({ tracker: ada, occurrences })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'c' })
+  const dialog = await screen.findByRole('dialog', { name: /Track “Planning”/ })
+  await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
+
+  occurrences.splice(0, 1, { ...planning, class: 'private' })
+  await emit('timeEntriesChanged', null)
+
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: /Track “Planning”/ })).toBeNull())
+  const modes = screen.getByRole('group', { name: 'Week view' })
+  await waitFor(() =>
+    expect(document.activeElement).toBe(within(modes).getByRole('button', { pressed: true })),
+  )
+})
+
 test('an open Event that turns private loses its marker on refresh', async () => {
   const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
   const occurrences = [planning]
