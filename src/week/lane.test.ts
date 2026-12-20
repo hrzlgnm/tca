@@ -309,6 +309,18 @@ test('several entries covering the start answer the same one in any order', () =
   expect(coveringEntry(span, [narrow, wide])).toBe(answer)
 })
 
+test('coverage is judged only inside the range the entries were clipped to', () => {
+  // A range read clips an entry at its edge: the Event keeps its full span.
+  const clipped = entry('2026-12-14T00:00:00Z', '2026-12-14T00:30:00Z', { clipped: true })
+  const overnight = event('2026-12-13T23:30:00Z', '2026-12-14T00:30:00Z')
+  expect(coveringEntry(overnight, [clipped])).toBeNull()
+  const week: [number, number] = [
+    Date.parse('2026-12-14T00:00:00Z'),
+    Date.parse('2026-12-21T00:00:00Z'),
+  ]
+  expect(coveringEntry(overnight, [clipped], week)).toBe(clipped.id)
+})
+
 test('a non-public Occurrence is never covered', () => {
   const covered = entry('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z')
   const span = ['2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z'] as const

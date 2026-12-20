@@ -389,10 +389,10 @@
       )
     }),
   )
-  const shownTimeEntries = $derived([
-    ...timeEntries.filter((entry) => !deletingEntries.has(entry.id)),
-    ...pendingProjections,
-  ])
+  /** Confirmed entries still in the lane: no pending projection, no entry
+   * whose deletion has started. The tracked marker reads only these. */
+  const confirmedEntries = $derived(timeEntries.filter((entry) => !deletingEntries.has(entry.id)))
+  const shownTimeEntries = $derived([...confirmedEntries, ...pendingProjections])
   /** Entries for offers and advisories (#241 review): a deletion still in
    * flight keeps covering its span, so replacement work is offered only
    * from confirmed absence. */
@@ -847,7 +847,8 @@
         closePopover()
       } else if (
         now &&
-        (now.isInvitation !== open.isInvitation ||
+        (now.class !== open.class ||
+          now.isInvitation !== open.isInvitation ||
           now.readOnly !== open.readOnly ||
           now.calendarReadOnly !== open.calendarReadOnly)
       ) {
@@ -855,6 +856,7 @@
           ...current,
           occurrence: {
             ...open,
+            class: now.class,
             isInvitation: now.isInvitation,
             readOnly: now.readOnly,
             calendarReadOnly: now.calendarReadOnly,
@@ -866,7 +868,12 @@
     const trackedTarget = tracking?.target
     if (trackedTarget?.kind === 'event') {
       const tracked = fresh.find((one) => key(one) === key(trackedTarget.occurrence))
-      if (tracked?.calendarDisabled) tracking = null
+      // A Calendar that turns Disabled, or an Event that stops being public,
+      // takes the tracking offer away: dormant means not shown, and a
+      // non-public title must not travel to the Time tracker.
+      if (tracked?.calendarDisabled || (tracked && !trackableClass(tracked.class))) {
+        tracking = null
+      }
     }
   }
 
@@ -1066,15 +1073,24 @@
         }),
   )
   const cards = $derived(placeTimed([...shown, ...ghosts], visibleDays, zone))
-  /** The Time entry covering each card's span, keyed like the cards: the
-   * ✓, `c` and the booking offer all read this one derivation. */
+  /** The displayed week as instants: a range read clips Time entries to at
+   * least this, so coverage beyond it can't be established from the lane. */
+  const weekSpan = $derived<[number, number]>([
+    Date.parse(zonedInstant(`${days[0]}T00:00`, zone)),
+    Date.parse(zonedInstant(`${addDays(days[6], 1)}T00:00`, zone)),
+  ])
+  /** The confirmed Time entry covering each card's span, keyed like the
+   * cards: the ✓, `c` and the booking offer all read this one derivation. */
   const trackedByKey = $derived(
     new Map(
       // A ghost is a preview of an Event not created yet: no entry covers
       // it, even one that happens to overlap the dragged span.
       cards
         .filter((card) => !isGhost(card.occurrence))
-        .map((card) => [key(card.occurrence), coveringEntry(card.occurrence, shownTimeEntries)]),
+        .map((card) => [
+          key(card.occurrence),
+          coveringEntry(card.occurrence, confirmedEntries, weekSpan),
+        ]),
     ),
   )
   const trackedEntryOf = (occurrence: OccurrenceView): number | null =>

@@ -2603,6 +2603,38 @@ test('a non-public Event is never tracked nor offered for booking', async () => 
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
+test('an open Event that turns private loses its marker and booking offer on refresh', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  const occurrences = [planning]
+  serve({
+    tracker: ada,
+    occurrences,
+    entries: [{ ...mockups, start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' }],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const card = await screen.findByRole('article', { name: /Planning/ })
+  expect(within(card).getByTitle('Tracked in Clockodo')).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  expect(
+    within(await screen.findByRole('dialog', { name: 'Planning' })).getByRole('button', {
+      name: /show entry/,
+    }),
+  ).toBeTruthy()
+
+  occurrences.splice(0, 1, { ...planning, class: 'private' })
+  await emit('timeEntriesChanged', null)
+
+  await waitFor(() =>
+    expect(
+      within(screen.getByRole('dialog', { name: 'Planning' })).queryByRole('button', {
+        name: /show entry/,
+      }),
+    ).toBeNull(),
+  )
+})
+
 test('an unconfirmed booking keeps the confirm line and can’t be booked again from it', async () => {
   serve({
     tracker: ada,

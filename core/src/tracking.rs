@@ -20,6 +20,7 @@ use crate::{
     contract::{
         self, AbsenceView, ApiError, ErrorKind, OccurrenceId, TimeEntrySnapshot, TimeEntryView,
     },
+    ical::EventClass,
     store::{
         MappingKey, Store, StoredAbsence, StoredCustomerBookingPreference, StoredMapping,
         StoredTimeEntry,
@@ -461,6 +462,18 @@ pub fn book(
     let keys = match &booking.occurrence_id {
         Some(id) => {
             let store = lock(store);
+            let local = contract::find_event(&store, id)?;
+            // Only a public Event may be booked: its title and mapping keys
+            // travel to the Time tracker, so the class is rechecked here, not
+            // only in the popover that offered it.
+            let written = id
+                .recurrence_id
+                .as_deref()
+                .and_then(|identity| local.event.written_recurrence_id(identity))
+                .unwrap_or_default();
+            if local.event.class(&written) != EventClass::Public {
+                return Err(ApiError::validation("only public Events can be tracked"));
+            }
             let overlapping =
                 store.time_entries_overlapping(since.as_second(), until.as_second())?;
             if covered(&overlapping, since.as_second(), until.as_second()) {
@@ -472,7 +485,6 @@ pub fn book(
                     ),
                 ));
             }
-            let local = contract::find_event(&store, id)?;
             let mut keys = Vec::new();
             if local.event.is_series() {
                 keys.push(MappingKey::Series(local.event.uid().to_owned()));

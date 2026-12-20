@@ -55,6 +55,12 @@ BEGIN:VEVENT\r\nUID:standup@tca\r\nDTSTAMP:20261201T000000Z\r\n\
 DTSTART;TZID=Europe/Berlin:20261214T090000\r\nDTEND;TZID=Europe/Berlin:20261214T091500\r\n\
 SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
+/// The Standup as a Private Event: its title must not travel to Clockodo.
+const STANDUP_PRIVATE: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
+BEGIN:VEVENT\r\nUID:standup@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+DTSTART;TZID=Europe/Berlin:20261214T090000\r\nDTEND;TZID=Europe/Berlin:20261214T091500\r\n\
+CLASS:PRIVATE\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
 /// A weekly UTC Series from Dec 15.
 const SERIES: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//tca//tests//EN\r\n\
 BEGIN:VEVENT\r\nUID:weekly@tca\r\nDTSTAMP:20261201T000000Z\r\n\
@@ -1186,6 +1192,25 @@ fn a_partially_covered_span_still_books() {
 
     let booked = tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap();
     assert_eq!(booked.entry.id, 900);
+}
+
+/// Only a public Event may be booked, rechecked in the core and not only in
+/// the popover that offered it.
+#[test]
+fn a_non_public_event_is_not_booked() {
+    let f = fixture(vec![]);
+    replace_event(&f, "/dav/calendars/me/work/standup.ics", STANDUP_PRIVATE);
+
+    let (kind, message) =
+        error_of(tracking::book(&f.tracker, &f.store, &standup_booking(f.cal)).unwrap_err());
+    assert_eq!(kind, ErrorKind::Validation);
+    assert!(message.contains("public"), "{message}");
+    // Clockodo wasn't asked.
+    assert!(
+        f.requests
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err()
+    );
 }
 
 /// The Standup as a daily Series of two: the same Primary, now repeating.

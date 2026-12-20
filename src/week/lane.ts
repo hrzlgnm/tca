@@ -122,10 +122,18 @@ function planned(occurrence: OccurrenceView): Span | null {
  * may cover together: the answer is then the one covering its start.
  * An All-day or declined Occurrence is never covered, nor one that is not
  * public. */
-export function coveringEntry(occurrence: OccurrenceView, entries: TimeEntryView[]): number | null {
+export function coveringEntry(
+  occurrence: OccurrenceView,
+  entries: TimeEntryView[],
+  clip?: [number, number],
+): number | null {
   const span = planned(occurrence)
   if (!span || !trackableClass(occurrence.class)) return null
-  const [start, end] = span
+  // A range read clips Time entries to itself, so only the part of the
+  // Occurrence inside that range can be established from them.
+  const start = clip ? Math.max(span[0], clip[0]) : span[0]
+  const end = clip ? Math.min(span[1], clip[1]) : span[1]
+  if (start >= end) return null
   const covering = entries
     .map((entry) => ({ id: entry.id, span: entrySpan(entry) }))
     .filter(({ span: [from, to] }) => from <= start && start < to)
