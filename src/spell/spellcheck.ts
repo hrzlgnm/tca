@@ -116,13 +116,21 @@ function ensureStyles(): void {
   document.head.append(style)
 }
 
+/** Whether a span is already Known: the whole span, or every hyphen-separated
+ * part of it (checking compares hyphenated text part by part). */
+function spanIsKnown(word: string): boolean {
+  if (isKnownWord(word)) return true
+  const parts = word.split('-').filter((part) => part.trim())
+  return parts.length > 1 && parts.every((part) => isKnownWord(part))
+}
+
 /** The core's suggestion spans, as flags over the current text. A span that
  * is exactly a Known word is dropped: the model cannot re-flag declared
  * vocabulary any more than the dictionaries can. */
 function toFlags(text: string, suggestions: SpellingSuggestion[]): Flag[] {
   return suggestions
     .filter((suggestion) => !spanIsSkipped(text, suggestion.start, suggestion.end))
-    .filter((suggestion) => !isKnownWord(sliceCodePoints(text, suggestion.start, suggestion.end)))
+    .filter((suggestion) => !spanIsKnown(sliceCodePoints(text, suggestion.start, suggestion.end)))
     .map((suggestion) => {
       const word = sliceCodePoints(text, suggestion.start, suggestion.end)
       return {
@@ -187,7 +195,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     const dictionary = checkText(input.value)
     // The model's answer is cached per text, but a Known word may have been
     // added since it arrived: re-check membership now, not only on arrival.
-    const model = fromModel?.filter((flag) => !isKnownWord(flag.word)) ?? null
+    const model = fromModel?.filter((flag) => !spanIsKnown(flag.word)) ?? null
     const shown = model === null ? dictionary : mergeFlags(model, dictionary)
     return shown.filter((flag) => !dismissed.has(flag.word.toLocaleLowerCase()))
   }

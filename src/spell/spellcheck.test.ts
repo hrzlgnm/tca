@@ -451,6 +451,27 @@ test('Clear brings a word back in the field it was ignored from', () => {
   expect(flags(input)).toEqual(['recieve'])
 })
 
+test('a model compound whose parts are all Known is suppressed', async () => {
+  rememberKnownWord('Qwertzuiop')
+  rememberKnownWord('Asdfghjkl')
+  serve({ answer: () => [{ start: 0, end: 20, replacement: 'Quartz-Something' }] })
+  const input = field('Qwertzuiop-Asdfghjkl')
+  const button = await aiReady(input)
+  button.click()
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  expect(flags(input)).toEqual([])
+})
+
+test('a model compound with an unknown part still shows', async () => {
+  rememberKnownWord('Qwertzuiop')
+  serve({ answer: () => [{ start: 0, end: 20, replacement: 'Quartz-Something' }] })
+  const input = field('Qwertzuiop-Asdfghjkl')
+  const button = await aiReady(input)
+  button.click()
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  expect(flags(input)).toEqual(['Qwertzuiop-Asdfghjkl'])
+})
+
 test('accepting an AI suggestion replaces exactly its span and fires input', async () => {
   serve({ answer: () => [{ start: 4, end: 11, replacement: 'receive' }] })
   const input = field('Das recieve Haus')
