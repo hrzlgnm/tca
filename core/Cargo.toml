@@ -9,6 +9,10 @@ license.workspace = true
 description = "tca's Rust core: CalDAV, iCalendar, credentials and the local store (ADR 0001)"
 
 [dependencies]
+# HOCON parsing for the Known words import (ADR 0009 amendment): only
+# `crate::known_words` may use it, and never to follow includes or resolve
+# environment substitutions.
+hocon-parser = "=1.14.4"
 # Pinned exactly: the fixture corpus (core/tests/ical_corpus.rs) gates every
 # upgrade, since round-trips must stay byte for byte (ADR 0003). Only
 # `crate::ical` may use it.

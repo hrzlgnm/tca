@@ -4,6 +4,7 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { SpellingSuggestion } from '../api'
+import { clearKnownWords, forgetKnownWords, isKnownWord, rememberKnownWord } from './known'
 import { forgetSpellModelAvailability, spellcheck } from './spellcheck'
 
 const cleanups: (() => void)[] = []
@@ -15,6 +16,8 @@ afterEach(() => {
   vi.useRealTimers()
   // The availability answer is shared per app run: each test is a new one.
   forgetSpellModelAvailability()
+  clearKnownWords()
+  forgetKnownWords()
 })
 
 type TextField = HTMLInputElement | HTMLTextAreaElement
@@ -183,6 +186,29 @@ test('a dismissed word stays as written for the session', () => {
   expect(flags(input)).toEqual([])
 })
 
+test('an ignored word stays ignored in the next field and after a restart', () => {
+  const first = field('recieve')
+  open(first)
+  const ignore = [...menu(first).querySelectorAll('[role="option"]')].at(-1) as HTMLElement
+  expect(ignore.textContent).toBe('Ignore')
+  ignore.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  expect(flags(first)).toEqual([])
+  // A fresh attachment is a new field, and forgetting the in-memory copy
+  // stands in for a restart: the stored set answers both.
+  forgetKnownWords()
+  const second = field('recieve')
+  expect(flags(second)).toEqual([])
+})
+
+test('closing the menu with Escape is not an Ignore', () => {
+  const first = field('recieve')
+  open(first)
+  first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  expect(flags(first)).toEqual([])
+  const second = field('recieve')
+  expect(flags(second)).toEqual(['recieve'])
+})
+
 test('no AI button without a configured model', async () => {
   const { asks } = serve({ available: false })
   const input = field('recieve')
@@ -340,6 +366,132 @@ test('a model answer merges into the dictionary suggestions, model first', async
   expect(options(input)[0]).toBe('receive')
   expect(options(input)).toContain('reviere')
   expect(options(input).filter((option) => option?.toLowerCase() === 'receive')).toHaveLength(1)
+})
+
+test('a model suggestion spanning exactly a Known word is suppressed', async () => {
+  rememberKnownWord('Qwertzuiop')
+  serve({ answer: () => [{ start: 0, end: 10, replacement: 'Quartz' }] })
+  const input = field('Qwertzuiop recieve')
+  const button = await aiReady(input)
+  button.click()
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  // The model cannot re-flag declared vocabulary; the dictionary flag stays.
+  expect(flags(input)).toEqual(['recieve'])
+})
+
+test('other model suggestions still merge while a Known one is dropped', async () => {
+  rememberKnownWord('Qwertzuiop')
+  serve({
+    answer: () => [
+      { start: 0, end: 10, replacement: 'Quartz' },
+      { start: 11, end: 18, replacement: 'receive' },
+    ],
+  })
+  const input = field('Qwertzuiop recieve')
+  const button = await aiReady(input)
+  button.click()
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  input.setSelectionRange(11, 11)
+  input.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  expect(options(input)[0]).toBe('receive')
+})
+
+test('an Ignore in one field clears the same flag in another at once', () => {
+  const first = field('recieve')
+  const second = field('recieve')
+  expect(flags(second)).toEqual(['recieve'])
+  open(first)
+  const ignore = [...menu(first).querySelectorAll('[role="option"]')].at(-1) as HTMLElement
+  ignore.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  expect(flags(first)).toEqual([])
+  // No typing in the second field: the set's change re-checks it.
+  expect(flags(second)).toEqual([])
+})
+
+test('a model flag is re-checked when its word becomes Known', async () => {
+  serve({ answer: () => [{ start: 0, end: 10, replacement: 'Quartz' }] })
+  const input = field('Qwertzuiop recieve')
+  const button = await aiReady(input)
+  button.click()
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  expect(flags(input)).toEqual(['Qwertzuiop', 'recieve'])
+  rememberKnownWord('Qwertzuiop')
+  // The cached model answer must not outlive the word's new status.
+  expect(flags(input)).toEqual(['recieve'])
+})
+
+test('ignoring a model compound suppresses it everywhere and Clear restores it', async () => {
+  serve({ answer: () => [{ start: 0, end: 20, replacement: 'Quartz-Something' }] })
+  const input = field('Qwertzuiop-Asdfghjkl')
+  const button = await aiReady(input)
+  button.click()
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  open(input)
+  const ignore = [...menu(input).querySelectorAll('[role="option"]')].at(-1) as HTMLElement
+  expect(ignore.textContent).toBe('Ignore')
+  ignore.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  expect(flags(input)).toEqual([])
+  expect(isKnownWord('Qwertzuiop-Asdfghjkl')).toBe(true)
+  // Another field checks the same compound through the whole-token match.
+  const fresh = field('Qwertzuiop-Asdfghjkl')
+  expect(flags(fresh)).toEqual([])
+  // Clear resumes dictionaries-only: the cached model answer was not deleted.
+  clearKnownWords()
+  expect(flags(input)).toEqual(['Qwertzuiop-Asdfghjkl'])
+})
+
+test('Clear brings a word back in the field it was ignored from', () => {
+  const input = field('recieve')
+  open(input)
+  const ignore = [...menu(input).querySelectorAll('[role="option"]')].at(-1) as HTMLElement
+  ignore.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  expect(flags(input)).toEqual([])
+  clearKnownWords()
+  // No session dismissal outlives the set.
+  expect(flags(input)).toEqual(['recieve'])
+})
+
+test('a model compound whose parts are all Known is suppressed', async () => {
+  rememberKnownWord('Qwertzuiop')
+  rememberKnownWord('Asdfghjkl')
+  serve({ answer: () => [{ start: 0, end: 20, replacement: 'Quartz-Something' }] })
+  const input = field('Qwertzuiop-Asdfghjkl')
+  const button = await aiReady(input)
+  button.click()
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  expect(flags(input)).toEqual([])
+})
+
+test('a model compound with an unknown part still shows', async () => {
+  rememberKnownWord('Qwertzuiop')
+  serve({ answer: () => [{ start: 0, end: 20, replacement: 'Quartz-Something' }] })
+  const input = field('Qwertzuiop-Asdfghjkl')
+  const button = await aiReady(input)
+  button.click()
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  expect(flags(input)).toEqual(['Qwertzuiop-Asdfghjkl'])
+})
+
+test('a Known change closes an open menu so its options cannot go stale', () => {
+  const input = field('recieve')
+  open(input)
+  expect(menu(input).hidden).toBe(false)
+  rememberKnownWord('recieve')
+  expect(menu(input).hidden).toBe(true)
+})
+
+test('Clear restores a model compound when its parts were Known', async () => {
+  rememberKnownWord('Qwertzuiop')
+  rememberKnownWord('Asdfghjkl')
+  serve({ answer: () => [{ start: 0, end: 20, replacement: 'Quartz-Something' }] })
+  const input = field('Qwertzuiop-Asdfghjkl')
+  const button = await aiReady(input)
+  button.click()
+  await vi.waitFor(() => expect(busy(button)).toBe(false))
+  expect(flags(input)).toEqual([])
+  // The model's answer stayed cached: Clear brings the whole span back.
+  clearKnownWords()
+  expect(flags(input)).toEqual(['Qwertzuiop-Asdfghjkl'])
 })
 
 test('accepting an AI suggestion replaces exactly its span and fires input', async () => {

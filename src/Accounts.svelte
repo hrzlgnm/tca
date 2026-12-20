@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import AccountsLoading from './AccountsLoading.svelte'
+  import KnownWords from './KnownWords.svelte'
   import {
     addAccount,
     CALENDAR_COLORS,
@@ -61,8 +62,11 @@
   // be overwritten by the older password.
   let loggingIn = $state<Record<number, boolean>>({})
   let removing = $state(0)
+  // A Known words import in the settings section below is work too: leaving
+  // would hide its answer, so it counts like a running account operation.
+  let knownWordsWorking = $state(false)
   $effect(() => {
-    working = busy || removing > 0 || Object.values(loggingIn).some(Boolean)
+    working = busy || removing > 0 || Object.values(loggingIn).some(Boolean) || knownWordsWorking
   })
 
   const form = (): SetupForm => ({
@@ -657,6 +661,8 @@
       </p>
     {/if}
   </section>
+
+  <KnownWords bind:working={knownWordsWorking} />
 
   <form
     class="setup"

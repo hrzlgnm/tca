@@ -717,6 +717,12 @@ export const checkSpelling = (text: string) =>
  * both set). Only the boolean: the settings themselves never reach the UI. */
 export const spellModelEnabled = () => invoke<boolean>('spell_model_enabled')
 
+/** The words of the string array at a dotted HOCON key in a picked file's
+ * contents (ADR 0009 amendment). A refusal is a Failure to show in settings;
+ * the file is parsed locally and never leaves the machine. */
+export const importKnownWords = (contents: string, key: string) =>
+  invoke<string[]>('import_known_words', { contents, key })
+
 /** The core's events. Each says only what changed; re-pull after it. */
 export const CoreEvent = {
   calendarChanged: 'calendarChanged',
