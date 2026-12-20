@@ -6,6 +6,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -14,6 +15,7 @@ use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use crate::{
     contract::{self, ReminderSource, ReminderView, Settled},
     store::Store,
+    mutex::lock,
 };
 
 /// The delivery window for a tick that woke at `now` for `next_trigger`.
@@ -121,8 +123,9 @@ impl Planner {
     /// Plans the reminders due from the last window's end to `now`: settles
     /// each before asking for it to be shown, and returns the notifications
     /// plus the next trigger to wake for. A store that is missing or a read
-    /// that fails plans nothing and keeps the retries.
-    pub fn plan(&mut self, store: Option<&Store>, now: Timestamp, zone: &str) -> Plan {
+    /// that fails plans nothing and keeps the retries. The store is taken
+    /// only for the short reads and settles, never across a whole plan.
+    pub fn plan(&mut self, store: Option<&Mutex<Store>>, now: Timestamp, zone: &str) -> Plan {
         let resumed_from = self.previous;
         let resumed_failed = self.round_failed;
         // Anything still held from an earlier round needs its report before
@@ -146,13 +149,17 @@ impl Planner {
         };
         // The store takes whole seconds: reach the end of the second that
         // holds `ahead`, so a trigger or Snooze deadline there is in the
-        // snapshot the look-ahead is planned from.
-        let read = ReminderSource::read(
-            store,
-            &instant(from),
-            &instant(ahead + SignedDuration::from_secs(1)),
-            zone,
-        );
+        // snapshot the look-ahead is planned from. The read takes the store,
+        // then lets it go: expanding a long window must not hold it.
+        let read = {
+            let store = lock(store);
+            ReminderSource::read(
+                &store,
+                &instant(from),
+                &instant(ahead + SignedDuration::from_secs(1)),
+                zone,
+            )
+        };
         let Ok(source) = read else {
             return self.did_not_run(resumed_from, resumed_failed);
         };
@@ -162,18 +169,21 @@ impl Planner {
         // A Calendar disabled or removed since the snapshot drops out before
         // the summary counts it; its trigger stays for a later plan. Both
         // paths check again under the lock they settle with.
-        let reminders: Vec<ReminderView> = reminders
-            .into_iter()
-            .filter(|reminder| match still_planned(store, reminder, zone) {
-                Ok(planned) => planned,
-                Err(err) => {
-                    // Keep it: the settle pass rechecks under its lock and
-                    // records a retry if the error persists.
-                    log_recheck_error(reminder, &err);
-                    true
-                }
-            })
-            .collect();
+        let reminders: Vec<ReminderView> = {
+            let store = lock(store);
+            reminders
+                .into_iter()
+                .filter(|reminder| match still_planned(&store, reminder, zone) {
+                    Ok(planned) => planned,
+                    Err(err) => {
+                        // Keep it: the settle pass rechecks under its lock and
+                        // records a retry if the error persists.
+                        log_recheck_error(reminder, &err);
+                        true
+                    }
+                })
+                .collect()
+        };
 
         let mut notifications = Vec::new();
         let mut failures = Vec::new();
@@ -349,13 +359,14 @@ impl Planner {
 
     /// Reports a planned notification as not shown: its settled records are
     /// undone, so the retry plans it again.
-    pub fn failed(&mut self, store: &Store, id: i32) {
+    pub fn failed(&mut self, store: &Mutex<Store>, id: i32) {
         let Some(held) = self.held.remove(&id) else {
             return;
         };
         let mut failures = Vec::new();
+        let store = lock(store);
         for entry in held.entries {
-            undo_settle(store, &entry.reminder, &entry.settled);
+            undo_settle(&store, &entry.reminder, &entry.settled);
             if let Some(failure) = failed_identity(&entry) {
                 failures.push(failure);
             }
