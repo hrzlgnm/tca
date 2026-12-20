@@ -970,7 +970,9 @@ fn join(base: &Url, href: &str) -> Result<Url, DavError> {
 
 fn parse(body: &str) -> Result<roxmltree::Document<'_>, DavError> {
     roxmltree::Document::parse(body)
-        .map_err(|err| DavError::Unexpected(format!("the server sent broken XML: {err}")))
+        // Only the position: the parser's message quotes element and
+        // prefix names the server chose, which may echo a secret URL.
+        .map_err(|err| DavError::Unexpected(format!("the server sent broken XML at {}", err.pos())))
 }
 
 /// The `href` inside the first found `<ns:name>` property, if any.

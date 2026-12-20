@@ -354,10 +354,8 @@ impl Subscriptions {
                         etag,
                         last_modified,
                     },
+                    snapshot.name.as_deref(),
                 )?;
-                if let Some(name) = &snapshot.name {
-                    guard.set_subscription_name(calendar.id, name)?;
-                }
                 Ok(Refreshed { changed, removed })
             }
             SubscriptionKind::CalDav => {

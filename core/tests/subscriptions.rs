@@ -8,7 +8,10 @@ use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
 };
 
@@ -985,7 +988,7 @@ fn a_snapshot_that_lands_after_the_subscription_was_disabled_changes_nothing() {
     let applied = store
         .lock()
         .unwrap()
-        .apply_feed_snapshot(id, &[], true, &FeedValidators::default())
+        .apply_feed_snapshot(id, &[], true, &FeedValidators::default(), None)
         .unwrap();
     assert_eq!(applied, (0, 0));
     contract::set_calendar_disabled(&store.lock().unwrap(), id.raw(), false).unwrap();
@@ -1046,6 +1049,65 @@ fn a_caldav_collection_disabled_during_its_probe_is_not_pulled() {
     assert!(source.seen().iter().all(|seen| seen.method != "REPORT"));
     contract::set_calendar_disabled(&store.lock().unwrap(), id.raw(), false).unwrap();
     assert_eq!(listed(&store, id).subscription.unwrap().last_refresh, None);
+}
+
+#[test]
+fn a_caldav_collection_disabled_while_its_name_is_asked_keeps_its_name() {
+    let source = Source::start();
+    let (_dir, store) = new_store();
+    let store = Arc::new(store);
+    let base = "/dav/public/team/";
+    source.on(
+        "PROPFIND",
+        base,
+        reply(207, "application/xml", &collection("Team", "c1")),
+    );
+    let id = Subscriptions::new()
+        .add(&store, &source.url(base), None, now())
+        .unwrap()
+        .calendar;
+    source.on(
+        "PROPFIND",
+        base,
+        reply(207, "application/xml", &collection("Renamed", "c2")),
+    );
+    // The first PROPFIND is the probe; the second asks for the name.
+    let disable = disable_when_asked(&store, id);
+    let asked = AtomicUsize::new(0);
+    source.during("PROPFIND", base, move || {
+        if asked.fetch_add(1, Ordering::SeqCst) == 1 {
+            disable();
+        }
+    });
+    Subscriptions::new().refresh(&store, id, now()).unwrap();
+    contract::set_calendar_disabled(&store.lock().unwrap(), id.raw(), false).unwrap();
+    assert_eq!(listed(&store, id).name, "Team");
+}
+
+#[test]
+fn broken_xml_from_a_caldav_collection_is_not_quoted_in_its_error() {
+    let source = Source::start();
+    let (_dir, store) = new_store();
+    let store = Arc::new(store);
+    let base = "/dav/public/team/";
+    source.on(
+        "PROPFIND",
+        base,
+        reply(207, "application/xml", &collection("Team", "c1")),
+    );
+    let id = Subscriptions::new()
+        .add(&store, &source.url(base), None, now())
+        .unwrap()
+        .calendar;
+    source.on(
+        "PROPFIND",
+        base,
+        reply(207, "application/xml", "<secret-capability-1234:prop/>"),
+    );
+    let _ = Subscriptions::new().refresh(&store, id, now());
+    let error = listed(&store, id).subscription.unwrap().last_error.unwrap();
+    assert!(error.contains("broken XML"), "{error}");
+    assert!(!error.contains("secret-capability"), "{error}");
 }
 
 #[test]

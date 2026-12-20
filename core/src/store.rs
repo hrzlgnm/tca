@@ -2501,18 +2501,14 @@ impl Store {
     }
 
     /// Updates the name a Subscription's source publishes; the local
-    /// Display name override is left alone.
+    /// Display name override is left alone, and so is a Disabled
+    /// Subscription, whose next refresh after re-enabling brings the name.
     pub fn set_subscription_name(
         &self,
         calendar: CalendarId,
         name: &str,
     ) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE calendars SET display_name = ?2
-             WHERE id = ?1 AND subscription_url IS NOT NULL AND display_name <> ?2",
-            params![calendar.0, name],
-        )?;
-        Ok(())
+        write_subscription_name(&self.conn, calendar, name)
     }
 
     /// The validators a feed answered with last time.
@@ -2549,14 +2545,16 @@ impl Store {
     /// transaction: each `(href, raw)` is stored when its bytes changed, and
     /// when the snapshot is `complete` every stored resource it no longer
     /// names is forgotten. An incomplete snapshot only merges. The
-    /// validators are saved with it. A Disabled Calendar is left as it is.
-    /// Returns `(changed, removed)`.
+    /// validators, and the `name` the feed publishes if any, are saved
+    /// with it: a later 304 never replays them. A Disabled Calendar is
+    /// left as it is. Returns `(changed, removed)`.
     pub fn apply_feed_snapshot(
         &mut self,
         calendar: CalendarId,
         resources: &[(String, String, Vec<u8>)],
         complete: bool,
         validators: &FeedValidators,
+        name: Option<&str>,
     ) -> Result<(u32, u32), StoreError> {
         let tx = self.conn.transaction()?;
         // Checked under this lock: a refresh that was in flight when the
@@ -2582,6 +2580,9 @@ impl Store {
                 validators,
             },
         )?;
+        if let Some(name) = name {
+            write_subscription_name(&tx, calendar, name)?;
+        }
         tx.commit()?;
         Ok(counts)
     }
@@ -5022,6 +5023,21 @@ fn write_feed_snapshot(
     Ok((changed, removed))
 }
 
+/// See [`Store::set_subscription_name`].
+fn write_subscription_name(
+    conn: &Connection,
+    calendar: CalendarId,
+    name: &str,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "UPDATE calendars SET display_name = ?2
+         WHERE id = ?1 AND subscription_url IS NOT NULL AND NOT disabled
+           AND display_name <> ?2",
+        params![calendar.0, name],
+    )?;
+    Ok(())
+}
+
 /// See [`Store::record_subscription_refresh`].
 fn write_subscription_refresh(
     conn: &Connection,
@@ -6297,6 +6313,63 @@ END:VEVENT\r\nEND:VCALENDAR\r\n",
             .add_feed_subscription(url, "Holidays", None, &rows, Timestamp::UNIX_EPOCH)
             .unwrap();
         assert!(id.is_some());
+    }
+
+    #[test]
+    fn a_feed_name_that_fails_to_store_leaves_its_snapshot_unapplied() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("tca.db")).unwrap();
+        let empty = FeedRows {
+            resources: &[],
+            complete: true,
+            validators: &FeedValidators::default(),
+        };
+        let id = store
+            .add_feed_subscription(
+                "https://example.org/holidays.ics",
+                "Holidays",
+                None,
+                &empty,
+                Timestamp::UNIX_EPOCH,
+            )
+            .unwrap()
+            .unwrap();
+        let resources = [(
+            "a@feed.ics".to_owned(),
+            "a@feed".to_owned(),
+            b"BEGIN:VCALENDAR".to_vec(),
+        )];
+        let validators = FeedValidators {
+            etag: Some("\"v2\"".into()),
+            last_modified: None,
+        };
+        store
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER refuse BEFORE UPDATE OF display_name ON calendars
+                 BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+            )
+            .unwrap();
+        assert!(
+            store
+                .apply_feed_snapshot(id, &resources, true, &validators, Some("Days off"))
+                .is_err()
+        );
+        // Neither the Events nor the validators landed, so the next
+        // refresh fetches the body again rather than getting a 304.
+        let stored: i64 = store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM resources WHERE calendar_id = ?1",
+                [id.0],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, 0);
+        assert_eq!(
+            store.feed_validators(id).unwrap(),
+            FeedValidators::default()
+        );
     }
 
     #[test]
