@@ -40,6 +40,8 @@
     refreshTimeEntries,
     removeCalendar,
     replyEvent,
+    snoozeReminder,
+    summaryReminders,
     retryReply,
     setAutostart,
     setCalendarHidden,
@@ -58,6 +60,7 @@
     type OccurrenceId,
     type OccurrenceView,
     type OpenedIcs,
+    type ReminderView,
     type Partstat,
     type RangeView,
     type Scope,
@@ -177,8 +180,15 @@
   const WEEK_START_KEY = 'tca.weekStart'
   let weekStart = $state<WeekStartChoice>(savedWeekStart())
   const weekRule = $derived(resolveWeekRule(localeRule, weekStart))
-  /** The palette is showing the week-start choices rather than the commands. */
-  let paletteWeekStarts = $state(false)
+  /** Which list the palette shows: the commands, the week-start choices,
+   *  or a tapped summary notification's Reminders (#370). */
+  let paletteList = $state<'commands' | 'weekStarts' | 'reminders'>('commands')
+  /** The last tapped summary's Reminders not yet snoozed, each to open or
+   *  snooze; kept after one is opened, so the rest stay reachable. */
+  let listedReminders = $state<ReminderView[]>([])
+  /** Counts palette openings and closings, so an answer that arrives
+   *  late (a summary lookup, a Snooze) never takes over a newer one. */
+  let paletteSession = $state(0)
   function savedWeekStart(): WeekStartChoice {
     try {
       return weekStartChoice(localStorage.getItem(WEEK_START_KEY))
@@ -189,7 +199,7 @@
   }
   function setWeekStart(choice: WeekStartChoice) {
     weekStart = choice
-    paletteWeekStarts = false
+    paletteList = 'commands'
     try {
       localStorage.setItem(WEEK_START_KEY, choice)
     } catch {
@@ -2824,7 +2834,9 @@
     }
     return calendars.length && defaultCalendars.length === 0 ? null : draft
   }
-  const quick = $derived(palette ? quickDraft(paletteQuery) : null)
+  // Only the commands list reads typing as an Event: filtering the
+  // Reminders or the week starts previews nothing behind the palette.
+  const quick = $derived(palette && paletteList === 'commands' ? quickDraft(paletteQuery) : null)
   $effect(() => {
     const draft = quick
     untrack(() => {
@@ -2981,8 +2993,9 @@
   /** The open palette's input, the only stop that types commands. */
   const paletteInput = () => document.querySelector<HTMLInputElement>('.palette input')
   function closePalette() {
+    paletteSession++
     palette = false
-    paletteWeekStarts = false
+    paletteList = 'commands'
     paletteQuery = ''
     // The Commands button is the palette's trigger: give it the focus back.
     // A command that opens another surface moves it on afterwards.
@@ -2996,7 +3009,8 @@
       paletteInput()?.focus()
       return
     }
-    paletteWeekStarts = false
+    paletteSession++
+    paletteList = 'commands'
     palette = true
     // Closing and reopening in one tick (Palette.run closes before running
     // its command) leaves the palette mounted with no intro: take the focus
@@ -3073,10 +3087,22 @@
       // Opens the second list in the same palette; no single-key shortcut.
       stayOpen: true,
       run: () => {
-        paletteWeekStarts = true
+        paletteList = 'weekStarts'
         paletteQuery = ''
       },
     },
+    ...(listedReminders.length
+      ? [
+          {
+            label: 'Reminders from the summary…',
+            stayOpen: true,
+            run: () => {
+              paletteList = 'reminders'
+              paletteQuery = ''
+            },
+          },
+        ]
+      : []),
     ...(tracker
       ? [
           // The cycle owns `w`; the View commands jump directly.
@@ -3177,6 +3203,123 @@
       label: `${weekStart === choice ? '✓ ' : ''}${label}`,
       run: () => setWeekStart(choice),
     })),
+  )
+
+  /** Goes to an Occurrence's week, shows its weekend if that is all it
+   *  falls on (for this week only, unsaved), and opens its popover there:
+   *  a notification's Open, or a listed Reminder's. */
+  async function revealOccurrence(id: OccurrenceId) {
+    const mine = ++openRequests
+    // Asked to open an Occurrence: go to its week, show its weekend if
+    // that is all it falls on (for this week only, unsaved), and open
+    // its popover there.
+    let target = shown.find(
+      (occurrence) =>
+        occurrence.id.calendarId === id.calendarId &&
+        occurrence.id.uid === id.uid &&
+        occurrence.id.recurrenceId === id.recurrenceId,
+    )
+    if (!target) {
+      try {
+        target = (await getOccurrence(id)).occurrence
+      } catch {
+        return
+      }
+      // A newer open (or one by hand) has taken over since the lookup
+      // started: leave its popover, week and reveal alone.
+      if (mine !== openRequests) return
+    }
+    const startDay =
+      typeof target.start === 'string'
+        ? target.start
+        : splitWall(wallAt(target.start.instantUtc, zone)).day
+    if (!days.includes(startDay)) anchor = startDay
+    await tick()
+    const touched = touchesDays(target, weekDays(startDay, weekRule), zone)
+    if (
+      !weekendPreference &&
+      touched.length > 0 &&
+      touched.every((day) => isWeekendDay(weekRule, day))
+    )
+      weekendRevealed = true
+    await tick()
+    if (mine !== openRequests) return
+    void openPopover(target)
+  }
+
+  /** Lists a tapped summary notification's Reminders in the palette. */
+  async function listReminders(id: number) {
+    const mine = ++paletteSession
+    let reminders: ReminderView[]
+    try {
+      reminders = await summaryReminders(id)
+    } catch (err) {
+      fail(err)
+      return
+    }
+    if (!reminders.length) return
+    listedReminders = reminders
+    // The palette was opened or closed meanwhile: leave it be; the
+    // Reminders stay a command away.
+    if (mine !== paletteSession) return
+    picking = false
+    paletteList = 'reminders'
+    paletteQuery = ''
+    palette = true
+    await tick()
+    paletteInput()?.focus()
+  }
+
+  /** When a listed Reminder's Event starts, as the palette names it. */
+  function reminderWhen(reminder: ReminderView): string {
+    if (!reminder.startAt) return ''
+    const { day, minutes } = splitWall(wallAt(reminder.startAt, zone))
+    const on = date(day, { weekday: 'short', day: 'numeric', month: 'short' })
+    return `, ${on} ${clockText(minutes / 60)}`
+  }
+
+  async function snoozeListed(reminder: ReminderView) {
+    const mine = paletteSession
+    try {
+      await snoozeReminder(reminder)
+    } catch (err) {
+      fail(err)
+      return
+    }
+    listedReminders = listedReminders.filter((listed) => listed !== reminder)
+    // Only the palette that asked closes, never one opened since.
+    if (!listedReminders.length && mine === paletteSession && paletteList === 'reminders')
+      closePalette()
+  }
+
+  /** The palette's Reminder list: each to open or snooze. */
+  const reminderCommands = $derived<Command[]>(
+    listedReminders.flatMap((reminder) => [
+      {
+        label: `Open “${reminder.title}”${reminderWhen(reminder)}`,
+        run: () =>
+          void revealOccurrence({
+            calendarId: reminder.calendarId,
+            uid: reminder.uid,
+            recurrenceId: reminder.recurrenceId,
+          }),
+      },
+      {
+        label: `Snooze “${reminder.title}”${reminderWhen(reminder)}`,
+        stayOpen: true,
+        run: () => void snoozeListed(reminder),
+      },
+    ]),
+  )
+
+  /** What the palette shows for the list it is on. */
+  // Only the commands list reads typing as an Event to create.
+  const paletteView = $derived(
+    paletteList === 'reminders'
+      ? { commands: reminderCommands, noun: 'Reminder', placeholder: 'Filter the Reminders' }
+      : paletteList === 'weekStarts'
+        ? { commands: weekStartCommands, noun: 'week start', placeholder: 'Filter the week starts' }
+        : { commands, create: createFromPalette },
   )
 
   function onkeydown(event: KeyboardEvent) {
@@ -3354,45 +3497,8 @@
     system?.addEventListener?.('change', followSystem)
     // The login entry is the system's, so read it rather than remember it.
     void readAutostart()
-    const stopOpen = onCoreEvent<OccurrenceId>(CoreEvent.openOccurrence, async (id) => {
-      const mine = ++openRequests
-      // Asked to open an Occurrence: go to its week, show its weekend if
-      // that is all it falls on (for this week only, unsaved), and open
-      // its popover there.
-      let target = shown.find(
-        (occurrence) =>
-          occurrence.id.calendarId === id.calendarId &&
-          occurrence.id.uid === id.uid &&
-          occurrence.id.recurrenceId === id.recurrenceId,
-      )
-      if (!target) {
-        try {
-          target = (await getOccurrence(id)).occurrence
-        } catch {
-          return
-        }
-        // A newer open (or one by hand) has taken over since the lookup
-        // started: leave its popover, week and reveal alone.
-        if (mine !== openRequests) return
-      }
-      const startDay =
-        typeof target.start === 'string'
-          ? target.start
-          : splitWall(wallAt(target.start.instantUtc, zone)).day
-      if (!days.includes(startDay)) anchor = startDay
-      await tick()
-      const touched = touchesDays(target, weekDays(startDay, weekRule), zone)
-      if (
-        !weekendPreference &&
-        touched.length > 0 &&
-        touched.every((day) => isWeekendDay(weekRule, day))
-      )
-        weekendRevealed = true
-      await tick()
-      if (mine !== openRequests) return
-      void openPopover(target)
-    })
-    const stopPalette = onCoreEvent(CoreEvent.openPalette, openPalette)
+    const stopOpen = onCoreEvent<OccurrenceId>(CoreEvent.openOccurrence, revealOccurrence)
+    const stopReminders = onCoreEvent<number>(CoreEvent.openReminders, listReminders)
     const stopIcs = onCoreEvent(CoreEvent.icsOpened, () => void drainOpenedIcs())
     const stopJoin = onCoreEvent<string>(CoreEvent.joinMeeting, (url) => {
       window.open(url, '_blank', 'noopener,noreferrer')
@@ -3530,7 +3636,7 @@
       clearTimeout(outcomeTimer)
       system?.removeEventListener?.('change', followSystem)
       stopOpen.then((unlisten) => unlisten())
-      stopPalette.then((unlisten) => unlisten())
+      stopReminders.then((unlisten) => unlisten())
       stopIcs.then((unlisten) => unlisten())
       stopJoin.then((unlisten) => unlisten())
       stopCopy.then((unlisten) => unlisten())
@@ -4270,8 +4376,8 @@
 
   {#if palette}
     <Palette
-      commands={paletteWeekStarts ? weekStartCommands : commands}
-      create={createFromPalette}
+      {...paletteView}
+      resetKey={paletteSession}
       bind:query={paletteQuery}
       onclose={closePalette}
     />

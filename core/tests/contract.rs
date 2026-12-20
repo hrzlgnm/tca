@@ -6040,6 +6040,157 @@ fn snoozing_dismissing_and_firing_settle_a_projected_reminder() {
     assert!(around(&f, minutes(trigger, 5), "UTC").is_empty());
 }
 
+/// The same Event, with the same Reminder, in a second Calendar of the
+/// fixture's Account: hidden `f.cal` holds one copy, the visible
+/// returned Calendar the other.
+fn copied_to_a_visible_calendar(f: &Fixture, uid: &str, start: jiff::Timestamp) -> CalendarId {
+    let shared = f
+        .store
+        .add_calendar(f.account, "/dav/calendars/me/shared/", "Shared")
+        .unwrap();
+    let raw = alarm_event(uid, start, 10, "");
+    record(f, &format!("/dav/calendars/me/work/{uid}.ics"), &raw);
+    f.store
+        .record_server_copy(
+            shared,
+            &format!("/dav/calendars/me/shared/{uid}.ics"),
+            Some("\"1\""),
+            raw.as_bytes(),
+        )
+        .unwrap();
+    contract::set_calendar_hidden(&f.store, f.cal.raw(), true).unwrap();
+    shared
+}
+
+#[test]
+fn an_event_in_two_calendars_reminds_once_from_the_visible_one_and_acts_on_both() {
+    let f = fixture();
+    let start = from_now(120);
+    let shared = copied_to_a_visible_calendar(&f, "copied@tca", start);
+    let trigger = minutes(start, -10);
+    let shown = around(&f, trigger, "UTC");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].calendar_id, shared.raw());
+
+    // Snoozed from the visible copy: the hidden copy does not fire at
+    // the original trigger instead, and the Snooze comes back once.
+    contract::snooze_reminder(
+        &f.store,
+        shared.raw(),
+        "copied@tca",
+        None,
+        &due_instant(trigger),
+        &due_instant(minutes(trigger, 5)),
+    )
+    .unwrap();
+    assert!(around(&f, trigger, "UTC").is_empty());
+    let snoozed = around(&f, minutes(trigger, 5), "UTC");
+    assert_eq!(snoozed.len(), 1);
+    assert_eq!(snoozed[0].calendar_id, shared.raw());
+
+    contract::dismiss_reminder(
+        &f.store,
+        shared.raw(),
+        "copied@tca",
+        None,
+        &due_instant(trigger),
+    )
+    .unwrap();
+    assert!(around(&f, minutes(trigger, 5), "UTC").is_empty());
+}
+
+#[test]
+fn settling_a_reminder_shown_once_for_two_calendars_settles_both() {
+    let f = fixture();
+    let start = from_now(120);
+    let shared = copied_to_a_visible_calendar(&f, "caught@tca", start);
+    let trigger = minutes(start, -10);
+    // Only the hidden copy was snoozed (before both were settled
+    // together): at catch-up its Snooze and the visible copy's firing
+    // are due in the same window.
+    f.store
+        .set_reminder_action(
+            f.cal,
+            "caught@tca",
+            "",
+            trigger.as_second(),
+            "snooze",
+            Some(minutes(trigger, 5).as_second()),
+        )
+        .unwrap();
+    let from = due_instant(minutes(trigger, -1));
+    let to = due_instant(minutes(trigger, 6));
+    let source = contract::ReminderSource::read(&f.store, &from, &to, "UTC").unwrap();
+    let planned = source.due().unwrap();
+    assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0].calendar_id, shared.raw());
+    source.settle(&f.store, &planned[0]).unwrap();
+    for calendar in [f.cal, shared] {
+        let action = f
+            .store
+            .reminder_action(calendar, "caught@tca", "", trigger.as_second())
+            .unwrap()
+            .expect("an action is recorded");
+        assert_eq!(action.action, "fired", "{calendar:?}");
+    }
+    assert!(due(&f, minutes(trigger, -1), minutes(trigger, 6), "UTC").is_empty());
+}
+
+#[test]
+fn a_copy_settled_in_one_calendar_settles_the_reminder_in_all() {
+    let start = from_now(120);
+    let trigger = minutes(start, -10);
+    let record =
+        |f: &Fixture, calendar: CalendarId, uid: &str, action: &str, until: Option<i64>| {
+            f.store
+                .set_reminder_action(calendar, uid, "", trigger.as_second(), action, until)
+                .unwrap();
+        };
+    let snoozed_to = Some(minutes(trigger, 5).as_second());
+
+    // Dismissed in one Calendar: another's due Snooze stays quiet.
+    let f = fixture();
+    let shared = copied_to_a_visible_calendar(&f, "dismissed@tca", start);
+    record(&f, f.cal, "dismissed@tca", "snooze", snoozed_to);
+    record(&f, shared, "dismissed@tca", "dismiss", None);
+    assert!(due(&f, minutes(trigger, -1), minutes(trigger, 6), "UTC").is_empty());
+
+    // Shown from one Calendar: a copy without a record (synced in later)
+    // does not fire again at the trigger.
+    let f = fixture();
+    copied_to_a_visible_calendar(&f, "shown@tca", start);
+    record(&f, f.cal, "shown@tca", "fired", None);
+    assert!(around(&f, trigger, "UTC").is_empty());
+
+    // Snoozed in one Calendar: no copy fires at the trigger, and the
+    // Snooze comes back once.
+    let f = fixture();
+    copied_to_a_visible_calendar(&f, "later@tca", start);
+    record(&f, f.cal, "later@tca", "snooze", snoozed_to);
+    assert!(around(&f, trigger, "UTC").is_empty());
+    assert_eq!(around(&f, minutes(trigger, 5), "UTC").len(), 1);
+}
+
+#[test]
+fn a_snooze_lasts_five_minutes_but_never_past_the_start() {
+    let now: jiff::Timestamp = "2026-12-14T09:50:00Z".parse().unwrap();
+    let deadline = |start: Option<&str>| contract::snooze_deadline(start, now).to_string();
+    assert_eq!(deadline(None), "2026-12-14T09:55:00Z");
+    assert_eq!(
+        deadline(Some("2026-12-14T10:00:00Z")),
+        "2026-12-14T09:55:00Z"
+    );
+    assert_eq!(
+        deadline(Some("2026-12-14T09:52:00Z")),
+        "2026-12-14T09:52:00Z"
+    );
+    // Already started: the full five minutes.
+    assert_eq!(
+        deadline(Some("2026-12-14T09:45:00Z")),
+        "2026-12-14T09:55:00Z"
+    );
+}
+
 #[test]
 fn a_deleted_occurrence_and_a_split_take_their_firings_with_them() {
     let mut f = fixture();

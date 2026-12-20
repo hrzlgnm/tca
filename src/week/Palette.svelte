@@ -30,9 +30,19 @@
     commands,
     create,
     query = $bindable(''),
+    noun = 'command',
+    resetKey,
+    placeholder = 'Type a command, or an Event like “Lunch fri 13-14 @Café”',
     onclose,
   }: {
     commands: Command[]
+    /** What one row is ("command", "Reminder"): the dialog, input, list
+     *  and empty row are named after it for assistive technology. */
+    noun?: string
+    /** Changed when the view replaces the list from outside (a tapped
+     *  summary): the first row is chosen again. */
+    resetKey?: unknown
+    placeholder?: string
     /** What is typed; bound, so the view can preview it. */
     query?: string
     /** The command creating what `query` describes, if it reads as one. */
@@ -40,6 +50,7 @@
     onclose: () => void
   } = $props()
 
+  const Noun = $derived(noun.charAt(0).toUpperCase() + noun.slice(1))
   let chosen = $state(0)
   // A command typed out in full runs, even when it also reads as an
   // Event ("Edit “Friday planning”" names a day).
@@ -55,6 +66,20 @@
       command.label.toLowerCase().includes(query.trim().toLowerCase()),
     ),
   ])
+
+  $effect.pre(() => {
+    void resetKey
+    chosen = 0
+  })
+
+  // The chosen row stays a row when the list shrinks or is replaced
+  // (a summary's Reminders over the commands), and in view when the arrows
+  // move or filtering changes what is listed: a long list scrolls.
+  $effect(() => {
+    const last = Math.max(matches.length - 1, 0)
+    if (chosen > last) chosen = last
+    document.getElementById(`palette-${chosen}`)?.scrollIntoView?.({ block: 'nearest' })
+  })
 
   function run(command: Command) {
     if (command.disabled) return
@@ -101,7 +126,7 @@
 <div
   class="palette"
   role="dialog"
-  aria-label="Commands"
+  aria-label={`${Noun}s`}
   onintrostart={refocus}
   transition:fly={{ x: '-50%', y: -8, duration: motion(160), easing: cubicOut }}
 >
@@ -112,16 +137,16 @@
     oninput={() => (chosen = 0)}
     {onkeydown}
     role="combobox"
-    aria-label="Command"
+    aria-label={Noun}
     aria-expanded="true"
     aria-controls="palette-matches"
     aria-activedescendant={matches[chosen] ? `palette-${chosen}` : undefined}
-    placeholder="Type a command, or an Event like “Lunch fri 13-14 @Café”"
+    {placeholder}
     autocomplete="off"
   />
   <!-- No key on the rows: a label is not an identity (two Calendars can
        share a name), and every command is rebuilt on each change anyway. -->
-  <ul id="palette-matches" role="listbox" aria-label="Matching commands">
+  <ul id="palette-matches" role="listbox" aria-label={`Matching ${noun}s`}>
     {#each matches as command, i}
       <li
         id="palette-{i}"
@@ -140,10 +165,13 @@
         <span class="label">{command.label}</span>
         {#if command.shortcut}<kbd>{command.shortcut.label}</kbd>{/if}
       </li>
-    {:else}
-      <li class="empty">No matching command</li>
     {/each}
   </ul>
+  <!-- Outside the listbox, which holds only options; announced as it
+       appears. -->
+  <p class="empty" role="status">
+    {#if !matches.length}No matching {noun}{/if}
+  </p>
 </div>
 
 <style>
@@ -185,6 +213,10 @@
     list-style: none;
     margin: 0;
     padding: 0;
+    /* A catch-up summary lists two rows per Reminder: never past the
+       window, so every row stays reachable. */
+    max-height: 60vh;
+    overflow-y: auto;
   }
   li {
     display: flex;
@@ -211,8 +243,14 @@
     text-overflow: ellipsis;
   }
   .empty {
-    color: var(--muted);
+    margin: 0;
+    /* As a disabled row: --muted fails AA at this size (ADR 0014). */
+    color: var(--fg);
+    opacity: 0.75;
     cursor: default;
+  }
+  .empty:not(:empty) {
+    padding: 9px 12px;
   }
   kbd {
     /* The shortcut never shrinks away while a long label truncates. */
