@@ -197,6 +197,7 @@ fn main() {
             reminders::startup_reminders_ready,
             reminders::snooze_reminder,
             reminders::summary_reminders,
+            reminders::recent_reminders,
             reminders::dismiss_reminder,
             spell::check_spelling,
             spell::spell_model_enabled,
