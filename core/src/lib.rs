@@ -9,6 +9,7 @@ pub mod contract;
 mod dav;
 mod editing;
 pub mod ical;
+mod import;
 pub mod intent;
 pub mod known_words;
 pub mod mutex;
