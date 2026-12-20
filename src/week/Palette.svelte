@@ -72,12 +72,23 @@
     chosen = 0
   })
 
+  // What the last pass saw: when the same list changes under the palette
+  // (a listed Reminder's row goes), the chosen command keeps its row
+  // rather than its index, so Enter never runs the row that slid into it.
+  // Typing and a new list (`resetKey`) choose by index as before.
+  let seen: { commands?: Command[]; resetKey?: unknown; label?: string } = {}
+
   // The chosen row stays a row when the list shrinks or is replaced
   // (a summary's Reminders over the commands), and in view when the arrows
   // move or filtering changes what is listed: a long list scrolls.
   $effect(() => {
     const last = Math.max(matches.length - 1, 0)
+    if (commands !== seen.commands && resetKey === seen.resetKey && seen.label !== undefined) {
+      const kept = matches.findIndex((command) => command.label === seen.label)
+      if (kept >= 0) chosen = kept
+    }
     if (chosen > last) chosen = last
+    seen = { commands, resetKey, label: matches[chosen]?.label }
     document.getElementById(`palette-${chosen}`)?.scrollIntoView?.({ block: 'nearest' })
   })
 
