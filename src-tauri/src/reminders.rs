@@ -78,7 +78,7 @@ impl ReminderRuntime {
         lock(&self.identities).get(&id).cloned()
     }
 
-    /// Holds a summary about to show, so a tap while it settles lists its
+    /// Holds a summary about to show, so a tap as soon as it shows lists its
     /// Reminders. Evicts nothing: if it never shows, [`Self::forget_summary`]
     /// leaves the kept ones as they were.
     fn hold_summary(&self, id: i32, reminders: Vec<ReminderView>) {
@@ -270,6 +270,18 @@ fn failed(reminder: &ReminderView, source: &contract::ReminderSource) -> Option<
     })
 }
 
+/// Undoes the record of a Reminder whose notification failed to show, so
+/// the retry plans it again. If even that fails, the Reminder stays held
+/// back as shown, so say so.
+fn undo_settle(store: &Store, reminder: &ReminderView, settled: &contract::Settled) {
+    if let Err(err) = settled.undo(store) {
+        eprintln!(
+            "tca: Reminder {} at {} stays recorded as shown though it never showed: {}",
+            reminder.uid, reminder.trigger_at, err.message
+        );
+    }
+}
+
 /// Whether a Reminder's Calendar may still surface it: one gone, disabled
 /// or removed since the snapshot must not. Hidden is view-only and still
 /// reminds (ADR 0007).
@@ -351,59 +363,72 @@ fn plan(
         Err(_) => reminders,
     };
 
-    // The Snooze this plan delivered, if any, is settled, in every
-    // Calendar holding the Event; a Snooze or Dismiss recorded since the
-    // snapshot is newer and stays.
-    // A settle that failed is retried like a failed delivery, and a
-    // summary does not list it as done.
-    let settle = |store: &Store, reminder: &ReminderView| source.settle(store, reminder).is_ok();
-
+    // Each Reminder is recorded as shown before its notification goes up,
+    // so one shown right before tca exits is still recorded and listed
+    // after the restart (#378); a show that fails undoes the record, so the
+    // retry plans it again. The Snooze this plan delivered, if any, is
+    // settled, in every Calendar holding the Event; a Snooze or Dismiss
+    // recorded since the snapshot is newer and stays. A settle that failed
+    // is retried like a failed delivery and is not shown.
     if reminders.len() > 3 {
-        let id = runtime.id();
-        // Known before it shows, so a tap while it settles still lists
-        // them; replaced below by exactly those it settled.
-        runtime.hold_summary(id, reminders.clone());
-        let shown = app
-            .notification()
-            .builder()
-            .id(id)
-            .title(format!("{} Reminders", reminders.len()))
-            .body("Open to list them")
-            .show()
-            .is_ok();
+        let mut listed = Vec::new();
+        let mut settled = Vec::new();
         let mut unsettled = Vec::new();
-        if shown {
-            let mut listed = Vec::new();
-            for (index, reminder) in reminders.iter().enumerate() {
-                let Ok(store) = accounts.store.as_ref() else {
-                    unsettled.extend(
-                        reminders[index..]
-                            .iter()
-                            .filter_map(|reminder| failed(reminder, &source)),
-                    );
-                    break;
-                };
-                let store = lock(store);
-                if !still_eligible(&store, reminder.calendar_id) {
-                    continue;
-                }
-                if settle(&store, reminder) {
-                    listed.push(reminder.clone());
-                } else {
-                    unsettled.extend(failed(reminder, &source));
-                }
+        let Ok(store) = accounts.store.as_ref() else {
+            return Tick {
+                next: source.upcoming(to, ahead).ok().flatten(),
+                unsettled: Some(
+                    reminders
+                        .iter()
+                        .filter_map(|reminder| failed(reminder, &source))
+                        .collect(),
+                ),
+            };
+        };
+        // Held across the checks, the settles and the dispatch, as for a
+        // single Reminder: a Calendar disabled or removed meanwhile must not
+        // still be counted in the summary.
+        let store = lock(store);
+        for reminder in &reminders {
+            if !still_eligible(&store, reminder.calendar_id) {
+                continue;
             }
-            // Tapping the summary lists exactly the Reminders it settled,
-            // so each can still be opened or snoozed (#370).
-            runtime.remember_summary(id, listed);
-        } else {
-            // Never shown: nothing can tap it.
-            runtime.forget_summary(id);
-            unsettled.extend(
-                reminders
-                    .iter()
-                    .filter_map(|reminder| failed(reminder, &source)),
-            );
+            match source.settle(&store, reminder) {
+                Ok(receipt) => {
+                    listed.push(reminder.clone());
+                    settled.push(receipt);
+                }
+                Err(_) => unsettled.extend(failed(reminder, &source)),
+            }
+        }
+        if !listed.is_empty() {
+            let id = runtime.id();
+            // Known before it shows, so a tap right away lists them.
+            runtime.hold_summary(id, listed.clone());
+            let shown = app
+                .notification()
+                .builder()
+                .id(id)
+                .title(format!("{} Reminders", listed.len()))
+                .body("Open to list them")
+                .show()
+                .is_ok();
+            if shown {
+                // Tapping the summary lists exactly the Reminders it
+                // settled, so each can still be opened or snoozed (#370).
+                runtime.remember_summary(id, listed);
+            } else {
+                // Never shown: nothing can tap it, and none was shown.
+                runtime.forget_summary(id);
+                for (reminder, receipt) in listed.iter().zip(&settled) {
+                    undo_settle(&store, reminder, receipt);
+                }
+                unsettled.extend(
+                    listed
+                        .iter()
+                        .filter_map(|reminder| failed(reminder, &source)),
+                );
+            }
         }
         return Tick {
             next: source.upcoming(to, ahead).ok().flatten(),
@@ -439,7 +464,7 @@ fn plan(
             );
             break;
         };
-        // Held across the check, the dispatch and the settle: a Calendar
+        // Held across the check, the settle and the dispatch: a Calendar
         // disabled or removed meanwhile must not still surface its Event
         // (hidden is view-only and still reminds, ADR 0007), and settling
         // must see no newer Snooze or Dismiss.
@@ -447,6 +472,10 @@ fn plan(
         if !still_eligible(&store, reminder.calendar_id) {
             continue;
         }
+        let Ok(settled) = source.settle(&store, reminder) else {
+            unsettled.extend(failed(reminder, &source));
+            continue;
+        };
         let id = runtime.id();
         runtime.remember(
             id,
@@ -472,7 +501,8 @@ fn plan(
         if !body.is_empty() {
             builder = builder.body(body);
         }
-        if builder.show().is_err() || !settle(&store, reminder) {
+        if builder.show().is_err() {
+            undo_settle(&store, reminder, &settled);
             unsettled.extend(failed(reminder, &source));
         }
     }

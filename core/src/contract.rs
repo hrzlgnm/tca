@@ -1266,19 +1266,48 @@ impl ReminderSource {
     /// before copies were settled together) goes with it rather than
     /// showing a second time. A Snooze or Dismiss recorded after the
     /// snapshot is newer and stays.
-    pub fn settle(&self, store: &Store, reminder: &ReminderView) -> Result<(), ApiError> {
+    ///
+    /// The planner settles before it shows the notification, so a shown
+    /// Reminder is always recorded even if tca exits right after (#378); a
+    /// show that then fails puts the records back with [`Settled::undo`].
+    /// A settle that fails part-way undoes its own records before erring.
+    pub fn settle(&self, store: &Store, reminder: &ReminderView) -> Result<Settled, ApiError> {
+        let trigger: Timestamp = reminder
+            .trigger_at
+            .parse()
+            .map_err(|err| ApiError::validation(format!("bad trigger instant: {err}")))?;
+        let mut settled = Settled {
+            uid: reminder.uid.clone(),
+            recurrence_id: reminder.recurrence_id.clone().unwrap_or_default(),
+            trigger_at: trigger.as_second(),
+            replaced: Vec::new(),
+        };
         let shown = CalendarId::from_raw(reminder.calendar_id);
         for calendar in store.calendars_holding(&reminder.uid, shown)? {
-            mark_fired_in(
+            match mark_fired_in(
                 store,
                 calendar,
                 &reminder.uid,
                 reminder.recurrence_id.as_deref(),
                 &reminder.trigger_at,
                 self.delivered_snooze_in(calendar, reminder),
-            )?;
+            ) {
+                Ok(Marked::Fired(replaced)) => settled.replaced.push((calendar, replaced)),
+                Ok(Marked::Kept) => {}
+                Err(err) => {
+                    // Left half-recorded, the Reminder would be held back
+                    // without ever having been shown.
+                    if let Err(undo_err) = settled.undo(store) {
+                        eprintln!(
+                            "tca: Reminder {} at {} stays recorded as shown though it never showed: {}",
+                            reminder.uid, reminder.trigger_at, undo_err.message
+                        );
+                    }
+                    return Err(err);
+                }
+            }
         }
-        Ok(())
+        Ok(settled)
     }
 
     fn delivered_snooze_in(&self, calendar: CalendarId, reminder: &ReminderView) -> Option<i64> {
@@ -1469,8 +1498,18 @@ pub fn mark_reminder_fired(
         trigger_at,
         delivered_snooze,
     )
+    .map(|_| ())
 }
 
+/// What [`mark_fired_in`] did to one Calendar's copy.
+enum Marked {
+    /// A newer Snooze or Dismiss is there and stays.
+    Kept,
+    /// Recorded as fired, replacing this action, if any.
+    Fired(Option<StoredReminderAction>),
+}
+
+/// Records one Calendar's copy as fired unless a newer decision is there.
 fn mark_fired_in(
     store: &Store,
     calendar: CalendarId,
@@ -1478,14 +1517,13 @@ fn mark_fired_in(
     recurrence_id: Option<&str>,
     trigger_at: &str,
     delivered_snooze: Option<i64>,
-) -> Result<(), ApiError> {
+) -> Result<Marked, ApiError> {
     let trigger: Timestamp = trigger_at
         .parse()
         .map_err(|err| ApiError::validation(format!("bad trigger instant: {err}")))?;
     let recurrence_id = recurrence_id.unwrap_or_default();
-    if let Some(action) =
-        store.reminder_action(calendar, uid, recurrence_id, trigger.as_second())?
-    {
+    let before = store.reminder_action(calendar, uid, recurrence_id, trigger.as_second())?;
+    if let Some(action) = &before {
         let newer = match action.action.as_str() {
             // A plan never delivers a Dismiss, so a recorded one is newer.
             "dismiss" => true,
@@ -1493,19 +1531,75 @@ fn mark_fired_in(
             _ => false,
         };
         if newer {
-            return Ok(());
+            return Ok(Marked::Kept);
         }
     }
-    store
-        .set_reminder_action(
-            calendar,
-            uid,
-            recurrence_id,
-            trigger.as_second(),
-            "fired",
-            None,
-        )
-        .map_err(ApiError::from)
+    store.set_reminder_action(
+        calendar,
+        uid,
+        recurrence_id,
+        trigger.as_second(),
+        "fired",
+        None,
+    )?;
+    Ok(Marked::Fired(before))
+}
+
+/// The records one [`ReminderSource::settle`] made, so a notification
+/// that then failed to show can be planned again.
+#[must_use = "a settle whose show fails must be undone"]
+pub struct Settled {
+    uid: String,
+    recurrence_id: String,
+    trigger_at: i64,
+    /// Each Calendar settled, with the action its record replaced.
+    replaced: Vec<(CalendarId, Option<StoredReminderAction>)>,
+}
+
+impl Settled {
+    /// Puts back what the settle replaced: no record, or the Snooze it
+    /// delivered. A Snooze or Dismiss recorded since the settle is newer
+    /// than the failed show and stays. A Calendar that fails does not stop
+    /// the rest; the first error is returned.
+    pub fn undo(&self, store: &Store) -> Result<(), ApiError> {
+        let mut first_err = None;
+        for (calendar, before) in &self.replaced {
+            if let Err(err) = self.undo_in(store, *calendar, before.as_ref()) {
+                first_err.get_or_insert(err);
+            }
+        }
+        first_err.map_or(Ok(()), Err)
+    }
+
+    fn undo_in(
+        &self,
+        store: &Store,
+        calendar: CalendarId,
+        before: Option<&StoredReminderAction>,
+    ) -> Result<(), ApiError> {
+        let now =
+            store.reminder_action(calendar, &self.uid, &self.recurrence_id, self.trigger_at)?;
+        if now.is_none_or(|action| action.action != "fired") {
+            return Ok(());
+        }
+        match before {
+            Some(action) => store.set_reminder_action(
+                calendar,
+                &self.uid,
+                &self.recurrence_id,
+                self.trigger_at,
+                &action.action,
+                action.snooze_until,
+            )?,
+            None => store.clear_reminder_action(
+                calendar,
+                &self.uid,
+                &self.recurrence_id,
+                self.trigger_at,
+            )?,
+        }
+        Ok(())
+    }
 }
 
 /// Dismisses one Reminder locally, in every Calendar holding its Event;
