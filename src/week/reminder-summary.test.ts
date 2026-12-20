@@ -449,3 +449,26 @@ test('arrowing while Recent Reminders loads still opens the list on its first ro
     expect(within(palette).getAllByRole('option')[0].getAttribute('aria-selected')).toBe('true'),
   )
 })
+
+test('a listed Reminder loses its Snooze once its Event ends while listed', async () => {
+  vi.useFakeTimers({
+    toFake: ['Date', 'setInterval', 'clearInterval'],
+    now: new Date('2026-12-16T10:30:00Z'),
+  })
+  const standup = timed('Standup', '2026-12-16T10:00:00Z', '2026-12-16T10:45:00Z')
+  serve(() => [standup], { recent_reminders: () => [reminder(standup)] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Standup/ })
+
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  const commands = await screen.findByRole('dialog', { name: 'Commands' })
+  await fireEvent.click(within(commands).getByRole('option', { name: 'Recent Reminders…' }))
+  const palette = await screen.findByRole('dialog', { name: 'Reminders' })
+  expect(within(palette).getByRole('option', { name: /Snooze “Standup”/ })).toBeTruthy()
+
+  vi.advanceTimersByTime(16 * 60_000)
+  await waitFor(() =>
+    expect(within(palette).queryByRole('option', { name: /Snooze “Standup”/ })).toBeNull(),
+  )
+  expect(within(palette).getByRole('option', { name: /Open “Standup”/ })).toBeTruthy()
+})

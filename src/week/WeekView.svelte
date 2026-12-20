@@ -3315,8 +3315,9 @@
           }),
       },
       // The planner delivers nothing for an Event that is over, so a
-      // Snooze there would only drop it from the list.
-      ...(reminder.endAt && Date.parse(reminder.endAt) <= Date.now()
+      // Snooze there would only drop it from the list. `now` ticks, so the
+      // row goes when the Event ends while listed.
+      ...(reminder.endAt && Date.parse(reminder.endAt) <= now
         ? []
         : [
             {
