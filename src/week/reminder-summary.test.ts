@@ -408,3 +408,44 @@ test('Recent Reminders answering late never replaces a summary tapped since', as
   expect(within(palette).queryByRole('option', { name: /Review/ })).toBeNull()
   expect(within(palette).getByRole('option', { name: /Open “Planning”/ })).toBeTruthy()
 })
+
+test('typing while Recent Reminders loads keeps the typing and drops the list', async () => {
+  let answer: (reminders: ReminderView[]) => void = () => {}
+  serve(() => [friday()], {
+    recent_reminders: () => new Promise((resolve) => (answer = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  const commands = await screen.findByRole('dialog', { name: 'Commands' })
+  await fireEvent.click(within(commands).getByRole('option', { name: 'Recent Reminders…' }))
+  const input = within(commands).getByRole('combobox')
+  await fireEvent.input(input, { target: { value: 'Next' } })
+  answer([reminder(friday())])
+  await new Promise((resolve) => setTimeout(resolve))
+
+  expect(screen.queryByRole('dialog', { name: 'Reminders' })).toBeNull()
+  expect((within(commands).getByRole('combobox') as HTMLInputElement).value).toBe('Next')
+})
+
+test('arrowing while Recent Reminders loads still opens the list on its first row', async () => {
+  let answer: (reminders: ReminderView[]) => void = () => {}
+  serve(() => [friday(), planning()], {
+    recent_reminders: () => new Promise((resolve) => (answer = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+
+  await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
+  const commands = await screen.findByRole('dialog', { name: 'Commands' })
+  await fireEvent.click(within(commands).getByRole('option', { name: 'Recent Reminders…' }))
+  const input = within(commands).getByRole('combobox')
+  for (let i = 0; i < 3; i++) await fireEvent.keyDown(input, { key: 'ArrowDown' })
+  answer([reminder(friday()), reminder(planning())])
+
+  const palette = await screen.findByRole('dialog', { name: 'Reminders' })
+  await waitFor(() =>
+    expect(within(palette).getAllByRole('option')[0].getAttribute('aria-selected')).toBe('true'),
+  )
+})

@@ -3249,6 +3249,7 @@
    * palette that asked. */
   async function listReminders(load: () => Promise<ReminderView[]>, none?: string) {
     const mine = ++paletteSession
+    const asked = paletteQuery
     let reminders: ReminderView[]
     try {
       reminders = await load()
@@ -3256,9 +3257,10 @@
       fail(err)
       return
     }
-    // The palette was opened, closed or given another list meanwhile:
-    // leave it and its list be; Recent Reminders still reaches these.
-    if (mine !== paletteSession) return
+    // The palette was opened, closed, given another list or typed in
+    // meanwhile: leave it and its list be; Recent Reminders still reaches
+    // these.
+    if (mine !== paletteSession || paletteQuery !== asked) return
     if (!reminders.length) {
       if (none) {
         if (palette) closePalette()
@@ -3267,6 +3269,9 @@
       return
     }
     listedReminders = reminders
+    // A row arrowed to while it loaded named a command: start on the first
+    // Reminder.
+    paletteSession++
     picking = false
     paletteList = 'reminders'
     paletteQuery = ''
