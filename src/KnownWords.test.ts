@@ -147,6 +147,24 @@ test('provenance names the file and key that were sent, not later edits', async 
   expect(await screen.findByText(/Last import: first.key from first.conf added 1/)).toBeTruthy()
 })
 
+test('focus returns to Import once an import settles', async () => {
+  let answer: ((words: string[]) => void) | undefined
+  serve({
+    import_known_words: () => new Promise<string[]>((resolve) => (answer = resolve)),
+  })
+  render(KnownWords)
+  await pick(CONFIG)
+  const button = screen.getByRole('button', { name: /^import/i }) as HTMLButtonElement
+  button.focus()
+  await fireEvent.click(button)
+  expect(button.disabled).toBe(true)
+  // A disabled control loses focus in a browser; jsdom keeps it, so stand in.
+  button.blur()
+  answer?.(['Ada'])
+  await vi.waitFor(() => expect(document.activeElement).toBe(button))
+  expect(button.disabled).toBe(false)
+})
+
 test('nothing is imported before a file is picked', async () => {
   serve({})
   render(KnownWords)

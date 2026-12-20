@@ -401,17 +401,11 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
   }
 
   /** The menu's Ignore: a decision about the word, so it joins the one Known
-   * words set and stays ignored in every field and after a restart. Checking
-   * compares hyphen-separated parts, so a model span covering a compound
-   * stores the parts it will be compared against. */
+   * words set and stays ignored in every field and after a restart. The whole
+   * span is stored; checking matches a whole hyphenated token first, so its
+   * parts are covered too, and the cached model answer stays intact. */
   function ignore(flag: Flag): void {
-    // No session dismissal: the Known set suppresses the word everywhere,
-    // and Clear must be able to bring it back in this very field.
-    for (const part of flag.word.split('-')) rememberKnownWord(part)
-    // The model's cached flag for this span is answered: drop it, or the
-    // re-render would show it again (the whole span is not itself Known).
-    fromModel =
-      fromModel?.filter((cached) => cached.start !== flag.start || cached.end !== flag.end) ?? null
+    rememberKnownWord(flag.word)
     close()
     render()
   }

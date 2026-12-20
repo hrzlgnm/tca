@@ -28,6 +28,7 @@
   // pressed, so a newer selection can never submit an older document.
   let file = $state<File | null>(null)
   let summary = $state<HTMLParagraphElement>()
+  let importButton = $state<HTMLButtonElement>()
 
   // Whoever hosts this section keeps itself open while an import runs.
   $effect(() => {
@@ -45,6 +46,7 @@
     // the import run, and the provenance names what was actually sent.
     const chosen = file
     const source = { file: chosen.name, key: key.trim() }
+    const hadFocus = document.activeElement === importButton
     if (chosen.size > MAX_IMPORT_BYTES) {
       error = 'The file is too large to import.'
       return
@@ -68,6 +70,10 @@
       error = failure(err).message
     } finally {
       importing = false
+      // Importing disabled the pressed button: keep keyboard users on it
+      // instead of dropping them on the page body.
+      await tick()
+      if (hadFocus && document.activeElement === document.body) importButton?.focus()
     }
   }
 
@@ -112,7 +118,7 @@
         spellcheck="false"
       />
     </label>
-    <button type="submit" disabled={!file || importing}>
+    <button type="submit" bind:this={importButton} disabled={!file || importing}>
       {importing ? 'Importing…' : 'Import'}
     </button>
   </form>

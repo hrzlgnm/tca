@@ -420,8 +420,8 @@ test('a model flag is re-checked when its word becomes Known', async () => {
   expect(flags(input)).toEqual(['recieve'])
 })
 
-test('ignoring a model compound stores the parts checking compares', async () => {
-  serve({ answer: () => [{ start: 0, end: 21, replacement: 'Quartz-Something' }] })
+test('ignoring a model compound suppresses it everywhere and Clear restores it', async () => {
+  serve({ answer: () => [{ start: 0, end: 20, replacement: 'Quartz-Something' }] })
   const input = field('Qwertzuiop-Asdfghjkl')
   const button = await aiReady(input)
   button.click()
@@ -430,14 +430,14 @@ test('ignoring a model compound stores the parts checking compares', async () =>
   const ignore = [...menu(input).querySelectorAll('[role="option"]')].at(-1) as HTMLElement
   expect(ignore.textContent).toBe('Ignore')
   ignore.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-  // The cached model flag must not come back on the re-render.
   expect(flags(input)).toEqual([])
-  // The parts, not the compound, must be stored: a fresh field checks parts.
-  forgetKnownWords()
-  expect(isKnownWord('Qwertzuiop')).toBe(true)
-  expect(isKnownWord('Asdfghjkl')).toBe(true)
+  expect(isKnownWord('Qwertzuiop-Asdfghjkl')).toBe(true)
+  // Another field checks the same compound through the whole-token match.
   const fresh = field('Qwertzuiop-Asdfghjkl')
   expect(flags(fresh)).toEqual([])
+  // Clear resumes dictionaries-only: the cached model answer was not deleted.
+  clearKnownWords()
+  expect(flags(input)).toEqual(['Qwertzuiop-Asdfghjkl'])
 })
 
 test('Clear brings a word back in the field it was ignored from', () => {
