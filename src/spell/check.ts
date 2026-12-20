@@ -185,9 +185,10 @@ export function spanIsSkipped(text: string, start: number, end: number): boolean
 }
 
 /** The chunk without surrounding punctuation, so a Known compound still
- * matches when it carries a comma or quote at its edge. */
+ * matches when it carries a comma or quote at its edge. Combining marks are
+ * kept: they belong to the letter and NFC composes them later. */
 function wordCore(chunk: string): string {
-  return chunk.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '')
+  return chunk.replace(/^[^\p{L}\p{M}]+|[^\p{L}\p{M}]+$/gu, '')
 }
 
 /** Splits a chunk on hyphens, keeping each part's offset in the chunk. */

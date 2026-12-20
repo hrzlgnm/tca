@@ -199,7 +199,7 @@
     margin: 0.75rem 0 0.5rem;
     overflow-wrap: anywhere;
   }
-  .summary:focus-visible {
+  .summary:focus {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
     border-radius: 4px;

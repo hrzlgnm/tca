@@ -71,6 +71,13 @@ test('a Known hyphenated compound suppresses the whole token', () => {
   expect(flagged('Qwertzuiop')).toEqual(['Qwertzuiop'])
 })
 
+test('a Known compound ending in a combining mark still matches', () => {
+  rememberKnownWord('Qwertzuiop-Bü')
+  // The last letter is decomposed (u + combining diaeresis): it must not be
+  // trimmed away before NFC normalization.
+  expect(flagged('Qwertzuiop-Bu\u0308')).toEqual([])
+})
+
 test('a known hyphen part is left alone while the rest is still checked', () => {
   rememberKnownWord('Qwertzuiop')
   expect(flagged('Qwertzuiop-known')).toEqual([])
