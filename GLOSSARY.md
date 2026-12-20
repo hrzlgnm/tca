@@ -181,7 +181,7 @@ An Occurrence tca may book into a Time entry: its Event is public and has a Lead
 _Avoid_: Tracked, bookable
 
 **Tracked**:
-An Occurrence covered by cached Time entries, so the week view shows its check mark and `c` opens the covering entry. Derived from time, never stored as a relation.
+An Occurrence covered by cached Time entries, so the week view shows its check mark and a booking from it is refused as a double booking. Derived from time, never stored as a relation.
 _Avoid_: Trackable, booked
 
 **Tracking mapping**:
