@@ -377,14 +377,15 @@ fn plan(
             break;
         };
         // Held across the check, the dispatch and the settle: a Calendar
-        // hidden, disabled or removed meanwhile must not still surface its
-        // Event, and settling must see no newer Snooze or Dismiss.
+        // disabled or removed meanwhile must not still surface its Event
+        // (hidden is view-only and still reminds, ADR 0007), and settling
+        // must see no newer Snooze or Dismiss.
         let store = lock(store);
         let eligible = store
             .calendar(CalendarId::from_raw(reminder.calendar_id))
             .ok()
             .flatten()
-            .is_some_and(|calendar| !calendar.gone && !calendar.disabled && !calendar.hidden);
+            .is_some_and(|calendar| !calendar.gone && !calendar.disabled);
         if !eligible {
             continue;
         }

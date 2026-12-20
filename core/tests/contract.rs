@@ -169,7 +169,7 @@ fn week(cal: CalendarId, zone: &str) -> RangeQuery {
 }
 
 #[test]
-fn due_reminders_include_pending_edits_but_skip_hidden_and_cancelled_events() {
+fn due_reminders_include_pending_edits_and_hidden_calendars_but_skip_cancelled_events() {
     let f = fixture();
     let raw = "BEGIN:VCALENDAR\r\n\
     VERSION:2.0\r\n\
@@ -208,6 +208,17 @@ fn due_reminders_include_pending_edits_but_skip_hidden_and_cancelled_events() {
     assert_eq!(view[0].title, "Planning");
     assert_eq!(view[0].calendar_id, f.cal.raw());
     assert_eq!(view[0].uid, "reminder@tca");
+
+    // Hiding the Calendar only clears it from the week; it still reminds.
+    contract::set_calendar_hidden(&f.store, f.cal.raw(), true).unwrap();
+    let hidden = contract::get_due_reminders(
+        &f.store,
+        "2026-12-14T09:49:59Z",
+        "2026-12-14T09:50:01Z",
+        "UTC",
+    )
+    .unwrap();
+    assert_eq!(hidden.len(), 1);
 
     contract::snooze_reminder(
         &f.store,
@@ -364,7 +375,7 @@ fn upcoming(f: &Fixture, from: &str, to: &str) -> Option<String> {
 }
 
 #[test]
-fn look_ahead_reports_the_next_reminder_and_skips_settled_hidden_or_cancelled_ones() {
+fn look_ahead_reports_the_next_reminder_and_skips_settled_disabled_or_cancelled_ones() {
     let f = reminder_fixture();
     // The VALARM fires 10 minutes before the 10:00 Event: a look-ahead
     // window containing the trigger second finds it.
@@ -419,9 +430,14 @@ fn look_ahead_reports_the_next_reminder_and_skips_settled_hidden_or_cancelled_on
         None
     );
 
-    // A hidden Calendar is skipped.
+    // Hidden is view-only (ADR 0007): a hidden Calendar still reminds.
     let f = reminder_fixture();
     contract::set_calendar_hidden(&f.store, f.cal.raw(), true).unwrap();
+    assert!(upcoming(&f, "2026-12-14T09:49:59Z", "2026-12-14T09:50:15Z").is_some());
+
+    // A Disabled Calendar is dormant (ADR 0010): skipped.
+    let f = reminder_fixture();
+    contract::set_calendar_disabled(&f.store, f.cal.raw(), true).unwrap();
     assert_eq!(
         upcoming(&f, "2026-12-14T09:49:59Z", "2026-12-14T09:50:15Z"),
         None

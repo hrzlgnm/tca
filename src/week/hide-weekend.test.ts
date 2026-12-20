@@ -406,3 +406,27 @@ test('a superseded openOccurrence lookup does not replace a popover opened by ha
   // The superseded request must not have revealed the weekend either.
   expect(screen.getAllByRole('columnheader')).toHaveLength(5)
 })
+
+test('a Reminder opens its Event even when its Calendar is hidden from the week', async () => {
+  // Hidden is view-only (ADR 0007): the range leaves the Event out, but its
+  // Reminder still fires and clicking it must still open the Event.
+  const quiet = timed('Quiet', '2026-12-16T09:00:00Z', '2026-12-16T10:00:00Z')
+  serve(() => [friday()], {
+    get_occurrence: () => ({
+      occurrence: quiet,
+      calendarName: 'Work',
+      location: null,
+      originalZone: null,
+      organizer: null,
+      attendees: [],
+      replyState: null,
+      replySupported: false,
+    }),
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('article', { name: /Review/ })
+  expect(screen.queryByRole('article', { name: /Quiet/ })).toBeNull()
+
+  await emit('openOccurrence', quiet.id)
+  expect(await screen.findByRole('dialog', { name: 'Quiet' })).toBeTruthy()
+})
