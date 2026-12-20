@@ -1418,6 +1418,7 @@ test('an informational sync outcome does not clear another Account failure', asy
   await screen.findByRole('button', { name: /W51/ })
 
   await emit('syncOutcome', {
+    id: 1,
     accounts: [
       {
         account: 1,
@@ -1428,6 +1429,7 @@ test('an informational sync outcome does not clear another Account failure', asy
   expect(await screen.findByText(/1 Calendar could not sync/)).toBeTruthy()
 
   await emit('syncOutcome', {
+    id: 2,
     accounts: [
       {
         account: 2,
