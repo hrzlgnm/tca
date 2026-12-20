@@ -935,6 +935,8 @@ test('day-header Absence buttons are disabled before the edit lock (#361)', asyn
       'locked by the edit lock (editable from 2026-12-16)',
     )
     expect(button.getAttribute('title')).toContain('Locked by the edit lock (2026-12-16)')
+    // The lock badge marks the refusal at a glance.
+    expect(button.textContent).toContain('🔒')
   }
   expect(screen.getByRole('button', { name: 'Absence starting Wednesday' })).toHaveProperty(
     'disabled',
@@ -945,6 +947,9 @@ test('day-header Absence buttons are disabled before the edit lock (#361)', asyn
       .getByRole('button', { name: 'Absence starting Wednesday' })
       .getAttribute('aria-disabled'),
   ).not.toBe('true')
+  expect(
+    screen.getByRole('button', { name: 'Absence starting Wednesday' }).textContent,
+  ).not.toContain('🔒')
   expect(screen.getByRole('button', { name: 'Absence starting Sunday' })).toHaveProperty(
     'disabled',
     false,

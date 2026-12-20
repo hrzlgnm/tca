@@ -3666,6 +3666,7 @@
               onclick={(event) => bookAbsenceFrom(column.day, event.currentTarget)}
             >
               <span aria-hidden="true">✈️</span>
+              {#if lock}<span class="lock-badge" aria-hidden="true">🔒</span>{/if}
             </button>
           {/if}
         </div>
@@ -5010,6 +5011,7 @@
   /* Booking an Absence from a day's header (#128): a compact airplane that
    * fits a narrow column, its aria-label naming the day. */
   .book-absence {
+    position: relative;
     flex: none;
     align-self: center;
     min-width: 24px;
@@ -5041,6 +5043,16 @@
       transparent 3px 6px
     );
     cursor: not-allowed;
+  }
+  /* The lock badge sits on the airplane's corner: the refusal reads at a
+   * glance without widening the button or hiding what it books. */
+  .book-absence .lock-badge {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    font-size: 0.6em;
+    line-height: 1;
+    pointer-events: none;
   }
   /* A day a non-working Absence blocks (#128): quietly hatched, with the
    * not-allowed cursor saying the refusal before a press. */
