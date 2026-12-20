@@ -1101,7 +1101,7 @@
             {#each detail.reminderPlan as reminder}
               <li class="pill chosen">
                 {reminderLabel(reminder.minutes)}
-                {#if reminder.fromCalendar}<span class="muted">from Calendar</span>{/if}
+                {#if reminder.fromCalendar}<span>from Calendar</span>{/if}
               </li>
             {/each}
           </ul>

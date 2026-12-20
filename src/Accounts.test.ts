@@ -1668,7 +1668,7 @@ test('Calendar Reminder choices and Off are sent', async () => {
   const allDay = screen.getByLabelText('Reminder for All-day Events in Work')
   await fireEvent.click(allDay)
   await fireEvent.click(screen.getByRole('option', { name: '1 day before, 09:00' }))
-  await fireEvent.click(screen.getByLabelText("Silence the source's Reminders"))
+  await fireEvent.click(screen.getByLabelText("Silence the source's Reminders for Work"))
   await fireEvent.click(screen.getByRole('button', { name: 'Save Reminders for Work' }))
   await vi.waitFor(() =>
     expect(calls).toContainEqual([
@@ -1690,4 +1690,13 @@ test('Calendar Reminder choices and Off are sent', async () => {
       { calendarId: 1, timed: 90, allDay: 900, silenced: true },
     ]),
   )
+
+  // A blank Custom field is incomplete input, not a silent clear.
+  await fireEvent.click(screen.getByLabelText('Reminder for timed Events in Work'))
+  await fireEvent.click(screen.getByRole('option', { name: 'Custom…' }))
+  await fireEvent.input(screen.getByLabelText('Custom minutes for timed Events in Work'), {
+    target: { value: '' },
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Save Reminders for Work' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('Enter the custom minutes')
 })

@@ -447,7 +447,13 @@
     if (choice === 'off') return null
     if (choice !== 'custom') return Number(choice)
     const text = custom.trim()
-    if (text === '') return null
+    if (text === '') {
+      throw {
+        kind: 'validation',
+        message: 'Enter the custom minutes, or choose Off',
+        tried: [],
+      }
+    }
     const minutes = Number(text)
     // The core owns the range; a non-integer would otherwise cross the
     // bridge as null and silently clear instead of being refused.
@@ -755,7 +761,11 @@
             {/if}
           </div>
           <label class="row">
-            <input type="checkbox" bind:checked={reminder.silenced} />
+            <input
+              type="checkbox"
+              aria-label={`Silence the source's Reminders for ${calendar.name}`}
+              bind:checked={reminder.silenced}
+            />
             Silence the source's Reminders
           </label>
           <button type="submit" aria-label={`Save Reminders for ${calendar.name}`}>
