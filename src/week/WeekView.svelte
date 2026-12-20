@@ -862,6 +862,13 @@
             calendarReadOnly: now.calendarReadOnly,
             calendarDisabled: now.calendarDisabled,
           },
+          // The badge and the class picker read the class from the details
+          // and the draft; the popover keeps a class the user has picked.
+          detail: current.detail && {
+            ...current.detail,
+            occurrence: { ...current.detail.occurrence, class: now.class },
+          },
+          draft: { ...current.draft, class: now.class },
         }
       }
     }

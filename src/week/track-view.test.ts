@@ -2652,6 +2652,8 @@ test('an open Event that turns private loses its marker on refresh', async () =>
   expect(within(refreshed).queryByTitle('Tracked in Clockodo')).toBeNull()
   const popover = screen.getByRole('dialog', { name: 'Planning' })
   expect(within(popover).queryByRole('button', { name: 'Track in Clockodo' })).toBeNull()
+  // The class picker follows the new class too, not the loaded one.
+  expect(within(popover).getByRole('combobox', { name: 'Class' }).textContent).toContain('Private')
 })
 
 test('an unconfirmed booking keeps the confirm line and can’t be booked again from it', async () => {
