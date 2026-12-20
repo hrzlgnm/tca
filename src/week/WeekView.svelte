@@ -833,7 +833,8 @@
     setView(order[(order.indexOf(view) + 1) % order.length])
   }
 
-  /** An open popover follows a reload's read-only state; its draft stays.
+  /** An open popover follows a reload's read-only state, and the class
+   * and Categories its tracking offer reads (ADR 0020); its draft stays.
    * A Calendar that turns Disabled closes the popover and the tracking
    * dialog for its Occurrences outright: dormant means not shown. */
   function refreshOpen(fresh: OccurrenceView[]) {
@@ -849,6 +850,7 @@
       } else if (
         now &&
         (now.class !== open.class ||
+          now.categories.join('\u0000') !== open.categories.join('\u0000') ||
           now.isInvitation !== open.isInvitation ||
           now.readOnly !== open.readOnly ||
           now.calendarReadOnly !== open.calendarReadOnly)
@@ -858,6 +860,7 @@
           occurrence: {
             ...open,
             class: now.class,
+            categories: now.categories,
             isInvitation: now.isInvitation,
             readOnly: now.readOnly,
             calendarReadOnly: now.calendarReadOnly,

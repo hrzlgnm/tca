@@ -2664,6 +2664,30 @@ test('booking from an Event seeds its text from Summary and Description (ADR 002
   )
 })
 
+test('an open Event that loses its last Category loses its booking offer on refresh (ADR 0020)', async () => {
+  const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  const occurrences = [planning]
+  serve({ tracker: ada, occurrences })
+  render(WeekView, { zone: 'UTC' })
+
+  await screen.findByRole('article', { name: /Planning/ })
+  await fireEvent.keyDown(window, { key: 'Tab' })
+  await fireEvent.keyDown(window, { key: 'Enter' })
+  const popover = await screen.findByRole('dialog', { name: 'Planning' })
+  expect(within(popover).getByRole('button', { name: 'Track in Clockodo' })).toBeTruthy()
+
+  occurrences.splice(0, 1, { ...planning, categories: [] })
+  await emit('timeEntriesChanged', null)
+
+  await waitFor(() =>
+    expect(
+      within(screen.getByRole('dialog', { name: 'Planning' })).queryByRole('button', {
+        name: 'Track in Clockodo',
+      }),
+    ).toBeNull(),
+  )
+})
+
 test('an open Event that turns private loses its marker on refresh', async () => {
   const planning = timed('Planning', '2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
   const occurrences = [planning]
