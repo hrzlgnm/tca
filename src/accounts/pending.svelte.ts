@@ -64,7 +64,13 @@ export function createPending<K = never>(hooks: PendingHooks<K> = {}) {
         hooks.onSuccess?.()
       } catch (err) {
         error = apiError(err)
-        hooks.onFailure?.(error)
+        try {
+          hooks.onFailure?.(error)
+        } catch (hookErr) {
+          // A hook that throws fails the run with its own error, as it
+          // does from onStart and onSuccess.
+          error = apiError(hookErr)
+        }
       } finally {
         runs--
       }
@@ -79,7 +85,11 @@ export function createPending<K = never>(hooks: PendingHooks<K> = {}) {
       } catch (err) {
         const failure = apiError(err)
         failures.set(id, failure)
-        hooks.onFailure?.(failure, id)
+        try {
+          hooks.onFailure?.(failure, id)
+        } catch (hookErr) {
+          failures.set(id, apiError(hookErr))
+        }
       } finally {
         const left = (keyed.get(id) ?? 1) - 1
         if (left > 0) keyed.set(id, left)

@@ -180,6 +180,44 @@
   overflow-wrap: anywhere;
 }
 
+/* Each kind takes an equal share, and its picker fills it: a long chosen
+   label must not squeeze the other picker. */
+:where(.accounts) .reminder-kind {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+:where(.accounts) .reminder-kind .picker {
+  flex: 1;
+  min-width: 0;
+}
+:where(.accounts) .error {
+  color: var(--accent);
+}
+:where(.accounts) .error ul {
+  padding-left: 1rem;
+  list-style: disc;
+}
+:where(.accounts) .error li {
+  border: none;
+}
+:where(.accounts) .calendars {
+  margin-left: 1rem;
+}
+:where(.accounts) .calendar {
+  border-bottom: none;
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.5rem 0;
+}
+:where(.accounts) .cname {
+  font-weight: 600;
+}
+
+/* Compact (the popover): after every base rule, which :where() makes
+   exactly as strong, so these win by source order. */
 :where(.accounts.compact) > ul > li {
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -214,45 +252,10 @@
 :where(.accounts.compact) .calendar form.reminder-calendar {
   flex-wrap: wrap;
 }
-/* Each kind takes an equal share, and its picker fills it: a long chosen
-   label must not squeeze the other picker. */
-:where(.accounts) .reminder-kind {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: 1;
-  min-width: 0;
-}
-:where(.accounts) .reminder-kind .picker {
-  flex: 1;
-  min-width: 0;
-}
 :where(.accounts.compact) .calendar form.row input {
   min-width: 0;
   flex: 1;
 }
 :where(.accounts.compact) .setup {
   margin-top: 14px;
-}
-:where(.accounts) .error {
-  color: var(--accent);
-}
-:where(.accounts) .error ul {
-  padding-left: 1rem;
-  list-style: disc;
-}
-:where(.accounts) .error li {
-  border: none;
-}
-:where(.accounts) .calendars {
-  margin-left: 1rem;
-}
-:where(.accounts) .calendar {
-  border-bottom: none;
-  display: grid;
-  gap: 0.5rem;
-  padding: 0.5rem 0;
-}
-:where(.accounts) .cname {
-  font-weight: 600;
 }

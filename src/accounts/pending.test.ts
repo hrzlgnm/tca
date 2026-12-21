@@ -113,6 +113,22 @@ test('a throwing start hook still settles the run', async () => {
   expect(pending.error?.message).toBe('hook')
 })
 
+test('a throwing failure hook settles the run with its error', async () => {
+  const pending = createPending<string>({
+    onFailure: () => {
+      throw { kind: 'internal', message: 'hook' }
+    },
+  })
+  const fail = async () => {
+    throw { kind: 'validation', message: 'nope' }
+  }
+  await pending.run(fail)
+  await pending.runFor('work', fail)
+  expect(pending.working).toBe(false)
+  expect(pending.error?.message).toBe('hook')
+  expect(pending.failure('work')?.message).toBe('hook')
+})
+
 test('working covers a global run too', async () => {
   const pending = createPending()
   const one = gate()
