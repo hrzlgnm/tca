@@ -131,6 +131,7 @@ export function createRangeLoader(deps: {
       // what can be selected or acted on.
       change({
         loading: false,
+        failure: null,
         painted: {
           ...cached.range,
           occurrences: cached.range.occurrences.filter(
@@ -158,7 +159,12 @@ export function createRangeLoader(deps: {
       if (!owns()) return
       // A copy: every paint is a new object, even for an answer the core
       // handed back before.
-      change({ listed: { calendars, retire: false }, painted: { ...range }, loading: false })
+      change({
+        listed: { calendars, retire: false },
+        painted: { ...range },
+        loading: false,
+        failure: null,
+      })
       void preload(month, zone, calendars)
     } catch (error) {
       // The Calendars still land when the range read fails: a preference

@@ -157,6 +157,28 @@ describe('range loader', () => {
     })
   })
 
+  it('clears the failure when a later load paints, read or cached', async () => {
+    const core = fakeCore()
+    const loader = await loadWithPreload(core, rangeOf())
+    const failing = loader.load(request('2026-11-02'))
+    core.lists.at(-1)!.reject({ kind: 'network', message: 'offline' })
+    await failing
+    expect(loader.snapshot().failure).not.toBeNull()
+    // The preloaded December paints from the cache.
+    void loader.load(request('2026-12-21'))
+    expect(loader.snapshot().failure).toBeNull()
+
+    const failingAgain = loader.load(request('2026-11-02'))
+    core.lists.at(-1)!.reject({ kind: 'network', message: 'offline' })
+    await failingAgain
+    const reading = loader.load(request('2026-11-09'))
+    core.lists.at(-1)!.resolve([calendar(1)])
+    await settle()
+    core.ranges.at(-1)!.answer.resolve(rangeOf())
+    await reading
+    expect(loader.snapshot().failure).toBeNull()
+  })
+
   describe('cached paint', () => {
     it('paints a week the preloaded month covers with no range read, cut to the week', async () => {
       const core = fakeCore()
