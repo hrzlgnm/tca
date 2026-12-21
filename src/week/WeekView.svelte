@@ -1790,19 +1790,31 @@
     void reload().then(() => focusEntry(result.entry.id))
   }
 
-  /** Hands the keyboard back to an entry's run button, once drawn. */
-  const focusEntry = (id: number) =>
-    tick().then(() =>
-      document.querySelector<HTMLElement>(`[data-key="${LANE_PREFIX}${id}"]`)?.focus(),
-    )
+  /** Hands the keyboard back to an entry's run button, once drawn: the
+   * pressed part when it survived, else the first part of that entry. */
+  const focusEntry = (id: number, anchor?: Element | null) =>
+    tick().then(() => {
+      // Never yank focus from where the user moved it meanwhile.
+      const active = document.activeElement as HTMLElement | null
+      if (active && active !== document.body && active.dataset?.key !== `${LANE_PREFIX}${id}`)
+        return
+      const target =
+        anchor instanceof HTMLElement &&
+        anchor.isConnected &&
+        anchor.dataset.key === `${LANE_PREFIX}${id}`
+          ? anchor
+          : document.querySelector<HTMLElement>(`[data-key="${LANE_PREFIX}${id}"]`)
+      target?.focus()
+    })
 
   /** Closes the entry editor: the entry that opened it takes the focus
    * back, so the keyboard keeps working on it (WebKit does not focus a
-   * button on click). */
-  function closeTracking() {
+   * button on click). An outside press means the user moved on. */
+  function closeTracking(cause?: 'outside') {
     const target = tracking?.target
+    const anchor = tracking?.anchor
     tracking = null
-    if (target?.kind === 'entry') void focusEntry(target.entry.id)
+    if (target?.kind === 'entry' && cause !== 'outside') void focusEntry(target.entry.id, anchor)
   }
 
   /** Hides an entry at once while Clockodo deletes it (#221). */

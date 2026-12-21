@@ -102,7 +102,7 @@
     /** A save failed in a way the lane must resync for (#126, #221); the
      * failure names the projection to settle, if one was drawn. */
     onfailed?: (failed: PendingFailure) => void
-    onclose: () => void
+    onclose: (cause?: 'outside') => void
   } = $props()
 
   // Read once: the dialog is remounted for each booking ({#key}).
@@ -1192,7 +1192,7 @@
      Retry, or the next open, never a loop (#243). -->
 {#snippet retryButton()}
   {#if listsFailed}
-    <button type="button" onclick={onclose}>Close</button>
+    <button type="button" onclick={() => onclose()}>Close</button>
     <button type="button" onclick={retryLists}>Retry</button>
   {/if}
 {/snippet}
@@ -1265,7 +1265,7 @@
       </p>
       <p class="warn" role="note">{entryTarget.reason}</p>
       <div class="actions">
-        <button type="button" onclick={onclose}>Close</button>
+        <button type="button" onclick={() => onclose()}>Close</button>
       </div>
     {:else if confirmOnly && (suggestion || lastUsed || entryChoice)}
       {#if names.customer && names.service}

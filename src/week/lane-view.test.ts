@@ -1384,7 +1384,10 @@ test('closing a Time entry editor gives the keyboard back to the entry', async (
   render(WeekView, { zone: 'UTC' })
 
   const run = await screen.findByRole('button', { name: /Acme · Website/ })
-  await fireEvent.click(run)
+  run.click()
+  // The click itself selects it: neither jsdom nor WebKit focuses a button
+  // on click, so only the handler can.
+  expect(document.activeElement).toBe(run)
   await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
   await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
