@@ -10,7 +10,14 @@ import { apiError, type ApiError } from '../api'
 
 export type Pending<K> = ReturnType<typeof createPending<K>>
 
-export function createPending<K = never>() {
+/** What a feature hears about each run, global or keyed. */
+export type PendingHooks<K> = {
+  onStart?: (id?: K) => void
+  onSuccess?: (id?: K) => void
+  onFailure?: (error: ApiError, id?: K) => void
+}
+
+export function createPending<K = never>(hooks: PendingHooks<K> = {}) {
   // Controls can overlap (toggle while a save runs): counts, not flags,
   // so the work stays shown until every accepted run settles.
   let runs = $state(0)
@@ -51,10 +58,13 @@ export function createPending<K = never>() {
       runs++
       error = null
       notice = ''
+      hooks.onStart?.()
       try {
         await step()
+        hooks.onSuccess?.()
       } catch (err) {
         error = apiError(err)
+        hooks.onFailure?.(error)
       } finally {
         runs--
       }
@@ -62,10 +72,14 @@ export function createPending<K = never>() {
     async runFor(id: K, step: () => Promise<void>): Promise<void> {
       keyed.set(id, (keyed.get(id) ?? 0) + 1)
       failures.delete(id)
+      hooks.onStart?.(id)
       try {
         await step()
+        hooks.onSuccess?.(id)
       } catch (err) {
-        failures.set(id, apiError(err))
+        const failure = apiError(err)
+        failures.set(id, failure)
+        hooks.onFailure?.(failure, id)
       } finally {
         const left = (keyed.get(id) ?? 1) - 1
         if (left > 0) keyed.set(id, left)

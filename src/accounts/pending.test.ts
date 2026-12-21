@@ -87,6 +87,20 @@ test('overlapping runs for one key keep it running until both settle', async () 
   expect(pending.running('work')).toBe(false)
 })
 
+test('hooks hear a run start, and then its success or failure', async () => {
+  const heard: string[] = []
+  const pending = createPending<string>({
+    onStart: () => heard.push('start'),
+    onSuccess: () => heard.push('success'),
+    onFailure: (error) => heard.push(`failure ${error.message}`),
+  })
+  await pending.run(async () => {})
+  await pending.runFor('work', async () => {
+    throw { kind: 'validation', message: 'nope' }
+  })
+  expect(heard).toEqual(['start', 'success', 'start', 'failure nope'])
+})
+
 test('working covers a global run too', async () => {
   const pending = createPending()
   const one = gate()
