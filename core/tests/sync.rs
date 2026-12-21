@@ -106,8 +106,7 @@ fn a_run_reports_its_plan_and_brackets_each_calendars_work() {
     let scratch = scratch(&store, id, "sync", "observed");
     let observed = Observed::default();
 
-    let (reports, error) =
-        Sync::new().sync_account_detailed_observed(&store, &creds(id), now(), false, &observed);
+    let (reports, error) = Sync::new().sync_account_at(&store, &creds(id), now(), false, &observed);
     assert!(error.is_none());
 
     let events = observed.0.lock().unwrap();

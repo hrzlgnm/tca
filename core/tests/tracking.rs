@@ -417,7 +417,10 @@ fn a_hidden_customer_still_books() {
 #[test]
 fn a_preference_save_cannot_commit_after_reconnecting_as_the_same_login() {
     let server = Http::serve_with(|exchange| match exchange.index() {
-        0 | 2 => Some(Reply::json(ME)),
+        0 => Some(Reply::json(ME)),
+        // The reconnect stores fresher metadata for the same user: only
+        // the generation changed, which is a save error, not a login one.
+        2 => Some(Reply::json(ME_LOCKED)),
         1 => {
             exchange.hold();
             Some(Reply::json(CUSTOMERS))
@@ -451,6 +454,54 @@ fn a_preference_save_cannot_commit_after_reconnecting_as_the_same_login() {
         let error = saving.join().unwrap().unwrap_err();
         assert_eq!(error.kind, ErrorKind::Validation);
         assert!(error.message.contains("reconnected"));
+    });
+    assert!(
+        tracking::customer_booking_preferences(&store)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_preference_save_after_reconnecting_as_another_login_needs_login() {
+    const ME_OTHER: &str =
+        r#"{"data":{"id":43,"name":"Grace Hopper","email":"grace@example.org"}}"#;
+    let server = Http::serve_with(|exchange| match exchange.index() {
+        0 => Some(Reply::json(ME)),
+        1 => {
+            exchange.hold();
+            Some(Reply::json(CUSTOMERS))
+        }
+        2 => Some(Reply::json(ME_OTHER)),
+        3 => Some(Reply::json(PROJECTS)),
+        4 => Some(Reply::json(SUBPROJECTS)),
+        5 => Some(Reply::json(SERVICES)),
+        _ => Some(Reply::new(500, "")),
+    });
+    let base = Url::parse(&format!("{}api/", server.url())).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Mutex::new(Store::open(&dir.path().join("tca.db")).unwrap());
+    let keyring: Arc<CredentialStore> = mock::Store::new().unwrap();
+    let tracker = TimeTracker::new(Some(keyring), base, APP_ID);
+    tracker
+        .connect(&store, "ada@example.org", "secret-key")
+        .unwrap();
+
+    std::thread::scope(|scope| {
+        let saving =
+            scope.spawn(|| tracking::set_customer_project_default(&tracker, &store, 1, Some(10)));
+        server
+            .arrival_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        tracker.disconnect(&store).unwrap();
+        tracker
+            .connect(&store, "grace@example.org", "other-key")
+            .unwrap();
+        server.release();
+        let error = saving.join().unwrap().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NeedsLogin);
+        assert!(error.message.contains("changed"), "{}", error.message);
     });
     assert!(
         tracking::customer_booking_preferences(&store)
@@ -896,6 +947,47 @@ fn a_stale_read_does_not_reconcile_into_a_reconnected_users_cache() {
         .unwrap();
     assert_eq!(cached[0].text.as_deref(), Some("Standup"));
     assert!(!cached[0].billable);
+}
+
+#[test]
+fn a_booking_cannot_record_after_reconnecting_as_the_same_login() {
+    // Reconnecting the same user bumps the connection generation: the
+    // answer that comes back from the held POST belongs to the earlier
+    // connection and must not enter the cache, even though the user id
+    // is unchanged.
+    let mut f = fixture_gated(
+        [PICKERS.to_vec(), vec![("200 OK", CREATED), ("200 OK", ME)]].concat(),
+        6,
+    );
+
+    std::thread::scope(|scope| {
+        let booking = scope.spawn(|| tracking::book(&f.tracker, &f.store, &standup_booking()));
+        loop {
+            let request = f.requests.recv().unwrap();
+            if request.starts_with("POST /api/v2/entries") {
+                break;
+            }
+        }
+        f.tracker.disconnect(&f.store).unwrap();
+        f.tracker
+            .connect(&f.store, "ada@example.org", "secret-key")
+            .unwrap();
+        f.release.take().unwrap().send(()).unwrap();
+
+        let error = booking.join().unwrap().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Validation);
+        assert!(error.message.contains("reconnected"), "{}", error.message);
+    });
+
+    assert!(
+        f.store
+            .lock()
+            .unwrap()
+            .time_entries_overlapping(i64::MIN, i64::MAX)
+            .unwrap()
+            .is_empty(),
+        "the previous login's entry was not recorded"
+    );
 }
 
 /// Deleting an entry removes it from the lane; the tracked marker is
@@ -1522,6 +1614,15 @@ fn invalid_absences_are_refused_before_any_tracker_call() {
         drained(&f).is_empty(),
         "a refused booking asks Clockodo nothing"
     );
+    // Validation comes before the login: disconnected, the same refusal
+    // is still a validation error, never NeedsLogin.
+    f.tracker.disconnect(&f.store).unwrap();
+    let invalid = AbsenceBooking {
+        end_date: Some("2026-12-20".into()),
+        ..absence_booking()
+    };
+    let err = tracking::book_absence(&f.tracker, &f.store, &invalid).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation, "{err:?}");
 }
 
 #[test]

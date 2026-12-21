@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     clockodo::{
-        ABSENCE_TYPES, NewAbsence, NewEntry, Pickers, TimeTracker, TrackerError,
+        ABSENCE_TYPES, Connection, NewAbsence, NewEntry, Pickers, TimeTracker, TrackerError,
         absence_blocks_work, absence_type_label, allows_sick_note, is_hour_based,
     },
     contract::{self, AbsenceView, ApiError, ErrorKind, TimeEntrySnapshot, TimeEntryView},
@@ -158,12 +158,10 @@ pub fn pickers(tracker: &TimeTracker, store: &Mutex<Store>) -> Result<Pickers, A
 /// from the picker locally. Settings use [`pickers`] so those Customers
 /// remain manageable.
 pub fn booking_pickers(tracker: &TimeTracker, store: &Mutex<Store>) -> Result<Pickers, ApiError> {
-    let snapshot = lock(store)
-        .time_tracker()?
-        .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
+    let (snapshot, connection) = connected(tracker, store)?;
     let mut pickers = tracker.pickers(store)?;
     let store = lock(store);
-    ensure_same_tracker(&store, &snapshot)?;
+    connection.ensure_same_tracker(&store)?;
     let hidden: std::collections::HashSet<_> = store
         .time_customer_booking_preferences(snapshot.user_id)?
         .into_iter()
@@ -211,8 +209,7 @@ pub fn set_customer_project_default(
     customer_id: i64,
     project_id: Option<i64>,
 ) -> Result<(), ApiError> {
-    let generation = tracker.connection_generation();
-    let (snapshot, pickers) = fresh_preference_pickers(tracker, store)?;
+    let (snapshot, connection, pickers) = fresh_preference_pickers(tracker, store)?;
     let customer = pickers
         .customers
         .iter()
@@ -230,7 +227,7 @@ pub fn set_customer_project_default(
         })
         .transpose()?;
     let store = lock(store);
-    ensure_same_tracker_generation(&store, &snapshot, tracker, generation)?;
+    connection.ensure_same_tracker_generation(&store)?;
     store.set_time_customer_project_default(
         snapshot.user_id,
         customer_id,
@@ -262,8 +259,7 @@ pub fn set_customer_service_default(
     customer_id: i64,
     service_id: i64,
 ) -> Result<(), ApiError> {
-    let generation = tracker.connection_generation();
-    let (snapshot, pickers) = fresh_preference_pickers(tracker, store)?;
+    let (snapshot, connection, pickers) = fresh_preference_pickers(tracker, store)?;
     let customer = pickers
         .customers
         .iter()
@@ -275,7 +271,7 @@ pub fn set_customer_service_default(
         .find(|service| service.id == service_id)
         .ok_or_else(|| ApiError::validation("that Service is not currently bookable"))?;
     let store = lock(store);
-    ensure_same_tracker_generation(&store, &snapshot, tracker, generation)?;
+    connection.ensure_same_tracker_generation(&store)?;
     store.set_time_customer_service_default(
         snapshot.user_id,
         customer_id,
@@ -305,18 +301,20 @@ pub fn set_customer_hidden_from_picker(
     customer_id: i64,
     hidden_from_picker: bool,
 ) -> Result<(), ApiError> {
-    let generation = tracker.connection_generation();
-    let (snapshot, existing) = {
+    let (snapshot, connection, existing) = {
         let store = lock(store);
         let snapshot = store
             .time_tracker()?
             .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
+        let connection = tracker
+            .connection(&store)?
+            .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
         let existing = store.time_customer_booking_preference(snapshot.user_id, customer_id)?;
-        (snapshot, existing)
+        (snapshot, connection, existing)
     };
     if let Some(existing) = existing {
         let store = lock(store);
-        ensure_same_tracker_generation(&store, &snapshot, tracker, generation)?;
+        connection.ensure_same_tracker_generation(&store)?;
         store.set_time_customer_hidden_from_picker(
             snapshot.user_id,
             customer_id,
@@ -333,7 +331,7 @@ pub fn set_customer_hidden_from_picker(
         .find(|customer| customer.id == customer_id)
         .ok_or_else(|| ApiError::validation("that Customer is not currently bookable"))?;
     let store = lock(store);
-    ensure_same_tracker_generation(&store, &snapshot, tracker, generation)?;
+    connection.ensure_same_tracker_generation(&store)?;
     store.set_time_customer_hidden_from_picker(
         snapshot.user_id,
         customer_id,
@@ -343,44 +341,78 @@ pub fn set_customer_hidden_from_picker(
     Ok(())
 }
 
-fn fresh_preference_pickers(
-    tracker: &TimeTracker,
+fn require_connection<'a>(
+    tracker: &'a TimeTracker,
     store: &Mutex<Store>,
-) -> Result<(crate::store::StoredTimeTracker, Pickers), ApiError> {
-    let snapshot = lock(store)
+) -> Result<Connection<'a>, ApiError> {
+    let store = lock(store);
+    tracker
+        .connection(&store)?
+        .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))
+}
+
+fn connected<'a>(
+    tracker: &'a TimeTracker,
+    store: &Mutex<Store>,
+) -> Result<(crate::store::StoredTimeTracker, Connection<'a>), ApiError> {
+    let store = lock(store);
+    let snapshot = store
         .time_tracker()?
         .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
+    let connection = tracker
+        .connection(&store)?
+        .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
+    Ok((snapshot, connection))
+}
+
+fn fresh_preference_pickers<'a>(
+    tracker: &'a TimeTracker,
+    store: &Mutex<Store>,
+) -> Result<(crate::store::StoredTimeTracker, Connection<'a>, Pickers), ApiError> {
+    let (snapshot, connection) = connected(tracker, store)?;
     let pickers = tracker.fresh_pickers(store)?;
-    Ok((snapshot, pickers))
+    Ok((snapshot, connection, pickers))
 }
 
-fn ensure_same_tracker_generation(
-    store: &Store,
-    snapshot: &crate::store::StoredTimeTracker,
-    tracker: &TimeTracker,
-    generation: u64,
-) -> Result<(), ApiError> {
-    ensure_same_tracker(store, snapshot)?;
-    if tracker.connection_generation() != generation {
-        return Err(ApiError::new(
-            ErrorKind::Validation,
-            "Clockodo was reconnected while saving; reload the settings and try again",
-        ));
-    }
-    Ok(())
-}
-
-fn ensure_same_tracker(
-    store: &Store,
-    snapshot: &crate::store::StoredTimeTracker,
-) -> Result<(), ApiError> {
-    if store.time_tracker()?.as_ref() != Some(snapshot) {
-        return Err(ApiError::new(
+impl Connection<'_> {
+    /// Refuses unless this is still the connected login, as a save error.
+    fn ensure_same_tracker(&self, store: &Store) -> Result<(), ApiError> {
+        self.ensure_current(
+            store,
             ErrorKind::NeedsLogin,
             "the connected Time tracker changed; reload settings and try again",
-        ));
+        )
     }
-    Ok(())
+
+    /// Refuses unless this is still the connected login: a replaced login
+    /// needs login again, while a reconnect of the same one is a save error.
+    fn ensure_same_tracker_generation(&self, store: &Store) -> Result<(), ApiError> {
+        if self.is_current(store)? {
+            return Ok(());
+        }
+        if !self.is_same_login(store)? {
+            return Err(ApiError::new(
+                ErrorKind::NeedsLogin,
+                "the connected Time tracker changed; reload settings and try again",
+            ));
+        }
+        Err(ApiError::new(
+            ErrorKind::Validation,
+            "Clockodo was reconnected while saving; reload the settings and try again",
+        ))
+    }
+
+    fn ensure_current(
+        &self,
+        store: &Store,
+        kind: ErrorKind,
+        message: &str,
+    ) -> Result<(), ApiError> {
+        if self.is_current(store)? {
+            return Ok(());
+        }
+        Err(ApiError::new(kind, message))
+    }
 }
 
 /// The Tracking mapping to pre-fill the dialog with: the connected
@@ -423,7 +455,18 @@ pub fn book(
     store: &Mutex<Store>,
     booking: &Booking,
 ) -> Result<Booked, ApiError> {
-    let _one_at_a_time = lock(&tracker.refreshing);
+    let connection = require_connection(tracker, store)?;
+    connection.exclusively(|| book_locked(tracker, store, booking, &connection))
+}
+
+/// [`book`], holding the tracker's exclusive lock.
+fn book_locked(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    booking: &Booking,
+    connection: &Connection<'_>,
+) -> Result<Booked, ApiError> {
+    connection.ensure_same_tracker(&lock(store))?;
     let (since, until) = span_of(&booking.start, &booking.end)?;
     // The Category only names the Tracking mapping to keep; a booking
     // without one keeps none.
@@ -441,14 +484,14 @@ pub fn book(
         .time_tracker()?
         .ok_or_else(|| ApiError::new(ErrorKind::NeedsLogin, "no Time tracker is connected"))?;
     let pickers = tracker.fresh_pickers(store)?;
-    ensure_same_tracker(&lock(store), &picker_tracker)?;
+    connection.ensure_same_tracker(&lock(store))?;
     let mapping = named(&booking.choice, &pickers)?;
     // The Absence guard reads its span fresh too (#268): the week on
     // screen is no proof of what covers the submitted day.
     guard_absence(tracker, store, since, until, &booking.zone, None)?;
     // The guard's own read can take a while: a login replaced meanwhile
     // must not post the old mapping under the new one.
-    ensure_same_tracker(&lock(store), &picker_tracker)?;
+    connection.ensure_same_tracker(&lock(store))?;
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (time_since, time_until) = (utc(since), utc(until));
     let text = Some(booking.text.trim()).filter(|text| !text.is_empty());
@@ -493,7 +536,7 @@ pub fn book(
         let mut store = lock(store);
         // Reconnected as someone else (or disconnected) while Clockodo
         // answered: the entry is the previous login's, not this cache's.
-        if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+        if !connection.is_current(&store)? {
             return Err(ApiError::validation(
                 "Clockodo was reconnected while booking: the entry went to the previous login; \
                  check its Time entries in Clockodo",
@@ -517,7 +560,7 @@ pub fn book(
                 ),
             )
         };
-        if lock(store).time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+        if !connection.is_current(&lock(store))? {
             return Err(switched());
         }
         // Clockodo confirmed the entry but the local write failed:
@@ -528,7 +571,7 @@ pub fn book(
         let to = until.checked_add(widen).unwrap_or(Timestamp::MAX);
         let _ = tracker.adopt(store, from, to);
         let mut store = lock(store);
-        if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+        if !connection.is_current(&store)? {
             return Err(switched());
         }
         store
@@ -830,7 +873,18 @@ pub fn update_time_entry(
     store: &Mutex<Store>,
     edit: &EntryEdit,
 ) -> Result<Booked, ApiError> {
-    let _one_at_a_time = lock(&tracker.refreshing);
+    let connection = require_connection(tracker, store)?;
+    connection.exclusively(|| update_time_entry_locked(tracker, store, edit, &connection))
+}
+
+/// [`update_time_entry`], holding the tracker's exclusive lock.
+fn update_time_entry_locked(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    edit: &EntryEdit,
+    connection: &Connection<'_>,
+) -> Result<Booked, ApiError> {
+    connection.ensure_same_tracker(&lock(store))?;
     let (since, until) = span_of(&edit.start, &edit.end)?;
     // The single-day invariant binds the new span, not only the entry
     // being edited: an edit never creates a multi-day entry (#126).
@@ -848,13 +902,12 @@ pub fn update_time_entry(
     // The entry and its user are one snapshot: a reconnect during the
     // picker fetch must not send the old user's ids under the new
     // login (#126 review).
-    let user = lock(store).time_tracker()?.map(|now| now.user_id);
     let pickers = tracker.fresh_pickers(store)?;
-    if lock(store).time_tracker()?.map(|now| now.user_id) != user {
-        return Err(ApiError::validation(
-            "Clockodo was reconnected while saving: pick the entry up again",
-        ));
-    }
+    connection.ensure_current(
+        &lock(store),
+        ErrorKind::Validation,
+        "Clockodo was reconnected while saving: pick the entry up again",
+    )?;
     // Moving work onto a non-working Absence is refused here, not only in
     // the dialog (#268); an entry already on that same Absence stays editable.
     // A text-only edit keeps the span, so the same-Absence exception covers
@@ -862,6 +915,13 @@ pub fn update_time_entry(
     if current.since != since.as_second() || current.until != until.as_second() {
         guard_absence(tracker, store, since, until, &edit.zone, Some(&current))?;
     }
+    // The guard's own read can take a while: a login replaced meanwhile
+    // must not send the old mapping under the new one.
+    connection.ensure_current(
+        &lock(store),
+        ErrorKind::Validation,
+        "Clockodo was reconnected while saving: pick the entry up again",
+    )?;
     let mapping = match named(&edit.choice, &pickers) {
         Ok(mapping) => mapping,
         // If Clockodo has since archived the existing project or service,
@@ -901,10 +961,9 @@ pub fn update_time_entry(
     let utc = |at: Timestamp| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let (time_since, time_until) = (utc(since), utc(until));
     let text = Some(edit.text.trim()).filter(|text| !text.is_empty());
-    // The user the PUT actually went out as, returned by the tracker:
-    // captured here after the fact it could name a reconnected login
-    // that never sent anything (#126 round-3 review).
-    let (created, user) = tracker.update(
+    // The tracker answers with the user the PUT went out as; the
+    // connection check below covers the cache, so only the entry is kept.
+    let (created, _) = tracker.update(
         store,
         edit.entry_id,
         &NewEntry {
@@ -936,7 +995,7 @@ pub fn update_time_entry(
     let mut store = lock(store);
     // Reconnected as someone else while the PUT was in flight: this
     // answer is the previous login's and must not enter this cache.
-    if store.time_tracker()?.map(|now| now.user_id) != Some(user) {
+    if !connection.is_current(&store)? {
         return Err(ApiError::validation(
             "Clockodo was reconnected while saving: the change went to the previous login; \
              check its Time entries in Clockodo",
@@ -977,21 +1036,29 @@ pub fn delete_time_entry(
     entry_id: i64,
     zone: &str,
 ) -> Result<(), ApiError> {
-    let _one_at_a_time = lock(&tracker.refreshing);
+    let connection = require_connection(tracker, store)?;
+    connection.exclusively(|| delete_time_entry_locked(tracker, store, entry_id, zone, &connection))
+}
+
+/// [`delete_time_entry`], holding the tracker's exclusive lock.
+fn delete_time_entry_locked(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    entry_id: i64,
+    zone: &str,
+    connection: &Connection<'_>,
+) -> Result<(), ApiError> {
+    connection.ensure_same_tracker(&lock(store))?;
     let current = cached(store, entry_id)?
         .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
     let edit_lock = lock(store).edit_lock()?;
     editable(&current, edit_lock.as_deref(), zone)?;
-    // The DELETE reconciles its own lost answer under its login;
-    // `user` here is only the reconnect check below's baseline.
-    let user = match tracker.delete(store, entry_id) {
-        Ok((_, sent_as)) => Some(sent_as),
-        Err(err) => return Err(err.into()),
-    };
+    // The DELETE reconciles its own lost answer under its login.
+    tracker.delete(store, entry_id)?;
     // Reconnected as someone else while the DELETE was in flight: this
     // cache is a different account's and keeps its own rows.
     let mut store = lock(store);
-    if store.time_tracker()?.map(|now| now.user_id) != user {
+    if !connection.is_current(&store)? {
         return Err(ApiError::validation(
             "Clockodo was reconnected while deleting: the entry was deleted from the previous login; \
              check its Time entries in Clockodo",
@@ -1167,19 +1234,36 @@ pub fn book_absence(
     store: &Mutex<Store>,
     booking: &AbsenceBooking,
 ) -> Result<AbsenceView, ApiError> {
+    // Validation comes first: it neither needs a login nor the lock.
     let valid = validated_absences(booking)?;
-    let _one_at_a_time = lock(&tracker.refreshing);
+    let connection = require_connection(tracker, store)?;
+    connection.exclusively(|| book_absence_locked(tracker, store, booking, valid, &connection))
+}
+
+/// [`book_absence`], holding the tracker's exclusive lock.
+fn book_absence_locked(
+    tracker: &TimeTracker,
+    store: &Mutex<Store>,
+    booking: &AbsenceBooking,
+    valid: ValidAbsence,
+    connection: &Connection<'_>,
+) -> Result<AbsenceView, ApiError> {
+    if !connection.is_current(&lock(store))? {
+        return Err(ApiError::validation(
+            "Clockodo was reconnected while booking; nothing was sent, try again",
+        ));
+    }
     // Read after the lock: another operation may have held it while a
     // reconnect happened, so compare with the login the form opened under.
-    let connected = lock(store).time_tracker()?;
+    let current = lock(store).time_tracker()?;
     if let Some(expected) = &booking.expected_login
-        && connected.as_ref().map(|now| &now.email) != Some(expected)
+        && current.as_ref().map(|now| &now.email) != Some(expected)
     {
         return Err(ApiError::validation(
             "Clockodo was reconnected while booking; nothing was sent, try again",
         ));
     }
-    let booked_for = connected.map(|now| now.user_id);
+    let booked_for = current.map(|now| now.user_id);
     let (made, booked_as) = tracker.create_absence(
         store,
         &NewAbsence {
@@ -1206,7 +1290,7 @@ pub fn book_absence(
     }
     let recorded = {
         let mut store = lock(store);
-        if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+        if !connection.is_current(&store)? {
             return Err(ApiError::new(
                 ErrorKind::BookingUncertain,
                 format!(
@@ -1228,7 +1312,7 @@ pub fn book_absence(
         let year: i64 = valid.since[..4].parse().unwrap_or(0);
         let _ = tracker.fresh_absences(store, &[year]);
         let mut store = lock(store);
-        if store.time_tracker()?.map(|now| now.user_id) != Some(booked_as) {
+        if !connection.is_current(&store)? {
             return Err(ApiError::new(
                 ErrorKind::BookingUncertain,
                 format!(

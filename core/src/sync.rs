@@ -302,11 +302,8 @@ impl Sync {
         Ok(())
     }
 
-    /// Syncs every Calendar of the Account: the `sync-collection` delta,
-    /// then the full ETag reconcile when it is due or the ctag moved.
-    /// `force_reconcile` runs the reconcile regardless: the tray passes it
-    /// on app start, when ADR 0004 wants a full listing even with a fresh
-    /// checkpoint.
+    /// [`Sync::sync_account_at`] without an observer, as a `Result`: the
+    /// reports are dropped when the run ends in an error.
     pub fn sync_account(
         &self,
         store: &Mutex<Store>,
@@ -314,25 +311,22 @@ impl Sync {
         now: Timestamp,
         force_reconcile: bool,
     ) -> Result<Vec<SyncReport>, SyncError> {
-        let (reports, error) = self.sync_account_detailed(store, creds, now, force_reconcile);
+        let (reports, error) =
+            self.sync_account_at(store, creds, now, force_reconcile, &NoActivity);
         match error {
             Some(err) => Err(err),
             None => Ok(reports),
         }
     }
 
-    pub fn sync_account_detailed(
-        &self,
-        store: &Mutex<Store>,
-        creds: &Credentials,
-        now: Timestamp,
-        force_reconcile: bool,
-    ) -> (Vec<SyncReport>, Option<SyncError>) {
-        self.sync_account_detailed_observed(store, creds, now, force_reconcile, &NoActivity)
-    }
-
-    /// [`Sync::sync_account_detailed`] reporting per-Calendar work to `observer`.
-    pub fn sync_account_detailed_observed(
+    /// Syncs every Calendar of the Account: the `sync-collection` delta,
+    /// then the full ETag reconcile when it is due or the ctag moved,
+    /// reporting per-Calendar work to `observer`.
+    /// `force_reconcile` runs the reconcile regardless: the tray passes it
+    /// on app start, when ADR 0004 wants a full listing even with a fresh
+    /// checkpoint. An Account sync can partly succeed, so the reports come
+    /// back even when the run ends in an error.
+    pub fn sync_account_at(
         &self,
         store: &Mutex<Store>,
         creds: &Credentials,
@@ -676,44 +670,6 @@ impl Sync {
             }
         }
         Ok(changes)
-    }
-
-    /// [`Sync::sync_account`] at the current time, for app-layer callers
-    /// that only ever sync "now" (issue #104); tests pass `now` explicitly.
-    pub fn sync_account_now(
-        &self,
-        store: &Mutex<Store>,
-        creds: &Credentials,
-        force_reconcile: bool,
-    ) -> Result<Vec<SyncReport>, SyncError> {
-        self.sync_account(store, creds, Timestamp::now(), force_reconcile)
-    }
-
-    pub fn sync_account_now_detailed(
-        &self,
-        store: &Mutex<Store>,
-        creds: &Credentials,
-        force_reconcile: bool,
-    ) -> (Vec<SyncReport>, Option<SyncError>) {
-        self.sync_account_detailed(store, creds, Timestamp::now(), force_reconcile)
-    }
-
-    /// [`Sync::sync_account_now_detailed`] reporting per-Calendar work to
-    /// `observer`.
-    pub fn sync_account_now_detailed_observed(
-        &self,
-        store: &Mutex<Store>,
-        creds: &Credentials,
-        force_reconcile: bool,
-        observer: &dyn SyncActivityObserver,
-    ) -> (Vec<SyncReport>, Option<SyncError>) {
-        self.sync_account_detailed_observed(
-            store,
-            creds,
-            Timestamp::now(),
-            force_reconcile,
-            observer,
-        )
     }
 
     /// Pushes every Pending change of the Account, in the order they were
