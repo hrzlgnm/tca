@@ -887,6 +887,9 @@
     changing = true
     userPicked = true
     error = null
+    // The search belonged to the step being left: keeping it would filter
+    // the Customer list by a Project name (#512 CodeRabbit).
+    query = ''
     stepAt = 0
   }
 

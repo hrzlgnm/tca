@@ -1122,6 +1122,24 @@ test('c returns the keyboard to the Customer search from another step (#512 revi
   await waitFor(() => expect(document.activeElement).toBe(search))
 })
 
+test('c clears the search when it returns to the Customer step (#512 CodeRabbit)', async () => {
+  serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  const projectSearch = await screen.findByRole('textbox', { name: 'Search project' })
+  await fireEvent.input(projectSearch, { target: { value: 'tca' } })
+  await fireEvent.click(await screen.findByRole('button', { name: 'tca' }))
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'c' })
+
+  const customerSearch = await screen.findByRole('textbox', { name: 'Search customer' })
+  expect(customerSearch).toHaveProperty('value', '')
+  // Every Customer is offered, not only those matching the old query.
+  expect(await screen.findByRole('button', { name: 'Acme' })).toBeTruthy()
+})
+
 test('Change… keeps its name and is badged c (#507)', async () => {
   serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
   render(WeekView, { zone: 'UTC' })
