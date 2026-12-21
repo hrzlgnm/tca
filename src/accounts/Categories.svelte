@@ -81,6 +81,7 @@
     <ul>
       {#each names as category (category.toLowerCase())}
         {@const key = category.toLowerCase()}
+        {@const failure = pending.failure(key)}
         <li class="category">
           <span class="cname">{category}</span>
           <div class="swatches" role="group" aria-label={`Colour of ${category}`}>
@@ -117,8 +118,8 @@
               None
             </button>
           </div>
-          {#if pending.failure(key)}
-            <p class="error" role="alert">{pending.failure(key)?.message}</p>
+          {#if failure}
+            <p class="error" role="alert">{failure.message}</p>
           {/if}
         </li>
       {/each}
