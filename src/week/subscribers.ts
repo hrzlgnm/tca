@@ -1,3 +1,6 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
 // The listeners of a plain-TS state module that WeekView mirrors through
 // `onChange` (#381): the detail reader, the Time entry writes and the range
 // loader share it.
