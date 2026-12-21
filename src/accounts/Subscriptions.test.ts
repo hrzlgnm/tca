@@ -253,7 +253,7 @@ test('Remove asks first, saying the Events go and booked Time entries stay', asy
   const remove = await within(region).findByRole('button', { name: 'Remove Holidays' })
   await fireEvent.click(remove)
   expect(confirm.mock.calls[0][0]).toMatch(/Its Events go/)
-  expect(confirm.mock.calls[0][0]).toMatch(/Time entries stay in Clockodo/)
+  expect(confirm.mock.calls[0][0]).toMatch(/Time tracking stays in Clockodo/)
   expect(calls.some(([cmd]) => cmd === 'remove_subscription')).toBe(false)
   await fireEvent.click(remove)
   await vi.waitFor(() => expect(calls).toContainEqual(['remove_subscription', { calendarId: 7 }]))

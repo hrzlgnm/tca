@@ -1596,7 +1596,7 @@
     }
     const day = (iso: string) => splitWall(wallAt(iso, zone)).day
     if (day(entry.start) !== day(entry.end)) {
-      return 'Multi-day Time entries are read-only in tca — edit them in Clockodo.'
+      return 'Multi-day Time tracking is read-only in tca — edit it in Clockodo.'
     }
     if (tracker?.needsLogin) {
       return 'Clockodo needs login: reconnect before changing this entry.'
@@ -3185,8 +3185,8 @@
           // Still listed with no Calendar, so the switcher stays
           // predictable, but it would open an empty grid (#280).
           { label: 'View: Calendar', disabled: noCalendars, run: () => setView('calendar') },
-          { label: 'View: Calendar + Time entries', run: () => setView('combined') },
-          { label: 'View: Time entries', run: () => setView('entries') },
+          { label: 'View: Calendar + Time tracking', run: () => setView('combined') },
+          { label: 'View: Time tracking', run: () => setView('entries') },
         ]
       : []),
     ...(tracker && !tracker.needsLogin
@@ -3211,7 +3211,7 @@
       ? [{ label: 'Show all Calendars', run: showAll }]
       : []),
     // From the first run, Tab and Shift+Tab move between runs.
-    ...(runs.length ? [{ label: 'Go to Time entries', run: focusRuns }] : []),
+    ...(runs.length ? [{ label: 'Go to Time tracking', run: focusRuns }] : []),
     {
       label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`,
       shortcut: keyPress('d'),
@@ -3866,20 +3866,20 @@
           Calendar
         </button>
         <button aria-pressed={view === 'combined'} onclick={() => setView('combined')}>
-          Calendar + Time entries
+          Calendar + Time tracking
         </button>
         <button
           aria-pressed={view === 'entries'}
           aria-describedby="time-entries-sync"
           onclick={() => setView('entries')}
         >
-          Time entries
+          Time tracking
           <span class="syncmark" aria-hidden="true">
             {#if sync.timeTracking}<Spinner size="10px" />{/if}
           </span>
         </button>
         <span class="sronly" id="time-entries-sync">
-          {sync.timeTracking ? 'Refreshing Time entries' : ''}
+          {sync.timeTracking ? 'Refreshing Time tracking' : ''}
         </span>
       </span>
     {/if}
@@ -4158,7 +4158,7 @@
               class:bookable={!!under && !lock}
               data-untracked={item.i}
               title={lock
-                ? `Locked by the edit lock (${lock}): no new Time entries before this day`
+                ? `Locked by the edit lock (${lock}): Time tracking is read-only before this day`
                 : under
                   ? `Track “${under.title}” in Clockodo`
                   : 'Planned, not tracked'}
@@ -4225,7 +4225,7 @@
                   title={projected
                     ? 'Booking in Clockodo…'
                     : tracker?.needsLogin
-                      ? 'Clockodo needs login: these Time entries may be out of date'
+                      ? 'Clockodo needs login: Time tracking may be out of date'
                       : lock
                         ? `Locked by the edit lock (${lock}): this entry cannot be changed in tca`
                         : label}
@@ -4265,7 +4265,7 @@
           {@const box = laneBox(cols[day], laneShare)}
           <div
             class="edit-lock"
-            title="Locked by the edit lock ({lock}): no new Time entries before this day"
+            title="Locked by the edit lock ({lock}): Time tracking is read-only before this day"
             style="left:{box.left}%; width:{box.width}%"
           ></div>
         {/each}

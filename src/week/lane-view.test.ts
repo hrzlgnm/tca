@@ -618,7 +618,7 @@ test('w cycles Calendar, combined and entries, and the choice is remembered', as
     screen.getByRole('button', { name }).getAttribute('aria-pressed')
 
   // Default (no stored view): Calendar + Time entries, as the lane was.
-  expect(pressed('Calendar + Time entries')).toBe('true')
+  expect(pressed('Calendar + Time tracking')).toBe('true')
   // The palette names the cycle's key.
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   expect(screen.getByRole('option', { name: /Next view/ }).querySelector('kbd')?.textContent).toBe(
@@ -626,7 +626,7 @@ test('w cycles Calendar, combined and entries, and the choice is remembered', as
   )
   await fireEvent.keyDown(window, { key: 'Escape' })
   await fireEvent.keyDown(window, { key: 'w' })
-  await waitFor(() => expect(pressed('Time entries')).toBe('true'))
+  await waitFor(() => expect(pressed('Time tracking')).toBe('true'))
   expect(screen.queryByText('Workshop')).toBeNull()
   expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'w' })
@@ -639,7 +639,7 @@ test('w cycles Calendar, combined and entries, and the choice is remembered', as
   await screen.findByText('Workshop')
   expect(screen.getByRole('button', { name: 'Calendar' }).getAttribute('aria-pressed')).toBe('true')
   expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
-  await fireEvent.click(screen.getByRole('button', { name: 'Calendar + Time entries' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Calendar + Time tracking' }))
   expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
 })
 
@@ -655,7 +655,7 @@ test('w leaves focus in the mini-month it keeps open', async () => {
   await fireEvent.keyDown(window, { key: 'w' })
   await waitFor(() =>
     expect(
-      within(modes).getByRole('button', { name: 'Time entries' }).getAttribute('aria-pressed'),
+      within(modes).getByRole('button', { name: 'Time tracking' }).getAttribute('aria-pressed'),
     ).toBe('true'),
   )
   // The picker stays open, so its arrow keys must keep working.
@@ -670,8 +670,8 @@ test('the palette reaches each view (#134)', async () => {
 
   for (const [query, view] of [
     ['View: Calendar', 'Calendar'],
-    ['View: Time entries', 'Time entries'],
-    ['View: Calendar + Time entries', 'Calendar + Time entries'],
+    ['View: Time tracking', 'Time tracking'],
+    ['View: Calendar + Time tracking', 'Calendar + Time tracking'],
   ] as const) {
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
     await fireEvent.input(screen.getByRole('combobox'), { target: { value: query } })
@@ -681,6 +681,19 @@ test('the palette reaches each view (#134)', async () => {
     )
   }
   expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
+})
+
+test('the old plural view name is gone from the switcher and the palette (#409)', async () => {
+  serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /Acme · Website/ })
+
+  expect(screen.queryByRole('button', { name: 'Time entries' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Calendar + Time entries' })).toBeNull()
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  const options = screen.getAllByRole('option').map((option) => option.textContent ?? '')
+  expect(options.some((text) => text.includes('Time entries'))).toBe(false)
 })
 
 test('the old lane toggle off opens as Calendar, and on (or absent) as combined (#134)', async () => {
@@ -696,7 +709,7 @@ test('the old lane toggle off opens as Calendar, and on (or absent) as combined 
   render(WeekView, { zone: 'UTC' })
   expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
   expect(
-    screen.getByRole('button', { name: 'Calendar + Time entries' }).getAttribute('aria-pressed'),
+    screen.getByRole('button', { name: 'Calendar + Time tracking' }).getAttribute('aria-pressed'),
   ).toBe('true')
 })
 
@@ -716,7 +729,7 @@ test('without a Time tracker there is no lane, no toggle and no refresh', async 
   const calls = serve({ tracker: null })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /Commands/ })
-  expect(screen.queryByRole('button', { name: 'Time entries' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Time tracking' })).toBeNull()
   expect(refreshes(calls)).toEqual([])
 })
 
@@ -733,7 +746,7 @@ test('timeEntriesChanged re-pulls the week, and clockodoChanged re-reads the tra
 
   tracker = ada
   await core!.emit('clockodoChanged', null)
-  expect(await screen.findByRole('button', { name: 'Time entries' })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: 'Time tracking' })).toBeTruthy()
   entries = [mockups]
   await core!.emit('timeEntriesChanged', null)
   expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
@@ -752,7 +765,7 @@ test('refused preference storage still shows the week, the lane on, and w works'
     await fireEvent.keyDown(window, { key: 'w' })
     await waitFor(() =>
       expect(
-        screen.getByRole('button', { name: 'Time entries' }).getAttribute('aria-pressed'),
+        screen.getByRole('button', { name: 'Time tracking' }).getAttribute('aria-pressed'),
       ).toBe('true'),
     )
     await fireEvent.keyDown(window, { key: 'w' })
@@ -892,7 +905,7 @@ test('without a tracker a stored Time-entries view behaves as Calendar, with no 
   serve({ tracker: null, entries: [mockups] })
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('button', { name: /Commands/ })
-  expect(screen.queryByRole('button', { name: 'Time entries' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Time tracking' })).toBeNull()
   expect(screen.queryByRole('button', { name: /Acme · Website/ })).toBeNull()
 })
 
@@ -906,7 +919,7 @@ test('a tracker that needs login keeps a stored Time-entries view, greyed (#134)
   render(WeekView, { zone: 'UTC' })
   const run = await screen.findByRole('button', { name: /Acme · Website/ })
   expect(run.closest('.lane')?.classList.contains('stale')).toBe(true)
-  expect(screen.getByRole('button', { name: 'Time entries' }).getAttribute('aria-pressed')).toBe(
+  expect(screen.getByRole('button', { name: 'Time tracking' }).getAttribute('aria-pressed')).toBe(
     'true',
   )
   expect(screen.queryByText('Workshop')).toBeNull()
@@ -947,7 +960,7 @@ test('leaving Calendar refreshes the Time entries it skipped (#134 review)', asy
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('get_clockodo_status'))
   expect(refreshes(calls)).toHaveLength(0)
 
-  await fireEvent.click(screen.getByRole('button', { name: 'Calendar + Time entries' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Calendar + Time tracking' }))
   await waitFor(() => expect(refreshes(calls)).toHaveLength(1))
 })
 
@@ -1082,7 +1095,7 @@ test('with no Calendar the chrome says so, hides calendar-only actions, and they
   expect(await screen.findByRole('button', { name: /Acme · Website/ })).toBeTruthy()
   expect(localStorage.getItem('tca.weekView')).toBe('calendar')
   expect(
-    screen.getByRole('button', { name: 'Calendar + Time entries' }).getAttribute('aria-pressed'),
+    screen.getByRole('button', { name: 'Calendar + Time tracking' }).getAttribute('aria-pressed'),
   ).toBe('true')
 
   // The notice appears once the empty list has loaded, with a way to add one.
@@ -1135,11 +1148,11 @@ test('with no Calendar w cycles only the Time-entry views', async () => {
 
   const pressed = (name: string) =>
     screen.getByRole('button', { name }).getAttribute('aria-pressed')
-  expect(pressed('Calendar + Time entries')).toBe('true')
+  expect(pressed('Calendar + Time tracking')).toBe('true')
   await fireEvent.keyDown(window, { key: 'w' })
-  await waitFor(() => expect(pressed('Time entries')).toBe('true'))
+  await waitFor(() => expect(pressed('Time tracking')).toBe('true'))
   await fireEvent.keyDown(window, { key: 'w' })
-  await waitFor(() => expect(pressed('Calendar + Time entries')).toBe('true'))
+  await waitFor(() => expect(pressed('Calendar + Time tracking')).toBe('true'))
   expect(pressed('Calendar')).toBe('false')
 })
 

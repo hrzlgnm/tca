@@ -525,7 +525,7 @@ test('a hidden Customer can be revealed from the booking dialog (#254)', async (
   })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   const toggle = await screen.findByRole('checkbox', { name: /show hidden/i })
   expect((toggle as HTMLInputElement).checked).toBe(false)
@@ -540,7 +540,7 @@ test('revealing hidden Customers reads the full picker lists and marks them (#25
   })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await fireEvent.click(await screen.findByRole('checkbox', { name: /show hidden/i }))
 
@@ -559,7 +559,7 @@ test('a revealed hidden Customer books like any other (#254)', async () => {
   })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await fireEvent.click(await screen.findByRole('checkbox', { name: /show hidden/i }))
   await fireEvent.click(await screen.findByRole('button', { name: /Acme.*hidden/ }))
@@ -580,7 +580,7 @@ test('unchecking after picking a hidden Customer clears it and returns to the Cu
   })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await fireEvent.click(await screen.findByRole('checkbox', { name: /show hidden/i }))
   await fireEvent.click(await screen.findByRole('button', { name: /Acme.*hidden/ }))
@@ -597,7 +597,7 @@ test('the reveal option is absent when nothing is hidden (#254)', async () => {
   serve({ tracker: ada, bookingPickers: bookingLists })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await screen.findByRole('textbox', { name: 'Search customer' })
   expect(screen.queryByRole('checkbox', { name: /show hidden/i })).toBeNull()
@@ -630,7 +630,7 @@ test('a failed reveal keeps the shown list and the toggle state, and says why (#
   })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   const toggle = await screen.findByRole('checkbox', { name: /show hidden/i })
   await fireEvent.click(toggle)
@@ -652,7 +652,7 @@ test('the reveal option waits for its list read (#254)', async () => {
   serve(served)
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   const toggle = await screen.findByRole('checkbox', { name: /show hidden/i })
   let release!: () => void
@@ -721,7 +721,7 @@ test('an older stale-mapping refresh does not restore an unchecked hidden Custom
       ([cmd]) => cmd === 'get_clockodo_pickers' || cmd === 'get_clockodo_booking_pickers',
     ).length
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await fireEvent.click(await screen.findByRole('checkbox', { name: /show hidden/i }))
   await fireEvent.click(await screen.findByRole('button', { name: /Acme.*hidden/ }))
@@ -882,7 +882,7 @@ test('b books a Time entry without an Event, pre-filled from the last-used choic
 
   // No Event is needed — or selected. The shortcut books today (Wednesday
   // December 16th, 10:30) for one hour, seeded by the last-used choice.
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   expect(
     screen.getByRole('option', { name: /New Time entry/ }).querySelector('kbd')?.textContent,
@@ -911,7 +911,7 @@ test('b books a Time entry without an Event, pre-filled from the last-used choic
 test('the Description field is a three-row textarea (#510)', async () => {
   serve({ tracker: ada, lastUsed })
   render(WeekView, { zone: 'UTC' })
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
 
   await fireEvent.keyDown(window, { key: 'b' })
   const description = await screen.findByRole('textbox', { name: 'Description' })
@@ -923,7 +923,7 @@ test('the Description field is a three-row textarea (#510)', async () => {
 test('Enter in the Description starts a new line and books nothing (#510)', async () => {
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
 
   await fireEvent.keyDown(window, { key: 'b' })
   const description = await screen.findByRole('textbox', { name: 'Description' })
@@ -936,7 +936,7 @@ test('Enter in the Description starts a new line and books nothing (#510)', asyn
 test('Book sends a multiline Description with its lines kept and its edges trimmed (#510)', async () => {
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
 
   await fireEvent.keyDown(window, { key: 'b' })
   const description = await screen.findByRole('textbox', { name: 'Description' })
@@ -953,7 +953,7 @@ test('Book sends a multiline Description with its lines kept and its edges trimm
 test('a Description of only whitespace books as no text (#510)', async () => {
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
 
   await fireEvent.keyDown(window, { key: 'b' })
   const description = await screen.findByRole('textbox', { name: 'Description' })
@@ -1116,7 +1116,7 @@ test('c works with Caps Lock on (#512 review)', async () => {
 test('e does nothing in the stepper with an incomplete choice (#519)', async () => {
   serve({ tracker: ada, pickers: entryPickers })
   render(WeekView, { zone: 'UTC' })
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
 
   await fireEvent.keyDown(window, { key: 'b' })
   await screen.findByRole('textbox', { name: 'Search customer' })
@@ -1197,7 +1197,7 @@ test('changing the Customer with c and saving sends it, keeping times and text (
 test('Escape closes the dialog from the Description textarea (#510)', async () => {
   serve({ tracker: ada, lastUsed })
   render(WeekView, { zone: 'UTC' })
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
 
   await fireEvent.keyDown(window, { key: 'b' })
   const description = await screen.findByRole('textbox', { name: 'Description' })
@@ -1211,7 +1211,7 @@ test.each(['calendar', 'combined', 'entries'] as const)(
     localStorage.setItem('tca.weekView', view)
     const calls = serve({ tracker: ada, lastUsed })
     render(WeekView, { zone: 'UTC' })
-    await screen.findByRole('button', { name: 'Time entries' })
+    await screen.findByRole('button', { name: 'Time tracking' })
 
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
     await fireEvent.input(screen.getByRole('combobox'), { target: { value: 'new time entry' } })
@@ -1235,7 +1235,7 @@ test('b opens manual booking in the Calendar view (#218)', async () => {
   localStorage.setItem('tca.weekView', 'calendar')
   serve({ tracker: ada })
   render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('button', { name: 'Time entries' })
+  await screen.findByRole('button', { name: 'Time tracking' })
 
   await fireEvent.keyDown(window, { key: 'b' })
   expect(await screen.findByRole('dialog', { name: /Book a Time entry in Clockodo/ })).toBeTruthy()
@@ -1246,7 +1246,7 @@ test('navigating during the Calendar refresh re-reads the shown week (#218)', as
   const served: Served = { tracker: ada }
   const calls = serve(served)
   render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('button', { name: 'Time entries' })
+  await screen.findByRole('button', { name: 'Time tracking' })
 
   let release!: () => void
   served.refreshGate = new Promise<void>((resolve) => (release = resolve))
@@ -1267,7 +1267,7 @@ test('an Absence dialog opened during the Calendar read is not stacked on (#218)
   const served: Served = { tracker: ada }
   serve(served)
   render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('button', { name: 'Time entries' })
+  await screen.findByRole('button', { name: 'Time tracking' })
 
   let release!: () => void
   served.refreshGate = new Promise<void>((resolve) => (release = resolve))
@@ -1292,7 +1292,7 @@ test.each([
     const served: Served = { tracker: ada }
     serve(served)
     render(WeekView, { zone: 'UTC' })
-    await screen.findByRole('button', { name: 'Time entries' })
+    await screen.findByRole('button', { name: 'Time tracking' })
 
     // The refresh's status read finds the tracker gone or logged out.
     served.tracker = lost
@@ -1323,7 +1323,7 @@ test('a confirmed Time entry appears before the range reload finishes', async ()
   render(WeekView, { zone: 'UTC' })
 
   await screen.findByRole('button', { name: /W51/ })
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   let releaseRange!: () => void
   served.rangeGate = new Promise<void>((resolve) => {
     releaseRange = resolve
@@ -1355,7 +1355,7 @@ test('a booking in flight is drawn at once, marked, and replaced by Clockodo’s
   const calls = serve(served)
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   try {
     await fireEvent.keyDown(window, { key: 'b' })
     await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
@@ -1410,7 +1410,7 @@ test('a range that already lists the booking draws it once, not beside its proje
   const calls = serve(served)
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   try {
     await fireEvent.keyDown(window, { key: 'b' })
     await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
@@ -1511,7 +1511,7 @@ test("another operation's landing is not this booking's confirmation (#241 revie
   const calls = serve(served)
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   // Booking A, left in flight with its dialog closed.
   await fireEvent.keyDown(window, { key: 'b' })
   await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
@@ -1550,7 +1550,7 @@ test('a failed booking stops claiming the Time entry and says why (#221)', async
   })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
 
@@ -1569,7 +1569,7 @@ test('a booking moved outside the shown week to a sick day refuses with the Abse
   })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   // Another week than the one shown: the dialog's own guard cannot know
   // its Absences, so the core's refusal is what the user sees.
@@ -1595,7 +1595,7 @@ test('an uncertain booking reconciles from Clockodo and is never retried (#221)'
   })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
 
@@ -1675,7 +1675,7 @@ test('Esc cancels a manual booking and books nothing (#126)', async () => {
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await screen.findByRole('button', { name: /^Book/ })
   await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
@@ -2103,9 +2103,9 @@ test('a failed tracker-status read is retried on the next refresh (#126 review)'
   serve({ tracker: ada, statusFailures: 1 })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Time entries' })).toBeNull())
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Time tracking' })).toBeNull())
   await fireEvent.focus(window)
-  expect(await screen.findByRole('button', { name: 'Time entries' })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: 'Time tracking' })).toBeTruthy()
 })
 
 test('an entry turns read-only in the mounted view when the lock boundary advances (#126 review)', async () => {
@@ -2207,7 +2207,7 @@ test('booking picks times from the quarter-hour menus (#207)', async () => {
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
@@ -2290,7 +2290,7 @@ test('a manual booking’s end picked before its start moves past it (#207)', as
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
@@ -2469,7 +2469,7 @@ test('editing a 23:30 manual span times stays on the same day (#126 review)', as
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await fireEvent.click(await screen.findByRole('button', { name: /Change/ }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
@@ -2519,7 +2519,7 @@ test('b in the repeated hour preserves the current instant (#126 review)', async
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'America/New_York' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
 
@@ -2560,7 +2560,7 @@ test('an unchanged 23:30–00:30 manual seed does not book (#126 review)', async
   const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   const book = await screen.findByRole('button', { name: /^Book/ })
   expect((book as HTMLButtonElement).disabled).toBe(true)
@@ -3057,7 +3057,7 @@ test('a manual Time entry is editable before the picker answers (#243)', async (
   })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   // The clicked span and the description are there before the lists.
   await screen.findByRole('textbox', { name: 'Description' })
@@ -3128,7 +3128,7 @@ test('a second open reuses the picker and preference answers (#243)', async () =
   const calls = serve({ tracker: ada, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await screen.findByRole('button', { name: /^Book/ })
   await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
@@ -3147,7 +3147,7 @@ test('a successful booking drops the cached choices (#243)', async () => {
   const calls = serve({ tracker: ada, lastUsed, booked: manualBooked })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
@@ -3163,7 +3163,7 @@ test('clockodoChanged drops the cached choices (#243)', async () => {
   const calls = serve({ tracker: ada, lastUsed })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await screen.findByRole('button', { name: /^Book/ })
   await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
@@ -3184,7 +3184,7 @@ test('a failed picker read keeps the dialog usable and retries on request (#243)
   const calls = serve(served)
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await screen.findByRole('textbox', { name: 'Description' })
   expect((await screen.findByRole('alert')).textContent).toContain('Clockodo unreachable')
@@ -3213,7 +3213,7 @@ test('a stale mapping re-reads the lists and falls back to the Service step (#24
   serve(served)
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await screen.findByRole('button', { name: /^Book/ })
   // The fresh lists no longer offer the remembered Service, nor a
@@ -3271,7 +3271,7 @@ test('a late picker answer does not undo an Alt-B billable change (#243)', async
   })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await screen.findByRole('textbox', { name: 'Description' })
   // lastUsed is billable; the user turns it off before the lists arrive.
@@ -3309,7 +3309,7 @@ test('a picker success does not hide the Retry for a failed preference read (#24
   })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   expect((await screen.findByRole('alert')).textContent).toContain('preference boom')
   // The picker answers later: its success must not clear the other failure.
@@ -3328,7 +3328,7 @@ test('a late singleton preselection does not undo an Alt-B billable change (#243
   })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await screen.findByRole('textbox', { name: 'Description' })
   await fireEvent.keyDown(document.querySelector('.track')!, { key: 'b', altKey: true })
@@ -3353,7 +3353,7 @@ test('simultaneous list failures are both shown (#243)', async () => {
   })
   render(WeekView, { zone: 'UTC' })
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time tracking' })).toBeTruthy())
   await fireEvent.keyDown(window, { key: 'b' })
   await waitFor(() => {
     const alerts = screen
