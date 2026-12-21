@@ -115,7 +115,10 @@
     dayTotals,
     duration,
     laneBox,
+    moveEntry,
+    onResizeStrip,
     placeRuns,
+    resizeEntry,
     squeezed,
     untracked,
     type LaneRun,
@@ -2464,12 +2467,19 @@
   /** The `data-key` prefix lane entries carry in the grid. */
   const LANE_PREFIX = 'lane:'
 
-  /** A press on a lane entry (#126): drag to move or copy it, click to
-   * edit. Read-only entries never start a drag. */
-  let entryDrag = $state<{
+  /** A press on a lane entry (#126): drag to move or copy it, drag its
+   * bottom edge to resize it, click to edit. Read-only entries never start
+   * a drag. */
+  type EntryDrag = {
     entry: TimeEntryView
+    /** What the gesture changes: a move keeps the length, a resize only
+     * the end (#508). */
+    kind: 'move' | 'resize'
     /** Minutes from the press point back to the entry's start. */
     offset: number
+    /** The pointer's wall time at the press: a resize moves by the
+     * snapped delta from it, not by the drawn box. */
+    press: WallTime
     x: number
     y: number
     travelled: boolean
@@ -2478,12 +2488,20 @@
     /** Ctrl is held: a copy, which gets no "already on this Absence"
      * exception, so the preview agrees with the drop. */
     copy: boolean
-  } | null>(null)
-  /** Where a drag of `entry` to `point` places it, or null when that
-   * placement ends on another day. Shared by the drop and the preview
-   * drawn while dragging (#126). */
-  function entryPlacement(entry: TimeEntryView, offset: number, point: WallTime) {
-    const startWall = shiftWall(point, -offset)
+  }
+  let entryDrag = $state<EntryDrag | null>(null)
+  /** Where a drag of `pending.entry` to `point` places it, or null when that
+   * placement leaves its day. Shared by the drop and the preview drawn
+   * while dragging (#126, #508). */
+  function entryPlacement(pending: EntryDrag, point: WallTime) {
+    const { entry } = pending
+    if (pending.kind === 'resize') {
+      const delta = Math.round(wallMinutes(pending.press, point) / SNAP) * SNAP
+      const placed = resizeEntry(entry, delta, zone)
+      if (!placed) return null
+      return { startWall: wallAt(placed.start, zone), start: placed.start, end: placed.end }
+    }
+    const startWall = shiftWall(point, -pending.offset)
     // Move by elapsed delta from the entry's own instant, not by
     // rebuilding wall labels: in a repeated hour the labels cannot
     // tell first from second pass, but the grab's pass is the entry's
@@ -2502,7 +2520,7 @@
   }
   const entryPreview = $derived.by(() => {
     if (!entryDrag?.travelled || !entryDrag.point) return null
-    const placed = entryPlacement(entryDrag.entry, entryDrag.offset, entryDrag.point)
+    const placed = entryPlacement(entryDrag, entryDrag.point)
     if (!placed) return null
     // Over a blocked day nothing previews (#128): the drop would be refused.
     const landsOn = blockingAbsence(absences, placed.start, placed.end, zone)
@@ -2545,9 +2563,13 @@
       const entry = entryById(Number(card.dataset.key.slice(LANE_PREFIX.length)))
       const pressPoint = entry ? pointAt(event.clientX, event.clientY) : null
       if (entry && pressPoint && !entryReason(entry) && !dropping.has(entry.id)) {
+        // The bottom strip resizes, the rest moves (#508).
+        const box = card.getBoundingClientRect()
         entryDrag = {
           entry,
+          kind: onResizeStrip(box, event.clientY) ? 'resize' : 'move',
           offset: wallMinutes(wallAt(entry.start, zone), pressPoint),
+          press: pressPoint,
           x: event.clientX,
           y: event.clientY,
           travelled: false,
@@ -2650,7 +2672,9 @@
     if (!fresh) return
     pending = { ...pending, entry: fresh }
     const { entry } = pending
-    const placement = entryPlacement(entry, pending.offset, point)
+    // A resize never copies: Ctrl has no meaning there (#508).
+    const copy = pending.kind === 'move' && event.ctrlKey
+    const placement = entryPlacement(pending, point)
     if (!placement) return
     const { startWall, start, end } = placement
     const span = { start, end }
@@ -2659,7 +2683,7 @@
     // edit within its day. The press itself is blocked by the overlay.
     const landsOn = blockingAbsence(absences, start, end, zone)
     // Only a move is covered by the exception: a copy (Ctrl) is new work.
-    const alreadyOn = event.ctrlKey ? null : blockingAbsence(absences, entry.start, entry.end, zone)
+    const alreadyOn = copy ? null : blockingAbsence(absences, entry.start, entry.end, zone)
     if (landsOn && landsOn.id !== alreadyOn?.id) {
       sayError(
         `Cannot move work onto ${absenceSpanText(landsOn)}: ${absenceTypeLabel(landsOn.absenceType)}`,
@@ -2668,12 +2692,12 @@
     }
     const placed = { ...entry, ...span }
     if (event.shiftKey) {
-      openEntry(placed, event.ctrlKey ? 'create' : 'update', grid ?? null, entry)
+      openEntry(placed, copy ? 'create' : 'update', grid ?? null, entry)
       return
     }
     const choice = entryChoiceOf(entry)
     if (!choice) {
-      openEntry(placed, event.ctrlKey ? 'create' : 'update', grid ?? null, entry)
+      openEntry(placed, copy ? 'create' : 'update', grid ?? null, entry)
       return
     }
     const lock = lockFor(splitWall(startWall).day)
@@ -2698,7 +2722,7 @@
       )
     let projectedKey: number | null = null
     try {
-      if (event.ctrlKey) {
+      if (copy) {
         // The copy is drawn while Clockodo books it, then settled by the
         // answer (#221).
         projectedKey = project({
@@ -2751,9 +2775,86 @@
     await reload()
   }
 
+  /** Expected snapshots of entries with a queued keyboard write: at the
+   * press, what Clockodo holds (the lane may already draw the patch), and
+   * after each write its result, so the next queued one matches (#508). */
+  const pendingExpected = new Map<number, ReturnType<typeof timeEntrySnapshot>>()
+
+  /** Alt+arrows on a focused Time entry (#508): move by a snap step or a
+   * day, or with Shift resize, written like a drop. */
+  function nudgeEntry(button: HTMLElement, event: KeyboardEvent) {
+    const id = Number(button.dataset.key?.slice(LANE_PREFIX.length))
+    const entry = entryById(id)
+    if (!entry) return
+    const reason = entryReason(entry)
+    if (reason) return say(reason)
+    let placed: { start: string; end: string } | null
+    if (event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      placed = resizeEntry(entry, event.key === 'ArrowUp' ? -SNAP : SNAP, zone)
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      // A day move lands on the next drawn day, never a hidden one.
+      const from = wallClock(entry.start, zone).day
+      const dir = event.key === 'ArrowRight' ? 1 : -1
+      let day = from
+      for (let skipped = 0; skipped < 7; skipped++) {
+        day = addDays(day, dir)
+        if (!isWeekendDay(weekRule, day)) break
+      }
+      if (!weekendDrawn && isWeekendDay(weekRule, day)) return say('Show the weekend first')
+      placed = moveEntry(entry, Math.round((Date.parse(day) - Date.parse(from)) / 60_000), zone)
+    } else {
+      placed = moveEntry(entry, event.key === 'ArrowUp' ? -SNAP : SNAP, zone)
+    }
+    if (!placed) return say('A Time entry stays on its day: that would cross midnight')
+    writeEntrySpan(entry, placed)
+  }
+
+  /** Writes a keyboard move or resize (#508): the drawn entry is patched at
+   * once, the write queues behind earlier entry writes, and a failure
+   * resyncs and reloads. */
+  function writeEntrySpan(entry: TimeEntryView, span: { start: string; end: string }) {
+    const choice = entryChoiceOf(entry)
+    if (!choice) return openEntry({ ...entry, ...span }, 'update', grid ?? null, entry)
+    const lock = lockFor(wallClock(span.start, zone).day)
+    if (lock) return say(`Entries before ${lock} are locked by the edit lock`)
+    const id = entry.id
+    if (!pendingExpected.has(id)) pendingExpected.set(id, timeEntrySnapshot(entry))
+    dropping.add(id)
+    timeEntries = timeEntries.map((one) => (one.id === id ? { ...one, ...span } : one))
+    entryDrops = entryDrops
+      .then(async () => {
+        const expected = pendingExpected.get(id) ?? timeEntrySnapshot(entry)
+        const result = await updateTimeEntry({
+          entryId: id,
+          expected,
+          choice,
+          start: span.start,
+          end: span.end,
+          text: entry.text ?? '',
+          zone,
+        })
+        pendingExpected.set(id, timeEntrySnapshot(result.entry))
+        timeEntries = timeEntries.map((one) => (one.id === id ? result.entry : one))
+        say(bookedText(result.entry, 'Updated'))
+        await reload()
+        pendingExpected.delete(id)
+      })
+      .catch(async (err) => {
+        pendingExpected.delete(id)
+        fail(err)
+        await resync()
+      })
+      .finally(() => {
+        dropping.delete(id)
+        // Repeated presses keep the keyboard: focus the entry's button again.
+        document.querySelector<HTMLElement>(`[data-key="${LANE_PREFIX}${id}"]`)?.focus()
+      })
+  }
+
   function onGridMove(event: PointerEvent) {
     if (entryDrag) {
-      entryDrag.copy = event.ctrlKey
+      // Only a move copies; a resize has no Ctrl meaning (#508).
+      if (entryDrag.kind === 'move') entryDrag.copy = event.ctrlKey
       if (Math.hypot(event.clientX - entryDrag.x, event.clientY - entryDrag.y) >= 4) {
         entryDrag.travelled = true
         const point = pointAt(event.clientX, event.clientY)
@@ -3413,6 +3514,14 @@
     if (onRun && ['Enter', ' ', 'Tab'].includes(event.key)) return
     if (onRun && event.key === 'Escape') {
       onRun.blur()
+      return
+    }
+    // Alt+arrows on a focused Time entry move or resize it (#508), as they
+    // do for an Event.
+    const onRunEntry = (event.target as Element | null)?.closest?.<HTMLElement>('button.run')
+    if (onRunEntry && event.altKey && event.key.startsWith('Arrow')) {
+      event.preventDefault()
+      nudgeEntry(onRunEntry, event)
       return
     }
     // So do the focused legend and Show all buttons.
@@ -4198,6 +4307,7 @@
                         &nbsp;·&nbsp;<span role="img" aria-label="Billable">💶</span>{/if}
                     </span>
                   {/if}
+                  <span class="grip" aria-hidden="true"></span>
                 </button>
               {/each}
             </div>
@@ -5259,6 +5369,18 @@
     color: var(--muted);
     font-variant-numeric: tabular-nums;
     max-width: 100%;
+  }
+  /* The bottom strip resizes the entry (#508): its cursor says so, and a
+   * small handle shows on hover or keyboard focus. */
+  .run .grip {
+    position: absolute;
+    inset: auto 0 0 0;
+    height: 6px;
+    cursor: ns-resize;
+  }
+  .run:hover .grip,
+  .run:focus-visible .grip {
+    background: color-mix(in srgb, var(--customer-color, var(--muted)) 45%, transparent);
   }
   .untracked {
     box-sizing: border-box;

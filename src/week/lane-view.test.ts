@@ -107,6 +107,18 @@ function serve(served: Served) {
     },
     get_clockodo_pickers: pickers,
     get_clockodo_booking_pickers: pickers,
+    // The edited entry comes back as Clockodo stored it, so a queued
+    // second press reads the first one's result (#508). A copy: the
+    // fixtures are shared between tests.
+    update_time_entry: (args: Args) => {
+      const { edit } = args as {
+        edit: { entryId: number; start: string; end: string; text: string }
+      }
+      const target =
+        (served.entries ?? []).find((one) => one.id === edit.entryId) ??
+        aTimeEntry({ id: edit.entryId })
+      return { entry: { ...target, start: edit.start, end: edit.end, text: edit.text } }
+    },
   })
   return core.calls()
 }
@@ -1154,4 +1166,72 @@ test('with only Subscriptions the week shows and New Event says no writable Cale
   expect(option.getAttribute('aria-disabled')).toBe('true')
   await fireEvent.input(input, { target: { value: 'subscribe' } })
   expect(screen.getByRole('option', { name: /Subscribe to a public calendar/ })).toBeTruthy()
+})
+
+test('Alt+↓ on a focused Time entry moves it one snap step and writes it (#508)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  run.focus()
+  await fireEvent.keyDown(run, { key: 'ArrowDown', altKey: true })
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, args] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(args.edit).toMatchObject({
+    entryId: 1,
+    start: '2026-12-14T08:15:00Z',
+    end: '2026-12-14T09:15:00Z',
+  })
+})
+
+test('Alt+Shift+↓ on a focused Time entry resizes its end (#508)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  run.focus()
+  await fireEvent.keyDown(run, { key: 'ArrowDown', altKey: true, shiftKey: true })
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, args] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(args.edit).toMatchObject({
+    entryId: 1,
+    start: '2026-12-14T08:00:00Z',
+    end: '2026-12-14T09:15:00Z',
+  })
+})
+
+test('repeated keyboard presses accumulate (#508)', async () => {
+  const calls = serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  run.focus()
+  await fireEvent.keyDown(run, { key: 'ArrowDown', altKey: true })
+  await fireEvent.keyDown(run, { key: 'ArrowDown', altKey: true })
+
+  await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'update_time_entry')).toHaveLength(2))
+  const edits = calls.filter(([cmd]) => cmd === 'update_time_entry').map(([, args]) => args)
+  expect(edits.at(-1)!.edit).toMatchObject({
+    start: '2026-12-14T08:30:00Z',
+    end: '2026-12-14T09:30:00Z',
+  })
+})
+
+test('a keyboard move across midnight is refused with a message (#508)', async () => {
+  const late = aTimeEntry({
+    id: 7,
+    start: '2026-12-14T23:30:00Z',
+    end: '2026-12-14T23:45:00Z',
+  })
+  const calls = serve({ tracker: ada, entries: [late] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  run.focus()
+  await fireEvent.keyDown(run, { key: 'ArrowDown', altKey: true })
+
+  expect(await screen.findByText(/cross midnight/)).toBeTruthy()
+  expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
 })
