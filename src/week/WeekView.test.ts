@@ -44,7 +44,8 @@ function serve(occurrences: (query: RangeQuery) => RangeAnswer, more: FakeOverri
     ...more,
     list_calendars: (args: Record<string, unknown>) => {
       const handler = more.list_calendars
-      return handler ? (handler as (args: Record<string, unknown>) => unknown)(args) : calendars
+      if (handler === undefined) return calendars
+      return typeof handler === 'function' ? handler(args) : handler
     },
     get_range: (args: Record<string, unknown>) => {
       const query = (args as { query: RangeQuery }).query
@@ -1973,4 +1974,10 @@ test('a picked file that cannot be read is explained, not dropped', async () => 
   vi.spyOn(file, 'arrayBuffer').mockRejectedValue(new Error('not readable'))
   await fireEvent.change(input, { target: { files: [file] } })
   expect(await screen.findByText(/The file can't be read/)).toBeTruthy()
+})
+
+test('a Calendar list given as a value is served as-is', async () => {
+  serve(() => [], { list_calendars: [calendars[0]] })
+  render(WeekView, { zone: 'UTC' })
+  expect(await screen.findByRole('button', { name: 'Work' })).toBeTruthy()
 })
