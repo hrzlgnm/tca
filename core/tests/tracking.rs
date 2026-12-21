@@ -898,6 +898,47 @@ fn a_stale_read_does_not_reconcile_into_a_reconnected_users_cache() {
     assert!(!cached[0].billable);
 }
 
+#[test]
+fn a_booking_cannot_record_after_reconnecting_as_the_same_login() {
+    // Reconnecting the same user bumps the connection generation: the
+    // answer that comes back from the held POST belongs to the earlier
+    // connection and must not enter the cache, even though the user id
+    // is unchanged.
+    let mut f = fixture_gated(
+        [PICKERS.to_vec(), vec![("200 OK", CREATED), ("200 OK", ME)]].concat(),
+        6,
+    );
+
+    std::thread::scope(|scope| {
+        let booking = scope.spawn(|| tracking::book(&f.tracker, &f.store, &standup_booking()));
+        loop {
+            let request = f.requests.recv().unwrap();
+            if request.starts_with("POST /api/v2/entries") {
+                break;
+            }
+        }
+        f.tracker.disconnect(&f.store).unwrap();
+        f.tracker
+            .connect(&f.store, "ada@example.org", "secret-key")
+            .unwrap();
+        f.release.take().unwrap().send(()).unwrap();
+
+        let error = booking.join().unwrap().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Validation);
+        assert!(error.message.contains("reconnected"), "{}", error.message);
+    });
+
+    assert!(
+        f.store
+            .lock()
+            .unwrap()
+            .time_entries_overlapping(i64::MIN, i64::MAX)
+            .unwrap()
+            .is_empty(),
+        "the previous login's entry was not recorded"
+    );
+}
+
 /// Deleting an entry removes it from the lane; the tracked marker is
 /// derived from the lane, so nothing else is left behind.
 #[test]

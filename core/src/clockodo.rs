@@ -1074,7 +1074,8 @@ pub struct TimeTracker {
     /// time, so the one written last also read Clockodo last.
     /// Also held for a whole booking or deletion: a refresh read before a
     /// booking can't write over it (dropping its entry).
-    pub(crate) refreshing: Mutex<()>,
+    /// Only taken through [`Connection::exclusively`].
+    refreshing: Mutex<()>,
     /// The picker lists last fetched, keyed by the Clockodo user they were
     /// fetched for (#127): the booking dialog reads these without a refetch,
     /// while the pre-booking recheck always fetches fresh (and reseeds).
@@ -1089,6 +1090,34 @@ pub struct TimeTracker {
     /// Bumped on connect/disconnect so in-flight reads from an earlier
     /// connection cannot repopulate its caches or invalidate the new login.
     connection_generation: Mutex<u64>,
+}
+
+/// The login a Clockodo read or write started under: an answer may only be
+/// used while this is still the connected login, and writes run exclusively.
+pub(crate) struct Connection<'a> {
+    tracker: &'a TimeTracker,
+    generation: u64,
+    user_id: i64,
+}
+
+impl Connection<'_> {
+    /// Whether the login that asked is still the connected one. The caller
+    /// holds the store lock, so the answer cannot change before it acts.
+    /// Both the generation and the user id must match: until a test proves
+    /// every replacement bumps the generation, either alone could miss one.
+    pub(crate) fn is_current(&self, store: &Store) -> Result<bool, TrackerError> {
+        Ok(
+            *lock(&self.tracker.connection_generation) == self.generation
+                && store.time_tracker()?.map(|now| now.user_id) == Some(self.user_id),
+        )
+    }
+
+    /// Runs `work` holding the tracker's one-at-a-time lock: a refresh,
+    /// booking or deletion never interleaves with another.
+    pub(crate) fn exclusively<T>(&self, work: impl FnOnce() -> T) -> T {
+        let _one_at_a_time = lock(&self.tracker.refreshing);
+        work()
+    }
 }
 
 impl TimeTracker {
@@ -1198,13 +1227,29 @@ impl TimeTracker {
         from: Timestamp,
         to: Timestamp,
     ) -> Result<Refresh, TrackerError> {
-        let _one_at_a_time = lock(&self.refreshing);
-        let (tracker, generation) = {
+        let Some(connection) = self.connection(&lock(store))? else {
+            return Ok(Refresh::Skipped);
+        };
+        connection.exclusively(|| self.refresh_locked(store, from, to, &connection))
+    }
+
+    /// [`Self::refresh`], holding the tracker's exclusive lock.
+    fn refresh_locked(
+        &self,
+        store: &Mutex<Store>,
+        from: Timestamp,
+        to: Timestamp,
+        connection: &Connection<'_>,
+    ) -> Result<Refresh, TrackerError> {
+        let tracker = {
             let store = lock(store);
+            if !connection.is_current(&store)? {
+                return Ok(Refresh::Skipped);
+            }
             let Some(tracker) = store.time_tracker()? else {
                 return Ok(Refresh::Skipped);
             };
-            (tracker, *lock(&self.connection_generation))
+            tracker
         };
         if tracker.needs_login {
             return Ok(Refresh::Skipped);
@@ -1224,13 +1269,11 @@ impl TimeTracker {
             .map_err(|err| TrackerError::Server(err.to_string()))?;
         let entries = match self.api.entries(login, tracker.user_id, since, until) {
             Err(TrackerError::WrongLogin) => {
-                return Ok(
-                    if self.refused(store, &tracker, &api_key, Some(generation))? {
-                        Refresh::LoggedOut
-                    } else {
-                        Refresh::Skipped
-                    },
-                );
+                return Ok(if self.refused(store, &tracker, &api_key, connection)? {
+                    Refresh::LoggedOut
+                } else {
+                    Refresh::Skipped
+                });
             }
             other => other?,
         };
@@ -1255,8 +1298,7 @@ impl TimeTracker {
             // The same refusal a Time-entry read gets: a warm picker cache
             // must not hide that the key is refused.
             Err(TrackerError::WrongLogin) => {
-                absence_login_refused =
-                    self.refused(store, &tracker, &api_key, Some(generation))?;
+                absence_login_refused = self.refused(store, &tracker, &api_key, connection)?;
                 None
             }
             Err(err) => {
@@ -1267,9 +1309,7 @@ impl TimeTracker {
         let mut store = lock(store);
         // Connected anew while Clockodo answered: that answer is someone
         // else's, or older than the new connection.
-        if *lock(&self.connection_generation) != generation
-            || store.time_tracker()?.map(|now| now.user_id) != Some(tracker.user_id)
-        {
+        if !connection.is_current(&store)? {
             return Ok(Refresh::Skipped);
         }
         let changed = store.replace_time_tracker_cache(
@@ -1300,12 +1340,18 @@ impl TimeTracker {
     /// checked before writing, so a reconnect during the read wins and the
     /// old answer is discarded.
     pub fn refresh_edit_lock(&self, store: &Mutex<Store>) -> Result<Refresh, TrackerError> {
-        let (tracker, generation) = {
+        let Some(connection) = self.connection(&lock(store))? else {
+            return Ok(Refresh::Skipped);
+        };
+        let tracker = {
             let store = lock(store);
+            if !connection.is_current(&store)? {
+                return Ok(Refresh::Skipped);
+            }
             let Some(tracker) = store.time_tracker()? else {
                 return Ok(Refresh::Skipped);
             };
-            (tracker, *lock(&self.connection_generation))
+            tracker
         };
         if tracker.needs_login {
             return Ok(Refresh::Skipped);
@@ -1319,22 +1365,18 @@ impl TimeTracker {
         };
         let me = match self.api.me(login) {
             Err(TrackerError::WrongLogin) => {
-                return Ok(
-                    if self.refused(store, &tracker, &api_key, Some(generation))? {
-                        Refresh::LoggedOut
-                    } else {
-                        Refresh::Skipped
-                    },
-                );
+                return Ok(if self.refused(store, &tracker, &api_key, &connection)? {
+                    Refresh::LoggedOut
+                } else {
+                    Refresh::Skipped
+                });
             }
             other => other?,
         };
         let store = lock(store);
         // Connected anew while Clockodo answered: that answer belongs to
         // the earlier connection and must not rewrite the new lock.
-        if *lock(&self.connection_generation) != generation
-            || store.time_tracker()?.as_ref() != Some(&tracker)
-        {
+        if !connection.is_current(&store)? || store.time_tracker()?.as_ref() != Some(&tracker) {
             return Ok(Refresh::Skipped);
         }
         let changed =
@@ -1354,11 +1396,13 @@ impl TimeTracker {
         store: &Mutex<Store>,
         tracker: &StoredTimeTracker,
         api_key: &str,
-        generation: Option<u64>,
+        connection: &Connection<'_>,
     ) -> Result<bool, TrackerError> {
         let store = lock(store);
-        if generation.is_none_or(|generation| *lock(&self.connection_generation) == generation)
-            && store.time_tracker()?.as_ref() == Some(tracker)
+        if !connection.is_current(&store)? {
+            return Ok(false);
+        }
+        if store.time_tracker()?.as_ref() == Some(tracker)
             && self.api_key(&tracker.email)?.as_deref() == Some(api_key)
         {
             store.set_time_tracker_needs_login(true)?;
@@ -1372,12 +1416,17 @@ impl TimeTracker {
     fn with_login<T>(
         &self,
         store: &Mutex<Store>,
-        call: impl FnOnce(Login<'_>, &StoredTimeTracker) -> Result<T, TrackerError>,
+        call: impl FnOnce(Login<'_>, &StoredTimeTracker, &Connection<'_>) -> Result<T, TrackerError>,
     ) -> Result<T, TrackerError> {
-        let tracker = lock(store)
-            .time_tracker()?
-            .filter(|tracker| !tracker.needs_login)
-            .ok_or(TrackerError::NeedsLogin)?;
+        let (tracker, connection) = {
+            let store = lock(store);
+            let tracker = store
+                .time_tracker()?
+                .filter(|tracker| !tracker.needs_login)
+                .ok_or(TrackerError::NeedsLogin)?;
+            let connection = self.connection(&store)?.ok_or(TrackerError::NeedsLogin)?;
+            (tracker, connection)
+        };
         let api_key = self
             .api_key(&tracker.email)?
             .ok_or(TrackerError::NeedsLogin)?;
@@ -1385,9 +1434,9 @@ impl TimeTracker {
             email: &tracker.email,
             api_key: &api_key,
         };
-        match call(login, &tracker) {
+        match call(login, &tracker, &connection) {
             Err(TrackerError::WrongLogin) => {
-                self.refused(store, &tracker, &api_key, None)?;
+                self.refused(store, &tracker, &api_key, &connection)?;
                 Err(TrackerError::NeedsLogin)
             }
             other => other,
@@ -1409,17 +1458,27 @@ impl TimeTracker {
             if let Some(cached) = self.cached_pickers(store)? {
                 return Ok(cached);
             }
-            let started = *lock(&self.connection_generation);
+            let started = self.connection(&lock(store))?;
             match self.fetch_pickers(store) {
-                Ok((generation, user_id, fetched)) => {
-                    if self.seed_picker_cache(store, generation, user_id, &fetched) {
+                Ok((connection, fetched)) => {
+                    if self.seed_picker_cache(store, &connection, &fetched) {
                         return Ok(fetched);
                     }
                 }
                 // The previous login's key was refused while the login was
                 // replaced (#214 review): that is not the new connection's
                 // refusal, so ask again for the login that replaced it.
-                Err(TrackerError::NeedsLogin) if *lock(&self.connection_generation) != started => {}
+                Err(TrackerError::NeedsLogin) => {
+                    let replaced = match &started {
+                        Some(started) => !started.is_current(&lock(store))?,
+                        // Nothing was connected at the start: retry only if
+                        // a login arrived meanwhile.
+                        None => lock(store).time_tracker()?.is_some(),
+                    };
+                    if !replaced {
+                        return Err(TrackerError::NeedsLogin);
+                    }
+                }
                 Err(err) => return Err(err),
             }
             // Replaced or disconnected while Clockodo answered: what was
@@ -1436,14 +1495,14 @@ impl TimeTracker {
     /// connection generation themselves (#126 review).
     pub fn fresh_pickers(&self, store: &Mutex<Store>) -> Result<Pickers, TrackerError> {
         let _one_fetch = lock(&self.picker_fetch);
-        let (generation, user_id, fetched) = self.fetch_pickers(store)?;
-        self.seed_picker_cache(store, generation, user_id, &fetched);
+        let (connection, fetched) = self.fetch_pickers(store)?;
+        self.seed_picker_cache(store, &connection, &fetched);
         Ok(fetched)
     }
 
-    /// Caches `fetched` for `user_id` unless the connection changed
-    /// since the fetch started, saying whether it cached. The store is
-    /// read first and held across the generation check and the write,
+    /// Caches `fetched` for the connection it was fetched under unless that
+    /// connection changed since, saying whether it cached. The store is
+    /// read first and held across the connection check and the write,
     /// in `connect`/`disconnect`'s lock order: they replace the stored
     /// tracker before bumping the generation, so a fetch for the
     /// previous login can't seed after the new one is stored, and an
@@ -1452,20 +1511,20 @@ impl TimeTracker {
     fn seed_picker_cache(
         &self,
         store: &Mutex<Store>,
-        generation: u64,
-        user_id: i64,
+        connection: &Connection<'_>,
         fetched: &Pickers,
     ) -> bool {
         let store = lock(store);
-        if !store.time_tracker().is_ok_and(|now| {
-            now.is_some_and(|tracker| !tracker.needs_login && tracker.user_id == user_id)
-        }) {
+        if !store
+            .time_tracker()
+            .is_ok_and(|now| now.is_some_and(|tracker| !tracker.needs_login))
+        {
             return false;
         }
-        if *lock(&self.connection_generation) != generation {
+        if !connection.is_current(&store).is_ok_and(|current| current) {
             return false;
         }
-        *lock(&self.picker_cache) = Some((user_id, fetched.clone()));
+        *lock(&self.picker_cache) = Some((connection.user_id, fetched.clone()));
         true
     }
 
@@ -1483,21 +1542,30 @@ impl TimeTracker {
             .map(|(_, cached)| cached.clone()))
     }
 
-    /// One picker-list fetch under the connected login, with the
-    /// connection generation it started in. The caller holds
-    /// [`Self::picker_fetch`].
-    fn fetch_pickers(&self, store: &Mutex<Store>) -> Result<(u64, i64, Pickers), TrackerError> {
-        let generation = *lock(&self.connection_generation);
-        let fetched = self.with_login(store, |login, tracker| {
-            self.api
-                .pickers(login)
-                .map(|lists| (tracker.user_id, lists))
-        })?;
-        Ok((generation, fetched.0, fetched.1))
+    /// One picker-list fetch under the connected login, with the connection
+    /// it started under. The caller holds [`Self::picker_fetch`].
+    fn fetch_pickers(
+        &self,
+        store: &Mutex<Store>,
+    ) -> Result<(Connection<'_>, Pickers), TrackerError> {
+        let connection = self
+            .connection(&lock(store))?
+            .ok_or(TrackerError::NeedsLogin)?;
+        let fetched = self.with_login(store, |login, _, _| self.api.pickers(login))?;
+        Ok((connection, fetched))
     }
 
-    pub(crate) fn connection_generation(&self) -> u64 {
-        *lock(&self.connection_generation)
+    /// The connected login as a token, if one is connected. The caller
+    /// holds the store lock, so the token matches what it read.
+    pub(crate) fn connection(&self, store: &Store) -> Result<Option<Connection<'_>>, TrackerError> {
+        let Some(tracker) = store.time_tracker()? else {
+            return Ok(None);
+        };
+        Ok(Some(Connection {
+            tracker: self,
+            generation: *lock(&self.connection_generation),
+            user_id: tracker.user_id,
+        }))
     }
 
     /// Drops the cached picker lists and invalidates fetches in flight.
@@ -1536,7 +1604,7 @@ impl TimeTracker {
             since.saturating_sub(WIDEN).unwrap_or(since),
             until.saturating_add(WIDEN).unwrap_or(until),
         );
-        self.with_login(store, |login, tracker| {
+        self.with_login(store, |login, tracker, _| {
             self.create_as(login, tracker, entry, (since, until), (from, to))
                 .map(|created| (created, tracker.user_id))
         })
@@ -1604,17 +1672,17 @@ impl TimeTracker {
             since.saturating_sub(WIDEN).unwrap_or(since),
             until.saturating_add(WIDEN).unwrap_or(until),
         );
-        self.with_login(store, |login, tracker| {
+        self.with_login(store, |login, tracker, connection| {
             match self.api.entry(login, tracker.user_id, before) {
                 Ok(Some(live)) if live != *before => {
-                    reconcile_if_same_user(store, tracker.user_id, id, Some(&live))?;
+                    reconcile_if_same_user(store, connection, id, Some(&live))?;
                     return Err(TrackerError::Stale(
                         "this Time entry changed in Clockodo since it was loaded; refresh and try again"
                             .into(),
                     ))
                 }
                 Ok(None) => {
-                    reconcile_if_same_user(store, tracker.user_id, id, None)?;
+                    reconcile_if_same_user(store, connection, id, None)?;
                     return Err(TrackerError::Stale(
                         "this Time entry changed in Clockodo since it was loaded; refresh and try again"
                             .into(),
@@ -1622,7 +1690,7 @@ impl TimeTracker {
                 }
                 Ok(Some(_)) => {}
                 Err(TrackerError::NotFound(message)) => {
-                    reconcile_if_same_user(store, tracker.user_id, id, None)?;
+                    reconcile_if_same_user(store, connection, id, None)?;
                     return Err(TrackerError::Stale(format!(
                         "this Time entry changed in Clockodo since it was loaded: {message}"
                     )));
@@ -1675,9 +1743,17 @@ impl TimeTracker {
         from: Timestamp,
         to: Timestamp,
     ) -> Result<(), TrackerError> {
-        self.with_login(store, |login, tracker| {
+        self.with_login(store, |login, tracker, connection| {
             let entries = self.api.entries(login, tracker.user_id, from, to)?;
-            lock(store).replace_time_entries(from.as_second()..to.as_second(), &entries)?;
+            let mut store = lock(store);
+            // Reconnected while Clockodo answered: the entries are the
+            // previous login's and must not reach this cache.
+            if !connection.is_current(&store)? {
+                return Err(TrackerError::Refused(
+                    "Clockodo was reconnected while reading entries; try again".into(),
+                ));
+            }
+            store.replace_time_entries(from.as_second()..to.as_second(), &entries)?;
             Ok(())
         })
     }
@@ -1685,7 +1761,7 @@ impl TimeTracker {
     /// under the login that sent the DELETE (#126 review): a span
     /// listing could miss an entry another client moved.
     pub fn entry_exists(&self, store: &Mutex<Store>, id: i64) -> Result<bool, TrackerError> {
-        self.with_login(store, |login, _| self.api.entry_exists(login, id))
+        self.with_login(store, |login, _, _| self.api.entry_exists(login, id))
     }
 
     /// Deletes the Time entry `id` in Clockodo, answering with the user
@@ -1695,7 +1771,7 @@ impl TimeTracker {
     /// already reconciled: the entry is gone, verified by id under the
     /// DELETE's own login (#126 review).
     pub fn delete(&self, store: &Mutex<Store>, id: i64) -> Result<(bool, i64), TrackerError> {
-        self.with_login(store, |login, tracker| {
+        self.with_login(store, |login, tracker, _| {
             match self.api.delete(login, id) {
                 Ok(()) => Ok((true, tracker.user_id)),
                 Err(TrackerError::Unreachable(what) | TrackerError::Server(what)) => {
@@ -1726,7 +1802,7 @@ impl TimeTracker {
         absence: &NewAbsence,
         for_user: Option<i64>,
     ) -> Result<(StoredAbsence, i64), TrackerError> {
-        self.with_login(store, |login, tracker| {
+        self.with_login(store, |login, tracker, connection| {
             // The login the booking started under: if a reconnect replaced
             // it before this resolution, send nothing, so Clockodo never
             // stores the Absence under the replacement login.
@@ -1756,7 +1832,7 @@ impl TimeTracker {
             // else's booking). The window after this check is the same
             // unavoidable one Time-entry booking accepts, covered below
             // by the post-hoc check.
-            if lock(store).time_tracker()?.map(|now| now.user_id) != Some(tracker.user_id) {
+            if !connection.is_current(&lock(store))? {
                 return Err(TrackerError::Refused(
                     "Clockodo was reconnected while booking; nothing was sent, try again".into(),
                 ));
@@ -1813,18 +1889,18 @@ impl TimeTracker {
         store: &Mutex<Store>,
         years: &[i64],
     ) -> Result<Vec<StoredAbsence>, TrackerError> {
-        let generation = *lock(&self.connection_generation);
-        let (absences, user_id) = self.with_login(store, |login, tracker| {
-            self.api
-                .absences(login, tracker.user_id, years)
-                .map(|found| (found, tracker.user_id))
+        let connection = self.connection(&lock(store))?;
+        let absences = self.with_login(store, |login, tracker, _| {
+            self.api.absences(login, tracker.user_id, years)
         })?;
         let mut store = lock(store);
         // Reconnected or disconnected while Clockodo answered: that answer
         // belongs to the earlier login and must not be acted on.
-        if *lock(&self.connection_generation) != generation
-            || store.time_tracker()?.map(|now| now.user_id) != Some(user_id)
-        {
+        let current = match connection {
+            Some(connection) => connection.is_current(&store)?,
+            None => false,
+        };
+        if !current {
             return Err(TrackerError::Refused(
                 "Clockodo was reconnected while Absences were read; try again".into(),
             ));
@@ -1856,12 +1932,12 @@ impl TimeTracker {
 
 fn reconcile_if_same_user(
     store: &Mutex<Store>,
-    user_id: i64,
+    connection: &Connection<'_>,
     entry_id: i64,
     live: Option<&StoredTimeEntry>,
 ) -> Result<(), TrackerError> {
     let mut store = lock(store);
-    if store.time_tracker()?.map(|tracker| tracker.user_id) == Some(user_id) {
+    if connection.is_current(&store)? {
         if let Some(live) = live {
             store.record_update(live)?;
         } else {
@@ -1874,4 +1950,53 @@ fn reconcile_if_same_user(
 /// The API key's keyring entry; `clockodo:` keeps it apart from Accounts.
 fn entry(keyring: &Arc<CredentialStore>, app_id: &str, email: &str) -> Result<Entry, TrackerError> {
     Ok(keyring.build(app_id, &format!("clockodo:{email}"), None)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    fn connection(tracker: &TimeTracker) -> Connection<'_> {
+        Connection {
+            tracker,
+            generation: 0,
+            user_id: 42,
+        }
+    }
+
+    #[test]
+    fn exclusively_holds_the_one_at_a_time_lock_for_the_whole_work() {
+        let tracker = TimeTracker::new(None, Url::parse("https://example.org/").unwrap(), "app");
+        let connection = connection(&tracker);
+        assert!(tracker.refreshing.try_lock().is_ok(), "free before");
+        let held = connection.exclusively(|| tracker.refreshing.try_lock().is_err());
+        assert!(held, "held for the whole closure");
+        assert!(tracker.refreshing.try_lock().is_ok(), "released after");
+    }
+
+    #[test]
+    fn exclusively_serializes_concurrent_work() {
+        let tracker = TimeTracker::new(None, Url::parse("https://example.org/").unwrap(), "app");
+        let connection = connection(&tracker);
+        let inside = AtomicUsize::new(0);
+        let most = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        connection.exclusively(|| {
+                            let now = inside.fetch_add(1, Ordering::SeqCst) + 1;
+                            most.fetch_max(now, Ordering::SeqCst);
+                            // Widen the window a broken lock would show in.
+                            std::thread::yield_now();
+                            inside.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    }
+                });
+            }
+        });
+        assert_eq!(most.load(Ordering::SeqCst), 1, "never two at once");
+    }
 }
