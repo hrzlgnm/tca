@@ -335,7 +335,7 @@
       error = apiError(err)
       // Discovery can land on a server that isn't CalDAV (it can't tell
       // without a login); let the user name the right URL instead.
-      if (['needsServerUrl', 'noCalendars', 'server'].includes(error.kind)) showAdvanced = true
+      if (error.tried?.length) showAdvanced = true
     } finally {
       if (--pendingRuns === 0) busy = false
     }
