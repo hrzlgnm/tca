@@ -5,8 +5,8 @@
      anchored at its card, or without one (#126): a manual Time entry,
      pre-filled from the most recent successful booking's choice (the
      last-used choice), never a Tracking mapping. Either way, with a
-     stored choice it opens as a one-line confirm: Enter books, e
-     changes. Without one, or on change, a
+     stored choice it opens as a one-line confirm: Enter books, c
+     changes the Customer and e edits the fields. Without one, or on change, a
      stepper walks customer → project → (subproject) → service with one
      search field; Backspace steps back and a chip jumps to its step. The
      last step edits start, end, text and billable (Alt B). When exactly one
@@ -164,6 +164,8 @@
   // focus from a field the user is editing, nor drop it to the page (#243).
   let trackElement = $state<HTMLElement>()
   let descriptionInput = $state<HTMLTextAreaElement>()
+  /** The stepper's one search field: `c` returns the keyboard to it. */
+  let searchInput = $state<HTMLInputElement>()
 
   // The choice so far; `undefined` is not chosen yet.
   let customerId = $state<number | undefined>()
@@ -862,6 +864,16 @@
     stepAt = next
   }
 
+  /** Moves to the editable fields, the stepper's confirm step, and focuses
+   * the Description: the `e` key's whole job (#507). Only with a complete
+   * choice: the forward chips are disabled otherwise, and Book would be
+   * enabled but do nothing (#512 review). */
+  function editFields() {
+    if (!pickers || !choice) return
+    jump(steps.length)
+    focusConfirmField()
+  }
+
   function jump(to: number) {
     query = ''
     // Navigation is intent too: a later answer keeps this step.
@@ -875,6 +887,9 @@
     changing = true
     userPicked = true
     error = null
+    // The search belonged to the step being left: keeping it would filter
+    // the Customer list by a Project name (#512 CodeRabbit).
+    query = ''
     stepAt = 0
   }
 
@@ -1078,17 +1093,38 @@
     const target = event.target as HTMLElement
     // A textarea is a field being typed in: Enter starts a new line there,
     // and Backspace edits the text.
-    const typing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
+    const typing =
+      target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT'
     // Enter on a focused button is that button's click (Delete, Close,
     // Change…), never a silent Book/Save underneath it (#126 review).
     if (event.key === 'Enter' && target.tagName === 'BUTTON') return
+    // The popover's own keys (#507): `c` changes the Customer, `e` edits the
+    // fields. Never while typing in a field, with a modifier held, before the
+    // lists are there, or on a read-only entry. Lowercased, so Caps Lock does
+    // not eat them.
+    const shortcut = event.key.toLowerCase()
+    if (
+      (shortcut === 'c' || shortcut === 'e') &&
+      !typing &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      pickers &&
+      !(entryTarget?.reason && entryTarget.apply === 'update')
+    ) {
+      event.preventDefault()
+      if (shortcut === 'c') {
+        change()
+        // The search field may already be mounted from another step: its
+        // focus attachment does not run again, so focus it here (#512 review).
+        void tick().then(() => searchInput?.focus())
+      } else editFields()
+      return
+    }
     if (confirmOnly) {
       if (event.key === 'Enter' && target.tagName !== 'TEXTAREA') {
         event.preventDefault()
         void book()
-      } else if (event.key === 'e' && !typing && pickers) {
-        event.preventDefault()
-        change()
       }
       return
     }
@@ -1267,7 +1303,7 @@
         {@render deleteEntryButton()}
         {@render retryButton()}
         {#if pickers}
-          <button type="button" onclick={change}>Change…<kbd>e</kbd></button>
+          <button type="button" onclick={change}>Change…<kbd>c</kbd></button>
         {/if}
         {#if pickers}
           <button type="button" class="book" disabled={!bookable || !choice} onclick={book}>
@@ -1316,6 +1352,7 @@
         {/if}
         <input
           bind:value={query}
+          bind:this={searchInput}
           placeholder="Search {step}…"
           aria-label="Search {step}"
           {@attach focus}

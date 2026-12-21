@@ -999,6 +999,184 @@ test('Backspace in the Description never steps the dialog back (#510)', async ()
   expect(screen.getByRole('button', { name: /^Save/ })).toBeTruthy()
 })
 
+test('c opens the Customer step with its search focused, and Escape still closes (#507)', async () => {
+  serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await screen.findByRole('button', { name: /^Change/ })
+  const track = document.querySelector('.track')!
+  await fireEvent.keyDown(track, { key: 'c' })
+  const search = await screen.findByRole('textbox', { name: 'Search customer' })
+  expect(document.activeElement).toBe(search)
+
+  await fireEvent.keyDown(search, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
+test('e opens the fields step with the Description focused (#507)', async () => {
+  serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await screen.findByRole('button', { name: /^Change/ })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'e' })
+  const description = await screen.findByRole('textbox', { name: 'Description' })
+  expect(document.activeElement).toBe(description)
+  // The fields Tab can reach next are drawn in the same step.
+  expect(screen.getByLabelText('Day')).toBeTruthy()
+  expect(screen.getByRole('button', { name: /^Start/ })).toBeTruthy()
+  expect(screen.getByRole('button', { name: /^End/ })).toBeTruthy()
+})
+
+test('c and e are ordinary letters inside the Description and the search field (#507)', async () => {
+  serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await screen.findByRole('button', { name: /^Change/ })
+  const track = document.querySelector('.track')!
+  await fireEvent.keyDown(track, { key: 'e' })
+  const description = await screen.findByRole('textbox', { name: 'Description' })
+  await fireEvent.keyDown(description, { key: 'c' })
+  // Still on the fields step: no Customer search appeared.
+  expect(screen.queryByRole('textbox', { name: 'Search customer' })).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'Description' })).toBe(description)
+
+  await fireEvent.keyDown(track, { key: 'c' })
+  const search = await screen.findByRole('textbox', { name: 'Search customer' })
+  await fireEvent.keyDown(search, { key: 'e' })
+  // Still on the Customer step: no fields step appeared.
+  expect(screen.queryByRole('textbox', { name: 'Description' })).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'Search customer' })).toBe(search)
+})
+
+test('c and e with a modifier held do nothing (#507)', async () => {
+  serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await screen.findByRole('button', { name: /^Change/ })
+  const track = document.querySelector('.track')!
+  for (const key of ['c', 'e'])
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }])
+      await fireEvent.keyDown(track, { key, ...modifier })
+  expect(screen.queryByRole('textbox', { name: 'Search customer' })).toBeNull()
+  expect(screen.queryByRole('textbox', { name: 'Description' })).toBeNull()
+})
+
+test('c and e wait for the picker lists (#507)', async () => {
+  let releasePickers!: () => void
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    pickers: entryPickers,
+    pickersGate: new Promise<void>((resolve) => (releasePickers = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  const track = document.querySelector('.track')!
+  await fireEvent.keyDown(track, { key: 'c' })
+  await fireEvent.keyDown(track, { key: 'e' })
+  expect(screen.queryByRole('textbox', { name: 'Search customer' })).toBeNull()
+  expect(screen.queryByRole('textbox', { name: 'Description' })).toBeNull()
+
+  releasePickers()
+  await screen.findByRole('button', { name: /^Change/ })
+})
+
+test('c and e work with Caps Lock on (#512 review)', async () => {
+  serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await screen.findByRole('button', { name: /^Change/ })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'C' })
+  expect(await screen.findByRole('textbox', { name: 'Search customer' })).toBeTruthy()
+})
+
+test('e with an incomplete choice stays in the stepper (#512 review)', async () => {
+  serve({ tracker: ada, pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('textbox', { name: 'Search customer' })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'e' })
+  // No choice yet: no fields step, and no enabled Book that would do nothing.
+  expect(screen.queryByRole('textbox', { name: 'Description' })).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'Search customer' })).toBeTruthy()
+})
+
+test('c returns the keyboard to the Customer search from another step (#512 review)', async () => {
+  serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  // On the project step, the search field is already mounted.
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'c' })
+  const search = await screen.findByRole('textbox', { name: 'Search customer' })
+  await waitFor(() => expect(document.activeElement).toBe(search))
+})
+
+test('c clears the search when it returns to the Customer step (#512 CodeRabbit)', async () => {
+  serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  const projectSearch = await screen.findByRole('textbox', { name: 'Search project' })
+  await fireEvent.input(projectSearch, { target: { value: 'tca' } })
+  await fireEvent.click(await screen.findByRole('button', { name: 'tca' }))
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'c' })
+
+  const customerSearch = await screen.findByRole('textbox', { name: 'Search customer' })
+  expect(customerSearch).toHaveProperty('value', '')
+  // Every Customer is offered, not only those matching the old query.
+  expect(await screen.findByRole('button', { name: 'Acme' })).toBeTruthy()
+})
+
+test('Change… keeps its name and is badged c (#507)', async () => {
+  serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  const change = await screen.findByRole('button', { name: /^Change/ })
+  expect(change.querySelector('kbd')?.textContent).toBe('c')
+})
+
+test('changing the Customer with c and saving sends it, keeping times and text (#507)', async () => {
+  const twoCustomers = {
+    ...entryPickers,
+    customers: [
+      ...entryPickers.customers,
+      { id: 2, name: 'Globex', billableDefault: true, serviceAssignments: [] },
+    ],
+  }
+  const calls = serve({ tracker: ada, entries: [mockups], pickers: twoCustomers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await screen.findByRole('button', { name: /^Change/ })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'c' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Globex' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Save/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, args] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(args.edit).toMatchObject({
+    choice: { customerId: 2, projectId: null, serviceId: 5 },
+    start: '2026-12-14T08:00:00Z',
+    end: '2026-12-14T09:00:00Z',
+    text: 'Mockups',
+  })
+})
+
 test('Escape closes the dialog from the Description textarea (#510)', async () => {
   serve({ tracker: ada, lastUsed })
   render(WeekView, { zone: 'UTC' })
