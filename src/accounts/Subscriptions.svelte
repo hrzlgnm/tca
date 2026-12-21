@@ -1,7 +1,7 @@
 <script lang="ts">
   // Subscriptions (#366): public calendars followed by URL. A URL is
   // checked before anything is saved; each row keeps its own failure.
-  import { tick, type Snippet } from 'svelte'
+  import { tick } from 'svelte'
   import {
     addSubscription,
     previewSubscription,
@@ -11,20 +11,22 @@
     type SubscriptionPreview,
     SUBSCRIPTION_KIND_LABELS,
   } from '../api'
+  import CalendarRow from './CalendarRow.svelte'
+  import type { Calendars } from './calendars.svelte'
   import { createPending } from './pending.svelte'
 
-  /** `calendars` are the subscribed ones; `row` draws one with this
-   * feature's own controls as its last part. `working` is set while a
-   * check, subscribe, retry or removal runs. */
+  /** `subscribed` are the subscribed Calendars, drawn as rows of the
+   * Calendars feature with this feature's own controls last. `working` is
+   * set while a check, subscribe, retry or removal runs. */
   let {
+    subscribed,
     calendars,
     refresh,
-    row,
     working = $bindable(false),
   }: {
-    calendars: CalendarView[]
+    subscribed: CalendarView[]
+    calendars: Calendars
     refresh: () => Promise<void>
-    row: Snippet<[CalendarView, Snippet<[CalendarView]>]>
     working?: boolean
   } = $props()
 
@@ -132,10 +134,10 @@
     Public calendars followed by URL, such as holidays or a team feed: read-only, refreshed in the
     background, with no login.
   </p>
-  {#if calendars.length}
+  {#if subscribed.length}
     <ul class="calendars">
-      {#each calendars as calendar (calendar.id)}
-        {@render row(calendar, controls)}
+      {#each subscribed as calendar (calendar.id)}
+        <CalendarRow {calendar} {calendars}>{@render controls(calendar)}</CalendarRow>
       {/each}
     </ul>
   {/if}
