@@ -129,6 +129,7 @@ impl Planner {
         self.outstanding = self.held.len();
         self.round_failed = false;
         let resumed_from = self.previous;
+        let resumed_failed = self.round_failed;
         let (from, to) = self.next_window(now);
         // The look-ahead is one refresh interval wide, plus the one second
         // the half-open, second-granular windows need to still see a trigger
@@ -141,7 +142,7 @@ impl Planner {
         // which Events count as over.
         let ended_by = to.min(now);
         let Some(store) = store else {
-            return self.did_not_run(resumed_from);
+            return self.did_not_run(resumed_from, resumed_failed);
         };
         // The store takes whole seconds: reach the end of the second that
         // holds `ahead`, so a trigger or Snooze deadline there is in the
@@ -153,10 +154,10 @@ impl Planner {
             zone,
         );
         let Ok(source) = read else {
-            return self.did_not_run(resumed_from);
+            return self.did_not_run(resumed_from, resumed_failed);
         };
         let Ok(reminders) = source.due_in_ending_by(from, to, ended_by) else {
-            return self.did_not_run(resumed_from);
+            return self.did_not_run(resumed_from, resumed_failed);
         };
         // A Calendar disabled or removed since the snapshot drops out before
         // the summary counts it; its trigger stays for a later plan. Both
@@ -382,8 +383,11 @@ impl Planner {
     /// skipping whatever came due inside it, and plan its earliest retry
     /// trigger again, so an error is not mistaken for a tick that showed
     /// everything.
-    fn did_not_run(&mut self, resumed_from: Timestamp) -> Plan {
+    fn did_not_run(&mut self, resumed_from: Timestamp, resumed_failed: bool) -> Plan {
         self.previous = resumed_from;
+        // The round holding these notifications has not ended: keep its
+        // failure state, or a late report could clear the retry record.
+        self.round_failed = resumed_failed;
         if let Some(trigger) = self.retried.iter().map(|failure| failure.trigger).min() {
             self.previous = self.previous.min(trigger);
         }
