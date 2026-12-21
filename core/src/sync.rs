@@ -45,7 +45,7 @@ use crate::{
 
 mod push;
 
-use push::Outcome;
+use push::OutcomeKind;
 
 /// How often the full ETag reconcile runs even when `sync-collection`
 /// reports nothing.
@@ -803,55 +803,64 @@ impl Sync {
             // Sync cannot reset it.
             let wrote = Cell::new(false);
             match self.push(store, creds, calendar, change, &wrote) {
-                Ok((Outcome::Pushed, _)) => report.pushed += 1,
-                Ok((Outcome::Discarded, _)) => {}
-                Ok((Outcome::Conflict(reason), outcome_rev)) => {
-                    // The outcome names the revision it was produced
-                    // at: the snapshot revision for intents that never
-                    // transition, the revision this push's own last
-                    // phase transition produced for a Split. Applying
-                    // it anywhere else would let an earlier push's
-                    // failure settle a newer revision another push (or
-                    // an amendment) owns — so there is no fallback to
-                    // the current revision.
-                    let marked =
-                        lock(store).mark_conflict_at_revision(change.id, outcome_rev, &reason)?;
-                    if marked {
-                        report.conflicts += 1;
+                Ok(outcome) => match outcome.kind {
+                    OutcomeKind::Pushed => report.pushed += 1,
+                    OutcomeKind::Discarded => {}
+                    OutcomeKind::Conflict(reason) => {
+                        // The outcome names the revision it was produced
+                        // at: the snapshot revision for intents that never
+                        // transition, the revision this push's own last
+                        // phase transition produced for a Split. Applying
+                        // it anywhere else would let an earlier push's
+                        // failure settle a newer revision another push (or
+                        // an amendment) owns — so there is no fallback to
+                        // the current revision.
+                        let marked = lock(store).mark_conflict_at_revision(
+                            change.id,
+                            outcome.revision,
+                            &reason,
+                        )?;
+                        if marked {
+                            report.conflicts += 1;
+                        }
+                        blocked.extend(hrefs);
                     }
-                    blocked.extend(hrefs);
-                }
-                Ok((outcome @ (Outcome::RetryLater | Outcome::NoValidator), outcome_rev)) => {
-                    if matches!(outcome, Outcome::NoValidator) {
-                        report.no_validator += 1;
+                    kind @ (OutcomeKind::RetryLater | OutcomeKind::NoValidator) => {
+                        if matches!(kind, OutcomeKind::NoValidator) {
+                            report.no_validator += 1;
+                        }
+                        if wrote.get() {
+                            // A write went out but no verdict came back (a
+                            // 500 read-back, a missing validator): durable
+                            // retry bookkeeping, even if the intent was
+                            // amended while its write was in flight. The
+                            // amendment reset the attempt count, so the
+                            // backoff comes from the row as it stands now,
+                            // not from the claimed revision's snapshot
+                            // (issue #226).
+                            let store = lock(store);
+                            let attempts = store.attempts(change.id)?.unwrap_or(change.attempts);
+                            let next = now.checked_add(backoff(attempts)).unwrap_or(Timestamp::MAX);
+                            store.note_unconfirmed_attempt(change.id, Some(next))?;
+                        } else {
+                            let next = now
+                                .checked_add(backoff(change.attempts))
+                                .unwrap_or(Timestamp::MAX);
+                            lock(store).note_attempt_at_revision(
+                                change.id,
+                                outcome.revision,
+                                Some(next),
+                            )?;
+                        }
+                        report.deferred += 1;
+                        blocked.extend(hrefs);
                     }
-                    if wrote.get() {
-                        // A write went out but no verdict came back (a
-                        // 500 read-back, a missing validator): durable
-                        // retry bookkeeping, even if the intent was
-                        // amended while its write was in flight. The
-                        // amendment reset the attempt count, so the
-                        // backoff comes from the row as it stands now,
-                        // not from the claimed revision's snapshot
-                        // (issue #226).
-                        let store = lock(store);
-                        let attempts = store.attempts(change.id)?.unwrap_or(change.attempts);
-                        let next = now.checked_add(backoff(attempts)).unwrap_or(Timestamp::MAX);
-                        store.note_unconfirmed_attempt(change.id, Some(next))?;
-                    } else {
-                        let next = now
-                            .checked_add(backoff(change.attempts))
-                            .unwrap_or(Timestamp::MAX);
-                        lock(store).note_attempt_at_revision(change.id, outcome_rev, Some(next))?;
+                    OutcomeKind::ReadOnlyCalendar => {
+                        report.reverted += revert_calendar(store, calendar.id)?;
+                        claim.settled = true;
+                        break;
                     }
-                    report.deferred += 1;
-                    blocked.extend(hrefs);
-                }
-                Ok((Outcome::ReadOnlyCalendar, _)) => {
-                    report.reverted += revert_calendar(store, calendar.id)?;
-                    claim.settled = true;
-                    break;
-                }
+                },
                 Err(SyncError::Unauthorized) => {
                     let _ = lock(store).set_needs_login(creds.account, true);
                     if wrote.get() {
