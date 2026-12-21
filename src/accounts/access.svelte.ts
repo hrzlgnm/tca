@@ -18,7 +18,6 @@ import { createPending } from './pending.svelte'
 export type AccountAccess = ReturnType<typeof createAccountAccess>
 
 export function createAccountAccess(refresh: () => Promise<void>) {
-  const pending = createPending<number>()
   // The setup form's fields, bound by the form.
   const setup = $state({
     address: '',
@@ -39,12 +38,13 @@ export function createAccountAccess(refresh: () => Promise<void>) {
     advancedUrl: setup.showAdvanced && setup.advancedUrl.trim() ? setup.advancedUrl.trim() : null,
   })
 
-  async function run(step: () => Promise<void>) {
-    await pending.run(step)
+  const pending = createPending<number>({
     // Discovery can land on a server that isn't CalDAV (it can't tell
     // without a login); let the user name the right URL instead.
-    if (pending.error?.tried?.length) setup.showAdvanced = true
-  }
+    onFailure: (error, id) => {
+      if (id === undefined && error.tried?.length) setup.showAdvanced = true
+    },
+  })
 
   return {
     pending,
@@ -68,11 +68,11 @@ export function createAccountAccess(refresh: () => Promise<void>) {
       }
     },
     resolve: () =>
-      run(async () => {
+      pending.run(async () => {
         resolvedUrl = (await previewAccountSetup(form())).url
       }),
     add: () =>
-      run(async () => {
+      pending.run(async () => {
         if (!resolvedUrl) return
         const added = await addAccount(form(), resolvedUrl, setup.password)
         pending.notice = `${setup.address.trim()} added with ${added.calendars.join(', ') || 'no Calendars'}.`
