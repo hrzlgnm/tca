@@ -20,7 +20,7 @@
     RecurrenceView,
     Scope,
     ZonedTime,
-  } from '../api'
+  } from '../contract'
   import type { WallTime } from './layout'
 
   /** The fields as the popover starts from them. */
@@ -73,7 +73,7 @@
   import TimeField from './TimeField.svelte'
   import { CLASS_LABEL, CLASS_SYMBOL, EVENT_CLASSES } from './event-class'
   import { spellcheck } from '../spell/spellcheck'
-  import type { ApiError, ErrorField } from '../api'
+  import type { ApiError, ErrorField } from '../contract'
 
   let {
     anchor,
@@ -223,7 +223,7 @@
       if (repeatTouched) return
       if (view.kind === 'editable' && view.rule) {
         repeatFreq = view.rule.freq
-        repeatInterval = view.rule.interval
+        repeatInterval = view.rule.interval ?? 1
         repeatWeekdays = view.rule.weekdays ?? []
         repeatWeekdaysTouched = view.rule.weekdays !== undefined
         repeatEnd = view.rule.end.kind
@@ -854,7 +854,9 @@
       const told = changed
       if (
         typeof told.start === 'object' &&
+        told.start !== null &&
         typeof told.end === 'object' &&
+        told.end !== null &&
         Date.parse(told.end.instantUtc) <= Date.parse(told.start.instantUtc)
       ) {
         refuse('The end must be after the start')

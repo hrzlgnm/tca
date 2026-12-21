@@ -7,7 +7,7 @@
 // tracked marker or the lane learning about it. The rule lives here alone:
 // the core books whatever the dialog sends (ADR 0020).
 
-import type { OccurrenceView } from '../api'
+import type { OccurrenceView } from '../contract'
 
 /** Something tca may book into a Time entry. */
 export interface Trackable {

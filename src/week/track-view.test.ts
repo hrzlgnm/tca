@@ -11,7 +11,7 @@ import {
   type OccurrenceView,
   type TimeEntryView,
   type TimeTrackerStatus,
-} from '../api'
+} from '../contract'
 import {
   aCalendar,
   aDetail,

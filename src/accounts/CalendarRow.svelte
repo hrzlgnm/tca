@@ -10,7 +10,7 @@
     TIMED_REMINDER_OFFSETS,
     reminderOffsetLabel,
   } from '../week/reminder-offsets'
-  import { CALENDAR_COLORS, SUBSCRIPTION_KIND_LABELS, type CalendarView } from '../api'
+  import { CALENDAR_COLORS, SUBSCRIPTION_KIND_LABELS, type CalendarView } from '../contract'
   import type { Calendars } from './calendars.svelte'
   import { isPreset } from './colors'
 
@@ -79,7 +79,7 @@
   }
 
   /** When a Subscription last refreshed, in plain words. */
-  function refreshedText(at: string | null): string {
+  function refreshedText(at: string | null | undefined): string {
     if (!at) return 'Not refreshed yet'
     const when = new Date(at)
     if (Number.isNaN(when.getTime())) return 'Not refreshed yet'

@@ -5,7 +5,7 @@
 // day's Events, at their exact times, and the planned time they leave
 // untracked. Pure, so the view only draws.
 
-import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
+import type { AbsenceView, OccurrenceView, TimeEntryView } from '../contract'
 import { absenceBlocksWork, absenceCovers } from './absence'
 import { addDays, wallClock, zonedInstant, type Column, type IsoDate } from './layout'
 import { calendarEntry } from './trackable'
@@ -151,7 +151,7 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
       const [from, to] = piece
       const sameCustomer =
         last &&
-        (last.customerId === entry.customerId
+        (last.customerId === (entry.customerId ?? null)
           ? last.customerId !== null || last.customer === entry.customer
           : false)
       const same =
@@ -159,7 +159,7 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
         last.to === from &&
         sameCustomer &&
         last.colorCode === (entry.colorCode ?? null) &&
-        last.project === entry.project &&
+        last.project === (entry.project ?? null) &&
         last.service === entry.service &&
         last.billable === entry.billable
       if (last && same) {
@@ -175,7 +175,7 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
         const partStart = last.parts[last.parts.length - 1].end
         last.parts.push({
           id: entry.id,
-          text: entry.text,
+          text: entry.text ?? null,
           start: partStart,
           end: drawnEnd(partStart, from, to, dayBounds, zone),
           startLabel: wallClock(from, zone).hours,
@@ -195,9 +195,9 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
         to,
         ms: to - from,
         customer: entry.customer,
-        customerId: entry.customerId,
+        customerId: entry.customerId ?? null,
         colorCode: entry.colorCode ?? null,
-        project: entry.project,
+        project: entry.project ?? null,
         service: entry.service,
         billable: entry.billable,
         texts: entry.text ? [entry.text] : [],
@@ -205,7 +205,7 @@ export function placeRuns(entries: TimeEntryView[], days: IsoDate[], zone: strin
         parts: [
           {
             id: entry.id,
-            text: entry.text,
+            text: entry.text ?? null,
             start,
             end: drawnEnd(start, from, to, dayBounds, zone),
             startLabel: wallClock(from, zone).hours,

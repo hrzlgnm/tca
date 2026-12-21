@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, expect, test, vi } from 'vitest'
-import type { SpellingSuggestion } from '../api'
+import type { SpellingSuggestion } from '../contract'
 import { fakeCore, type FakeCore } from '../testing/fake-core'
 import { clearKnownWords, forgetKnownWords, isKnownWord, rememberKnownWord } from './known'
 import { forgetSpellModelAvailability, spellcheck } from './spellcheck'

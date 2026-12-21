@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { expect, test } from 'vitest'
-import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
+import type { AbsenceView, OccurrenceView, TimeEntryView } from '../contract'
 import {
   clearOfRuns,
   covered,
@@ -109,6 +109,20 @@ test('back-to-back entries for different customer ids never share a lane run', (
     [1, 3, [first.id]],
     [2, 4, [second.id]],
   ])
+})
+
+test('back-to-back entries without customer or project ids still merge', () => {
+  const first = entry('2026-12-14T08:00:00Z', '2026-12-14T09:00:00Z', {
+    customerId: undefined,
+    project: undefined,
+  })
+  const second = entry('2026-12-14T09:00:00Z', '2026-12-14T10:00:00Z', {
+    customerId: undefined,
+    project: undefined,
+  })
+  const runs = placeRuns([first, second], days, 'UTC')
+
+  expect(runs.map((run) => run.ids)).toEqual([[first.id, second.id]])
 })
 
 test('an entry across midnight is drawn on both days, at exact times in the Display zone', () => {

@@ -6,7 +6,7 @@
 
 import { cleanup } from '@testing-library/svelte'
 import { afterEach, vi } from 'vitest'
-import type { CalendarView } from '../api'
+import type { CalendarView } from '../contract'
 import { aCalendar, fakeCore, type FakeCore, type FakeOverrides } from '../testing/fake-core'
 
 export type Args = Record<string, unknown>

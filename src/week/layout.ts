@@ -7,7 +7,7 @@
 // in the Display zone; date arithmetic runs on UTC midnights, so no
 // daylight-saving shift can move a day.
 
-import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
+import type { AbsenceView, OccurrenceView, TimeEntryView } from '../contract'
 
 /** An ISO date, `YYYY-MM-DD`. */
 export type IsoDate = string
@@ -125,7 +125,7 @@ export function resolveWeekRule(localeRule: WeekRule, choice: WeekStartChoice): 
   return firstDay === undefined ? localeRule : { firstDay, weekend: localeRule.weekend }
 }
 
-import type { WallTime } from '../api'
+import type { WallTime } from '../contract'
 export type { WallTime }
 
 /** The wall time `minutes` after `day`'s midnight; past 24 hours it runs

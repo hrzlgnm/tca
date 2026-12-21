@@ -3,7 +3,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, expect, test } from 'vitest'
-import type { TimeCustomerColorView } from './api'
+import type { TimeCustomerColorView } from './contract'
 import { fakeCore, type FakeCore, type FakeOverrides } from './testing/fake-core'
 import TimeTracker from './TimeTracker.svelte'
 

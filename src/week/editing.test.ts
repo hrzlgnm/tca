@@ -6,7 +6,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { EventFields, MutationResult, OccurrenceDetail, OccurrenceView } from '../api'
+import type { EventFields, MutationResult, OccurrenceDetail, OccurrenceView } from '../contract'
 import {
   aCalendar,
   aDetail,

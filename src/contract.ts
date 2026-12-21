@@ -1,0 +1,112 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
+// The hand-written part of the core ↔ UI contract (ADR 0007, ADR 0023):
+// error parsing and the UI's own vocabulary. Commands, events and DTOs are
+// generated from Rust in ./bindings and re-exported here, so the rest of the
+// frontend keeps importing one module.
+
+export * from './bindings'
+
+import type {
+  ApiError,
+  ErrorField,
+  Form,
+  SubscriptionKind,
+  SyncActivity,
+  TimeEntrySnapshot,
+  TimeEntryView,
+} from './bindings'
+
+/** The Account setup form the UI fills in. */
+export type SetupForm = Form
+
+/** A wall-clock time in the Display zone, `YYYY-MM-DDTHH:MM`: what the
+ * core reads an edit's times as. */
+export type WallTime = string
+
+/** A Subscription kind in words, as the UI names it. */
+export const SUBSCRIPTION_KIND_LABELS: Record<SubscriptionKind, string> = {
+  feed: 'iCalendar feed',
+  caldav: 'Public CalDAV calendar',
+}
+
+/** The form field a validation refusal is about, as the core marks it.
+ * Complete by construction: a new Rust variant fails the type check. */
+const ERROR_FIELDS: Record<ErrorField, true> = {
+  interval: true,
+  weekdays: true,
+  count: true,
+  until: true,
+}
+
+/** A rejected command's ApiError, or one made from whatever else was
+ * thrown. The kind is passed through as the core sent it (it owns the
+ * vocabulary); a field outside the enum is dropped, and the optional
+ * specifics only survive when present. */
+export function apiError(err: unknown): ApiError {
+  if (err && typeof err === 'object' && 'kind' in err && 'message' in err) {
+    const { kind, message, field, tried } = err as Record<string, unknown>
+    const error: ApiError = { kind, message: String(message) } as ApiError
+    if (typeof field === 'string' && Object.hasOwn(ERROR_FIELDS, field))
+      error.field = field as ErrorField
+    if (Array.isArray(tried)) error.tried = tried.map(String)
+    return error
+  }
+  return { kind: 'internal', message: String(err) } as ApiError
+}
+
+/** The system zone, passed with every query: travel needs no cache bust. */
+export const displayZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
+
+/**
+ * The Calendar colour presets (#144), in assignment order, named for people
+ * who can't tell the swatches apart by sight alone. Any opaque `#rrggbb` hex
+ * is a valid stored colour (#279); the hex values mirror the core's
+ * `CALENDAR_COLORS` and its backfill migration; keep in sync.
+ */
+export const CALENDAR_COLORS = [
+  { name: 'Violet', hex: '#6e56cf' },
+  { name: 'Blue', hex: '#0b8fd6' },
+  { name: 'Green', hex: '#12a37f' },
+  { name: 'Amber', hex: '#d98a0b' },
+  { name: 'Red', hex: '#d9473f' },
+  { name: 'Pink', hex: '#d63f8c' },
+  { name: 'Slate', hex: '#5a7d8f' },
+]
+
+/** A Time entry version without the range-specific clipping flag. */
+export const timeEntrySnapshot = (entry: TimeEntryView): TimeEntrySnapshot => ({
+  id: entry.id,
+  start: entry.start,
+  end: entry.end,
+  customer: entry.customer,
+  project: entry.project,
+  service: entry.service,
+  text: entry.text,
+  billable: entry.billable,
+  customerId: entry.customerId,
+  projectId: entry.projectId,
+  subprojectId: entry.subprojectId,
+  serviceId: entry.serviceId,
+})
+
+/** The idle Sync activity snapshot: the initial state and test mocks. */
+export const idleSyncActivity: SyncActivity = {
+  active: false,
+  calendarIds: [],
+  timeTracking: false,
+  planned: null,
+  completed: 0,
+}
+
+/** Every core event name, as the generated event accessors spell them. */
+export type CoreEventName = keyof typeof import('./bindings').events
+
+/** Listens for a generated core event; resolves to the function that stops it. */
+export const onCoreEvent = <T>(
+  event: {
+    listen: (callback: (event: { payload: T }) => void) => Promise<() => void>
+  },
+  handle: (payload: T) => void,
+) => event.listen((event) => handle(event.payload))

@@ -6,7 +6,7 @@
 // offered, unfiltered: the tracker alone refuses a type the signed-in
 // login may not book, and the core maps that refusal to plain words.
 
-import type { AbsenceStatus, AbsenceView } from '../api'
+import type { AbsenceStatus, AbsenceView } from '../contract'
 import { addDays, wallAt, zonedInstant, type IsoDate } from './layout'
 
 /** One Absence type Clockodo offers, with the tracker's meaning kept in

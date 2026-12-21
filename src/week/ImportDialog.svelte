@@ -7,15 +7,14 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import {
+    commands,
     apiError,
-    importIcs,
-    previewIcsImport,
     type CalendarView,
     type ImportPreview,
     type ImportPreviewEvent,
     type ImportReport,
     type OpenedIcs,
-  } from '../api'
+  } from '../contract'
   import Spinner from '../Spinner.svelte'
   import ListPicker from './ListPicker.svelte'
   import { addDays } from './layout'
@@ -86,7 +85,7 @@
     // A new attempt replaces the last answer, error included: a recovered
     // preview must not stay hidden behind an older error.
     previewError = ''
-    previewIcsImport(file.bytes, zone).then(
+    commands.previewIcsImport(file.bytes, zone).then(
       (answer) => {
         if (!current) return
         preview = answer
@@ -104,7 +103,7 @@
     busy = true
     importError = ''
     try {
-      report = await importIcs(calendarId, file.bytes, zone)
+      report = await commands.importIcs(calendarId, file.bytes, zone)
     } catch (cause) {
       importError = apiError(cause).message
     } finally {

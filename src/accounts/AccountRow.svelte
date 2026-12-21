@@ -1,7 +1,7 @@
 <script lang="ts">
   // One Account: its Calendars, a re-login when it needs one, and Remove.
   import { tick } from 'svelte'
-  import type { Account, CalendarView } from '../api'
+  import type { Account, CalendarView } from '../contract'
   import type { AccountAccess } from './access.svelte'
   import CalendarRow from './CalendarRow.svelte'
   import type { Calendars } from './calendars.svelte'

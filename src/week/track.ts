@@ -13,7 +13,7 @@ import type {
   Pickers,
   TimeEntrySnapshot,
   TimeEntryView,
-} from '../api'
+} from '../contract'
 
 /** The fields of a Time entry the lane projects while Clockodo books it: a
  * snapshot but for the id, which the operation supplies. */
@@ -160,7 +160,7 @@ export function allowedServices(
     pickers.projects.find((one) => one.id === projectId),
     pickers.customers.find((one) => one.id === customerId),
   ]
-  const allowed = levels.find((level) => level?.serviceAssignments.length)?.serviceAssignments
+  const allowed = levels.find((level) => level?.serviceAssignments?.length)?.serviceAssignments
   return allowed ? pickers.services.filter((one) => allowed.includes(one.id)) : pickers.services
 }
 
@@ -203,9 +203,12 @@ export function usableChoice(pickers: Pickers, choice: Choice): Partial<Choice> 
   }
   usable.subprojectId = choice.subprojectId
   if (
-    allowedServices(pickers, choice.customerId, choice.projectId, choice.subprojectId).some(
-      (one) => one.id === choice.serviceId,
-    )
+    allowedServices(
+      pickers,
+      choice.customerId,
+      choice.projectId ?? null,
+      choice.subprojectId ?? null,
+    ).some((one) => one.id === choice.serviceId)
   ) {
     usable.serviceId = choice.serviceId
   }
@@ -215,11 +218,11 @@ export function usableChoice(pickers: Pickers, choice: Choice): Partial<Choice> 
 /** The choice a Time entry was booked with, when Clockodo listed its
  * ids; otherwise null, and the editor starts at the customer step. */
 export function choiceOfEntry(entry: TimeEntryView): Choice | null {
-  return entry.customerId !== null && entry.serviceId !== null
+  return entry.customerId != null && entry.serviceId != null
     ? {
         customerId: entry.customerId,
-        projectId: entry.projectId,
-        subprojectId: entry.subprojectId,
+        projectId: entry.projectId ?? null,
+        subprojectId: entry.subprojectId ?? null,
         serviceId: entry.serviceId,
         billable: entry.billable,
       }

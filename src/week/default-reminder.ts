@@ -1,7 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import type { CalendarView } from '../api'
+import type { CalendarView } from '../contract'
 
 /** The Reminder offsets a new Event in `calendarId` starts with: the
  * Calendar's one Default Reminder, if it has one. Shared by the popover

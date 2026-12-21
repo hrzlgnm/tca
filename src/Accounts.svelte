@@ -15,17 +15,14 @@
   import { createCalendars } from './accounts/calendars.svelte'
   import './accounts/accounts.css'
   import {
-    CoreEvent,
+    commands,
+    events,
     apiError,
-    getCategoryColors,
-    listAccounts,
-    listCalendars,
-    listKnownCategories,
     onCoreEvent,
     type Account,
     type CategoryColorView,
     type ApiError,
-  } from './api'
+  } from './contract'
 
   /** Whether a lookup, add, login or removal is still running: whoever
    * shows this screen keeps it open until they settle. `focus` puts the
@@ -70,10 +67,10 @@
     // The pulls settle independently: a failed Calendar pull must not
     // discard Accounts that loaded fine (and vice versa).
     const [listedAccounts, listedCalendars, colors, known] = await Promise.allSettled([
-      listAccounts(),
-      listCalendars(),
-      getCategoryColors(),
-      listKnownCategories(),
+      commands.listAccounts(),
+      commands.listCalendars(),
+      commands.getCategoryColors(),
+      commands.listKnownCategories(),
     ])
     if (current !== refreshes) return
     if (listedAccounts.status === 'fulfilled') accounts = listedAccounts.value
@@ -97,7 +94,7 @@
   // `syncStatusChanged` snapshots carry per-Calendar progress and must not
   // trigger these settings reads.
   onMount(() => {
-    const stopCalendars = onCoreEvent(CoreEvent.calendarChanged, () => refresh())
+    const stopCalendars = onCoreEvent(events.calendarChanged, () => refresh())
     // Registration is async: pull the list only once it lands, so a
     // change announced in the gap is read from the store by that first
     // pull instead of missed by the listener.

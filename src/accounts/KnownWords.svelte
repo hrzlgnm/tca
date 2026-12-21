@@ -7,7 +7,7 @@
   // user's choosing or from Ignore; the set is local, never synced, and
   // Clear is its one bulk removal.
   import { tick } from 'svelte'
-  import { importKnownWords } from '../api'
+  import { commands } from '../contract'
   import { createPending } from './pending.svelte'
   import {
     clearKnownWords,
@@ -57,7 +57,7 @@
       } catch {
         throw { kind: 'internal', message: 'The file could not be read.' }
       }
-      const imported = await importKnownWords(contents, source.key)
+      const imported = await commands.importKnownWords(contents, source.key)
       // Merged only after core accepted the document: a failed import
       // leaves the set exactly as it was.
       last = mergeKnownWords(imported, source)

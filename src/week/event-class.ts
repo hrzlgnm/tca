@@ -3,7 +3,7 @@
 
 // The Event class vocabulary the week view and its popover share.
 
-import type { EventClass } from '../api'
+import type { EventClass } from '../contract'
 
 /** Every class, in the order the form offers them. */
 export const EVENT_CLASSES: EventClass[] = ['public', 'private', 'confidential']
