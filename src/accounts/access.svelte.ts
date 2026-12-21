@@ -5,14 +5,7 @@
 // logging in again and removing one. The setup form is the global run;
 // re-login and removal run per Account, and fail in its row.
 
-import {
-  addAccount,
-  logInAgain,
-  previewAccountSetup,
-  removeAccount,
-  type Account,
-  type SetupForm,
-} from '../api'
+import { commands, type Account, type SetupForm } from '../contract'
 import { createPending } from './pending.svelte'
 
 export type AccountAccess = ReturnType<typeof createAccountAccess>
@@ -71,12 +64,12 @@ export function createAccountAccess(refresh: () => Promise<void>) {
     },
     resolve: () =>
       pending.run(async () => {
-        resolvedUrl = (await previewAccountSetup(form())).url
+        resolvedUrl = (await commands.previewAccountSetup(form())).url
       }),
     add: () =>
       pending.run(async () => {
         if (!resolvedUrl) return
-        const added = await addAccount(form(), resolvedUrl, setup.password)
+        const added = await commands.addAccount(form(), resolvedUrl, setup.password)
         pending.notice = `${setup.address.trim()} added with ${added.calendars.join(', ') || 'no Calendars'}.`
         setup.address = setup.username = setup.advancedUrl = setup.password = ''
         setup.usernameEdited = setup.showAdvanced = false
@@ -88,7 +81,7 @@ export function createAccountAccess(refresh: () => Promise<void>) {
       // older password.
       if (pending.running(account.id)) return
       return pending.runFor(account.id, async () => {
-        await logInAgain(account.id, relogin[account.id] ?? '')
+        await commands.logInAgain(account.id, relogin[account.id] ?? '')
         relogin[account.id] = ''
         await refresh()
       })
@@ -104,7 +97,7 @@ export function createAccountAccess(refresh: () => Promise<void>) {
         if (!ok) return
       }
       return pending.runFor(account.id, async () => {
-        await removeAccount(account.id)
+        await commands.removeAccount(account.id)
         await refresh()
       })
     },

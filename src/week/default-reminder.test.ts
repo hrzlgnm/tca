@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { expect, test } from 'vitest'
-import type { CalendarView } from '../api'
+import type { CalendarView } from '../contract'
 import { startingReminders } from './default-reminder'
 
 const calendar = (id: number, defaultReminder: number | null): CalendarView => ({

@@ -8,7 +8,7 @@
 // `onChange`.
 
 import { createSubscribers } from './subscribers'
-import type { Booked, Booking, TimeEntryView } from '../api'
+import type { Booked, Booking, TimeEntryView } from '../contract'
 import type { PendingFailure, RequestedEntry } from './track'
 
 export interface EntryWritesSnapshot {

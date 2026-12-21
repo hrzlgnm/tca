@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest'
-import type { OccurrenceDetail, OccurrenceId } from '../api'
+import type { OccurrenceDetail, OccurrenceId } from '../contract'
 import { createDetailReader } from './detail-read'
 
 const idOf = (uid: string): OccurrenceId => ({ calendarId: 1, uid, recurrenceId: null })

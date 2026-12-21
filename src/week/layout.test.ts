@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { expect, test } from 'vitest'
-import type { AbsenceView, OccurrenceView, TimeEntryView } from '../api'
+import type { AbsenceView, OccurrenceView, TimeEntryView } from '../contract'
 import {
   absencesInWeek,
   cardBox,

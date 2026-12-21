@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest'
-import type { CalendarView, RangeQuery, RangeView, TimeEntryView } from '../api'
+import type { CalendarView, RangeQuery, RangeView, TimeEntryView } from '../contract'
 import { createRangeLoader, type RangeLoad } from './range-load'
 
 /** A promise the test settles by hand. */

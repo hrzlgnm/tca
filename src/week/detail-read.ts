@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { createSubscribers } from './subscribers'
-import type { OccurrenceDetail, OccurrenceId } from '../api'
+import type { OccurrenceDetail, OccurrenceId } from '../contract'
 
 /** Why the newest detail read failed, and whether it was the read an open
  * started or a later refresh. */

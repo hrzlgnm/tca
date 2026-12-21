@@ -11,15 +11,12 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
   import {
+    commands,
     apiError,
-    bookAbsence,
-    deleteTimeEntry,
-    getRange,
-    refreshTimeEntries,
     type AbsenceBooking,
     type AbsenceView,
     type TimeEntryView,
-  } from '../api'
+  } from '../contract'
   import { ABSENCE_TYPES, absenceDateText, absenceTypeInfo } from './absence'
   import { addDays, wallAt, zonedInstant, type IsoDate } from './layout'
   import Popover from './Popover.svelte'
@@ -132,9 +129,9 @@
         try {
           // The lane's own range query over a refreshed span: Clockodo is
           // the authority on what sits on these dates.
-          await refreshTimeEntries(from, to, readZone)
+          await commands.refreshTimeEntries(from, to, readZone)
           if (cancelled) return
-          const range = await getRange({
+          const range = await commands.getRange({
             fromDate: from,
             toDate: to,
             calendarIds: [],
@@ -204,7 +201,7 @@
     removing = new Set(removing).add(entry.id)
     removalError = null
     try {
-      await deleteTimeEntry(entry.id, zone)
+      await commands.deleteTimeEntry(entry.id, zone)
       spanEntries = spanEntries.filter((one) => one.id !== entry.id)
       onremoved?.(entry.id)
       await focusAfterRemoval(at)
@@ -264,7 +261,7 @@
       expectedLogin: login,
     }
     try {
-      onbooked(await bookAbsence(booking))
+      onbooked(await commands.bookAbsence(booking))
     } catch (err) {
       const failure = apiError(err)
       if (failure.kind === 'bookingUncertain') {

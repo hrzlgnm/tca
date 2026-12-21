@@ -2,22 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, expect, test } from 'vitest'
-import {
-  apiError,
-  bookAbsence,
-  checkSpelling,
-  deleteEvent,
-  getOccurrence,
-  getRange,
-  importIcs,
-  previewIcsImport,
-  takeOpenedIcs,
-  createEvent,
-  updateEvent,
-  spellModelEnabled,
-  type AbsenceBooking,
-  type OccurrenceId,
-} from './api'
+import { apiError, commands, displayZone, type AbsenceBooking, type OccurrenceId } from './contract'
 import { fakeCore, type FakeCore } from './testing/fake-core'
 
 /** The fake serving the current test, closed after it. */
@@ -44,9 +29,9 @@ test('calendar commands send the argument names the core reads', async () => {
     displayZone: 'Europe/Berlin',
     includeTimeEntries: false,
   }
-  await getRange(query)
-  await getOccurrence(standup, 'Europe/Berlin')
-  await updateEvent(standup, { title: 'Daily' }, 'all', 'Europe/Berlin')
+  await commands.getRange(query)
+  await commands.getOccurrence(standup, 'Europe/Berlin')
+  await commands.updateEvent(standup, { title: 'Daily' }, 'all', 'Europe/Berlin')
   const lunch = {
     calendarId: 1,
     title: 'Lunch',
@@ -54,8 +39,8 @@ test('calendar commands send the argument names the core reads', async () => {
     start: '2026-12-18T13:00',
     end: '2026-12-18T14:00',
   }
-  await createEvent(lunch, 'Europe/Berlin')
-  await deleteEvent(standup, 'all', 'Europe/Berlin')
+  await commands.createEvent(lunch, 'Europe/Berlin')
+  await commands.deleteEvent(standup, 'all', 'Europe/Berlin')
   expect(calls).toEqual([
     ['get_range', { query }],
     ['get_occurrence', { id: standup, displayZone: 'Europe/Berlin' }],
@@ -68,11 +53,8 @@ test('calendar commands send the argument names the core reads', async () => {
   ])
 })
 
-test('the display zone defaults to the system zone', async () => {
-  const calls = record()
-  await getOccurrence(standup)
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
-  expect(calls[0][1].displayZone).toBe(zone)
+test('the display zone is the system zone', () => {
+  expect(displayZone()).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
 })
 
 test('absence commands send the fields the core reads, nulls included', async () => {
@@ -88,7 +70,7 @@ test('absence commands send the fields the core reads, nulls included', async ()
     publicNote: '',
     expectedLogin: null,
   }
-  await bookAbsence(booking)
+  await commands.bookAbsence(booking)
   expect(calls).toEqual([['book_absence', { booking }]])
 })
 
@@ -115,17 +97,11 @@ test('an Absence result round-trips through the typed client', async () => {
     publicNote: '',
     expectedLogin: null,
   }
-  expect(await bookAbsence(booking)).toEqual(absence)
+  expect(await commands.bookAbsence(booking)).toEqual(absence)
 })
 
-test('a rejected mutation reads as its kind and message', async () => {
-  core = fakeCore({
-    update_event: () => {
-      throw { kind: 'network', message: 'offline' }
-    },
-  })
-  const err = await updateEvent(standup, { title: 'Daily' }, 'all').catch(apiError)
-  expect(err).toEqual({
+test('a rejected command reads as its kind and message', () => {
+  expect(apiError({ kind: 'network', message: 'offline' })).toEqual({
     kind: 'network',
     message: 'offline',
   })
@@ -138,22 +114,29 @@ test('a rejected mutation reads as its kind and message', async () => {
     kind: 'readOnly',
     message: 'no',
   })
+  // Inherited object names are not fields either.
+  expect(apiError({ kind: 'readOnly', message: 'no', field: 'toString' })).toEqual({
+    kind: 'readOnly',
+    message: 'no',
+  })
 })
 
 test('the spelling check sends only the text, and takes the model answer as is', async () => {
   const calls = record({ check_spelling: [{ start: 2, end: 5, replacement: 'Haus' }] })
-  expect(await checkSpelling('Das Haus')).toEqual([{ start: 2, end: 5, replacement: 'Haus' }])
+  expect(await commands.checkSpelling('Das Haus')).toEqual([
+    { start: 2, end: 5, replacement: 'Haus' },
+  ])
   expect(calls).toEqual([['check_spelling', { text: 'Das Haus' }]])
 })
 
 test('no model answer reads as null', async () => {
   record()
-  expect(await checkSpelling('Das Haus')).toBeNull()
+  expect(await commands.checkSpelling('Das Haus')).toBeNull()
 })
 
 test('the AI availability ask answers only a boolean, carrying nothing', async () => {
   const calls = record({ spell_model_enabled: true })
-  expect(await spellModelEnabled()).toBe(true)
+  expect(await commands.spellModelEnabled()).toBe(true)
   expect(calls).toEqual([['spell_model_enabled', {}]])
 })
 
@@ -162,9 +145,9 @@ test('import commands send the file bytes and the target Calendar', async () => 
     preview_ics_import: { imported: [], skipped: [] },
     import_ics: { imported: [], skipped: [] },
   })
-  await previewIcsImport([66, 69], 'Europe/Berlin')
-  await importIcs(7, [66, 69], 'Europe/Berlin')
-  await takeOpenedIcs()
+  await commands.previewIcsImport([66, 69], 'Europe/Berlin')
+  await commands.importIcs(7, [66, 69], 'Europe/Berlin')
+  await commands.takeOpenedIcs()
   expect(calls).toEqual([
     ['preview_ics_import', { content: [66, 69], displayZone: 'Europe/Berlin' }],
     ['import_ics', { calendarId: 7, content: [66, 69], displayZone: 'Europe/Berlin' }],

@@ -18,39 +18,12 @@
   import { backOut, cubicOut } from 'svelte/easing'
   import { fade, fly, scale } from 'svelte/transition'
   import {
+    commands,
     apiError,
-    bookTracking,
-    CoreEvent,
-    createEvent,
-    deleteEvent,
-    getAutostart,
-    getOccurrence,
-    getClockodoBookingPickers,
-    getClockodoPickers,
-    getClockodoStatus,
-    getCustomerBookingPreferences,
-    getCategoryColors,
-    acknowledgeSyncOutcome,
-    getRange,
-    getSyncActivity,
-    getSyncOutcomes,
+    events,
     idleSyncActivity,
-    listCalendars,
     onCoreEvent,
-    refreshTimeEntries,
-    removeCalendar,
-    replyEvent,
-    snoozeReminder,
-    summaryReminders,
-    recentReminders,
-    retryReply,
-    setAutostart,
-    setCalendarHidden,
-    syncNow,
-    takeOpenedIcs,
     timeEntrySnapshot,
-    updateTimeEntry,
-    updateEvent,
     type AbsenceView,
     type ApiError,
     type CalendarView,
@@ -74,7 +47,7 @@
     type Choice,
     type EntryEdit,
     type EventClass,
-  } from '../api'
+  } from '../contract'
   import {
     absencesInWeek,
     addDays,
@@ -325,7 +298,7 @@
   async function drainOpenedIcs() {
     if (!calendarsLoaded || calendars.length === 0) return
     try {
-      const opened = await takeOpenedIcs()
+      const opened = await commands.takeOpenedIcs()
       if (opened.length) importQueue = [...importQueue, ...opened]
     } catch {
       // The queue could not be read: nothing to import this time.
@@ -370,7 +343,7 @@
   let absences = $state<AbsenceView[]>([])
   /** The lane's Time entries and the writes Clockodo is still processing
    * (#221), mirrored from the module that owns their settling. */
-  const entryWrites = createEntryWrites({ bookTracking })
+  const entryWrites = createEntryWrites({ bookTracking: commands.bookTracking })
   let lane = $state.raw(entryWrites.snapshot())
   entryWrites.onChange((snapshot) => (lane = snapshot))
   const timeEntries = $derived(lane.entries)
@@ -384,8 +357,9 @@
    * presentation cache, never authoritative, dropped whenever Clockodo's
    * data may have changed. */
   const choiceCache = createChoiceCache({
-    pickers: (kind) => (kind === 'full' ? getClockodoPickers() : getClockodoBookingPickers()),
-    preferences: () => getCustomerBookingPreferences(),
+    pickers: (kind) =>
+      kind === 'full' ? commands.getClockodoPickers() : commands.getClockodoBookingPickers(),
+    preferences: () => commands.getCustomerBookingPreferences(),
   })
   // The Accounts popover can change Customer booking preferences or the
   // login itself: coming back to the calendar drops the cached choices.
@@ -429,14 +403,14 @@
   // A known plan with no units (nothing eligible) has nothing to count.
   const calendarUnit = $derived(sync.planned === 1 ? 'Calendar' : 'Calendars')
   const syncLabel = $derived(
-    sync.planned !== null && sync.planned > 0
+    sync.planned != null && sync.planned > 0
       ? `${sync.completed} of ${sync.planned} finished`
       : 'Syncing…',
   )
   // The visible label is short; assistive technology hears what it counts.
   // A unit is finished however its work ended, so this never claims success.
   const syncCountText = $derived(
-    sync.planned !== null && sync.planned > 0
+    sync.planned != null && sync.planned > 0
       ? `Approximately ${sync.completed} of ${sync.planned} ${calendarUnit} finished`
       : '',
   )
@@ -497,7 +471,9 @@
     // Hiding must not leave a card selected that no longer shows.
     if (hidden && selected && ids.includes(selected.id.calendarId)) select(null)
     calendars = calendars.map((c) => (ids.includes(c.id) ? { ...c, hidden } : c))
-    const results = await Promise.allSettled(ids.map((id) => setCalendarHidden(id, hidden)))
+    const results = await Promise.allSettled(
+      ids.map((id) => commands.setCalendarHidden(id, hidden)),
+    )
     const failure = results.find((result) => result.status === 'rejected')
     if (!failure) return
     fail(failure.reason)
@@ -513,7 +489,10 @@
 
   /** The shown week's range load and the month preload behind it,
    * mirrored from the module that owns their generations. */
-  const rangeLoader = createRangeLoader({ listCalendars, getRange })
+  const rangeLoader = createRangeLoader({
+    listCalendars: commands.listCalendars,
+    getRange: commands.getRange,
+  })
   let weekRange = $state.raw(rangeLoader.snapshot())
   /** Bumped whenever the connection may have changed: a write begun under
    * an older one is not this view's to show. */
@@ -563,7 +542,7 @@
   async function readCategoryColors() {
     const read = ++colorReads
     try {
-      const colors = await getCategoryColors()
+      const colors = await commands.getCategoryColors()
       if (read === colorReads && Array.isArray(colors)) categoryColors = colors
     } catch {
       // A failed read keeps the colours already shown.
@@ -607,7 +586,7 @@
   async function readTracker() {
     const current = ++trackerReads
     try {
-      const status = await getClockodoStatus()
+      const status = await commands.getClockodoStatus()
       // Assign only on change: a fresh-but-equal status would retrigger
       // the effect that refreshes entries, which reads the status again.
       if (current === trackerReads && JSON.stringify(status) !== JSON.stringify(tracker)) {
@@ -630,7 +609,7 @@
     // and a cached status would keep yesterday's answer (#126 review).
     void readTracker()
     // A failed refresh keeps the cached lane; the next one tries again.
-    refreshTimeEntries(days[0], days[6], zone).catch(() => {})
+    commands.refreshTimeEntries(days[0], days[6], zone).catch(() => {})
   }
   /** Resync from Clockodo, then reload (#126 review): a mutation that
    * failed without a usable answer may still have landed elsewhere, and
@@ -640,7 +619,7 @@
     // pre-write rows from the cache.
     rangeLoader.invalidate()
     void readTracker()
-    await refreshTimeEntries(visibleDays[0], visibleDays.at(-1)!, zone).catch(() => {})
+    await commands.refreshTimeEntries(visibleDays[0], visibleDays.at(-1)!, zone).catch(() => {})
     await reload()
   }
   const calendarOnly = $derived(view === 'calendar')
@@ -1321,7 +1300,7 @@
 
   /** Creates an Event. */
   function create(label: string, event: NewEvent) {
-    return change(label, () => createEvent(event, zone))
+    return change(label, () => commands.createEvent(event, zone))
   }
 
   // Booking a Time entry from an Event (#44): the dialog at its card.
@@ -1382,7 +1361,7 @@
           await readTracker()
           const week = `${days[0]}/${days[6]}`
           try {
-            await refreshTimeEntries(days[0], days[6], zone)
+            await commands.refreshTimeEntries(days[0], days[6], zone)
           } catch (err) {
             // No dialog on an unverified cache: saying why beats booking blind.
             fail(err)
@@ -1741,7 +1720,7 @@
 
   /** The open popover's detail reads, and its session: every open and
    * close starts a new one, so whatever waited across it can tell. */
-  const detailReader = createDetailReader({ getOccurrence })
+  const detailReader = createDetailReader({ getOccurrence: commands.getOccurrence })
   const popoverSession = () => detailReader.snapshot().session
   detailReader.onChange(({ detail, failure }) => {
     const current = editing
@@ -1870,16 +1849,19 @@
     if (!current.occurrence) {
       closePopover()
       const {
-        title = '',
+        title: savedTitle,
         location,
         description,
         categories,
         class: eventClass,
-        start = '',
-        end = '',
+        start: savedStart,
+        end: savedEnd,
         reminders,
         recurrence,
       } = saved.fields
+      const title = savedTitle ?? ''
+      const start = savedStart ?? ''
+      const end = savedEnd ?? ''
       const event = {
         calendarId: saved.calendarId,
         title,
@@ -1935,7 +1917,7 @@
     // newer and is left alone.
     const mine = popoverSession()
     try {
-      const result = await updateEvent(id, saved.fields, saved.scope, zone)
+      const result = await commands.updateEvent(id, saved.fields, saved.scope, zone)
       absorb(
         result,
         typeof saved.fields.start === 'string'
@@ -1975,7 +1957,7 @@
       partstat === 'accepted' ? 'Accepted' : partstat === 'tentative' ? 'Maybe' : 'Declined'
     const result = await inReplyOrder(() =>
       change(`${label} “${occurrence.title}”`, () =>
-        replyEvent(occurrence.id, partstat, scope, zone),
+        commands.replyEvent(occurrence.id, partstat, scope, zone),
       ),
     )
     if (result) await refreshDetail()
@@ -1984,7 +1966,9 @@
   /** Re-sends a failed Reply exactly as it was queued. */
   async function retry(occurrence: OccurrenceView) {
     const result = await inReplyOrder(() =>
-      change(`Retried the Reply to “${occurrence.title}”`, () => retryReply(occurrence.id, zone)),
+      change(`Retried the Reply to “${occurrence.title}”`, () =>
+        commands.retryReply(occurrence.id, zone),
+      ),
     )
     if (result) await refreshDetail()
   }
@@ -2107,7 +2091,7 @@
     const sent = moving.then(() =>
       change(
         `Moved “${occurrence.title}”`,
-        () => updateEvent(occurrence.id, fields, scope, targetZone),
+        () => commands.updateEvent(occurrence.id, fields, scope, targetZone),
         start,
       ).finally(() => settlePreview(occurrence, owner)),
     )
@@ -2144,7 +2128,7 @@
       const request = { id: occurrence.id, scope }
       deletingScopes = [...deletingScopes, request]
       return change(`Deleted “${occurrence.title}”`, () =>
-        deleteEvent(occurrence.id, scope, zone),
+        commands.deleteEvent(occurrence.id, scope, zone),
       ).finally(() => {
         deletingScopes = deletingScopes.filter((one) => one !== request)
       })
@@ -2179,7 +2163,8 @@
       // Its real length: across a clock change the shown end can mislead.
       end: shiftWall(times.start, 24 * 60 + times.length),
     }
-    getOccurrence(occurrence.id)
+    commands
+      .getOccurrence(occurrence.id, zone)
       .then((detail) =>
         create(`Duplicated “${occurrence.title}” to tomorrow`, {
           ...event,
@@ -2638,7 +2623,11 @@
         const note = overlapNote(result.entry.id)
         say(bookedText(result.entry) + (note ? ` · ${note}` : ''))
       } else {
-        const result = await updateTimeEntry({ ...prior, start: span.start, end: span.end })
+        const result = await commands.updateTimeEntry({
+          ...prior,
+          start: span.start,
+          end: span.end,
+        })
         // Patch the lane from the returned entry at once: the reload
         // below may lag, and a queued drop re-reads from here (#126 review).
         entryWrites.replace(result.entry.id, result.entry)
@@ -2749,7 +2738,7 @@
       .then(async () => {
         // An earlier write of this run was lost: this press goes with it.
         if (mine.lost) return
-        const result = await updateTimeEntry({
+        const result = await commands.updateTimeEntry({
           entryId: id,
           expected: mine.expected,
           choice,
@@ -3041,7 +3030,7 @@
   async function readAutostart() {
     const read = ++autostartReads
     try {
-      const on = await getAutostart()
+      const on = await commands.getAutostart()
       if (read !== autostartReads) return
       autostart = on
       autostartLoaded = true
@@ -3052,13 +3041,13 @@
   async function toggleAutostart() {
     try {
       // Ask the system first: the command must never act on an assumed state.
-      const current = await getAutostart()
+      const current = await commands.getAutostart()
       // This read is newer than any in flight: an older one may not
       // overwrite it, even when the write below fails.
       autostartReads++
       autostart = current
       const wanted = !current
-      const kept = await setAutostart(wanted)
+      const kept = await commands.setAutostart(wanted)
       autostart = kept
       say(
         kept === wanted
@@ -3099,7 +3088,7 @@
     // back from the Commands button that closePalette handed it to.
     paletteInput()?.focus()
   }
-  const commands = $derived<Command[]>([
+  const paletteCommands = $derived<Command[]>([
     ...(selected
       ? [
           ...(!selected.readOnly
@@ -3176,7 +3165,10 @@
       // before a restart is still reachable (#374).
       stayOpen: true,
       run: () =>
-        void listReminders(() => recentReminders(zone), 'No Reminders shown in the last day'),
+        void listReminders(
+          () => commands.recentReminders(zone),
+          'No Reminders shown in the last day',
+        ),
     },
     ...(tracker
       ? [
@@ -3233,7 +3225,7 @@
             label: 'Sync now',
             // Fire-and-forget (ADR 0007): outcomes arrive as events, and the
             // syncing note is the feedback.
-            run: () => void syncNow(),
+            run: () => void commands.syncNow(),
           },
         ]),
     ...(onaccounts
@@ -3255,7 +3247,7 @@
         label: `Remove gone Calendar: ${calendar.name}`,
         run: async () => {
           try {
-            await removeCalendar(calendar.id)
+            await commands.removeCalendar(calendar.id)
           } catch (cause) {
             fail(cause)
           }
@@ -3296,7 +3288,7 @@
     )
     if (!target) {
       try {
-        target = (await getOccurrence(id, zone)).occurrence
+        target = (await commands.getOccurrence(id, zone)).occurrence
       } catch {
         return
       }
@@ -3370,7 +3362,13 @@
   async function snoozeListed(reminder: ReminderView) {
     const mine = paletteSession
     try {
-      await snoozeReminder(reminder)
+      await commands.snoozeReminder(
+        reminder.calendarId,
+        reminder.uid,
+        reminder.recurrenceId ?? null,
+        reminder.triggerAt,
+        reminder.startAt ?? null,
+      )
     } catch (err) {
       fail(err)
       return
@@ -3415,7 +3413,7 @@
       ? { commands: reminderCommands, noun: 'Reminder', placeholder: 'Filter the Reminders' }
       : paletteList === 'weekStarts'
         ? { commands: weekStartCommands, noun: 'week start', placeholder: 'Filter the week starts' }
-        : { commands, create: createFromPalette },
+        : { commands: paletteCommands, create: createFromPalette },
   )
 
   function onkeydown(event: KeyboardEvent) {
@@ -3572,7 +3570,7 @@
     }
     // One dispatch path: a command's shortcut is the badge the palette
     // shows, so a key that runs something is always the one named there.
-    const command = commands.find((candidate) => candidate.shortcut?.match(event))
+    const command = paletteCommands.find((candidate) => candidate.shortcut?.match(event))
     if (!command) return
     event.preventDefault()
     command.run()
@@ -3601,26 +3599,26 @@
     system?.addEventListener?.('change', followSystem)
     // The login entry is the system's, so read it rather than remember it.
     void readAutostart()
-    const stopOpen = onCoreEvent<OccurrenceId>(CoreEvent.openOccurrence, revealOccurrence)
-    const stopReminders = onCoreEvent<number>(CoreEvent.openReminders, (id) =>
-      listReminders(() => summaryReminders(id)),
+    const stopOpen = onCoreEvent<OccurrenceId>(events.openOccurrence, revealOccurrence)
+    const stopReminders = onCoreEvent<number>(events.openReminders, (id) =>
+      listReminders(() => commands.summaryReminders(id)),
     )
-    const stopIcs = onCoreEvent(CoreEvent.icsOpened, () => void drainOpenedIcs())
-    const stopJoin = onCoreEvent<string>(CoreEvent.joinMeeting, (url) => {
+    const stopIcs = onCoreEvent(events.icsOpened, () => void drainOpenedIcs())
+    const stopJoin = onCoreEvent<string>(events.joinMeeting, (url) => {
       window.open(url, '_blank', 'noopener,noreferrer')
     })
-    const stopCopy = onCoreEvent<string>(CoreEvent.copyMeeting, (url) => {
+    const stopCopy = onCoreEvent<string>(events.copyMeeting, (url) => {
       void navigator.clipboard?.writeText(url)
     })
     // The range reload keeps an open popover's occurrence but not its
     // detail: a Reply settled in the background must refresh it too, or it
     // would stay "pending" (and hide Retry) until reopened.
-    const stopCalendar = onCoreEvent(CoreEvent.calendarChanged, async () => {
+    const stopCalendar = onCoreEvent(events.calendarChanged, async () => {
       await reload()
       await refreshDetail()
     })
-    const stopEntries = onCoreEvent(CoreEvent.timeEntriesChanged, () => reload())
-    const stopTracker = onCoreEvent(CoreEvent.clockodoChanged, async () => {
+    const stopEntries = onCoreEvent(events.timeEntriesChanged, () => reload())
+    const stopTracker = onCoreEvent(events.clockodoChanged, async () => {
       // Another login (or none): the old account's choices never show.
       choiceCache.invalidate()
       // The rows may belong to the previous login: drop them, and ignore
@@ -3683,8 +3681,8 @@
     }
     let drainingOutcomes = true
     let liveDuringDrain: SyncOutcome[] = []
-    const stopOutcome = onCoreEvent<SyncOutcome>(CoreEvent.syncOutcome, (outcome) => {
-      void acknowledgeSyncOutcome(outcome.id).catch(() => {})
+    const stopOutcome = onCoreEvent<SyncOutcome>(events.syncOutcome, (outcome) => {
+      void commands.acknowledgeSyncOutcome(outcome.id).catch(() => {})
       if (drainingOutcomes) liveDuringDrain.push(outcome)
       showOutcomes([outcome])
     })
@@ -3692,7 +3690,7 @@
     // Buffer live outcomes while the query is in flight: a late drain must
     // not replace the newer notification.
     void stopOutcome
-      .then(() => getSyncOutcomes())
+      .then(() => commands.syncOutcomes())
       .then((outcomes) => {
         const combined = [...outcomes, ...liveDuringDrain].filter(
           (outcome, index, all) => all.findIndex((other) => other.id === outcome.id) === index,
@@ -3705,14 +3703,14 @@
         drainingOutcomes = false
         liveDuringDrain = []
       })
-    const stopSync = onCoreEvent<SyncActivity>(CoreEvent.syncStatusChanged, (activity) => {
+    const stopSync = onCoreEvent<SyncActivity>(events.syncStatusChanged, (activity) => {
       syncEventSeen = true
       applySync(activity)
     })
     // Only ask once the listener is actually registered: a fetch answered
     // earlier could read active work and then miss its ending edge.
     void stopSync
-      .then(() => getSyncActivity())
+      .then(() => commands.syncActivity())
       .then((activity) => {
         if (!syncEventSeen) applySync(activity)
       })

@@ -1,7 +1,7 @@
 <script lang="ts">
   // Categories: a colour per Category, saved at once. A Category's run is
   // keyed by its lowercase name, and its failure shows in its row.
-  import { CALENDAR_COLORS, setCategoryColor, type CategoryColorView } from '../api'
+  import { commands, CALENDAR_COLORS, type CategoryColorView } from '../contract'
   import { isPreset } from './colors'
   import { createPending } from './pending.svelte'
 
@@ -63,7 +63,7 @@
     show(color)
     return pending.runFor(key, async () => {
       try {
-        await setCategoryColor(category, color)
+        await commands.setCategoryColor(category, color)
       } catch (err) {
         show(stored)
         reset()

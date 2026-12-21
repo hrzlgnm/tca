@@ -3,14 +3,11 @@
   // checked before anything is saved; each row keeps its own failure.
   import { tick } from 'svelte'
   import {
-    addSubscription,
-    previewSubscription,
-    refreshSubscription,
-    removeSubscription,
+    commands,
     type CalendarView,
     type SubscriptionPreview,
     SUBSCRIPTION_KIND_LABELS,
-  } from '../api'
+  } from '../contract'
   import CalendarRow from './CalendarRow.svelte'
   import type { Calendars } from './calendars.svelte'
   import { createPending } from './pending.svelte'
@@ -55,13 +52,13 @@
 
   const check = () =>
     formRun(async () => {
-      preview = await previewSubscription(url)
+      preview = await commands.previewSubscription(url)
     })
 
   const subscribe = () =>
     formRun(async () => {
       if (!preview) return
-      const added = await addSubscription(url, name.trim() || null)
+      const added = await commands.addSubscription(url, name.trim() || null)
       pending.notice = `Subscribed to ${added.name}.`
       url = name = ''
       preview = null
@@ -72,7 +69,7 @@
   const retry = (calendar: CalendarView) => {
     if (pending.running(calendar.id)) return
     return pending.runFor(calendar.id, async () => {
-      await refreshSubscription(calendar.id)
+      await commands.refreshSubscription(calendar.id)
     })
   }
 
@@ -83,7 +80,7 @@
     )
     if (!ok) return
     await pending.runFor(calendar.id, async () => {
-      await removeSubscription(calendar.id)
+      await commands.removeSubscription(calendar.id)
       await refresh()
     })
     // The focused Remove button left with its row: keep the keyboard

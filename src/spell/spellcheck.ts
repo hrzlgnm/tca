@@ -9,7 +9,7 @@
 // only edits the input's value and fires its normal input event.
 
 import type { Attachment } from 'svelte/attachments'
-import { checkSpelling, spellModelEnabled, type SpellingSuggestion } from '../api'
+import { commands, type SpellingSuggestion } from '../contract'
 import {
   checkText,
   codePointLength,
@@ -39,7 +39,7 @@ let availability: Promise<boolean> | undefined
 
 function spellModelAvailable(): Promise<boolean> {
   availability ??= Promise.resolve()
-    .then(spellModelEnabled)
+    .then(() => commands.spellModelEnabled())
     .catch(() => {
       // A failed ask is not an answer: forget it so a later field retries,
       // instead of hiding every AI button for the rest of the app's run.
@@ -509,7 +509,7 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     updateAi()
     let answer: SpellingSuggestion[] | null = null
     try {
-      answer = await checkSpelling(text)
+      answer = await commands.checkSpelling(text)
     } catch {
       // An unreachable core is the no-model case: the dictionary's stay.
     }

@@ -4,20 +4,14 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
-    clearCustomerBookingProjectDefault,
-    clearCustomerBookingServiceDefault,
-    CoreEvent,
+    commands,
+    events,
     apiError,
-    getClockodoPickers,
-    getCustomerBookingPreferences,
     onCoreEvent,
-    setCustomerHiddenFromPicker,
-    setCustomerBookingProjectDefault,
-    setCustomerBookingServiceDefault,
     type CustomerBookingPreference,
     type Pickers,
     type TimeCustomerColorView,
-  } from './api'
+  } from './contract'
   import {
     customTimeCustomerColorCode,
     TIME_CUSTOMER_COLORS,
@@ -124,7 +118,8 @@
 
     // The two reads have different sources (local store vs Clockodo-backed
     // picker cache), so they run together and settle on their own.
-    const preferenceRead = getCustomerBookingPreferences()
+    const preferenceRead = commands
+      .getCustomerBookingPreferences()
       .then((saved) => {
         if (current !== reads) return
         preferences = saved
@@ -140,7 +135,8 @@
         if (current === reads) preferencesLoading = false
       })
 
-    const pickerRead = getClockodoPickers()
+    const pickerRead = commands
+      .getClockodoPickers()
       .then((currentPickers) => {
         if (current !== reads) return
         pickers = currentPickers
@@ -160,7 +156,7 @@
 
   onMount(() => {
     void refresh()
-    const stop = onCoreEvent(CoreEvent.clockodoChanged, () => {
+    const stop = onCoreEvent(events.clockodoChanged, () => {
       // Clockodo-scoped state may belong to a previous login: discard it
       // before reading again.
       preferences = []
@@ -204,7 +200,7 @@
     if (value === 'unset') {
       void save(
         row.customerId,
-        () => clearCustomerBookingProjectDefault(row.customerId),
+        () => commands.clearCustomerBookingProjectDefault(row.customerId),
         () => {
           select.value = projectValue(row)
         },
@@ -213,7 +209,7 @@
       const projectId = value === 'no-project' ? null : Number(value.slice('project:'.length))
       void save(
         row.customerId,
-        () => setCustomerBookingProjectDefault(row.customerId, projectId),
+        () => commands.setCustomerBookingProjectDefault(row.customerId, projectId),
         () => {
           select.value = projectValue(row)
         },
@@ -225,7 +221,7 @@
     if (value === 'unset') {
       void save(
         row.customerId,
-        () => clearCustomerBookingServiceDefault(row.customerId),
+        () => commands.clearCustomerBookingServiceDefault(row.customerId),
         () => {
           select.value = serviceValue(row)
         },
@@ -234,7 +230,7 @@
       const serviceId = Number(value.slice('service:'.length))
       void save(
         row.customerId,
-        () => setCustomerBookingServiceDefault(row.customerId, serviceId),
+        () => commands.setCustomerBookingServiceDefault(row.customerId, serviceId),
         () => {
           select.value = serviceValue(row)
         },
@@ -315,7 +311,7 @@
                 const checkbox = event.currentTarget
                 void save(
                   row.customerId,
-                  () => setCustomerHiddenFromPicker(row.customerId, checkbox.checked),
+                  () => commands.setCustomerHiddenFromPicker(row.customerId, checkbox.checked),
                   () => {
                     checkbox.checked = row.hiddenFromPicker
                   },
@@ -340,9 +336,9 @@
                 <span class="customer-name">
                   <span>Customer color</span>
                   <small>
-                    Current: {row.color.overrideColor !== null
+                    Current: {row.color.overrideColor != null
                       ? `tca override · ${colorName(row.color.overrideColor)}`
-                      : row.color.clockodoColor !== null
+                      : row.color.clockodoColor != null
                         ? `Clockodo · ${colorName(row.color.clockodoColor)}`
                         : 'No Clockodo color'}
                   </small>
@@ -430,7 +426,9 @@
                   aria-label="Clear Project default for {row.customer}"
                   disabled={savingCustomer !== null || preferencesLoading || pickersLoading}
                   onclick={() =>
-                    save(row.customerId, () => clearCustomerBookingProjectDefault(row.customerId))}
+                    save(row.customerId, () =>
+                      commands.clearCustomerBookingProjectDefault(row.customerId),
+                    )}
                 >
                   Clear Project default
                 </button>
@@ -469,7 +467,9 @@
                   aria-label="Clear Service default for {row.customer}"
                   disabled={savingCustomer !== null || preferencesLoading || pickersLoading}
                   onclick={() =>
-                    save(row.customerId, () => clearCustomerBookingServiceDefault(row.customerId))}
+                    save(row.customerId, () =>
+                      commands.clearCustomerBookingServiceDefault(row.customerId),
+                    )}
                 >
                   Clear Service default
                 </button>

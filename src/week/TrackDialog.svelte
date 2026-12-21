@@ -15,13 +15,9 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
   import {
+    commands,
     apiError,
-    bookTracking,
-    deleteTimeEntry,
-    getLastUsedChoice,
-    getTrackingSuggestion,
     timeEntrySnapshot,
-    updateTimeEntry,
     type AbsenceView,
     type Booked,
     type Choice,
@@ -31,7 +27,7 @@
     type Suggestion,
     type TimeEntryView,
     type ZonedTime,
-  } from '../api'
+  } from '../contract'
   import { duration } from './lane'
   import { absenceSpanText, absenceTypeLabel, blockingAbsence } from './absence'
   import {
@@ -200,7 +196,7 @@
     // An Event seeds Summary and Description; an entry keeps its own
     // text; a manual booking starts empty (ADR 0020).
     title: occurrence
-      ? seedText(occurrence.title, occurrence.description)
+      ? seedText(occurrence.title, occurrence.description ?? null)
       : (entryTarget?.entry.text ?? ''),
   }))
   const { startWall, endWall } = seed
@@ -441,7 +437,8 @@
     if (entryChoice) offerSeed(entryChoice)
     readLists()
     if (category) {
-      void getTrackingSuggestion(category)
+      void commands
+        .getTrackingSuggestion(category)
         .then((suggested) => {
           suggestion = suggested
           if (suggested) offerSeed(suggested.choice)
@@ -450,7 +447,8 @@
           error = apiError(err).message
         })
     } else if (!entryTarget) {
-      void getLastUsedChoice()
+      void commands
+        .getLastUsedChoice()
         .then((choice) => {
           lastUsed = choice
           if (choice) offerSeed(choice)
@@ -896,7 +894,7 @@
     // resync (#221).
     ondeleting?.(entryId)
     try {
-      await deleteTimeEntry(entryId, zone)
+      await commands.deleteTimeEntry(entryId, zone)
       ondeleted?.(entryId)
     } catch (err) {
       error = apiError(err).message
@@ -945,7 +943,7 @@
     try {
       if (entryTarget?.apply === 'update') {
         onedited?.(
-          await updateTimeEntry({
+          await commands.updateTimeEntry({
             entryId: entryTarget.entry.id,
             expected: timeEntrySnapshot(entryTarget.prior),
             choice,
@@ -957,7 +955,7 @@
         )
       } else {
         onbooked(
-          await bookTracking({
+          await commands.bookTracking({
             category,
             choice,
             start: times.start,

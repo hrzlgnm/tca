@@ -6,7 +6,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { CalendarView, OccurrenceView, TimeEntryView } from '../api'
+import type { CalendarView, OccurrenceView, TimeEntryView } from '../contract'
 import { aCalendar, anOccurrence, fakeCore, zoned, type FakeCore } from '../testing/fake-core'
 import { columns, weekDays } from './layout'
 import WeekView from './WeekView.svelte'

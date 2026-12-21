@@ -6,7 +6,7 @@
 // key). Rollback of an optimistic update stays in the feature's step.
 
 import { SvelteMap } from 'svelte/reactivity'
-import { apiError, type ApiError } from '../api'
+import { apiError, type ApiError } from '../contract'
 
 export type Pending<K> = ReturnType<typeof createPending<K>>
 

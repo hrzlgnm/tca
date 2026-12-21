@@ -6,7 +6,7 @@
      Escape takes the change back. A scope the core can't apply yet shows
      disabled, and the first one it can is chosen. -->
 <script lang="ts" module>
-  import type { Scope } from '../api'
+  import type { Scope } from '../contract'
 
   export const SCOPES: { scope: Scope; label: string }[] = [
     { scope: 'thisOne', label: 'This one' },

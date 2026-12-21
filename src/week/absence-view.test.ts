@@ -5,7 +5,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { AbsenceView, OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../api'
+import type { AbsenceView, OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../contract'
 import {
   aCalendar,
   aDetail,

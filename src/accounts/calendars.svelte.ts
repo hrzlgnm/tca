@@ -7,16 +7,7 @@
 // shared state that each `CalendarRow` reads; a run is keyed by its
 // Calendar and its failure shows in that row.
 
-import {
-  setCalendarColor,
-  setCalendarDefault,
-  setCalendarDefaultReminder,
-  setCalendarDisabled,
-  setCalendarDisplayName,
-  setCalendarHidden,
-  setCalendarReminder,
-  type CalendarView,
-} from '../api'
+import { commands, type CalendarView } from '../contract'
 import { ALL_DAY_REMINDER_OFFSETS, TIMED_REMINDER_OFFSETS } from '../week/reminder-offsets'
 import { createPending } from './pending.svelte'
 
@@ -34,14 +25,14 @@ export type ReminderDraft = {
 export type Calendars = ReturnType<typeof createCalendars>
 
 /** The picker value a stored offset seeds: off, a preset, or custom. */
-function seedReminder(minutes: number | null, presets: number[]): string {
-  if (minutes === null) return 'off'
+function seedReminder(minutes: number | null | undefined, presets: number[]): string {
+  if (minutes == null) return 'off'
   return presets.includes(minutes) ? String(minutes) : 'custom'
 }
 
 /** The custom field a stored offset seeds, empty unless it is no preset. */
-function seedCustom(minutes: number | null, presets: number[]): string {
-  return minutes !== null && !presets.includes(minutes) ? String(minutes) : ''
+function seedCustom(minutes: number | null | undefined, presets: number[]): string {
+  return minutes != null && !presets.includes(minutes) ? String(minutes) : ''
 }
 
 /** A picker's offset in minutes; `null` is off. */
@@ -117,7 +108,7 @@ export function createCalendars(refresh: () => Promise<void>) {
     toggleEnabled(calendar: CalendarView, input: HTMLInputElement) {
       return pending.runFor(calendar.id, async () => {
         try {
-          await setCalendarDisabled(calendar.id, !input.checked)
+          await commands.setCalendarDisabled(calendar.id, !input.checked)
         } catch (err) {
           // Restore the persisted state directly: re-reading the store (in
           // the finally) may not re-render the checkbox when its cached
@@ -133,7 +124,7 @@ export function createCalendars(refresh: () => Promise<void>) {
     toggleHidden(calendar: CalendarView, input: HTMLInputElement) {
       return pending.runFor(calendar.id, async () => {
         try {
-          await setCalendarHidden(calendar.id, !input.checked)
+          await commands.setCalendarHidden(calendar.id, !input.checked)
         } catch (err) {
           input.checked = !calendar.hidden
           throw err
@@ -146,7 +137,7 @@ export function createCalendars(refresh: () => Promise<void>) {
     saveDisplayName(calendar: CalendarView) {
       return pending.runFor(calendar.id, async () => {
         const draft = (displayNames[calendar.id] ?? '').trim()
-        await setCalendarDisplayName(calendar.id, draft)
+        await commands.setCalendarDisplayName(calendar.id, draft)
         // Reflect the trimmed name unless typing continued during the save.
         if ((displayNames[calendar.id] ?? '').trim() === draft) {
           displayNames[calendar.id] = draft
@@ -158,7 +149,7 @@ export function createCalendars(refresh: () => Promise<void>) {
     saveCalendarReminder(calendar: CalendarView) {
       return pending.runFor(calendar.id, async () => {
         const draft = reminderDrafts[calendar.id]
-        await setCalendarReminder(
+        await commands.setCalendarReminder(
           calendar.id,
           reminderMinutes(draft.timed, draft.timedCustom),
           reminderMinutes(draft.allDay, draft.allDayCustom),
@@ -181,7 +172,7 @@ export function createCalendars(refresh: () => Promise<void>) {
           }
         }
         try {
-          await setCalendarDefaultReminder(calendar.id, minutes)
+          await commands.setCalendarDefaultReminder(calendar.id, minutes)
         } catch (err) {
           // A refusal leaves the store as it was, but an overlapping save may
           // have stored a newer value than this row was captured with: read
@@ -208,7 +199,7 @@ export function createCalendars(refresh: () => Promise<void>) {
       let cleared = false
       await pending.runFor(calendar.id, async () => {
         try {
-          await setCalendarDefaultReminder(calendar.id, null)
+          await commands.setCalendarDefaultReminder(calendar.id, null)
         } catch (err) {
           // As with Save: a refusal leaves the store as it was, so show that.
           await refresh()
@@ -235,7 +226,7 @@ export function createCalendars(refresh: () => Promise<void>) {
       list = list.map((c) => ({ ...c, isDefault: c.id === calendar.id }))
       return pending.runFor(calendar.id, async () => {
         try {
-          await setCalendarDefault(calendar.id)
+          await commands.setCalendarDefault(calendar.id)
         } catch (err) {
           // Revert only the choice: a field another save changed meanwhile
           // stays as it landed.
@@ -264,7 +255,7 @@ export function createCalendars(refresh: () => Promise<void>) {
       list = list.map((c) => (c.id === calendar.id ? { ...c, color } : c))
       return pending.runFor(calendar.id, async () => {
         try {
-          await setCalendarColor(calendar.id, color)
+          await commands.setCalendarColor(calendar.id, color)
         } catch (err) {
           list = list.map((c) => (c.id === calendar.id ? { ...c, color: previous } : c))
           if (input) input.value = previous

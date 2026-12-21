@@ -8,7 +8,7 @@
 // Plain TS, no Svelte: WeekView mirrors `snapshot()` through `onChange`.
 
 import { createSubscribers } from './subscribers'
-import type { CalendarView, RangeQuery, RangeView } from '../api'
+import type { CalendarView, RangeQuery, RangeView } from '../contract'
 import { absencesInWeek, entriesInWeek, touchesDays, type IsoDate } from './layout'
 
 export interface RangeLoad {

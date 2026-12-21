@@ -3,7 +3,7 @@
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
-import type { ImportReport } from '../api'
+import type { ImportReport } from '../contract'
 import { aCalendar, fakeCore, type FakeCore } from '../testing/fake-core'
 import ImportDialog from './ImportDialog.svelte'
 

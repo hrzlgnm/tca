@@ -3,7 +3,7 @@
 
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { AbsenceView, OccurrenceView, RangeQuery, RangeView, TimeEntryView } from '../api'
+import type { AbsenceView, OccurrenceView, RangeQuery, RangeView, TimeEntryView } from '../contract'
 import {
   aCalendar,
   anOccurrence,

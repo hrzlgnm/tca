@@ -3,15 +3,7 @@
   import Accounts, { type AccountsFocus } from './Accounts.svelte'
   import AccountsLoading from './AccountsLoading.svelte'
   import TimeTracker from './TimeTracker.svelte'
-  import {
-    displayZone,
-    getClockodoStatus,
-    listAccounts,
-    listCalendars,
-    CoreEvent,
-    onCoreEvent,
-    startupRemindersReady,
-  } from './api'
+  import { commands, displayZone, events, onCoreEvent } from './contract'
   import Popover from './week/Popover.svelte'
   import WeekView from './week/WeekView.svelte'
   import { settingsChord } from './keys'
@@ -55,7 +47,7 @@
         unlisten?.()
         resolve()
       }
-      const stop = onCoreEvent(CoreEvent.startupRemindersReady, settle)
+      const stop = onCoreEvent(events.startupRemindersReady, settle)
       // Register, then query: a readiness landing in the gap is read by the
       // command instead of missed by the listener.
       void stop
@@ -70,7 +62,7 @@
             unlisten?.()
             return
           }
-          startupRemindersReady().then(
+          commands.startupRemindersReady().then(
             (ready) => ready && settle(),
             () => settle(),
           )
@@ -87,15 +79,15 @@
     // Both reads start together; the tracker answer is only awaited when
     // the Account list is empty and it alone can decide. Its failure is no
     // Time tracker, never an unhandled rejection.
-    const trackerRead = getClockodoStatus().catch(() => null)
+    const trackerRead = commands.getClockodoStatus().catch(() => null)
     // A Subscription is something to show too, with no Account at all.
-    const calendarsRead = listCalendars().catch(() => [])
+    const calendarsRead = commands.listCalendars().catch(() => [])
     // The initial Reminder catch-up runs behind this screen: leave it only
     // once that plan has settled too, whatever settles first.
     const reminders = remindersSettled()
     let accounts
     try {
-      accounts = await listAccounts()
+      accounts = await commands.listAccounts()
     } catch {
       // Account setup says what is wrong with the store, after Reminders.
       await reminders

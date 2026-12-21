@@ -17,7 +17,7 @@ import {
   type OccurrenceView,
   type TimeEntryView,
   type ZonedTime,
-} from '../api'
+} from '../contract'
 
 type Args = Record<string, unknown>
 
@@ -92,6 +92,7 @@ export function aDetail(
     attendees: [],
     replyState: null,
     replySupported: false,
+    reminders: [],
     reminderPlan: [],
     recurrence: {
       kind: 'none',

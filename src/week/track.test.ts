@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest'
-import type { Choice, Pickers, TimeEntryView } from '../api'
+import type { Choice, Pickers, TimeEntryView } from '../contract'
 import {
   allowedServices,
   bookedText,

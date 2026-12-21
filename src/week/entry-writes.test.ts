@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest'
-import type { Booked, Booking, TimeEntryView } from '../api'
+import type { Booked, Booking, TimeEntryView } from '../contract'
 import { createEntryWrites } from './entry-writes'
 import type { RequestedEntry } from './track'
 

@@ -8,17 +8,13 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
-    connectClockodo,
-    CoreEvent,
-    disconnectClockodo,
+    commands,
+    events,
     apiError,
-    getTimeCustomerColors,
-    getClockodoStatus,
     onCoreEvent,
-    setTimeCustomerColor,
     type TimeTrackerStatus,
     type TimeCustomerColorView,
-  } from './api'
+  } from './contract'
   import TimeCustomerSettings from './TimeCustomerSettings.svelte'
 
   let tracker = $state<TimeTrackerStatus | null>(null)
@@ -46,13 +42,13 @@
     const current = ++reads
     if (tracker) colorsLoading = true
     try {
-      const status = await getClockodoStatus()
+      const status = await commands.getClockodoStatus()
       if (current !== reads) return
       if (tracker?.email !== status?.email) customerColors = []
       tracker = status
       loaded = true
       colorsLoading = status !== null
-      const colors = status ? await getTimeCustomerColors() : []
+      const colors = status ? await commands.getTimeCustomerColors() : []
       if (current !== reads) return
       statusError = ''
       customerColors = colors
@@ -66,11 +62,11 @@
   onMount(() => {
     void refresh()
     const stops = [
-      onCoreEvent(CoreEvent.clockodoChanged, () => {
+      onCoreEvent(events.clockodoChanged, () => {
         customerColors = []
         void refresh()
       }),
-      onCoreEvent(CoreEvent.timeEntriesChanged, () => void refresh()),
+      onCoreEvent(events.timeEntriesChanged, () => void refresh()),
     ]
     return () =>
       void Promise.all(stops).then((unlisteners) => unlisteners.forEach((unlisten) => unlisten()))
@@ -92,7 +88,7 @@
 
   const connect = (login: string) =>
     run(async () => {
-      const connected = await connectClockodo(login.trim(), apiKey)
+      const connected = await commands.connectClockodo(login.trim(), apiKey)
       customerColors = []
       tracker = connected
       apiKey = ''
@@ -100,7 +96,7 @@
 
   const disconnect = () =>
     run(async () => {
-      await disconnectClockodo()
+      await commands.disconnectClockodo()
       tracker = null
       customerColors = []
       email = ''
@@ -112,7 +108,7 @@
     savingColor = true
     try {
       await run(async () => {
-        await setTimeCustomerColor(customerId, code)
+        await commands.setTimeCustomerColor(customerId, code)
       })
     } finally {
       savingColor = false

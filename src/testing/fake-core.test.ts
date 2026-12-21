@@ -6,14 +6,7 @@
 
 import { invoke } from '@tauri-apps/api/core'
 import { afterEach, expect, test, vi } from 'vitest'
-import {
-  acknowledgeSyncOutcome,
-  createEvent,
-  listCalendars,
-  onCoreEvent,
-  setCalendarHidden,
-  type CalendarChanged,
-} from '../api'
+import { commands, events, onCoreEvent, type CalendarChanged } from '../contract'
 import {
   aCalendar,
   aDetail,
@@ -36,13 +29,13 @@ afterEach(() => {
 
 test('common reads answer with defaults', async () => {
   const fake = make()
-  expect(await listCalendars()).toEqual([])
+  expect(await commands.listCalendars()).toEqual([])
 })
 
 test('an override replaces the default', async () => {
   const work = aCalendar({ name: 'Work' })
   const fake = make({ list_calendars: [work] })
-  expect(await listCalendars()).toEqual([work])
+  expect(await commands.listCalendars()).toEqual([work])
 })
 
 test('a handler is called with the command args', async () => {
@@ -53,7 +46,7 @@ test('a handler is called with the command args', async () => {
       return null
     },
   })
-  await setCalendarHidden(3, true)
+  await commands.setCalendarHidden(3, true)
   expect(seen).toEqual([{ calendarId: 3, hidden: true }])
 })
 
@@ -65,15 +58,15 @@ test('a handler for a no-argument command still gets an object', async () => {
       return []
     },
   })
-  await listCalendars()
+  await commands.listCalendars()
   expect(seen).toEqual([{}])
 })
 
 test('calls records every command, and filters by name', async () => {
   const fake = make({ set_calendar_hidden: null })
-  await listCalendars()
-  await listCalendars()
-  await setCalendarHidden(1, false)
+  await commands.listCalendars()
+  await commands.listCalendars()
+  await commands.setCalendarHidden(1, false)
   expect(fake.calls().map(([cmd]) => cmd)).toEqual([
     'list_calendars',
     'list_calendars',
@@ -85,9 +78,7 @@ test('calls records every command, and filters by name', async () => {
 test('emit delivers a core event to the app', async () => {
   const fake = make()
   const heard: CalendarChanged[] = []
-  const stop = await onCoreEvent<CalendarChanged>('calendarChanged', (payload) =>
-    heard.push(payload),
-  )
+  const stop = await onCoreEvent(events.calendarChanged, (payload) => heard.push(payload))
   await fake.emit('calendarChanged', { calendarIds: [1, 2] })
   await vi.waitFor(() => expect(heard).toEqual([{ calendarIds: [1, 2] }]))
   stop()
@@ -95,7 +86,7 @@ test('emit delivers a core event to the app', async () => {
 
 test('acknowledging an outcome answers null, as the core does', async () => {
   make()
-  expect(await acknowledgeSyncOutcome(7)).toBeNull()
+  expect(await commands.acknowledgeSyncOutcome(7)).toBeNull()
 })
 
 test('an inherited object property is not a command', async () => {
@@ -105,7 +96,7 @@ test('an inherited object property is not a command', async () => {
 
 test('ignored commands are answered but not recorded', async () => {
   const fake = fakeCore({}, { ignore: ['list_calendars'] })
-  expect(await listCalendars()).toEqual([])
+  expect(await commands.listCalendars()).toEqual([])
   expect(fake.calls()).toEqual([])
   fake.close()
 })
@@ -113,12 +104,15 @@ test('ignored commands are answered but not recorded', async () => {
 test('an unconfigured command fails loudly, naming it', async () => {
   const fake = make()
   await expect(
-    createEvent({
-      calendarId: 1,
-      title: 'New Event',
-      start: '2026-12-14T09:00',
-      end: '2026-12-14T10:00',
-    }),
+    commands.createEvent(
+      {
+        calendarId: 1,
+        title: 'New Event',
+        start: '2026-12-14T09:00',
+        end: '2026-12-14T10:00',
+      },
+      'UTC',
+    ),
   ).rejects.toThrow('create_event')
 })
 

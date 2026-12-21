@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest'
-import type { EventClass } from '../api'
+import type { EventClass } from '../contract'
 import { ENTRY_TEXT_LIMIT, calendarEntry, leadingCategory, seedText } from './trackable'
 
 const event = (eventClass: EventClass, categories: string[]) => ({
