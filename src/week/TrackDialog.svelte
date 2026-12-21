@@ -164,6 +164,8 @@
   // focus from a field the user is editing, nor drop it to the page (#243).
   let trackElement = $state<HTMLElement>()
   let descriptionInput = $state<HTMLTextAreaElement>()
+  /** The stepper's one search field: `c` returns the keyboard to it. */
+  let searchInput = $state<HTMLInputElement>()
 
   // The choice so far; `undefined` is not chosen yet.
   let customerId = $state<number | undefined>()
@@ -1108,8 +1110,12 @@
       !(entryTarget?.reason && entryTarget.apply === 'update')
     ) {
       event.preventDefault()
-      if (shortcut === 'c') change()
-      else editFields()
+      if (shortcut === 'c') {
+        change()
+        // The search field may already be mounted from another step: its
+        // focus attachment does not run again, so focus it here (#512 review).
+        void tick().then(() => searchInput?.focus())
+      } else editFields()
       return
     }
     if (confirmOnly) {
@@ -1343,6 +1349,7 @@
         {/if}
         <input
           bind:value={query}
+          bind:this={searchInput}
           placeholder="Search {step}…"
           aria-label="Search {step}"
           {@attach focus}

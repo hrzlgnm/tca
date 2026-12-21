@@ -1109,6 +1109,19 @@ test('e with an incomplete choice stays in the stepper (#512 review)', async () 
   expect(screen.getByRole('textbox', { name: 'Search customer' })).toBeTruthy()
 })
 
+test('c returns the keyboard to the Customer search from another step (#512 review)', async () => {
+  serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  // On the project step, the search field is already mounted.
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'c' })
+  const search = await screen.findByRole('textbox', { name: 'Search customer' })
+  await waitFor(() => expect(document.activeElement).toBe(search))
+})
+
 test('Change… keeps its name and is badged c (#507)', async () => {
   serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
   render(WeekView, { zone: 'UTC' })
