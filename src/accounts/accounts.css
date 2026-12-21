@@ -108,8 +108,10 @@
 }
 /* A row action whose run is in flight: it stays focusable but looks
    unavailable, like the setup screen's disabled buttons (0.75 keeps it
-   AA, ADR 0014). `.row` outranks the setup screen's `.config button`. */
-:where(.accounts) .row button[aria-disabled='true'] {
+   AA, ADR 0014). `.row` and `.quiet` outrank the setup screen's
+   `.config button`. */
+:where(.accounts) .row button[aria-disabled='true'],
+:where(.accounts) button.quiet[aria-disabled='true'] {
   opacity: 0.75;
   cursor: not-allowed;
 }
