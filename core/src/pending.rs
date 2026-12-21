@@ -752,13 +752,6 @@ pub fn change_bytes(store: &Store, change: ChangeId) -> Result<Vec<u8>, PendingE
     {
         return Ok(tail.raw);
     }
-    // A Split's user version is its tail: the head copy alone would
-    // export the truncated Series and lose the future it was cut for.
-    if let Some(Intent::Split { href, .. }) = Intent::from_stored(&found.kind, &found.intent)
-        && let Some(tail) = store.server_copy(found.target.calendar, &href)?
-    {
-        return Ok(tail.raw);
-    }
     let row = store
         .server_copy(found.target.calendar, &found.target.href)?
         .ok_or_else(|| PendingError::WrongState("the last known copy is gone".into()))?;

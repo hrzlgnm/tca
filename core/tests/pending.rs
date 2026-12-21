@@ -352,6 +352,29 @@ fn a_conflicts_bytes_are_the_users_version_for_copy_as_ics() {
 }
 
 #[test]
+fn a_conflicted_splits_bytes_are_the_tail_not_the_truncated_head() {
+    let (_dir, mut store, cal) = store_with(SERIES.as_bytes(), SERIES_HREF);
+    let change = pending::queue_split(
+        &mut store,
+        &target(cal, SERIES_HREF),
+        "20270126T090000",
+        "tail@tca",
+        "/dav/calendars/me/work/tail.ics",
+        None,
+    )
+    .unwrap();
+    store.mark_conflict(change, "the Series changed").unwrap();
+
+    let tail = store
+        .server_copy(cal, "/dav/calendars/me/work/tail.ics")
+        .unwrap()
+        .unwrap();
+    let bytes = pending::change_bytes(&store, change).unwrap();
+    assert_eq!(bytes, tail.raw, "the tail, not the truncated head");
+    assert_eq!(EventResource::parse(&bytes).unwrap().uid(), "tail@tca");
+}
+
+#[test]
 fn a_local_compose_cannot_overwrite_a_server_confirmed_row() {
     let (_dir, mut store, cal) = store_with(STANDUP.as_bytes(), STANDUP_HREF);
     // The href already carries the server's copy: composing over it would
