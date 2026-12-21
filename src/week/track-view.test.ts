@@ -1025,7 +1025,11 @@ test('opening an entry focuses its Description and typing edits it at once (#519
   expect(description).toHaveProperty('value', 'Mockups')
 
   await fireEvent.input(description, { target: { value: 'Mockups revised' } })
-  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Enter' })
+  // Enter in the focused Description is a newline, never a save (#510).
+  expect(await fireEvent.keyDown(description, { key: 'Enter' })).toBe(true)
+  expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
+
+  await fireEvent.click(await screen.findByRole('button', { name: /^Save/ }))
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
   const [, args] = calls.find(([cmd]) => cmd === 'update_time_entry')!
   expect(args.edit).toMatchObject({ text: 'Mockups revised' })

@@ -1263,9 +1263,7 @@
           {times ? `${clock(times.start)}–${clock(times.end)}` : ''} · {duration(
             length,
           )}{#if billable}
-            &nbsp;·&nbsp;<span role="img" aria-label="Billable">
-              💶
-            </span>{/if}{entryTarget?.apply === 'update' ? ` · ${text}` : ''}
+            &nbsp;·&nbsp;<span role="img" aria-label="Billable"> 💶 </span>{/if}
         </p>
         {#if !pickers || listsFailed}
           {@render whenFields()}
