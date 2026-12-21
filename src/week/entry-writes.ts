@@ -85,13 +85,13 @@ export function createEntryWrites(deps: {
    * both are listed. The newest projections pick first: they knew of the
    * most entries, so they have the fewest that may confirm them. */
   function derive(): EntryWritesSnapshot {
-    const taken = new Set<number>()
-    const confirmedKeys = new Set<number>()
+    const claimedEntryIds = new Set<number>()
+    const confirmedProjectionIds = new Set<number>()
     for (const projection of [...projections].reverse()) {
       const before = known.get(projection.id)
       const match = entries.find(
         (entry) =>
-          !taken.has(entry.id) &&
+          !claimedEntryIds.has(entry.id) &&
           !before?.has(entry.id) &&
           !settled.has(entry.id) &&
           !deletions.has(entry.id) &&
@@ -103,11 +103,11 @@ export function createEntryWrites(deps: {
           entry.serviceId === projection.serviceId,
       )
       if (match) {
-        taken.add(match.id)
-        confirmedKeys.add(projection.id)
+        claimedEntryIds.add(match.id)
+        confirmedProjectionIds.add(projection.id)
       }
     }
-    const pending = projections.filter((projection) => !confirmedKeys.has(projection.id))
+    const pending = projections.filter((projection) => !confirmedProjectionIds.has(projection.id))
     const confirmed = entries.filter((entry) => !deletions.has(entry.id))
     return {
       entries,

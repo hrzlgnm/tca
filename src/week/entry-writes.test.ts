@@ -133,7 +133,7 @@ describe('entry writes', () => {
       expect(writes.snapshot().projectedIds.size).toBe(0)
     })
 
-    it('saves an entry for the booking that knew of fewer entries', () => {
+    it('lets an entry confirm only a booking that did not know of it', () => {
       const writes = createEntryWrites(fakeCore())
       writes.project(requested())
       writes.load([entry({ id: 7 })])
