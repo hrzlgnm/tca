@@ -1289,3 +1289,17 @@ test('a keyboard move onto a blocking Absence is refused and writes nothing (#51
   expect(await screen.findByText(/Cannot move work onto/)).toBeTruthy()
   expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
 })
+
+test('a focused Time entry shows its keys in the status line (#508)', async () => {
+  serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  run.focus()
+  expect(await screen.findByText('Alt ←↑↓→')).toBeTruthy()
+  expect(screen.getByText('Alt ⇧ ↑↓')).toBeTruthy()
+  expect(screen.getByText('08:00–09:00')).toBeTruthy()
+
+  run.blur()
+  await waitFor(() => expect(screen.queryByText('Alt ⇧ ↑↓')).toBeNull())
+})
