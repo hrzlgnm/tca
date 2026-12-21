@@ -1375,7 +1375,7 @@ impl EventResource {
         });
 
         let moz_ack = moz_lastack(&self.to_bytes());
-        let all_day = self.is_all_day();
+        let all_day = self.names_dates();
         // Reminders follow the grid's visibility: an Override the Primary's
         // current rule no longer generates is hidden from the calendar (see
         // `placed`), so it fires no Reminder either rather than notify for an
@@ -1520,9 +1520,8 @@ impl FiringKey {
 
 /// One alarm firing as a Reminder, filtered as the app has always filtered:
 /// repetitions past the first, non-display actions and acknowledged alarms
-/// produce none. `all_day` is whether the Series starts on a DATE, which
-/// decides how its Occurrences are named: a timed one at midnight is still
-/// a date-time.
+/// produce none. `all_day` is whether the Series names its Occurrences by
+/// DATE (see `names_dates`): a timed one at midnight is still a date-time.
 fn reminder_of(
     firing: &IcalAlarmFiring,
     summaries: &Summaries,
@@ -3478,6 +3477,21 @@ impl EventResource {
                     && !text.trim().ends_with(['Z', 'z'])
                     && line.param::<TZID>().is_none()
             })
+    }
+
+    /// Whether the Series names its Occurrences by DATE: its Primary starts
+    /// on one, or, with no Primary, its Overrides' RECURRENCE-IDs are dates
+    /// (they take the Series' DTSTART form, RFC 5545 3.8.4.4). An Override
+    /// moved to an All-day date does not change it.
+    fn names_dates(&self) -> bool {
+        match self.primary() {
+            Some(primary) => prop_line(primary, "DTSTART")
+                .is_some_and(|line| !line.raw_value_str().contains(['T', 't'])),
+            None => self
+                .vevents()
+                .find_map(|event| prop_line(event, "RECURRENCE-ID"))
+                .is_some_and(|line| !line.raw_value_str().contains(['T', 't'])),
+        }
     }
 
     /// Whether the Primary starts with a DATE rather than a date-time.
@@ -5846,6 +5860,28 @@ mod tests {
 
     fn week() -> std::ops::Range<Timestamp> {
         "2026-12-14T00:00:00Z".parse().unwrap().."2026-12-21T00:00:00Z".parse().unwrap()
+    }
+
+    #[test]
+    fn a_reminder_names_its_occurrence_on_the_series_clock_without_a_primary() {
+        // Two Overrides of a timed Series and no Primary: the first moved
+        // to an All-day date, which does not make the Series All-day.
+        let overrides = event(
+            "BEGIN:VEVENT\r\nUID:orphans@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261215T090000Z\r\nDTSTART;VALUE=DATE:20261215\r\n\
+DTEND;VALUE=DATE:20261216\r\nSUMMARY:Moved\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:orphans@tca\r\nDTSTAMP:20261201T000000Z\r\n\
+RECURRENCE-ID:20261216T090000Z\r\nDTSTART:20261216T090000Z\r\n\
+DTEND:20261216T100000Z\r\nSUMMARY:Timed\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+END:VEVENT\r\n",
+        );
+        let reminders = overrides.reminders(week(), &jiff::tz::TimeZone::UTC);
+        assert_eq!(reminders.len(), 1);
+        assert_eq!(
+            reminders[0].recurrence_id.as_deref(),
+            Some("20261216T090000")
+        );
     }
 
     #[test]
