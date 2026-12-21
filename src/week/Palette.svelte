@@ -10,6 +10,9 @@
 
   export interface Command {
     label: string
+    /** The Material Design Icon path shown in the fixed slot before the
+     *  label; decoration only, never part of the name or the filter. */
+    icon: string
     /** The shortcut that runs it outside the palette, if any: the badge and
      *  the handler read this one declaration. */
     shortcut?: Shortcut
@@ -189,7 +192,12 @@
         }}
         onkeydown={() => {}}
       >
-        <span class="label">{command.label}</span>
+        <span class="label-group">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d={command.icon} fill="currentColor" />
+          </svg>
+          <span class="label">{command.label}</span>
+        </span>
         {#if command.shortcut}<kbd>{command.shortcut.label}</kbd>{/if}
       </li>
     {/each}
@@ -262,6 +270,18 @@
     color: var(--fg);
     opacity: 0.75;
     cursor: default;
+  }
+  .label-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+  }
+  .icon {
+    flex: none;
+    width: 20px;
+    height: 20px;
   }
   .label {
     min-width: 0;
