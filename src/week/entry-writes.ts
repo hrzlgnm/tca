@@ -4,6 +4,7 @@
 // once. Plain TS, no Svelte: WeekView mirrors `snapshot()` through
 // `onChange`.
 
+import { createSubscribers } from './subscribers'
 import type { Booked, Booking, TimeEntryView } from '../api'
 import type { PendingFailure, RequestedEntry } from './track'
 
@@ -26,9 +27,9 @@ export interface EntryWritesSnapshot {
 export interface EntryWrites {
   /** Replaces the entries with a range read's (or a cached paint's). */
   load(entries: TimeEntryView[]): void
-  /** Takes an answered entry in place of the one with its id. It confirms
-   * no booking: that is `booked`'s. */
-  put(entry: TimeEntryView): void
+  /** Puts an update's answer in place of entry `id`, if the lane still
+   * holds it. It confirms no booking: that is `booked`'s. */
+  replace(id: number, entry: TimeEntryView): void
   /** Draws fields on an entry ahead of the write that sets them. */
   patch(id: number, fields: Partial<TimeEntryView>): void
   /** Drops an entry another dialog removed. */
@@ -70,7 +71,7 @@ export function createEntryWrites(deps: {
   const settled = new Set<number>()
   let operationKey = 0
   let state = derive()
-  const listeners = new Set<(snapshot: EntryWritesSnapshot) => void>()
+  const subscribers = createSubscribers<EntryWritesSnapshot>()
 
   /** Projections no entry confirms yet: Clockodo's range is authoritative,
    * so a booking it already lists is drawn once, as the real entry. A range
@@ -105,11 +106,7 @@ export function createEntryWrites(deps: {
 
   function changed() {
     state = derive()
-    for (const listener of listeners) listener(state)
-  }
-
-  const upsert = (entry: TimeEntryView) => {
-    entries = [...entries.filter((one) => one.id !== entry.id), entry]
+    subscribers.notify(state)
   }
 
   function settle(key: number | null) {
@@ -132,7 +129,7 @@ export function createEntryWrites(deps: {
       projections = projections.filter((one) => one.id !== key)
       known.delete(key)
     }
-    upsert(entry)
+    entries = [...entries.filter((one) => one.id !== entry.id), entry]
     settled.add(entry.id)
     changed()
   }
@@ -142,8 +139,8 @@ export function createEntryWrites(deps: {
       entries = next
       changed()
     },
-    put(entry) {
-      upsert(entry)
+    replace(id, entry) {
+      entries = entries.map((one) => (one.id === id ? entry : one))
       changed()
     },
     patch(id, fields) {
@@ -182,9 +179,6 @@ export function createEntryWrites(deps: {
       }
     },
     snapshot: () => state,
-    onChange(listener) {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    },
+    onChange: subscribers.onChange,
   }
 }

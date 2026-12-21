@@ -195,10 +195,20 @@ describe('entry writes', () => {
     writes.load([entry({ id: 3 })])
     writes.patch(3, { start: '2026-12-14T07:00:00Z' })
     expect(writes.snapshot().entries[0].start).toBe('2026-12-14T07:00:00Z')
-    writes.put(entry({ id: 3, text: 'Answered' }))
+    writes.replace(3, entry({ id: 3, text: 'Answered' }))
     expect(writes.snapshot().entries[0]).toMatchObject({ start: entry().start, text: 'Answered' })
     writes.remove(3)
     expect(writes.snapshot().entries).toEqual([])
+  })
+
+  it('replaces an answered entry in its place, never bringing back one a reload dropped', () => {
+    const writes = createEntryWrites(fakeCore())
+    writes.load([entry({ id: 3 }), entry({ id: 4 })])
+    writes.replace(3, entry({ id: 5, text: 'Answered' }))
+    expect(writes.snapshot().entries.map((one) => one.id)).toEqual([5, 4])
+    writes.load([entry({ id: 4 })])
+    writes.replace(5, entry({ id: 5 }))
+    expect(writes.snapshot().entries.map((one) => one.id)).toEqual([4])
   })
 
   it('tells listeners of every change until unsubscribed', () => {

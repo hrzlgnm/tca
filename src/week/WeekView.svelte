@@ -2734,7 +2734,7 @@
         const result = await updateTimeEntry({ ...prior, start: span.start, end: span.end })
         // Patch the lane from the returned entry at once: the reload
         // below may lag, and a queued drop re-reads from here (#126 review).
-        entryWrites.put(result.entry)
+        entryWrites.replace(result.entry.id, result.entry)
         const note = overlapNote(entry.id)
         say(bookedText(result.entry, 'Updated') + (note ? ` · ${note}` : ''))
       }
@@ -2831,7 +2831,7 @@
           zone,
         })
         pendingExpected.set(id, timeEntrySnapshot(result.entry))
-        entryWrites.put(result.entry)
+        entryWrites.replace(id, result.entry)
         say(bookedText(result.entry, 'Updated'))
         await reload()
         pendingExpected.delete(id)
