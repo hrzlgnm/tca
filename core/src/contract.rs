@@ -109,9 +109,9 @@ pub struct ApiError {
     pub tried: Option<Vec<String>>,
 }
 
-/// The closed set of error kinds (ADR 0007). `internal` is the one kind
-/// the ADR doesn't list: a store or runtime failure nothing the user did
-/// caused.
+/// The closed set of error kinds (ADR 0007, ADR 0022). `internal` is the
+/// one kind the ADR doesn't list: a store or runtime failure nothing the
+/// user did caused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorKind {
