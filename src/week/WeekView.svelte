@@ -266,11 +266,8 @@
       select(null)
     // Nor a focused entry whose run is no longer drawn: WebKit fires no
     // blur when the button is removed (#516 CodeRabbit).
-    if (!shown && focusedId !== null) {
-      const focused = timeEntries.find((one) => one.id === focusedId)
-      if (focused && isWeekendDay(weekRule, splitWall(wallAt(focused.start, zone)).day))
-        focusedId = null
-    }
+    if (!shown && focusedId !== null && focusedDay && isWeekendDay(weekRule, focusedDay))
+      focusedId = null
     weekendAnnouncement = shown ? 'Weekend shown' : 'Weekend hidden'
     try {
       localStorage.setItem(WEEKEND_KEY, String(shown))
@@ -1307,6 +1304,10 @@
    * entries, so a reload or week change updates it, as the Event selection
    * is derived by key. */
   let focusedId = $state<number | null>(null)
+  /** The day of the focused run part: an entry is cut into per-day parts
+   * sharing one id, so the part's day, not the entry's start, decides
+   * whether it is drawn (#516 review). */
+  let focusedDay = $state<IsoDate | null>(null)
   const focusedEntry = $derived(
     focusedId === null ? null : (timeEntries.find((one) => one.id === focusedId) ?? null),
   )
@@ -4315,8 +4316,14 @@
                   data-key="{LANE_PREFIX}{part.id}"
                   aria-busy={projected}
                   disabled={projected}
-                  onfocus={() => (focusedId = entry?.id ?? null)}
-                  onblur={() => (focusedId = null)}
+                  onfocus={() => {
+                    focusedId = entry?.id ?? null
+                    focusedDay = days[run.day] ?? null
+                  }}
+                  onblur={() => {
+                    focusedId = null
+                    focusedDay = null
+                  }}
                   style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR -
                     (nextPart ? 0 : 2)}px"
                   aria-label="{[part.text, label, run.service]

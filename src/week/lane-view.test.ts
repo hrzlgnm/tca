@@ -1356,3 +1356,21 @@ test('hiding the weekend clears the status of a focused weekend entry (#516 Code
   await fireEvent.keyDown(window, { key: 'W', shiftKey: true })
   await waitFor(() => expect(screen.queryByText('Alt ⇧ ↑↓')).toBeNull())
 })
+
+test('hiding the weekend clears the status of a focused weekend part (#516 review)', async () => {
+  // Friday 23:00 to Saturday 01:00: two drawn parts share the entry's id,
+  // and the focused one is Saturday's while the entry starts on Friday.
+  const overnight = aTimeEntry({
+    id: 12,
+    start: '2026-12-18T23:00:00Z',
+    end: '2026-12-19T01:00:00Z',
+  })
+  serve({ tracker: ada, entries: [overnight] })
+  render(WeekView, { zone: 'UTC' })
+
+  const parts = await screen.findAllByRole('button', { name: /Acme · Website/ })
+  parts.at(-1)!.focus() // Saturday's part, drawn after Friday's
+  expect(await screen.findByText(/read-only/)).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'W', shiftKey: true })
+  await waitFor(() => expect(screen.queryByText(/read-only/)).toBeNull())
+})
