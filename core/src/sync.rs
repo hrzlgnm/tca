@@ -20,7 +20,6 @@
 //! stores an older fetched copy over a newer one or sends a change twice.
 
 use std::{
-    cell::Cell,
     collections::{HashMap, HashSet},
     fmt,
     sync::{Mutex, MutexGuard},
@@ -38,8 +37,8 @@ use crate::{
     mutex::lock,
     pending,
     store::{
-        AccountId, CalendarId, ChangeId, ChangeState, PendingChange, PushClaim, Store, StoreError,
-        StoredCalendar, SyncState,
+        AccountId, CalendarId, ChangeState, PendingChange, Store, StoreError, StoredCalendar,
+        SyncState,
     },
 };
 
@@ -241,27 +240,6 @@ impl From<DavError> for SyncError {
 }
 
 pub use crate::dav::Resource;
-
-/// A push's claim on one Pending change. Dropped once `settled` (its
-/// outcome recorded — an error after a write still records the attempt),
-/// it releases the claim so the next
-/// push can retry. Unsettled it stays claimed: a push that stops without
-/// recording anything, maybe after its write landed.
-struct InFlight<'a> {
-    store: &'a Mutex<Store>,
-    change: ChangeId,
-    settled: bool,
-}
-
-impl Drop for InFlight<'_> {
-    fn drop(&mut self) {
-        if self.settled {
-            // A failed clear leaves a leftover claim a later settled
-            // push clears; Drop cannot do more.
-            let _ = lock(self.store).end_push(self.change);
-        }
-    }
-}
 
 /// The sync engine: one blocking client per instance, reused across runs.
 pub struct Sync {
@@ -740,160 +718,41 @@ impl Sync {
                 }
                 continue;
             }
-            if change.next_attempt_at.is_some_and(|next| next > now) {
-                report.deferred += 1;
-                blocked.extend(hrefs);
-                continue;
-            }
-            // Claimed under the lock, so discard refuses it from here until
-            // the outcome is recorded; the guard clears the claim once
-            // the match settles it. The Calendar lock keeps a second
-            // push of this Store out meanwhile; should one still meet a
-            // change another push is sending, it waits behind it like
-            // one backing off: nothing later on its resource may pass.
-            match lock(store).begin_push(change.id)? {
-                PushClaim::Claimed => {}
-                // Removed since the push read it, or settled meanwhile by
-                // another push — as a Conflict, maybe: nothing later on
-                // its resource may pass it this run.
-                PushClaim::Gone => {
-                    blocked.extend(hrefs);
-                    continue;
-                }
-                PushClaim::Busy => {
+            // One entry owns the claim, the ownership checks, the replay and
+            // what the attempt settles at; this loop only counts and keeps
+            // the per-resource ordering.
+            let outcome = self.push(store, creds, calendar, change, now)?;
+            match outcome.kind {
+                OutcomeKind::Pushed => report.pushed += 1,
+                OutcomeKind::Discarded => {}
+                // Removed or settled since the run read it, or sending
+                // elsewhere: nothing later on its resource may pass.
+                OutcomeKind::Gone => blocked.extend(hrefs),
+                OutcomeKind::Abandoned => {}
+                OutcomeKind::Busy | OutcomeKind::BackingOff => {
                     report.deferred += 1;
                     blocked.extend(hrefs);
-                    continue;
                 }
-            }
-            // Removed between the claim and the write: the cascade took
-            // the claimed row with it, and the change must not upload
-            // after its Account is gone.
-            match calendar_exists(store, creds.account, calendar.id) {
-                Ok(true) => {}
-                Ok(false) => {
-                    lock(store).end_push(change.id)?;
-                    continue;
+                OutcomeKind::Conflict(_) => {
+                    report.conflicts += 1;
+                    blocked.extend(hrefs);
                 }
-                Err(err) => {
-                    let _ = lock(store).end_push(change.id);
-                    return Err(err);
+                // The Conflict could not be marked at its own revision:
+                // nothing counted, but the resource stays blocked.
+                OutcomeKind::Superseded => blocked.extend(hrefs),
+                kind @ (OutcomeKind::RetryLater | OutcomeKind::NoValidator) => {
+                    if matches!(kind, OutcomeKind::NoValidator) {
+                        report.no_validator += 1;
+                    }
+                    report.deferred += 1;
+                    blocked.extend(hrefs);
                 }
-            }
-            // Disabled meanwhile: this change and the rest are held until
-            // the Calendar is re-enabled (ADR 0010). A change whose push
-            // has begun finishes: stopping between its requests would
-            // leave the server half-written. Not an error: what landed
-            // is counted, and the other Calendars still push.
-            if let Err(err) = lock_unless_dormant(store, calendar.id) {
-                let _ = lock(store).end_push(change.id);
-                if matches!(err, SyncError::Dormant) {
+                OutcomeKind::ReadOnlyCalendar => {
+                    report.reverted += revert_calendar(store, calendar.id)?;
                     break;
                 }
-                return Err(err);
+                OutcomeKind::Held => break,
             }
-            let mut claim = InFlight {
-                store,
-                change: change.id,
-                settled: false,
-            };
-            // Whether this push sent a write for the change: a 401 after
-            // one (on its read-back, say) proves nothing about whether
-            // it landed. Per push, so an overlapping push on the same
-            // Sync cannot reset it.
-            let wrote = Cell::new(false);
-            match self.push(store, creds, calendar, change, &wrote) {
-                Ok(outcome) => match outcome.kind {
-                    OutcomeKind::Pushed => report.pushed += 1,
-                    OutcomeKind::Discarded => {}
-                    OutcomeKind::Conflict(reason) => {
-                        // The outcome names the revision it was produced
-                        // at: the snapshot revision for intents that never
-                        // transition, the revision this push's own last
-                        // phase transition produced for a Split. Applying
-                        // it anywhere else would let an earlier push's
-                        // failure settle a newer revision another push (or
-                        // an amendment) owns — so there is no fallback to
-                        // the current revision.
-                        let marked = lock(store).mark_conflict_at_revision(
-                            change.id,
-                            outcome.revision,
-                            &reason,
-                        )?;
-                        if marked {
-                            report.conflicts += 1;
-                        }
-                        blocked.extend(hrefs);
-                    }
-                    kind @ (OutcomeKind::RetryLater | OutcomeKind::NoValidator) => {
-                        if matches!(kind, OutcomeKind::NoValidator) {
-                            report.no_validator += 1;
-                        }
-                        if wrote.get() {
-                            // A write went out but no verdict came back (a
-                            // 500 read-back, a missing validator): durable
-                            // retry bookkeeping, even if the intent was
-                            // amended while its write was in flight. The
-                            // amendment reset the attempt count, so the
-                            // backoff comes from the row as it stands now,
-                            // not from the claimed revision's snapshot
-                            // (issue #226).
-                            let store = lock(store);
-                            let attempts = store.attempts(change.id)?.unwrap_or(change.attempts);
-                            let next = now.checked_add(backoff(attempts)).unwrap_or(Timestamp::MAX);
-                            store.note_unconfirmed_attempt(change.id, Some(next))?;
-                        } else {
-                            let next = now
-                                .checked_add(backoff(change.attempts))
-                                .unwrap_or(Timestamp::MAX);
-                            lock(store).note_attempt_at_revision(
-                                change.id,
-                                outcome.revision,
-                                Some(next),
-                            )?;
-                        }
-                        report.deferred += 1;
-                        blocked.extend(hrefs);
-                    }
-                    OutcomeKind::ReadOnlyCalendar => {
-                        report.reverted += revert_calendar(store, calendar.id)?;
-                        claim.settled = true;
-                        break;
-                    }
-                },
-                Err(SyncError::Unauthorized) => {
-                    let _ = lock(store).set_needs_login(creds.account, true);
-                    if wrote.get() {
-                        // Refused after a write went out (on its
-                        // read-back): the write may have landed. Record
-                        // the attempt unconditionally, even if the intent
-                        // was amended mid-push (a revision-checked record
-                        // would miss then) —
-                        // then release the claim so a later push can
-                        // retry. If recording fails the claim stays to
-                        // prevent discarding a possibly landed write.
-                        claim.settled = lock(store)
-                            .note_unconfirmed_attempt(change.id, None)
-                            .is_ok();
-                    } else {
-                        // Refused before anything was written.
-                        claim.settled = true;
-                    }
-                    return Err(SyncError::Unauthorized);
-                }
-                Err(err) => {
-                    // The push stopped without a verdict, maybe after its
-                    // write landed (a store failure saving the read-back,
-                    // say). Record the attempt unconditionally, then release the claim
-                    // for a retry — unless recording failed, when the
-                    // claim stays.
-                    claim.settled = lock(store)
-                        .note_unconfirmed_attempt(change.id, None)
-                        .is_ok();
-                    return Err(err);
-                }
-            }
-            claim.settled = true;
         }
         Ok(report)
     }
