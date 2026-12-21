@@ -9,19 +9,18 @@
   let form = $state<HTMLFormElement | null>(null)
   let address = $state<HTMLInputElement | null>(null)
   let password = $state<HTMLInputElement | null>(null)
+  let advanced = $state<HTMLInputElement | null>(null)
 
   async function submit() {
     await (access.resolvedUrl ? access.add() : access.resolve())
     // The locked fieldset dropped focus and the step may have changed:
-    // give the keyboard the next one, unless it moved on.
+    // give the keyboard the next field, unless it moved on.
     await tick()
     const active = document.activeElement
     if (active && active !== document.body && !form?.contains(active)) return
-    const next = error
-      ? form?.querySelector<HTMLElement>('button[type="submit"]')
-      : access.resolvedUrl
-        ? password
-        : address
+    // After a failure, the field to fix: the password a server refused,
+    // the Advanced URL a discovery that tried URLs opened, or the address.
+    const next = access.resolvedUrl ? password : error?.tried?.length ? advanced : address
     next?.focus()
   }
 </script>
@@ -65,6 +64,7 @@
       <label>
         Advanced: server URL
         <input
+          bind:this={advanced}
           bind:value={access.setup.advancedUrl}
           oninput={() => access.forgetServer()}
           type="url"
