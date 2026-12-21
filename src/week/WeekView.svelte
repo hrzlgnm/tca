@@ -574,6 +574,8 @@
   function paint(range: RangeView) {
     occurrences = range.occurrences
     entryWrites.load(range.timeEntries ?? [])
+    // Queued keyboard writes stay drawn until they land (#518).
+    for (const [id, run] of entrySpanRuns) if (!run.lost) entryWrites.patch(id, run.span)
     absences = range.absences ?? []
     refreshOpen(range.occurrences)
     error = null
@@ -2657,10 +2659,21 @@
     await reload()
   }
 
-  /** Expected snapshots of entries with a queued keyboard write: at the
-   * press, what Clockodo holds (the lane may already draw the patch), and
-   * after each write its result, so the next queued one matches (#508). */
-  const pendingExpected = new Map<number, ReturnType<typeof timeEntrySnapshot>>()
+  /** Keyboard writes queued per entry (#508, #518). `expected` starts as
+   * what Clockodo holds at the first press and follows each write's answer,
+   * so the next queued write matches it. `span` is the latest press's span,
+   * drawn again over any range painted before the last write lands. A lost
+   * write ends its run: the presses queued behind it are dropped, and new
+   * ones are refused until the resync has drawn what Clockodo holds. */
+  const entrySpanRuns = new Map<
+    number,
+    {
+      expected: ReturnType<typeof timeEntrySnapshot>
+      span: { start: string; end: string }
+      queued: number
+      lost: boolean
+    }
+  >()
 
   /** Alt+arrows on a focused Time entry (#508): move by a snap step or a
    * day, or with Shift resize, written like a drop. */
@@ -2720,34 +2733,48 @@
         `Cannot move work onto ${absenceSpanText(landsOn)}: ${absenceTypeLabel(landsOn.absenceType)}`,
       )
     const id = entry.id
-    if (!pendingExpected.has(id)) pendingExpected.set(id, timeEntrySnapshot(entry))
+    let run = entrySpanRuns.get(id)
+    // The drawn entry is the lost write's until the resync repaints it.
+    if (run?.lost) return say('This Time entry is reloading from Clockodo')
+    if (!run) {
+      run = { expected: timeEntrySnapshot(entry), span, queued: 0, lost: false }
+      entrySpanRuns.set(id, run)
+    }
+    run.span = span
+    run.queued++
+    const mine = run
     dropping.add(id)
     entryWrites.patch(id, span)
     entryDrops = entryDrops
       .then(async () => {
-        const expected = pendingExpected.get(id) ?? timeEntrySnapshot(entry)
+        // An earlier write of this run was lost: this press goes with it.
+        if (mine.lost) return
         const result = await updateTimeEntry({
           entryId: id,
-          expected,
+          expected: mine.expected,
           choice,
           start: span.start,
           end: span.end,
           text: entry.text ?? '',
           zone,
         })
-        pendingExpected.set(id, timeEntrySnapshot(result.entry))
+        mine.expected = timeEntrySnapshot(result.entry)
+        // Later presses stay drawn until the last of them lands.
+        if (--mine.queued > 0) return
+        entrySpanRuns.delete(id)
         entryWrites.replace(id, result.entry)
         say(bookedText(result.entry, 'Updated'))
         await reload()
-        pendingExpected.delete(id)
       })
       .catch(async (err) => {
-        pendingExpected.delete(id)
+        mine.lost = true
         fail(err)
         await resync()
+        entrySpanRuns.delete(id)
       })
       .finally(() => {
-        dropping.delete(id)
+        // Drags stay off the entry until its last queued write settles.
+        if (!entrySpanRuns.has(id)) dropping.delete(id)
         // Repeated presses keep the keyboard, but never yank focus back from
         // where the user moved it meanwhile (#513 review).
         const active = document.activeElement as HTMLElement | null
