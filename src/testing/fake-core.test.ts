@@ -4,8 +4,10 @@
 // The shared IPC fake: defaults, overrides, call recording, event emission
 // and the loud failure for anything unconfigured.
 
+import { invoke } from '@tauri-apps/api/core'
 import { afterEach, expect, test, vi } from 'vitest'
 import {
+  acknowledgeSyncOutcome,
   createEvent,
   listCalendars,
   onCoreEvent,
@@ -77,6 +79,16 @@ test('emit delivers a core event to the app', async () => {
   await fake.emit('calendarChanged', { calendarIds: [1, 2] })
   await vi.waitFor(() => expect(heard).toEqual([{ calendarIds: [1, 2] }]))
   stop()
+})
+
+test('acknowledging an outcome answers null, as the core does', async () => {
+  make()
+  expect(await acknowledgeSyncOutcome(7)).toBeNull()
+})
+
+test('an inherited object property is not a command', async () => {
+  make()
+  await expect(invoke('toString')).rejects.toThrow('unexpected command toString')
 })
 
 test('an unconfigured command fails loudly, naming it', async () => {

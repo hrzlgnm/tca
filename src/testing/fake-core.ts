@@ -168,7 +168,7 @@ const defaults = (): FakeOverrides => ({
   list_known_categories: [],
   sync_outcomes: [],
   take_opened_ics: [],
-  acknowledge_sync_outcome: true,
+  acknowledge_sync_outcome: null,
   get_clockodo_status: null,
   refresh_time_entries: null,
   spell_model_enabled: false,
@@ -198,8 +198,8 @@ export function fakeCore(overrides: FakeOverrides = {}): FakeCore {
   mockIPC(
     (cmd, args) => {
       calls.push([cmd, (args ?? {}) as Args])
+      if (!Object.hasOwn(handlers, cmd)) throw new Error(`unexpected command ${cmd}`)
       const handler = handlers[cmd]
-      if (handler === undefined) throw new Error(`unexpected command ${cmd}`)
       return typeof handler === 'function' ? (handler as FakeHandler)(args as Args) : handler
     },
     { shouldMockEvents: true },
