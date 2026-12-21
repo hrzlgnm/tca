@@ -1212,7 +1212,9 @@ test('read-only Calendars show an eye in the legend and never a quick-create def
   render(WeekView, { zone: 'UTC' })
 
   const viewOnly = await screen.findByRole('button', { name: 'read-only Shared' })
-  expect(within(viewOnly).getByTitle('Read-only Calendar').textContent?.trim()).toBe('👁️')
+  expect(
+    within(viewOnly).getByTitle('Read-only Calendar').querySelector('path')?.getAttribute('d'),
+  ).toBe(mdiEye)
   expect(viewOnly.closest('li')?.getAttribute('title')).toBe('Read-only Calendar')
   await fireEvent.click(screen.getByRole('button', { name: /Commands/ }))
   await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {

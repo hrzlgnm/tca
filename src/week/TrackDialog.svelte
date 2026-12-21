@@ -28,6 +28,7 @@
     type TimeEntryView,
     type ZonedTime,
   } from '../contract'
+  import Billable from './Billable.svelte'
   import { duration } from './lane'
   import { absenceSpanText, absenceTypeLabel, blockingAbsence } from './absence'
   import {
@@ -1244,7 +1245,7 @@
         {wallAt(entryTarget.entry.start, zone).slice(0, 10)} · {clock(
           entryTarget.entry.start,
         )}–{clock(entryTarget.entry.end)}{#if entryTarget.entry.billable}
-          &nbsp;·&nbsp;<span role="img" aria-label="Billable">💶</span>{/if}
+          <Billable />{/if}
         {entryTarget.entry.text ? ` · ${entryTarget.entry.text}` : ''}
       </p>
       <p class="warn" role="note">{entryTarget.reason}</p>
@@ -1261,7 +1262,7 @@
           {times ? `${clock(times.start)}–${clock(times.end)}` : ''} · {duration(
             length,
           )}{#if billable}
-            &nbsp;·&nbsp;<span role="img" aria-label="Billable">💶</span>{/if}
+            <Billable />{/if}
         </p>
         {#if !pickers || listsFailed}
           {@render whenFields()}

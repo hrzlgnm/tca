@@ -3,6 +3,8 @@
   // Calendars feature saves. `children` is the section's own part, drawn
   // last (a Subscription's Retry and Remove).
   import { tick, type Snippet } from 'svelte'
+  import { mdiEye } from '@mdi/js'
+  import Icon from '../Icon.svelte'
   import ListPicker from '../week/ListPicker.svelte'
   import type { Choice } from '../week/choice'
   import {
@@ -99,7 +101,7 @@
     {#if calendar.disabled}<span class="badge">Disabled</span>{/if}
     {#if calendar.hidden}<span class="badge">Hidden</span>{/if}
     {#if calendar.readOnly}<span class="badge">
-        <span aria-hidden="true">👁️</span> Read-only
+        <span aria-hidden="true"><Icon path={mdiEye} /></span> Read-only
       </span>{/if}
   </div>
   {#if calendar.subscription}

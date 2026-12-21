@@ -1,6 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
+import { mdiEye } from '@mdi/js'
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { expect, test, vi } from 'vitest'
 import Accounts from '../Accounts.svelte'
@@ -38,7 +39,7 @@ test('a Calendar row shows badges, the differing server name, and toggles Disabl
   expect(screen.getByText('Hidden')).toBeTruthy()
   // A read-only Calendar keeps its words and gains the legend's eye.
   const readOnlyBadge = screen.getByText(/Read-only/)
-  expect(readOnlyBadge.querySelector('[aria-hidden="true"]')?.textContent).toBe('👁️')
+  expect(readOnlyBadge.querySelector('[aria-hidden="true"] path')?.getAttribute('d')).toBe(mdiEye)
   // A gone Calendar keeps its frozen name but gets no toggle and no editor.
   expect(screen.getByText('Gone')).toBeTruthy()
   expect(screen.queryByLabelText('Enable Old')).toBeNull()

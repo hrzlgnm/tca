@@ -71,7 +71,8 @@
     reminderOffsetLabel,
   } from './reminder-offsets'
   import TimeField from './TimeField.svelte'
-  import { CLASS_LABEL, CLASS_SYMBOL, EVENT_CLASSES } from './event-class'
+  import Icon from '../Icon.svelte'
+  import { CLASS_LABEL, CLASS_ICON, EVENT_CLASSES } from './event-class'
   import { spellcheck } from '../spell/spellcheck'
   import type { ApiError, ErrorField } from '../contract'
 
@@ -1081,9 +1082,11 @@
         </ul>
       {/if}
       {#if detail?.description}<p class="description">{detail.description}</p>{/if}
-      {#if CLASS_SYMBOL[shownClass]}
+      {#if CLASS_ICON[shownClass]}
         <p class="muted">
-          <span aria-hidden="true">{CLASS_SYMBOL[shownClass]}</span>
+          <span class="class-mark" aria-hidden="true">
+            <Icon path={CLASS_ICON[shownClass]} size={14} />
+          </span>
           {CLASS_LABEL[shownClass]}
         </p>
       {/if}

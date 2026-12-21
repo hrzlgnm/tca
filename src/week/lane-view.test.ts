@@ -3,6 +3,7 @@
 
 // The Time-entry lane as the week view draws it (decision #16).
 
+import { mdiCashMultiple, mdiLock } from '@mdi/js'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type {
@@ -241,11 +242,12 @@ test('one customer keeps the same tint and each segment its own details across d
   expect(parts.map(timing)).toEqual(['23:00 · 1h', '00:00 · 1h'])
 })
 
-/** A card's start and duration, before any billable marker. */
+/** A card's start and duration: the billable icon adds no text, only a
+ * trailing separator to strip. */
 const timing = (part: HTMLElement) =>
   part
     .querySelector('.m')
-    ?.textContent?.replace(/\s*·\s*💶$/, '')
+    ?.textContent?.replace(/\s*·\s*$/, '')
     .trim()
 
 /** The two stacked lines of a card: its heading, then its time details. */
@@ -265,8 +267,8 @@ test('the card marks a billable entry with a symbol and leaves a non-billable on
   render(WeekView, { zone: 'UTC' })
 
   const parts = await screen.findAllByRole('button', { name: /Acme · Website/ })
-  expect(parts[0].querySelector('.m')?.textContent).toContain('💶')
-  expect(parts[1].querySelector('.m')?.textContent).not.toContain('💶')
+  expect(parts[0].querySelector('.m svg path')?.getAttribute('d')).toBe(mdiCashMultiple)
+  expect(parts[1].querySelector('.m svg path')).toBeNull()
 })
 
 test.each(['combined', 'entries'] as const)(
@@ -324,7 +326,9 @@ test('a Time entry before the edit lock is marked uneditable, and one after it i
   // The lock is said, not only shown: in the name, the marker and the hint.
   expect(before.getAttribute('aria-label')).toContain('locked by the edit lock')
   expect(before.getAttribute('aria-label')).toContain('2026-12-15')
-  expect(before.querySelector('[aria-label="Locked by the edit lock"]')?.textContent).toBe('🔒')
+  expect(
+    before.querySelector('[aria-label="Locked by the edit lock"] path')?.getAttribute('d'),
+  ).toBe(mdiLock)
   expect(before.title).toContain('2026-12-15')
   // Still a button: the pointer, not not-allowed, since it opens details.
   expect(getComputedStyle(before).cursor).toBe('pointer')
