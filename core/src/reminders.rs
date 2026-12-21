@@ -123,13 +123,13 @@ impl Planner {
     /// plus the next trigger to wake for. A store that is missing or a read
     /// that fails plans nothing and keeps the retries.
     pub fn plan(&mut self, store: Option<&Store>, now: Timestamp, zone: &str) -> Plan {
+        let resumed_from = self.previous;
+        let resumed_failed = self.round_failed;
         // Anything still held from an earlier round needs its report before
         // this round can end: counting only the new notifications would let a
         // late report end it early and clear the retry record.
         self.outstanding = self.held.len();
         self.round_failed = false;
-        let resumed_from = self.previous;
-        let resumed_failed = self.round_failed;
         let (from, to) = self.next_window(now);
         // The look-ahead is one refresh interval wide, plus the one second
         // the half-open, second-granular windows need to still see a trigger
@@ -200,8 +200,8 @@ impl Planner {
         }
         self.outstanding = self.held.len();
         self.record_failures(failures);
-        if self.outstanding == 0 && !self.round_failed {
-            self.retried.clear();
+        if self.outstanding == 0 {
+            self.finish_round();
         }
         let next_wake = source.upcoming(to, ahead).ok().flatten();
         self.upcoming = next_wake;
@@ -397,8 +397,7 @@ impl Planner {
 
     /// Records new failures for one retry: a failure already retried is not
     /// retried again, so the window cannot grow while the notification
-    /// server is down, but a later failure still gets its own retry. Records
-    /// older than the window start are dropped.
+    /// server is down, but a later failure still gets its own retry.
     fn record_failures(&mut self, failures: Vec<FailedReminder>) {
         if failures.is_empty() {
             return;
@@ -412,17 +411,28 @@ impl Planner {
             }
         }
         self.previous = previous;
-        self.retried.retain(|failure| failure.trigger >= previous);
     }
 
-    /// Counts one reported notification; the round's end clears the retry
-    /// record when nothing failed, as a plan that showed everything did.
+    /// Counts one reported notification.
     fn finish_one(&mut self, failed: bool) {
         self.outstanding = self.outstanding.saturating_sub(1);
         if failed {
             self.round_failed = true;
         }
-        if self.outstanding == 0 && !self.round_failed {
+        if self.outstanding == 0 {
+            self.finish_round();
+        }
+    }
+
+    /// Ends a round: a clean one clears the retry record, a failed one keeps
+    /// only the records still ahead of the window. Pruning here, not on each
+    /// failure, is what keeps a later report from pulling the window back
+    /// before a record already dropped.
+    fn finish_round(&mut self) {
+        if self.round_failed {
+            let previous = self.previous;
+            self.retried.retain(|failure| failure.trigger >= previous);
+        } else {
             self.retried.clear();
         }
     }
