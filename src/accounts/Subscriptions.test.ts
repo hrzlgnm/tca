@@ -237,7 +237,7 @@ test('a running Retry marks its row unavailable and ignores a second click', asy
   await vi.waitFor(() => expect(retry.getAttribute('aria-disabled')).toBe('false'))
 })
 
-test('Remove asks first, saying the Events go and booked Time entries stay', async () => {
+test('Remove asks first, saying the Events go and booked Time tracking stays', async () => {
   let calendars = [subscribed()]
   const calls = serve({
     list_accounts: () => [],

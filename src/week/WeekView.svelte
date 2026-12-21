@@ -4265,7 +4265,7 @@
           {@const box = laneBox(cols[day], laneShare)}
           <div
             class="edit-lock"
-            title="Locked by the edit lock ({lock}): Time tracking is read-only before this day"
+            title={`Locked by the edit lock (${lock}): Time tracking is read-only before this day`}
             style="left:{box.left}%; width:{box.width}%"
           ></div>
         {/each}
