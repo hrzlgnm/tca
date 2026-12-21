@@ -197,10 +197,11 @@ export function fakeCore(overrides: FakeOverrides = {}): FakeCore {
   const handlers: FakeOverrides = { ...defaults(), ...overrides }
   mockIPC(
     (cmd, args) => {
-      calls.push([cmd, (args ?? {}) as Args])
+      const input = (args ?? {}) as Args
+      calls.push([cmd, input])
       if (!Object.hasOwn(handlers, cmd)) throw new Error(`unexpected command ${cmd}`)
       const handler = handlers[cmd]
-      return typeof handler === 'function' ? (handler as FakeHandler)(args as Args) : handler
+      return typeof handler === 'function' ? (handler as FakeHandler)(input) : handler
     },
     { shouldMockEvents: true },
   )

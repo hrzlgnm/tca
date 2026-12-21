@@ -57,6 +57,18 @@ test('a handler is called with the command args', async () => {
   expect(seen).toEqual([{ calendarId: 3, hidden: true }])
 })
 
+test('a handler for a no-argument command still gets an object', async () => {
+  const seen: unknown[] = []
+  make({
+    list_calendars: (args: Record<string, unknown>) => {
+      seen.push(args)
+      return []
+    },
+  })
+  await listCalendars()
+  expect(seen).toEqual([{}])
+})
+
 test('calls records every command, and filters by name', async () => {
   const fake = make({ set_calendar_hidden: null })
   await listCalendars()
