@@ -9,7 +9,10 @@ import {
   dayTotals,
   duration,
   laneBox,
+  moveEntry,
+  onResizeStrip,
   placeRuns,
+  resizeEntry,
   squeezed,
   untracked,
 } from './lane'
@@ -323,4 +326,80 @@ test('an all-day or declined Occurrence is never covered', () => {
   const span = ['2026-12-14T00:00:00Z', '2026-12-14T01:00:00Z'] as const
   expect(covered(event(...span, { allDay: true }), [wide])).toBe(false)
   expect(covered(event(...span, { declined: true }), [wide])).toBe(false)
+})
+
+test('a move keeps the entry length and may land on another day (#508)', () => {
+  const one = entry('2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  expect(moveEntry(one, 15, 'UTC')).toEqual({
+    start: '2026-12-14T10:15:00Z',
+    end: '2026-12-14T11:15:00Z',
+  })
+  // Whole days are fine while the entry stays within one day.
+  const late = entry('2026-12-14T23:00:00Z', '2026-12-14T23:30:00Z')
+  expect(moveEntry(late, 60, 'UTC')).toEqual({
+    start: '2026-12-15T00:00:00Z',
+    end: '2026-12-15T00:30:00Z',
+  })
+})
+
+test('a move may end at the closing midnight and land on the next day (#508)', () => {
+  const one = entry('2026-12-14T23:30:00Z', '2026-12-14T23:45:00Z')
+  // Exactly the day's end is still one day's entry.
+  expect(moveEntry(one, 15, 'UTC')).toEqual({
+    start: '2026-12-14T23:45:00Z',
+    end: '2026-12-15T00:00:00Z',
+  })
+  // Wholly into the next day: one day still, just a later one.
+  expect(moveEntry(one, 30, 'UTC')).toEqual({
+    start: '2026-12-15T00:00:00Z',
+    end: '2026-12-15T00:15:00Z',
+  })
+  expect(moveEntry(one, -15, 'UTC')).toEqual({
+    start: '2026-12-14T23:15:00Z',
+    end: '2026-12-14T23:30:00Z',
+  })
+})
+
+test('a resize moves only the end, keeps a minimum and stops at midnight (#508)', () => {
+  const one = entry('2026-12-14T10:00:00Z', '2026-12-14T11:00:00Z')
+  expect(resizeEntry(one, 15, 'UTC')).toEqual({
+    start: '2026-12-14T10:00:00Z',
+    end: '2026-12-14T11:15:00Z',
+  })
+  // Shorter than the minimum clamps to one snap step.
+  expect(resizeEntry(one, -120, 'UTC')).toEqual({
+    start: '2026-12-14T10:00:00Z',
+    end: '2026-12-14T10:15:00Z',
+  })
+  // Nothing to do at the minimum, or with a zero delta.
+  expect(resizeEntry(entry('2026-12-14T10:00:00Z', '2026-12-14T10:15:00Z'), -15, 'UTC')).toBeNull()
+  expect(resizeEntry(one, 0, 'UTC')).toBeNull()
+  // The day's closing midnight is an allowed end.
+  const late = entry('2026-12-14T23:30:00Z', '2026-12-14T23:45:00Z')
+  expect(resizeEntry(late, 60, 'UTC')).toEqual({
+    start: '2026-12-14T23:30:00Z',
+    end: '2026-12-15T00:00:00Z',
+  })
+  expect(resizeEntry(late, 120, 'UTC')).toEqual(resizeEntry(late, 60, 'UTC'))
+})
+
+test('the bottom strip of an entry resizes it, the rest moves it (#508)', () => {
+  const box = { top: 0, bottom: 100 }
+  expect(onResizeStrip(box, 99)).toBe(true)
+  expect(onResizeStrip(box, 100)).toBe(true)
+  expect(onResizeStrip(box, 95)).toBe(true)
+  expect(onResizeStrip(box, 94)).toBe(false)
+  expect(onResizeStrip(box, 10)).toBe(false)
+  // Below the entry is not part of it (an unstyled box is all zero).
+  expect(onResizeStrip(box, 101)).toBe(false)
+})
+
+test('shrinking an entry already below the minimum never lengthens it (#513 review)', () => {
+  const tiny = entry('2026-12-14T10:00:00Z', '2026-12-14T10:10:00Z')
+  expect(resizeEntry(tiny, -15, 'UTC')).toBeNull()
+  // Extending it still works, from its own length.
+  expect(resizeEntry(tiny, 15, 'UTC')).toEqual({
+    start: '2026-12-14T10:00:00Z',
+    end: '2026-12-14T10:25:00Z',
+  })
 })

@@ -345,3 +345,56 @@ export function duration(ms: number): string {
   if (!hours) return `${rest}m`
   return rest ? `${hours}h ${rest}m` : `${hours}h`
 }
+
+/** `ms` as the ISO instant the lane and Clockodo use. */
+const instant = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, 'Z')
+
+/** The shortest a Time entry can be resized to, in minutes: one snap step. */
+export const MIN_ENTRY_MINUTES = 15
+
+/** The bottom strip of a drawn entry that resizes it, in pixels: the same
+ * strip an Event card uses (#508). */
+export const RESIZE_STRIP = 6
+
+/** Whether a press at `y` on an entry's drawn box grabs its resize strip
+ * instead of moving it (#508). Inside the box only: a press below it is no
+ * part of the entry. */
+export const onResizeStrip = (box: { bottom: number }, y: number): boolean =>
+  y > box.bottom - RESIZE_STRIP && y <= box.bottom
+
+/** A Time entry moved by `minutes`, keeping its elapsed length. Null when
+ * the move would cross midnight: tca treats a multi-day entry as read-only,
+ * so a move never creates one (#508). */
+export function moveEntry(
+  entry: TimeEntryView,
+  minutes: number,
+  zone: string,
+): { start: string; end: string } | null {
+  const start = Date.parse(entry.start) + minutes * 60_000
+  const end = Date.parse(entry.end) + minutes * 60_000
+  // The day's closing midnight is an allowed end, as it is when resizing.
+  const day = wallClock(start, zone).day
+  if (end > Date.parse(zonedInstant(`${addDays(day, 1)}T00:00`, zone))) return null
+  return { start: instant(start), end: instant(end) }
+}
+
+/** A Time entry resized at its end by `minutes`, its start fixed. The end
+ * stops at the day's closing midnight, which is allowed, and the entry keeps
+ * at least `minimum` minutes; null when nothing changes (#508). */
+export function resizeEntry(
+  entry: TimeEntryView,
+  minutes: number,
+  zone: string,
+  minimum = MIN_ENTRY_MINUTES,
+): { start: string; end: string } | null {
+  const start = Date.parse(entry.start)
+  const was = Date.parse(entry.end)
+  const day = wallClock(start, zone).day
+  const dayEnd = Date.parse(zonedInstant(`${addDays(day, 1)}T00:00`, zone))
+  // The floor is never above the current end: a shrink of an entry already
+  // shorter than the minimum must not lengthen it.
+  const floor = Math.min(was, start + minimum * 60_000)
+  const end = Math.min(dayEnd, Math.max(floor, was + minutes * 60_000))
+  if (end === was) return null
+  return { start: entry.start, end: instant(end) }
+}
