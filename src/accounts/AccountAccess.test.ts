@@ -484,3 +484,51 @@ test('removing an Account leaves focus on the setup address, not the page', asyn
     expect(document.activeElement).toBe(field(/add calendar via email or server/i)),
   )
 })
+
+test('a failed Add Account that is not a wrong login puts focus on Add Account', async () => {
+  serve({
+    list_accounts: () => [],
+    preview_account_setup: () => ({ url: 'https://dav.example.org/', via: 'wellKnown' }),
+    add_account: () => {
+      throw { kind: 'network', message: 'the server went away' }
+    },
+  })
+  render(Accounts)
+  await fireEvent.input(field(/add calendar via email or server/i), {
+    target: { value: 'ada@example.org' },
+  })
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+  await fireEvent.input(await screen.findByLabelText(/app password/i), {
+    target: { value: 's3cret' },
+  })
+  const add = screen.getByRole('button', { name: /add account/i })
+  add.focus()
+  await fireEvent.click(add)
+  await screen.findByText('the server went away')
+  await vi.waitFor(() => expect(document.activeElement).toBe(add))
+})
+
+test('a refused Log in leaves focus where the user tabbed to meanwhile', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  serve({
+    list_accounts: () => [anAccount({ needsLogin: true })],
+    log_in_again: async () => {
+      await gate
+      throw { kind: 'needsLogin', message: 'wrong password' }
+    },
+  })
+  render(Accounts)
+  await fireEvent.input(await screen.findByLabelText(/new password for work/i), {
+    target: { value: 'nope' },
+  })
+  const logIn = screen.getByRole('button', { name: /log in/i })
+  logIn.focus()
+  await fireEvent.click(logIn)
+  const remove = screen.getByRole('button', { name: 'Remove Work' })
+  remove.focus()
+  release()
+  await screen.findByText('wrong password')
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(document.activeElement).toBe(remove)
+})
