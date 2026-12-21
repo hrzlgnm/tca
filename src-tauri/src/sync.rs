@@ -630,9 +630,10 @@ impl BackgroundSync {
             sync: self,
             source: Source::Account(account),
         };
-        let (reports, sync_error) = self.engine.sync_account_now_detailed_observed(
+        let (reports, sync_error) = self.engine.sync_account_at(
             store,
             &credentials,
+            jiff::Timestamp::now(),
             trigger.force_reconcile,
             &observer,
         );
@@ -668,7 +669,7 @@ impl BackgroundSync {
         match sync_error {
             None => self.announce(ids),
             Some(SyncError::Unauthorized) => {
-                // `sync_account` already marked the Account needs login.
+                // The sync already marked the Account needs login.
                 // But `log_in_again` may have succeeded with a new password
                 // while this run was in flight; clear the stale mark so the
                 // follow-up runs. (An authorized follow-up clears a stale
