@@ -15,17 +15,18 @@ use std::{
 };
 
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_specta::Event;
 use tca_core::{
-    contract::{self, ApiError, ErrorKind, ImportPreview, ImportReport, events},
+    contract::{self, ApiError, ErrorKind, ImportPreview, ImportReport},
     mutex::lock,
     store::CalendarId,
 };
 
-use crate::{calendar, sync::SharedSync};
+use crate::{bindings::events::IcsOpenedEvent, calendar, sync::SharedSync};
 
 /// A file the desktop asked tca to open, read eagerly so deleting it
 /// afterwards still imports.
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(specta::Type, Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenedIcs {
     pub name: String,
@@ -148,7 +149,10 @@ pub fn queue_paths(app: &AppHandle, paths: impl IntoIterator<Item = PathBuf>) ->
         }
     }
     if queued {
-        let _ = app.emit(events::ICS_OPENED, ());
+        // Not the typed emit: the single-instance callback can run before
+        // `mount_events`, and the registry's absence would panic. NAME is
+        // still the generated event's, so the name cannot drift.
+        let _ = app.emit(IcsOpenedEvent::NAME, ());
     }
     queued
 }

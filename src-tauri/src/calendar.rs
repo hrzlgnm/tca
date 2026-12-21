@@ -7,18 +7,22 @@
 
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
+use tauri::{AppHandle, State, async_runtime::spawn_blocking};
+use tauri_specta::Event;
 use tca_core::{
     contract::{
         self, ApiError, CalendarChanged, CalendarView, CategoryColorView, ErrorKind, EventFields,
         MutationResult, NewEvent, OccurrenceDetail, OccurrenceId, PendingChangeView, RangeQuery,
-        RangeView, Scope, SyncStatus, events,
+        RangeView, Scope, SyncStatus,
     },
     mutex::lock,
     store::{CalendarId, Store},
 };
 
-use crate::accounts::Accounts;
+use crate::{
+    accounts::Accounts,
+    bindings::events::{CalendarChangedEvent, PendingChangedEvent},
+};
 
 pub(crate) type Shared<'a> = State<'a, Arc<Accounts>>;
 
@@ -42,8 +46,8 @@ pub(crate) async fn with_store<T: Send + 'static>(
 /// Tells every view that a Calendar's Occurrences and the Pending changes
 /// moved. Emitting can only fail once the app is shutting down.
 pub(crate) fn announce(app: &AppHandle, calendar_ids: Vec<i64>) {
-    let _ = app.emit(events::CALENDAR_CHANGED, CalendarChanged { calendar_ids });
-    let _ = app.emit(events::PENDING_CHANGED, ());
+    let _ = CalendarChangedEvent(CalendarChanged { calendar_ids }).emit(app);
+    let _ = PendingChangedEvent.emit(app);
 }
 
 #[tauri::command]
@@ -107,12 +111,10 @@ pub async fn set_category_color(
     .await?;
     // A colour is a display preference: no Calendar changed, but every view
     // showing one re-pulls (an empty list says exactly that).
-    let _ = app.emit(
-        events::CALENDAR_CHANGED,
-        CalendarChanged {
-            calendar_ids: vec![],
-        },
-    );
+    let _ = CalendarChangedEvent(CalendarChanged {
+        calendar_ids: vec![],
+    })
+    .emit(&app);
     Ok(())
 }
 

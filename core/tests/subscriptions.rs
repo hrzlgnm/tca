@@ -20,7 +20,7 @@ use jiff::Timestamp;
 use serde_json::json;
 use tca_core::{
     contract::{self, ErrorKind, OccurrenceId, RangeQuery, Scope},
-    store::{CalendarId, FeedValidators, Store},
+    store::{CalendarId, FeedValidators, Store, SubscriptionKind},
     subscription::{SubscriptionError, Subscriptions},
 };
 
@@ -257,7 +257,7 @@ fn adding_a_feed_creates_a_read_only_calendar_without_an_account_and_lists_its_e
     assert!(view.read_only);
     assert_eq!(view.name, "Holidays");
     let subscription = view.subscription.unwrap();
-    assert_eq!(subscription.kind, "feed");
+    assert_eq!(subscription.kind, SubscriptionKind::Feed);
     assert_eq!(subscription.url, source.url("/holidays.ics"));
     assert!(subscription.last_refresh.is_some());
     assert_eq!(subscription.last_error, None);
@@ -753,7 +753,7 @@ fn a_public_caldav_collection_is_detected_pulled_and_never_written() {
     let view = listed(&store, added.calendar);
     assert_eq!(view.account_id, None);
     assert!(view.read_only);
-    assert_eq!(view.subscription.unwrap().kind, "caldav");
+    assert_eq!(view.subscription.unwrap().kind, SubscriptionKind::CalDav);
 
     // The first refresh pulls both.
     subscriptions

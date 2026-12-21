@@ -27,9 +27,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tauri::{AppHandle, Emitter, Manager, State, async_runtime::spawn_blocking};
+use tauri::{AppHandle, Manager, State, async_runtime::spawn_blocking};
+use tauri_specta::Event;
 use tca_core::{
-    contract::{SyncActivity, SyncOutcome, events},
+    contract::{SyncActivity, SyncOutcome},
     mutex::lock,
     store::{AccountId, CalendarId, Store},
     subscription::Subscriptions,
@@ -39,7 +40,11 @@ use tca_core::{
     },
 };
 
-use crate::{accounts::Accounts, calendar::announce};
+use crate::{
+    accounts::Accounts,
+    bindings::events::{SyncOutcomeEvent, SyncStatusChangedEvent},
+    calendar::announce,
+};
 
 /// How often every Account syncs while tca runs (ADR 0004).
 const PERIOD: Duration = Duration::from_secs(5 * 60);
@@ -716,7 +721,7 @@ impl BackgroundSync {
     fn emit_outcome(&self, accounts: Vec<AccountSyncReport>) {
         if accounts.iter().any(|account| !account.calendars.is_empty()) {
             let outcome = lock(&self.outcomes).push(accounts);
-            let _ = self.app.emit(events::SYNC_OUTCOME, outcome);
+            let _ = SyncOutcomeEvent(outcome).emit(&self.app);
         }
     }
 
@@ -738,7 +743,7 @@ impl BackgroundSync {
             let was_active = activity.active();
             change(&mut activity);
             let snapshot = activity.snapshot();
-            let _ = self.app.emit(events::SYNC_STATUS_CHANGED, snapshot);
+            let _ = SyncStatusChangedEvent(snapshot).emit(&self.app);
             was_active != activity.active()
         };
         // The tray update is outside that atomic read+emit, so serialise it

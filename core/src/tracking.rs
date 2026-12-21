@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// What to book on: the ids a Tracking mapping stores.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Choice {
     pub customer_id: i64,
@@ -38,7 +38,7 @@ pub struct Choice {
 
 /// One booking from the tracking dialog: a Time entry, with the Category
 /// whose Tracking mapping it keeps, if any.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Booking {
     /// The Category the choice is kept under as a Tracking mapping
@@ -63,7 +63,7 @@ fn utc_zone() -> String {
 /// One edit to a booked Time entry (#126): the entry's id and its new
 /// fields. Carries no Category — an edit never writes a Tracking
 /// mapping or the last-used choice.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EntryEdit {
     pub entry_id: i64,
@@ -80,7 +80,7 @@ pub struct EntryEdit {
 }
 
 /// [`book`]'s answer: the Time entry as Clockodo stored it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Booked {
     pub entry: TimeEntryView,
@@ -88,7 +88,7 @@ pub struct Booked {
 
 /// A stored Tracking mapping, with its names as of the booking that
 /// stored it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Suggestion {
     pub choice: Choice,
@@ -99,7 +99,7 @@ pub struct Suggestion {
 }
 
 /// Locally configured customer defaults and booking visibility.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomerBookingPreference {
     pub customer_id: i64,
@@ -1076,7 +1076,7 @@ fn delete_time_entry_locked(
 /// hour-based overtime reduction carries `count_hours` instead of a
 /// half day; a sick note travels only for the sick-day types. No
 /// approval status is ever sent — the tracker assigns it.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AbsenceBooking {
     /// Clockodo's fixed AbsenceType enum (1–15).

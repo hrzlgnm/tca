@@ -18,22 +18,22 @@ use tca_core::{
 use crate::{accounts::Accounts, calendar::announce, sync::BackgroundSync};
 
 /// What a URL turned out to be, shown before Subscribe.
-#[derive(Serialize)]
+#[derive(specta::Type, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionPreview {
     url: String,
     /// `feed` or `caldav`.
-    kind: &'static str,
+    kind: SubscriptionKind,
     name: String,
     /// A feed's Event count; `null` for a CalDAV collection.
     events: Option<u32>,
 }
 
-#[derive(Serialize)]
+#[derive(specta::Type, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionAdded {
     calendar_id: i64,
-    kind: &'static str,
+    kind: SubscriptionKind,
     name: String,
 }
 
@@ -63,7 +63,7 @@ pub async fn preview_subscription(
         let preview = b.subscriptions.preview(a.store()?, &url)?;
         Ok(SubscriptionPreview {
             url: preview.url,
-            kind: preview.kind.as_str(),
+            kind: preview.kind,
             name: preview.name,
             events: preview.events,
         })
@@ -90,7 +90,7 @@ pub async fn add_subscription(
         let pull = added.kind == SubscriptionKind::CalDav;
         let view = SubscriptionAdded {
             calendar_id: added.calendar.raw(),
-            kind: added.kind.as_str(),
+            kind: added.kind,
             name: added.name,
         };
         Ok((view, pull))
