@@ -8,13 +8,12 @@
   import AccountsLoading from './AccountsLoading.svelte'
   import KnownWords from './KnownWords.svelte'
   import CalendarRow from './accounts/CalendarRow.svelte'
+  import Categories from './accounts/Categories.svelte'
   import Subscriptions from './accounts/Subscriptions.svelte'
   import { createCalendars } from './accounts/calendars.svelte'
-  import { isPreset } from './accounts/colors'
   import './accounts/accounts.css'
   import {
     addAccount,
-    CALENDAR_COLORS,
     CoreEvent,
     apiError,
     getCategoryColors,
@@ -25,7 +24,6 @@
     onCoreEvent,
     previewAccountSetup,
     removeAccount,
-    setCategoryColor,
     type Account,
     type CategoryColorView,
     type ApiError,
@@ -66,6 +64,7 @@
   // A Known words import in the settings section below is work too: leaving
   // would hide its answer, so it counts like a running account operation.
   let knownWordsWorking = $state(false)
+  let categoriesWorking = $state(false)
   // Subscriptions run their own work, which counts like an account operation.
   let subscriptionsWorking = $state(false)
   $effect(() => {
@@ -74,6 +73,7 @@
       calendars.pending.working ||
       removing > 0 ||
       subscriptionsWorking ||
+      categoriesWorking ||
       Object.values(loggingIn).some(Boolean) ||
       knownWordsWorking
   })
@@ -224,68 +224,6 @@
       removing--
     }
   }
-
-  // Categories: the union of the ones on stored Events and the ones with a
-  // colour, so a coloured Category survives its last Event. Case aside,
-  // they are one Category; the first spelling shown wins.
-  const categoryNames = $derived.by(() => {
-    const names: string[] = []
-    for (const name of [...knownCategories, ...categoryColors.map((one) => one.name)]) {
-      if (!names.some((seen) => seen.toLowerCase() === name.toLowerCase())) names.push(name)
-    }
-    return names.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
-  })
-  const categoryColorOf = $derived(
-    new Map(categoryColors.map((one) => [one.name.toLowerCase(), one.color])),
-  )
-  let categoryPending = $state<ReadonlySet<string>>(new Set())
-  // A Category without a colour still needs a value for the native picker.
-  const NEUTRAL_COLOR = '#808080'
-  const pickCategoryColor = (category: string, color: string | null, input?: HTMLInputElement) => {
-    const key = category.toLowerCase()
-    const stored = categoryColorOf.get(key) ?? null
-    // A native picker keeps the value it was given: put the stored one back.
-    const reset = () => {
-      if (input) input.value = stored ?? NEUTRAL_COLOR
-    }
-    if (categoryPending.has(key)) {
-      reset()
-      return
-    }
-    if (stored === color) {
-      reset()
-      return
-    }
-    categoryPending = new Set(categoryPending).add(key)
-    // Optimistic: the pick shows at once, and a failed save puts the
-    // stored colour back (the refresh below has the last word either way).
-    const show = (value: string | null) => {
-      if (value === null) {
-        categoryColors = categoryColors.filter((one) => one.name.toLowerCase() !== key)
-        return
-      }
-      categoryColors = categoryColors.some((one) => one.name.toLowerCase() === key)
-        ? categoryColors.map((one) =>
-            one.name.toLowerCase() === key ? { ...one, color: value } : one,
-          )
-        : [...categoryColors, { name: category, color: value }]
-    }
-    show(color)
-    return run(async () => {
-      try {
-        await setCategoryColor(category, color)
-      } catch (err) {
-        show(stored)
-        reset()
-        throw err
-      } finally {
-        await refresh()
-        const pending = new Set(categoryPending)
-        pending.delete(key)
-        categoryPending = pending
-      }
-    })
-  }
 </script>
 
 <section class="accounts" class:compact aria-labelledby="accounts-title">
@@ -349,60 +287,12 @@
     bind:working={subscriptionsWorking}
   />
 
-  <section class="categories" aria-labelledby="categories-title">
-    <h2 id="categories-title">Categories</h2>
-    {#if categoryNames.length}
-      <ul>
-        {#each categoryNames as category (category.toLowerCase())}
-          {@const key = category.toLowerCase()}
-          <li class="category">
-            <span class="cname">{category}</span>
-            <div class="swatches" role="group" aria-label={`Colour of ${category}`}>
-              {#each CALENDAR_COLORS as swatch (swatch.hex)}
-                <button
-                  type="button"
-                  style="--swatch:{swatch.hex}"
-                  aria-label={`Use colour ${swatch.name} for ${category}`}
-                  title={swatch.name}
-                  aria-pressed={categoryColorOf.get(key) === swatch.hex}
-                  aria-disabled={categoryPending.has(key)}
-                  onclick={() => pickCategoryColor(category, swatch.hex)}
-                ></button>
-              {/each}
-              <input
-                type="color"
-                class="custom"
-                class:active={categoryColorOf.has(key) && !isPreset(categoryColorOf.get(key))}
-                aria-label={`Custom colour for ${category}`}
-                title="Custom colour"
-                value={categoryColorOf.get(key) ?? NEUTRAL_COLOR}
-                aria-current={categoryColorOf.has(key) && !isPreset(categoryColorOf.get(key))
-                  ? 'true'
-                  : undefined}
-                aria-disabled={categoryPending.has(key)}
-                onchange={(event) =>
-                  pickCategoryColor(category, event.currentTarget.value, event.currentTarget)}
-              />
-              <button
-                type="button"
-                class="none"
-                aria-label={`No colour for ${category}`}
-                aria-pressed={!categoryColorOf.has(key)}
-                aria-disabled={categoryPending.has(key)}
-                onclick={() => pickCategoryColor(category, null)}
-              >
-                None
-              </button>
-            </div>
-          </li>
-        {/each}
-      </ul>
-    {:else}
-      <p class="meta">
-        Categories on your Events, and any you give a colour here, are listed here.
-      </p>
-    {/if}
-  </section>
+  <Categories
+    known={knownCategories}
+    bind:colors={categoryColors}
+    {refresh}
+    bind:working={categoriesWorking}
+  />
 
   <KnownWords bind:working={knownWordsWorking} />
 
