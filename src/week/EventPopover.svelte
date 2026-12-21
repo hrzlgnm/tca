@@ -460,7 +460,10 @@
     error = message
     errorField = field
   }
-  const repeatError = $derived(errorField ?? saveError?.field ?? null)
+  // The field of whichever refusal is shown: a local error (even one that
+  // marks no field) hides the earlier core refusal's, so it never marks an
+  // unrelated control.
+  const repeatError = $derived(error ? errorField : (saveError?.field ?? null))
   let asking = $state<Saved | null>(null)
   /** What the weekday group reads out: its error and the untouched hint.
    * The refusal note is a live region of its own. */
