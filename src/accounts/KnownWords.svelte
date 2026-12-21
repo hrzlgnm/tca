@@ -132,13 +132,6 @@
 </section>
 
 <style>
-  .known-words {
-    margin-top: 1.5rem;
-  }
-  .known-words h2 {
-    margin: 0 0 0.5rem;
-    font-size: 1rem;
-  }
   .import {
     display: grid;
     gap: 0.5rem;
@@ -195,8 +188,5 @@
     outline: 2px solid var(--accent);
     outline-offset: 2px;
     border-radius: 4px;
-  }
-  .error {
-    color: var(--accent);
   }
 </style>
