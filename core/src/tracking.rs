@@ -897,11 +897,11 @@ fn update_time_entry_locked(
     // picker fetch must not send the old user's ids under the new
     // login (#126 review).
     let pickers = tracker.fresh_pickers(store)?;
-    if !connection.is_current(&lock(store))? {
-        return Err(ApiError::validation(
-            "Clockodo was reconnected while saving: pick the entry up again",
-        ));
-    }
+    connection.ensure_current(
+        &lock(store),
+        ErrorKind::Validation,
+        "Clockodo was reconnected while saving: pick the entry up again",
+    )?;
     // Moving work onto a non-working Absence is refused here, not only in
     // the dialog (#268); an entry already on that same Absence stays editable.
     // A text-only edit keeps the span, so the same-Absence exception covers
@@ -909,6 +909,13 @@ fn update_time_entry_locked(
     if current.since != since.as_second() || current.until != until.as_second() {
         guard_absence(tracker, store, since, until, &edit.zone, Some(&current))?;
     }
+    // The guard's own read can take a while: a login replaced meanwhile
+    // must not send the old mapping under the new one.
+    connection.ensure_current(
+        &lock(store),
+        ErrorKind::Validation,
+        "Clockodo was reconnected while saving: pick the entry up again",
+    )?;
     let mapping = match named(&edit.choice, &pickers) {
         Ok(mapping) => mapping,
         // If Clockodo has since archived the existing project or service,
@@ -1221,8 +1228,10 @@ pub fn book_absence(
     store: &Mutex<Store>,
     booking: &AbsenceBooking,
 ) -> Result<AbsenceView, ApiError> {
+    // Validation comes first: it neither needs a login nor the lock.
+    let valid = validated_absences(booking)?;
     let connection = require_connection(tracker, store)?;
-    connection.exclusively(|| book_absence_locked(tracker, store, booking, &connection))
+    connection.exclusively(|| book_absence_locked(tracker, store, booking, valid, &connection))
 }
 
 /// [`book_absence`], holding the tracker's exclusive lock.
@@ -1230,9 +1239,9 @@ fn book_absence_locked(
     tracker: &TimeTracker,
     store: &Mutex<Store>,
     booking: &AbsenceBooking,
+    valid: ValidAbsence,
     connection: &Connection<'_>,
 ) -> Result<AbsenceView, ApiError> {
-    let valid = validated_absences(booking)?;
     if !connection.is_current(&lock(store))? {
         return Err(ApiError::validation(
             "Clockodo was reconnected while booking; nothing was sent, try again",

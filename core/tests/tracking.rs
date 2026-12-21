@@ -1614,6 +1614,15 @@ fn invalid_absences_are_refused_before_any_tracker_call() {
         drained(&f).is_empty(),
         "a refused booking asks Clockodo nothing"
     );
+    // Validation comes before the login: disconnected, the same refusal
+    // is still a validation error, never NeedsLogin.
+    f.tracker.disconnect(&f.store).unwrap();
+    let invalid = AbsenceBooking {
+        end_date: Some("2026-12-20".into()),
+        ..absence_booking()
+    };
+    let err = tracking::book_absence(&f.tracker, &f.store, &invalid).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation, "{err:?}");
 }
 
 #[test]
