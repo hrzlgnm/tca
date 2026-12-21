@@ -163,7 +163,7 @@
   // Elements for deliberate focus moves: a late answer must not steal
   // focus from a field the user is editing, nor drop it to the page (#243).
   let trackElement = $state<HTMLElement>()
-  let descriptionInput = $state<HTMLInputElement>()
+  let descriptionInput = $state<HTMLTextAreaElement>()
 
   // The choice so far; `undefined` is not chosen yet.
   let customerId = $state<number | undefined>()
@@ -1075,12 +1075,15 @@
       billablePicked = true
       return
     }
-    const typing = (event.target as HTMLElement).tagName === 'INPUT'
+    const target = event.target as HTMLElement
+    // A textarea is a field being typed in: Enter starts a new line there,
+    // and Backspace edits the text.
+    const typing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
     // Enter on a focused button is that button's click (Delete, Close,
     // Change…), never a silent Book/Save underneath it (#126 review).
-    if (event.key === 'Enter' && (event.target as HTMLElement).tagName === 'BUTTON') return
+    if (event.key === 'Enter' && target.tagName === 'BUTTON') return
     if (confirmOnly) {
-      if (event.key === 'Enter') {
+      if (event.key === 'Enter' && target.tagName !== 'TEXTAREA') {
         event.preventDefault()
         void book()
       } else if (event.key === 'e' && !typing && pickers) {
@@ -1090,7 +1093,7 @@
       return
     }
     if (step === 'confirm') {
-      if (event.key === 'Enter' && (event.target as HTMLElement).tagName !== 'BUTTON') {
+      if (event.key === 'Enter' && target.tagName !== 'BUTTON' && target.tagName !== 'TEXTAREA') {
         event.preventDefault()
         void book()
       } else if (event.key === 'Backspace' && !typing && stepAt > 0) {
@@ -1163,14 +1166,14 @@
        button beside it, and a button inside a label would join its name. -->
   <div class="description">
     <label for="track-description">Description</label>
-    <input
+    <textarea
       id="track-description"
+      rows={3}
       bind:this={descriptionInput}
       bind:value={text}
       placeholder="What did you work on?"
       {@attach focusIfIdle}
-      {@attach spellcheck}
-    />
+      {@attach spellcheck}></textarea>
   </div>
 {/snippet}
 
@@ -1419,7 +1422,8 @@
     opacity: 0.5;
     cursor: default;
   }
-  input:not([type='checkbox']) {
+  input:not([type='checkbox']),
+  textarea {
     box-sizing: border-box;
     padding: 5px 8px;
     border-radius: 8px;
@@ -1474,7 +1478,7 @@
     font-size: 13px;
     font-weight: 600;
   }
-  .description input {
+  .description textarea {
     font-size: 14px;
   }
   .billable,

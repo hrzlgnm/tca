@@ -684,6 +684,18 @@ const ONE_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"co
 "time_since":"2026-12-14T09:00:00Z","time_until":"2026-12-14T09:45:00Z","duration":2700,
 "text":"Standup notes","time_insert":"2026-12-14T08:20:00Z"}]}"#;
 
+/// The edited entry as Clockodo returns it, echoing a multiline text (#510).
+const UPDATED_MULTILINE: &str = r#"{"entry":{"id":900,"customers_id":1,"projects_id":10,"services_id":5,
+"billable":0,"time_since":"2026-12-14T09:00:00Z","time_until":"2026-12-14T09:45:00Z",
+"duration":2700,"text":"First line\nSecond line","time_insert":"2026-12-14T08:20:00Z"}}"#;
+
+/// The entry as Clockodo holds it after the multiline booking (#510).
+const CURRENT_ENTRY_MULTILINE: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
+"entries":[{"id":900,"customers_name":"Acme","projects_name":"tca","services_name":"Meetings",
+"customers_id":1,"projects_id":10,"services_id":5,"billable":0,
+"time_since":"2026-12-14T08:00:00Z","time_until":"2026-12-14T08:15:00Z","duration":900,
+"text":"First line\nSecond line","time_insert":"2026-12-14T08:20:00Z"}]}"#;
+
 const CURRENT_ENTRY: &str = r#"{"paging":{"items_per_page":1000,"current_page":1,"count_pages":1,"count_items":1},
 "entries":[{"id":900,"customers_name":"Acme","projects_name":"tca","services_name":"Meetings",
 "customers_id":1,"projects_id":10,"services_id":5,"billable":0,
@@ -820,6 +832,57 @@ fn editing_a_time_entry_updates_only_its_fields() {
         tracking::last_used_choice(&f.store.lock().unwrap()).unwrap(),
         Some(standup_booking().choice)
     );
+}
+
+/// A multiline text keeps its lines end to end: only the edges are
+/// trimmed, on the way to Clockodo and back through the cache (#510).
+#[test]
+fn a_multiline_text_round_trips_through_booking_and_editing() {
+    let picker_lists: Vec<(&str, &str)> = PICKERS[..4].to_vec();
+    let f = fixture(
+        [
+            PICKERS.to_vec(),
+            vec![("200 OK", CREATED)],
+            picker_lists,
+            vec![
+                ("200 OK", CURRENT_ENTRY_MULTILINE),
+                ("200 OK", UPDATED_MULTILINE),
+            ],
+        ]
+        .concat(),
+    );
+
+    // Booking: the posted text has its inside lines and no edge whitespace.
+    let booking = Booking {
+        text: "  First line\nSecond line  \n".into(),
+        ..standup_booking()
+    };
+    tracking::book(&f.tracker, &f.store, &booking).unwrap();
+    for _ in 0..4 {
+        f.requests.recv().unwrap(); // the picker lists
+    }
+    f.requests.recv().unwrap(); // the span as it is
+    let (line, body) = line_and_body(&f.requests.recv().unwrap());
+    assert!(line.starts_with("POST /api/v2/entries "), "{line}");
+    assert_eq!(body["text"], "First line\nSecond line");
+
+    // Editing: the PUT carries the lines, and the cache returns them.
+    let mut edit = standup_edit();
+    edit.expected.text = Some("First line\nSecond line".into());
+    edit.text = "  First line\nSecond line  \n".into();
+    let edited = tracking::update_time_entry(&f.tracker, &f.store, &edit).unwrap();
+    let requests = f.requests.try_iter().collect::<Vec<_>>();
+    let put = requests.into_iter().find(|r| r.contains("PUT")).unwrap();
+    let (line, body) = line_and_body(&put);
+    assert!(line.starts_with("PUT /api/v2/entries/900"), "{line}");
+    assert_eq!(body["text"], "First line\nSecond line");
+    assert_eq!(
+        edited.entry.text.as_deref(),
+        Some("First line\nSecond line")
+    );
+
+    let range = json_of(contract::get_range(&f.store.lock().unwrap(), &week(f.cal)).unwrap());
+    assert_eq!(range["timeEntries"][0]["text"], "First line\nSecond line");
 }
 
 /// Clockodo wins if the entry changed after the lane loaded it: tca
