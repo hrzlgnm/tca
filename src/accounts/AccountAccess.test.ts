@@ -392,22 +392,50 @@ test('focus follows the setup form through Continue and Add Account', async () =
   await vi.waitFor(() => expect(document.activeElement).toBe(address))
 })
 
-test('a failed Continue leaves focus on Continue', async () => {
+test('a failed lookup puts focus on the field to fix: the address, or Advanced when it opens', async () => {
+  let tried: string[] = []
   serve({
     list_accounts: () => [],
     preview_account_setup: () => {
-      throw { kind: 'network', message: 'no server there', tried: [] }
+      throw { kind: 'network', message: 'no server there', tried }
+    },
+  })
+  render(Accounts)
+  const address = field(/add calendar via email or server/i)
+  await fireEvent.input(address, { target: { value: 'ada@example.org' } })
+  const proceed = screen.getByRole('button', { name: /continue/i })
+  proceed.focus()
+  await fireEvent.click(proceed)
+  await screen.findByRole('alert')
+  await vi.waitFor(() => expect(document.activeElement).toBe(address))
+
+  // Discovery tried URLs and opened Advanced: the server URL is what to fix.
+  tried = ['https://example.org/.well-known/caldav: 404']
+  proceed.focus()
+  await fireEvent.click(proceed)
+  await vi.waitFor(() => expect(document.activeElement).toBe(field(/advanced: server url/i)))
+})
+
+test('a failed Add Account puts focus on the app password', async () => {
+  serve({
+    list_accounts: () => [],
+    preview_account_setup: () => ({ url: 'https://dav.example.org/', via: 'wellKnown' }),
+    add_account: () => {
+      throw { kind: 'needsLogin', message: 'wrong password' }
     },
   })
   render(Accounts)
   await fireEvent.input(field(/add calendar via email or server/i), {
     target: { value: 'ada@example.org' },
   })
-  const proceed = screen.getByRole('button', { name: /continue/i })
-  proceed.focus()
-  await fireEvent.click(proceed)
-  await screen.findByRole('alert')
-  await vi.waitFor(() => expect(document.activeElement).toBe(proceed))
+  await fireEvent.click(screen.getByRole('button', { name: /continue/i }))
+  const password = await screen.findByLabelText(/app password/i)
+  await fireEvent.input(password, { target: { value: 'nope' } })
+  const add = screen.getByRole('button', { name: /add account/i })
+  add.focus()
+  await fireEvent.click(add)
+  await screen.findByText('wrong password')
+  await vi.waitFor(() => expect(document.activeElement).toBe(password))
 })
 
 test('focus stays in the row after Log in: on Remove once it worked, on the password when not', async () => {
