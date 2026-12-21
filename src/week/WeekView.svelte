@@ -255,6 +255,9 @@
   })
   let weekendAnnouncement = $state('')
   function setWeekend(shown: boolean) {
+    // Hiding can remove the focused button: keep the keyboard somewhere
+    // real, as a view switch does.
+    const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null
     weekendPreference = shown
     weekendRevealed = false
     // Hiding must not leave a card selected that no longer shows.
@@ -269,6 +272,7 @@
     if (!shown && focusedId !== null && focusedDay && isWeekendDay(weekRule, focusedDay))
       focusedId = null
     weekendAnnouncement = shown ? 'Weekend shown' : 'Weekend hidden'
+    void keepFocus(focused)
     try {
       localStorage.setItem(WEEKEND_KEY, String(shown))
     } catch {
@@ -1263,6 +1267,15 @@
     const clock = (wall: WallTime) => clockText(splitWall(wall).minutes / 60)
     const endDay = times.end.slice(0, 10) !== times.start.slice(0, 10) ? `${day(times.end)} ` : ''
     return `${day(times.start)} ${clock(times.start)}–${endDay}${clock(times.end)}`
+  }
+  /** A Time entry's span with its day, and the end day when it differs. */
+  function entryWhen(entry: TimeEntryView): string {
+    const start = wallAt(entry.start, zone)
+    const end = wallAt(entry.end, zone)
+    const day = (wall: WallTime) =>
+      date(wall.slice(0, 10), { weekday: 'short', day: 'numeric', month: 'short' })
+    const endDay = end.slice(0, 10) !== start.slice(0, 10) ? `${day(end)} ` : ''
+    return `${day(start)} ${start.slice(11, 16)}–${endDay}${end.slice(11, 16)}`
   }
 
   // A Series moves with Series editing (#37), All-day Events with #38.
@@ -4318,7 +4331,7 @@
                   disabled={projected}
                   onfocus={() => {
                     focusedId = entry?.id ?? null
-                    focusedDay = days[run.day] ?? null
+                    focusedDay = visibleDays[run.day] ?? null
                   }}
                   onblur={() => {
                     focusedId = null
@@ -4432,12 +4445,7 @@
         {focusedEntry.text ||
           [focusedEntry.customer, focusedEntry.project].filter(Boolean).join(' · ')}
       </b>
-      <span class="when">
-        {wallAt(focusedEntry.start, zone).slice(11, 16)}–{wallAt(focusedEntry.end, zone).slice(
-          11,
-          16,
-        )}
-      </span>
+      <span class="when">{entryWhen(focusedEntry)}</span>
       {#if reason}
         <span>read-only: {reason}</span><kbd>Enter</kbd> details
       {:else}

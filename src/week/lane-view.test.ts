@@ -1303,7 +1303,7 @@ test('a focused Time entry shows its keys in the status line (#508)', async () =
   run.focus()
   expect(await screen.findByText('Alt ←↑↓→')).toBeTruthy()
   expect(screen.getByText('Alt ⇧ ↑↓')).toBeTruthy()
-  expect(screen.getByText('08:00–09:00')).toBeTruthy()
+  expect(screen.getByText('Mon 14 Dec 08:00–09:00')).toBeTruthy()
 
   run.blur()
   await waitFor(() => expect(screen.queryByText('Alt ⇧ ↑↓')).toBeNull())
@@ -1322,10 +1322,10 @@ test('the status line follows a keyboard move (#516 review)', async () => {
 
   const run = await screen.findByRole('button', { name: /Acme · Website/ })
   run.focus()
-  expect(await screen.findByText('08:00–09:00')).toBeTruthy()
+  expect(await screen.findByText('Mon 14 Dec 08:00–09:00')).toBeTruthy()
   await fireEvent.keyDown(run, { key: 'ArrowDown', altKey: true })
   // Derived from the reloaded entries, not the object captured at focus.
-  expect(await screen.findByText('08:30–09:30')).toBeTruthy()
+  expect(await screen.findByText('Mon 14 Dec 08:30–09:30')).toBeTruthy()
 })
 
 test('switching views clears the entry status (#516 CodeRabbit)', async () => {
@@ -1355,6 +1355,8 @@ test('hiding the weekend clears the status of a focused weekend entry (#516 Code
   expect(await screen.findByText('Alt ⇧ ↑↓')).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'W', shiftKey: true })
   await waitFor(() => expect(screen.queryByText('Alt ⇧ ↑↓')).toBeNull())
+  // The removed button took the focus with it: it is handed back.
+  await waitFor(() => expect(document.activeElement?.closest('.viewswitch')).toBeTruthy())
 })
 
 test('hiding the weekend clears the status of a focused weekend part (#516 review)', async () => {
@@ -1371,6 +1373,8 @@ test('hiding the weekend clears the status of a focused weekend part (#516 revie
   const parts = await screen.findAllByRole('button', { name: /Acme · Website/ })
   parts.at(-1)!.focus() // Saturday's part, drawn after Friday's
   expect(await screen.findByText(/read-only/)).toBeTruthy()
+  // The status names the whole entry, both days.
+  expect(screen.getByText('Fri 18 Dec 23:00–Sat 19 Dec 01:00')).toBeTruthy()
   await fireEvent.keyDown(window, { key: 'W', shiftKey: true })
   await waitFor(() => expect(screen.queryByText(/read-only/)).toBeNull())
 })
