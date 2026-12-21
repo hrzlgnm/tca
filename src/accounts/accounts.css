@@ -12,7 +12,7 @@
 }
 /* Accounts' own list rows: a ListPicker menu drawn inside the screen
    keeps its options as it styles them. */
-:where(.accounts) li:not([role='option']) {
+:where(.accounts) li:where(:not([role='option'])) {
   border-bottom: 1px solid var(--line);
   padding: 0.5rem 0;
 }

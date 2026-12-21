@@ -58,8 +58,8 @@ export function createPending<K = never>(hooks: PendingHooks<K> = {}) {
       runs++
       error = null
       notice = ''
-      hooks.onStart?.()
       try {
+        hooks.onStart?.()
         await step()
         hooks.onSuccess?.()
       } catch (err) {
@@ -72,8 +72,8 @@ export function createPending<K = never>(hooks: PendingHooks<K> = {}) {
     async runFor(id: K, step: () => Promise<void>): Promise<void> {
       keyed.set(id, (keyed.get(id) ?? 0) + 1)
       failures.delete(id)
-      hooks.onStart?.(id)
       try {
+        hooks.onStart?.(id)
         await step()
         hooks.onSuccess?.(id)
       } catch (err) {

@@ -101,6 +101,18 @@ test('hooks hear a run start, and then its success or failure', async () => {
   expect(heard).toEqual(['start', 'success', 'start', 'failure nope'])
 })
 
+test('a throwing start hook still settles the run', async () => {
+  const pending = createPending<string>({
+    onStart: () => {
+      throw { kind: 'internal', message: 'hook' }
+    },
+  })
+  await pending.run(async () => {})
+  await pending.runFor('work', async () => {})
+  expect(pending.working).toBe(false)
+  expect(pending.error?.message).toBe('hook')
+})
+
 test('working covers a global run too', async () => {
   const pending = createPending()
   const one = gate()
