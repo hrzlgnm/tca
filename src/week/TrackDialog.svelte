@@ -5,8 +5,8 @@
      anchored at its card, or without one (#126): a manual Time entry,
      pre-filled from the most recent successful booking's choice (the
      last-used choice), never a Tracking mapping. Either way, with a
-     stored choice it opens as a one-line confirm: Enter books, e
-     changes. Without one, or on change, a
+     stored choice it opens as a one-line confirm: Enter books, c
+     changes the Customer and e edits the fields. Without one, or on change, a
      stepper walks customer → project → (subproject) → service with one
      search field; Backspace steps back and a chip jumps to its step. The
      last step edits start, end, text and billable (Alt B). When exactly one
@@ -863,9 +863,11 @@
   }
 
   /** Moves to the editable fields, the stepper's confirm step, and focuses
-   * the Description: the `e` key's whole job (#507). */
+   * the Description: the `e` key's whole job (#507). Only with a complete
+   * choice: the forward chips are disabled otherwise, and Book would be
+   * enabled but do nothing (#512 review). */
   function editFields() {
-    if (!pickers) return
+    if (!pickers || !choice) return
     jump(steps.length)
     focusConfirmField()
   }

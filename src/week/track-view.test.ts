@@ -1096,6 +1096,19 @@ test('c and e work with Caps Lock on (#512 review)', async () => {
   expect(await screen.findByRole('textbox', { name: 'Search customer' })).toBeTruthy()
 })
 
+test('e with an incomplete choice stays in the stepper (#512 review)', async () => {
+  serve({ tracker: ada, pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  await screen.findByRole('textbox', { name: 'Search customer' })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'e' })
+  // No choice yet: no fields step, and no enabled Book that would do nothing.
+  expect(screen.queryByRole('textbox', { name: 'Description' })).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'Search customer' })).toBeTruthy()
+})
+
 test('Change… keeps its name and is badged c (#507)', async () => {
   serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
   render(WeekView, { zone: 'UTC' })
