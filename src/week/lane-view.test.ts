@@ -1339,3 +1339,20 @@ test('switching views clears the entry status (#516 CodeRabbit)', async () => {
   await fireEvent.keyDown(window, { key: 'w' })
   await waitFor(() => expect(screen.queryByText('Alt ⇧ ↑↓')).toBeNull())
 })
+
+test('hiding the weekend clears the status of a focused weekend entry (#516 CodeRabbit)', async () => {
+  // Saturday December 19th, drawn by default.
+  const saturday = aTimeEntry({
+    id: 11,
+    start: '2026-12-19T08:00:00Z',
+    end: '2026-12-19T09:00:00Z',
+  })
+  serve({ tracker: ada, entries: [saturday] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  run.focus()
+  expect(await screen.findByText('Alt ⇧ ↑↓')).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'W', shiftKey: true })
+  await waitFor(() => expect(screen.queryByText('Alt ⇧ ↑↓')).toBeNull())
+})

@@ -264,6 +264,13 @@
       touchesDays(selected, days, zone).every((day) => isWeekendDay(weekRule, day))
     )
       select(null)
+    // Nor a focused entry whose run is no longer drawn: WebKit fires no
+    // blur when the button is removed (#516 CodeRabbit).
+    if (!shown && focusedId !== null) {
+      const focused = timeEntries.find((one) => one.id === focusedId)
+      if (focused && isWeekendDay(weekRule, splitWall(wallAt(focused.start, zone)).day))
+        focusedId = null
+    }
     weekendAnnouncement = shown ? 'Weekend shown' : 'Weekend hidden'
     try {
       localStorage.setItem(WEEKEND_KEY, String(shown))
