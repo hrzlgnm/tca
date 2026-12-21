@@ -73,6 +73,7 @@
   import TimeField from './TimeField.svelte'
   import { CLASS_LABEL, CLASS_SYMBOL, EVENT_CLASSES } from './event-class'
   import { spellcheck } from '../spell/spellcheck'
+  import type { ApiError, ErrorField } from '../api'
 
   let {
     anchor,
@@ -83,7 +84,7 @@
     calendars,
     categorySuggestions = [],
     categoryColors = new Map(),
-    saveError = '',
+    saveError = null,
     deletable,
     onsave,
     ondelete,
@@ -104,7 +105,7 @@
     /** Configured Category colours, keyed by lowercase name. */
     categoryColors?: Map<string, string>
     /** The core's refusal of the last save, shown in this popover. */
-    saveError?: string
+    saveError?: ApiError | null
     /** Whether the Occurrence may be deleted: its owner knows the Calendar. */
     deletable: boolean
     onsave: (saved: Saved) => void
@@ -450,17 +451,16 @@
     })
   })
   let error = $state<string | null>(null)
+  /** Which repeat control the shown refusal is about, when it names one. */
+  let errorField = $state<ErrorField | null>(null)
   const errorId = 'popover-error'
-  /** Which repeat control the shown error is about, when it is one. */
-  const repeatError = $derived.by(() => {
-    if (!error) return null
-    const text = error.toLowerCase()
-    if (text.includes('interval')) return 'interval'
-    if (text.includes('weekday')) return 'weekdays'
-    if (text.includes('times')) return 'count'
-    if (text.includes('repeat') || text.includes('end')) return 'until'
-    return null
-  })
+  /** Shows a refusal, and marks the control it is about: the field is set
+   * where the refusal is made, never read back out of its prose. */
+  function refuse(message: string | null, field: ErrorField | null = null) {
+    error = message
+    errorField = field
+  }
+  const repeatError = $derived(errorField ?? saveError?.field ?? null)
   let asking = $state<Saved | null>(null)
   /** What the weekday group reads out: its error and the untouched hint.
    * The refusal note is a live region of its own. */
@@ -756,21 +756,21 @@
 
   function fields(): Saved | null {
     if (isNew && !choices.some((calendar) => calendar.id === calendarId)) {
-      error = 'No writable Calendar is available'
+      refuse('No writable Calendar is available')
       return null
     }
     if (!title.trim()) {
-      error = 'Give it a title'
+      refuse('Give it a title')
       return null
     }
     if (allDay && (!day || !endDay || endDay < day)) {
-      error = 'The end date must be on or after the start date'
+      refuse('The end date must be on or after the start date')
       return null
     }
     // Enter saves without the form's own checks: an emptied field is
     // caught here, before it is read as a date.
     if (!allDay && (!day || !from || !to || !toDay)) {
-      error = 'Give it a day and times'
+      refuse('Give it a day and times')
       return null
     }
     // Only a time the user changed must land on the quarter-hour grid: an
@@ -782,7 +782,7 @@
         keptOrOnQuarterHour(to, draft.end.slice(11, 16))
       )
     ) {
-      error = 'Times must be in 15-minute steps'
+      refuse('Times must be in 15-minute steps')
       return null
     }
     const start = `${day}T${from}`
@@ -854,7 +854,7 @@
         typeof told.end === 'object' &&
         Date.parse(told.end.instantUtc) <= Date.parse(told.start.instantUtc)
       ) {
-        error = 'The end must be after the start'
+        refuse('The end must be after the start')
         return null
       }
     }
@@ -875,14 +875,14 @@
     // The repeat: a bad end keeps the popover open with a message.
     if (repeatFreq !== 'none' && repeatFreq !== 'custom') {
       if (!Number.isInteger(repeatInterval) || repeatInterval < 1 || repeatInterval > 99) {
-        error = 'The repeat interval is 1 to 99'
+        refuse('The repeat interval is 1 to 99', 'interval')
         return null
       }
       if (
         repeatEnd === 'count' &&
         (!Number.isInteger(repeatCount) || repeatCount < 1 || repeatCount > 999)
       ) {
-        error = 'A repeat ends after 1 to 999 times'
+        refuse('A repeat ends after 1 to 999 times', 'count')
         return null
       }
       if (repeatEnd === 'until') {
@@ -890,11 +890,11 @@
           /^\d{4}-\d{2}-\d{2}$/.test(repeatUntil) &&
           new Date(`${repeatUntil}T00:00:00Z`).toISOString().slice(0, 10) === repeatUntil
         if (!valid) {
-          error = 'The repeat needs an end date'
+          refuse('The repeat needs an end date', 'until')
           return null
         }
         if (repeatFrom && repeatUntil < repeatFrom) {
-          error = "The repeat can't end before it starts"
+          refuse("The repeat can't end before it starts", 'until')
           return null
         }
       }
@@ -921,7 +921,7 @@
         ? recurrence.rule.end.date
         : null
     if (until && scope === 'thisAndFollowing' && until < seriesStartDate) {
-      error = "The repeat can't end before it starts"
+      refuse("The repeat can't end before it starts", 'until')
       asking = null
       return
     }
@@ -942,7 +942,7 @@
       calendarId !== occurrence.id.calendarId &&
       !moveChoices.some((calendar) => calendar.id === calendarId)
     ) {
-      error = 'That Calendar is not available to move to'
+      refuse('That Calendar is not available to move to')
       return
     }
     const saved = fields()
@@ -1222,7 +1222,7 @@
         aria-label="Title"
         placeholder="Title"
         bind:value={title}
-        oninput={() => (error = null)}
+        oninput={() => refuse(null)}
         {@attach focusTitle}
         {@attach spellcheck}
       />
@@ -1549,7 +1549,7 @@
         bind:value={calendarId}
       />
       {#if error || saveError}<p id={errorId} class="error" role="alert">
-          {error || saveError}
+          {error || saveError?.message}
         </p>{/if}
       <div class="actions">
         {#if !isNew}

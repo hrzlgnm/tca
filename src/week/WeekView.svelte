@@ -52,6 +52,7 @@
     updateTimeEntry,
     updateEvent,
     type AbsenceView,
+    type ApiError,
     type CalendarView,
     type CategoryColorView,
     type EventFields,
@@ -1804,7 +1805,7 @@
   } | null>(null)
   let anchorOf = $state<Element | null>(null)
   // A core refusal of the last save, shown in the popover it kept open.
-  let saveError = $state<string | null>(null)
+  let saveError = $state<ApiError | null>(null)
   const cardElement = (occurrence: OccurrenceView | null) =>
     document.querySelector(`[data-key="${CSS.escape(occurrence ? key(occurrence) : 'ghost')}"]`)
 
@@ -2010,7 +2011,7 @@
       if (mine === opening) closePopover()
     } catch (err) {
       if (mine === opening) {
-        saveError = apiError(err).message
+        saveError = apiError(err)
       } else {
         fail(err)
       }
@@ -4368,7 +4369,7 @@
         calendars={writableCalendars}
         {categorySuggestions}
         categoryColors={categoryColorOf}
-        saveError={saveError ?? ''}
+        {saveError}
         deletable={editing.occurrence ? deletable(editing.occurrence) : false}
         onsave={saveEdit}
         ondelete={() => editing?.occurrence && remove(editing.occurrence)}
