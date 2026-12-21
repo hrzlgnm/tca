@@ -61,6 +61,10 @@ impl ReminderRuntime {
         lock(&self.identities).get(&id).cloned()
     }
 
+    fn forget(&self, id: i32) {
+        lock(&self.identities).remove(&id);
+    }
+
     /// Holds a summary about to show, so a tap as soon as it shows lists its
     /// Reminders. Evicts nothing: if it never shows, [`Self::forget_summary`]
     /// leaves the kept ones as they were.
@@ -191,6 +195,8 @@ fn show(
         if notification.summary {
             // Never shown: nothing can tap it, and none was shown.
             runtime.forget_summary(id);
+        } else {
+            runtime.forget(id);
         }
         planner.failed(store, id);
     }
