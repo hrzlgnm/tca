@@ -3,42 +3,19 @@
 
 //! Subscription commands (issue #366): preview, add, remove and refresh a
 //! public calendar followed by URL. No password or keyring is involved;
-//! errors use Account setup's closed `Failure` kinds and name the host,
-//! never the URL.
+//! errors use the contract's closed error union and name the host, never
+//! the URL.
 
 use std::sync::Arc;
 
 use serde::Serialize;
 use tauri::{AppHandle, State, async_runtime::spawn_blocking};
 use tca_core::{
+    contract::{ApiError, ErrorKind},
     store::{CalendarId, SubscriptionKind},
-    subscription::SubscriptionError,
 };
 
-use crate::{
-    accounts::{Accounts, Failure},
-    calendar::announce,
-    sync::BackgroundSync,
-};
-
-impl From<SubscriptionError> for Failure {
-    fn from(err: SubscriptionError) -> Self {
-        let kind = match &err {
-            SubscriptionError::InvalidUrl => "invalidUrl",
-            SubscriptionError::Insecure { .. } => "insecure",
-            SubscriptionError::CredentialsInUrl => "credentialsInUrl",
-            SubscriptionError::NeedsLogin { .. } => "needsLogin",
-            SubscriptionError::NotACalendar { .. } => "notACalendar",
-            SubscriptionError::NotOneCalendar { .. } => "notOneCalendar",
-            SubscriptionError::Message { .. } => "calendarMessage",
-            SubscriptionError::AlreadySubscribed => "alreadySubscribed",
-            SubscriptionError::Unreachable { .. } => "unreachable",
-            SubscriptionError::UnknownSubscription => "unknownSubscription",
-            SubscriptionError::Store(_) => "store",
-        };
-        Failure::new(kind, err.to_string())
-    }
-}
+use crate::{accounts::Accounts, calendar::announce, sync::BackgroundSync};
 
 /// What a URL turned out to be, shown before Subscribe.
 #[derive(Serialize)]
@@ -67,13 +44,13 @@ type SharedSync<'a> = State<'a, Arc<BackgroundSync>>;
 async fn blocking<T: Send + 'static>(
     accounts: &Shared<'_>,
     background: &SharedSync<'_>,
-    work: impl FnOnce(&Accounts, &BackgroundSync) -> Result<T, Failure> + Send + 'static,
-) -> Result<T, Failure> {
+    work: impl FnOnce(&Accounts, &BackgroundSync) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
     let accounts = Arc::clone(accounts);
     let background = Arc::clone(background);
     spawn_blocking(move || work(&accounts, &background))
         .await
-        .map_err(|err| Failure::new("internal", err.to_string()))?
+        .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?
 }
 
 #[tauri::command]
@@ -81,7 +58,7 @@ pub async fn preview_subscription(
     accounts: Shared<'_>,
     background: SharedSync<'_>,
     url: String,
-) -> Result<SubscriptionPreview, Failure> {
+) -> Result<SubscriptionPreview, ApiError> {
     blocking(&accounts, &background, move |a, b| {
         let preview = b.subscriptions.preview(a.store()?, &url)?;
         Ok(SubscriptionPreview {
@@ -104,7 +81,7 @@ pub async fn add_subscription(
     background: SharedSync<'_>,
     url: String,
     name: Option<String>,
-) -> Result<SubscriptionAdded, Failure> {
+) -> Result<SubscriptionAdded, ApiError> {
     let (added, pull) = blocking(&accounts, &background, move |a, b| {
         let added =
             b.subscriptions
@@ -134,7 +111,7 @@ pub async fn remove_subscription(
     accounts: Shared<'_>,
     background: SharedSync<'_>,
     calendar_id: i64,
-) -> Result<(), Failure> {
+) -> Result<(), ApiError> {
     blocking(&accounts, &background, move |a, b| {
         Ok(b.subscriptions
             .remove(a.store()?, CalendarId::from_raw(calendar_id))?)

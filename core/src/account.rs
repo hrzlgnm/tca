@@ -14,6 +14,7 @@ use reqwest::blocking::Client;
 use url::Url;
 
 use crate::{
+    contract::{ApiError, ErrorKind},
     dav::{self, DavError, Login},
     mutex::lock,
     store::{AccountId, NewAccount, Store, StoreError, StoredAccount},
@@ -104,6 +105,32 @@ impl fmt::Display for SetupError {
 }
 
 impl std::error::Error for SetupError {}
+
+/// The setup form's refusals in the contract's one vocabulary: the kind is
+/// what a consumer branches on, the message keeps the specific.
+impl From<SetupError> for ApiError {
+    fn from(err: SetupError) -> Self {
+        let message = err.to_string();
+        let kind = match err {
+            SetupError::InvalidAddress(_)
+            | SetupError::Insecure(_)
+            | SetupError::CredentialsInUrl
+            | SetupError::NoCalendars(_)
+            | SetupError::NoEmailAddress
+            | SetupError::AccountExists => ErrorKind::Validation,
+            SetupError::NeedsServerUrl { tried } => {
+                return ApiError::validation(message).with_tried(tried);
+            }
+            SetupError::WrongLogin => ErrorKind::NeedsLogin,
+            SetupError::UnknownAccount => ErrorKind::NotFound,
+            SetupError::Server(_) => ErrorKind::Network,
+            SetupError::NoKeyring | SetupError::Keyring(_) | SetupError::Store(_) => {
+                ErrorKind::Internal
+            }
+        };
+        ApiError::new(kind, message)
+    }
+}
 
 impl From<StoreError> for SetupError {
     fn from(err: StoreError) -> Self {
@@ -584,5 +611,27 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn setup_refusals_collapse_into_the_contract_kinds() {
+        let kind = |err| ApiError::from(err).kind;
+        assert_eq!(
+            kind(SetupError::InvalidAddress("x".into())),
+            ErrorKind::Validation
+        );
+        assert_eq!(kind(SetupError::WrongLogin), ErrorKind::NeedsLogin);
+        assert_eq!(kind(SetupError::UnknownAccount), ErrorKind::NotFound);
+        assert_eq!(kind(SetupError::Server("down".into())), ErrorKind::Network);
+        assert_eq!(kind(SetupError::NoKeyring), ErrorKind::Internal);
+        // Discovery's attempts ride along: their presence opens Advanced.
+        let found_none = ApiError::from(SetupError::NeedsServerUrl {
+            tried: vec!["https://dav.example.org/: 404".into()],
+        });
+        assert_eq!(found_none.kind, ErrorKind::Validation);
+        assert_eq!(
+            found_none.tried,
+            Some(vec!["https://dav.example.org/: 404".into()])
+        );
     }
 }
