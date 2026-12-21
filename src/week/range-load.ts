@@ -1,3 +1,6 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
 // The shown week's range load and the month preload behind it (#278).
 // Three generations keep their answers apart: a newer load overtakes an
 // older one, a login change discards whatever began under the previous
