@@ -79,7 +79,7 @@
   async function unsubscribe(calendar: CalendarView) {
     if (pending.running(calendar.id)) return
     const ok = window.confirm(
-      `Remove ${calendar.name}? Its Events go; booked Time entries stay in Clockodo.`,
+      `Remove ${calendar.name}? Its Events go; booked Time tracking stays in Clockodo.`,
     )
     if (!ok) return
     await pending.runFor(calendar.id, async () => {

@@ -800,7 +800,7 @@ test('only commands with a shortcut carry a badge', async () => {
 test('the palette names w for Next view, and w and W stay distinct', async () => {
   serve(() => [], { get_clockodo_status: () => ada })
   render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('button', { name: 'Time entries' })
+  await screen.findByRole('button', { name: 'Time tracking' })
 
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   expect(paletteBadge(/Next view/)).toBe('w')
@@ -810,17 +810,17 @@ test('the palette names w for Next view, and w and W stay distinct', async () =>
   const pressed = (name: string) =>
     screen.getByRole('button', { name }).getAttribute('aria-pressed')
   const columns = () => screen.getAllByRole('columnheader').length
-  expect(pressed('Calendar + Time entries')).toBe('true')
+  expect(pressed('Calendar + Time tracking')).toBe('true')
   expect(columns()).toBe(7)
 
   // Shift+W toggles the weekend, leaving the view alone.
   await fireEvent.keyDown(window, { key: 'W', shiftKey: true })
   await vi.waitFor(() => expect(columns()).toBe(5))
-  expect(pressed('Calendar + Time entries')).toBe('true')
+  expect(pressed('Calendar + Time tracking')).toBe('true')
 
   // w cycles the view, leaving the weekend alone.
   await fireEvent.keyDown(window, { key: 'w' })
-  await vi.waitFor(() => expect(pressed('Time entries')).toBe('true'))
+  await vi.waitFor(() => expect(pressed('Time tracking')).toBe('true'))
   expect(columns()).toBe(5)
 })
 
@@ -1542,7 +1542,7 @@ test('a syncing Calendar is described as syncing beside its legend entry', async
 test('refreshing Time entries marks the view switch segment', async () => {
   serve(() => [], { get_clockodo_status: () => ada })
   render(WeekView, { zone: 'UTC' })
-  const button = await screen.findByRole('button', { name: 'Time entries' })
+  const button = await screen.findByRole('button', { name: 'Time tracking' })
   const described = () =>
     document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent
   expect(described()).toBe('')
@@ -1555,7 +1555,7 @@ test('refreshing Time entries marks the view switch segment', async () => {
     completed: 0,
   })
 
-  await vi.waitFor(() => expect(described()).toBe('Refreshing Time entries'))
+  await vi.waitFor(() => expect(described()).toBe('Refreshing Time tracking'))
 })
 
 test('a calendarChanged event re-pulls the week', async () => {
