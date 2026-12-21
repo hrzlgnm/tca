@@ -1,14 +1,20 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-//! Replaying one Pending change onto the server: the five intent pushes
-//! (`create`, `edit`, `delete`, `move`, `split`) behind the single `push`
-//! entry. The exclusion layers around it stay in the caller: the
-//! per-Calendar turn, the durable push claim and the per-resource ordering.
+//! Pushing Pending changes onto the server: one `push` entry per change
+//! (claim, ownership check, replay, attempt, settlement) and the five
+//! intent replays (`create`, `edit`, `delete`, `move`, `split`) behind it.
+//!
+//! Three exclusion layers surround a push, all kept: the per-Calendar turn
+//! (`exclusive`, held by the caller), the durable push claim
+//! (`begin_push`/`InFlight`, owned here), and the per-resource ordering
+//! (`blocked` in the caller, which never lets a later intent pass an
+//! unresolved earlier one on the same href).
 
 use std::cell::Cell;
 use std::sync::Mutex;
 
+use jiff::Timestamp;
 use url::Url;
 
 use crate::{
@@ -17,19 +23,203 @@ use crate::{
     intent::{Intent, SplitPhase},
     mutex::lock,
     pending,
-    store::{CalendarId, PendingChange, Store, StoredCalendar},
+    store::{CalendarId, ChangeId, PendingChange, PushClaim, Store, StoredCalendar},
 };
 
 use super::{
-    Credentials, DeleteConfirmation, PutConfirmation, Resource, Sync, SyncError, calendar_url,
-    resource_url,
+    Credentials, DeleteConfirmation, PutConfirmation, Resource, Sync, SyncError, backoff,
+    calendar_exists, calendar_url, lock_unless_dormant, resource_url, revert_calendar,
 };
 
+/// A push's claim on one Pending change. Dropped once `settled` (its
+/// outcome recorded — an error after a write still records the attempt),
+/// it releases the claim so the next push can retry. Unsettled it stays
+/// claimed: a push that stops without recording anything, maybe after its
+/// write landed.
+struct InFlight<'a> {
+    store: &'a Mutex<Store>,
+    change: ChangeId,
+    settled: bool,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if self.settled {
+            // A failed clear leaves a leftover claim a later settled
+            // push clears; Drop cannot do more.
+            let _ = lock(self.store).end_push(self.change);
+        }
+    }
+}
+
 impl Sync {
+    /// Pushes one claimed change: takes the durable claim, checks the change
+    /// still belongs to a live Calendar, replays it, and records what the
+    /// attempt settled at. `now` dates the backoff a retry may earn.
+    ///
+    /// The three exclusion layers around it are named in the module docs;
+    /// this entry owns only the claim (and the [`InFlight`] guard that
+    /// releases it), never the per-Calendar turn or the per-resource
+    /// ordering.
+    pub(super) fn push(
+        &self,
+        store: &Mutex<Store>,
+        creds: &Credentials,
+        calendar: &StoredCalendar,
+        change: &PendingChange,
+        now: Timestamp,
+    ) -> Result<Outcome, SyncError> {
+        let revision = change.revision;
+        // Still backing off from an earlier failure: not tried this run,
+        // and nothing later on its resource may pass it.
+        if change.next_attempt_at.is_some_and(|next| next > now) {
+            return Ok(Outcome::at(OutcomeKind::BackingOff, revision));
+        }
+        match lock(store).begin_push(change.id)? {
+            PushClaim::Claimed => {}
+            // Removed since the push read it, or settled meanwhile by
+            // another push - as a Conflict, maybe: nothing later on its
+            // resource may pass it this run.
+            PushClaim::Gone => return Ok(Outcome::at(OutcomeKind::Gone, revision)),
+            // Another push is sending it: wait behind it, like one
+            // backing off.
+            PushClaim::Busy => return Ok(Outcome::at(OutcomeKind::Busy, revision)),
+        }
+        // Removed between the claim and the write: the cascade took the
+        // claimed row with it, and the change must not upload after its
+        // Account is gone.
+        match calendar_exists(store, creds.account, calendar.id) {
+            Ok(true) => {}
+            Ok(false) => {
+                lock(store).end_push(change.id)?;
+                return Ok(Outcome::at(OutcomeKind::Abandoned, revision));
+            }
+            Err(err) => {
+                let _ = lock(store).end_push(change.id);
+                return Err(err);
+            }
+        }
+        // Disabled meanwhile: this change and the rest are held until the
+        // Calendar is re-enabled (ADR 0010). A change whose push has begun
+        // finishes: stopping between its requests would leave the server
+        // half-written. Not an error: what landed is counted, and the other
+        // Calendars still push.
+        if let Err(err) = lock_unless_dormant(store, calendar.id) {
+            let _ = lock(store).end_push(change.id);
+            return match err {
+                SyncError::Dormant => Ok(Outcome::at(OutcomeKind::Held, revision)),
+                err => Err(err),
+            };
+        }
+        let mut claim = InFlight {
+            store,
+            change: change.id,
+            settled: false,
+        };
+        // Whether this push sent a write for the change: a 401 after one
+        // (on its read-back, say) proves nothing about whether it landed.
+        let wrote = Cell::new(false);
+        let outcome = match self.replay(store, creds, calendar, change, &wrote) {
+            Ok(outcome) => self.settle(store, change, outcome, now, &wrote)?,
+            Err(SyncError::Unauthorized) => {
+                let _ = lock(store).set_needs_login(creds.account, true);
+                claim.settled = if wrote.get() {
+                    // Refused after a write went out (on its read-back):
+                    // the write may have landed. Record the attempt
+                    // unconditionally, even if the intent was amended
+                    // mid-push (a revision-checked record would miss
+                    // then) - then release the claim so a later push can
+                    // retry. If recording fails the claim stays to
+                    // prevent discarding a possibly landed write.
+                    lock(store)
+                        .note_unconfirmed_attempt(change.id, None)
+                        .is_ok()
+                } else {
+                    // Refused before anything was written.
+                    true
+                };
+                return Err(SyncError::Unauthorized);
+            }
+            Err(err) => {
+                // The push stopped without a verdict, maybe after its write
+                // landed (a store failure saving the read-back, say).
+                // Record the attempt unconditionally, then release the
+                // claim for a retry - unless recording failed, when the
+                // claim stays.
+                claim.settled = lock(store)
+                    .note_unconfirmed_attempt(change.id, None)
+                    .is_ok();
+                return Err(err);
+            }
+        };
+        // A read-only Calendar reverts every Pending change of it; the
+        // claim is released only once that revert is recorded, so its
+        // failure leaves the claim in place for the retry.
+        let outcome = match outcome.kind {
+            OutcomeKind::ReadOnlyCalendar => Outcome::at(
+                OutcomeKind::Reverted(revert_calendar(store, calendar.id)?),
+                outcome.revision,
+            ),
+            kind => Outcome::at(kind, outcome.revision),
+        };
+        claim.settled = true;
+        Ok(outcome)
+    }
+
+    /// Records what one replayed attempt settled at: a Conflict is marked at
+    /// the outcome's own revision (never the current one), a retry earns its
+    /// backoff, and everything else the replay already settled.
+    fn settle(
+        &self,
+        store: &Mutex<Store>,
+        change: &PendingChange,
+        outcome: Outcome,
+        now: Timestamp,
+        wrote: &Cell<bool>,
+    ) -> Result<Outcome, SyncError> {
+        let revision = outcome.revision;
+        match outcome.kind {
+            OutcomeKind::Conflict(reason) => {
+                let marked = lock(store).mark_conflict_at_revision(change.id, revision, &reason)?;
+                let kind = if marked {
+                    OutcomeKind::Conflict(reason)
+                } else {
+                    // The change moved on (an amendment or another push
+                    // settled it): this outcome names a revision that is no
+                    // longer current, so it settles nothing.
+                    OutcomeKind::Superseded
+                };
+                Ok(Outcome::at(kind, revision))
+            }
+            kind @ (OutcomeKind::RetryLater | OutcomeKind::NoValidator) => {
+                if wrote.get() {
+                    // A write went out but no verdict came back (a 500
+                    // read-back, a missing validator): durable retry
+                    // bookkeeping, even if the intent was amended while
+                    // its write was in flight. The amendment reset the
+                    // attempt count, so the backoff comes from the row as
+                    // it stands now, not from the claimed revision's
+                    // snapshot (issue #226).
+                    let store = lock(store);
+                    let attempts = store.attempts(change.id)?.unwrap_or(change.attempts);
+                    let next = now.checked_add(backoff(attempts)).unwrap_or(Timestamp::MAX);
+                    store.note_unconfirmed_attempt(change.id, Some(next))?;
+                } else {
+                    let next = now
+                        .checked_add(backoff(change.attempts))
+                        .unwrap_or(Timestamp::MAX);
+                    lock(store).note_attempt_at_revision(change.id, revision, Some(next))?;
+                }
+                Ok(Outcome::at(kind, revision))
+            }
+            kind => Ok(Outcome::at(kind, revision)),
+        }
+    }
+
     /// Replays one intent onto the server's freshest copy. A 412 means
     /// fetch again and replay again (ADR 0005), a bounded number of times;
     /// a Conflict comes back only when the intent no longer applies.
-    pub(super) fn push(
+    fn replay(
         &self,
         store: &Mutex<Store>,
         creds: &Credentials,
@@ -170,7 +360,7 @@ impl Sync {
                     revision,
                 ))
             }
-            Err(err) => settle(err, revision),
+            Err(err) => settle_failure(err, revision),
         }
     }
 
@@ -425,7 +615,7 @@ impl Sync {
                         change.revision,
                     ));
                 }
-                Err(err) => return settle(err, change.revision),
+                Err(err) => return settle_failure(err, change.revision),
             }
         }
         Ok(Outcome::at(OutcomeKind::RetryLater, change.revision))
@@ -587,7 +777,7 @@ impl Sync {
                         bypass_cached = true;
                         continue;
                     }
-                    Err(err) => return settle(err, revision),
+                    Err(err) => return settle_failure(err, revision),
                 }
             }
             let row = lock(store).server_copy(target_calendar.id, target_href)?;
@@ -735,11 +925,11 @@ impl Sync {
                                     revision,
                                 ));
                             }
-                            Err(err) => return settle(err, revision),
+                            Err(err) => return settle_failure(err, revision),
                         }
                     }
                 },
-                Err(err) => return settle(err, revision),
+                Err(err) => return settle_failure(err, revision),
             };
             if phase == SplitPhase::None {
                 match persist(store, revision, SplitPhase::Attempted, base_etag)? {
@@ -826,7 +1016,7 @@ impl Sync {
                                 revision,
                             ));
                         }
-                        Err(err) => return settle(err, revision),
+                        Err(err) => return settle_failure(err, revision),
                     }
                 }
                 Err(err) => {
@@ -834,7 +1024,7 @@ impl Sync {
                     // Move's Conflict, never the source Calendar's
                     // read-only outcome (which would revert the
                     // source's unrelated queued work).
-                    let kind = settle(err, revision)?.kind;
+                    let kind = settle_failure(err, revision)?.kind;
                     let (kind, definitive) = match kind {
                         OutcomeKind::ReadOnlyCalendar => {
                             (OutcomeKind::Conflict(pending::READ_ONLY.into()), true)
@@ -919,7 +1109,7 @@ impl Sync {
                                     Ok(Outcome::at(OutcomeKind::Pushed, revision))
                                 }
                                 Ok(Some(_)) => Ok(Outcome::at(OutcomeKind::RetryLater, revision)),
-                                Err(err) => settle(err, revision),
+                                Err(err) => settle_failure(err, revision),
                             }
                         }
                         Ok(DeleteConfirmation::Confirmed) => {
@@ -932,7 +1122,7 @@ impl Sync {
                             lock(store).remove_change_at_revision(change.id, revision)?;
                             Ok(Outcome::at(OutcomeKind::Pushed, revision))
                         }
-                        Err(err) => settle(err, revision),
+                        Err(err) => settle_failure(err, revision),
                     }
                 }
                 Ok(None) => {
@@ -941,7 +1131,7 @@ impl Sync {
                     lock(store).remove_change_at_revision(change.id, revision)?;
                     Ok(Outcome::at(OutcomeKind::Pushed, revision))
                 }
-                Err(err) => settle(err, revision),
+                Err(err) => settle_failure(err, revision),
             },
         }
     }
@@ -1045,7 +1235,7 @@ impl Sync {
                 change,
                 change.revision,
             ),
-            Err(err) => settle(err, change.revision),
+            Err(err) => settle_failure(err, change.revision),
         }
     }
 
@@ -1108,9 +1298,9 @@ impl Sync {
                     let _ = lock(store)
                         .record_server_deletion_if_server(calendar.id, &change.target.href)?;
                     lock(store).remove_change_at_revision(change.id, current_revision)?;
-                    return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
+                    return Ok(Outcome::at(OutcomeKind::Pushed, current_revision));
                 }
-                Err(err) => return settle(err, change.revision),
+                Err(err) => return settle_failure(err, change.revision),
             };
             // A delete queued on an Invitation replays only onto one: a
             // copy that is no longer an Invitation, or one the user now
@@ -1181,23 +1371,23 @@ impl Sync {
                                 &change.target.href,
                             )?;
                             lock(store).remove_change_at_revision(change.id, current_revision)?;
-                            return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
+                            return Ok(Outcome::at(OutcomeKind::Pushed, current_revision));
                         }
                         Ok(Some(_)) => {
                             return Ok(Outcome::at(OutcomeKind::RetryLater, change.revision));
                         }
-                        Err(err) => return settle(err, change.revision),
+                        Err(err) => return settle_failure(err, change.revision),
                     }
                 }
                 Ok(DeleteConfirmation::Confirmed) => {
                     lock(store).record_server_deletion(calendar.id, &change.target.href)?;
                     lock(store).remove_change_at_revision(change.id, current_revision)?;
-                    return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
+                    return Ok(Outcome::at(OutcomeKind::Pushed, current_revision));
                 }
                 Err(SyncError::NotFound) => {
                     lock(store).record_server_deletion(calendar.id, &change.target.href)?;
                     lock(store).remove_change_at_revision(change.id, current_revision)?;
-                    return Ok(Outcome::at(OutcomeKind::Pushed, change.revision));
+                    return Ok(Outcome::at(OutcomeKind::Pushed, current_revision));
                 }
                 Err(SyncError::PreconditionFailed) => {
                     if force {
@@ -1208,7 +1398,7 @@ impl Sync {
                         change.revision,
                     ));
                 }
-                Err(err) => return settle(err, change.revision),
+                Err(err) => return settle_failure(err, change.revision),
             }
         }
         Ok(Outcome::at(OutcomeKind::RetryLater, change.revision))
@@ -1577,7 +1767,7 @@ impl Sync {
                             )?;
                         }
                         Ok(None) => return Ok(Outcome::at(OutcomeKind::RetryLater, revision)),
-                        Err(err) => return settle(err, revision),
+                        Err(err) => return settle_failure(err, revision),
                     }
                     truncate_done = true;
                     break;
@@ -1617,7 +1807,7 @@ impl Sync {
                     {
                         revision = new_rev;
                     }
-                    return settle(err, revision);
+                    return settle_failure(err, revision);
                 }
             }
         }
@@ -1675,7 +1865,10 @@ impl Sync {
                 )?;
                 lock(store)
                     .remove_change_at_revision(change.id, attempt_rev.unwrap_or(change.revision))?;
-                Ok(Outcome::at(OutcomeKind::Pushed, revision))
+                Ok(Outcome::at(
+                    OutcomeKind::Pushed,
+                    attempt_rev.unwrap_or(change.revision),
+                ))
             }
             Err(SyncError::AlreadyExists) => self.adopt_if_landed(
                 store,
@@ -1686,7 +1879,7 @@ impl Sync {
                 change,
                 attempt_rev.unwrap_or(change.revision),
             ),
-            Err(err) => settle(err, revision),
+            Err(err) => settle_failure(err, revision),
         }
     }
 }
@@ -1745,6 +1938,28 @@ pub(super) enum OutcomeKind {
     /// The server forbade the write: the Calendar is read-only, so every
     /// Pending change of it reverts to the server copy.
     ReadOnlyCalendar,
+    /// The read-only Calendar was reverted to the server copy: `reverted`
+    /// Pending changes in all, kept as the dismissible notice.
+    Reverted(u32),
+    /// The claim found nothing to send: the change was removed or settled
+    /// since the run read it. Nothing later on its resource may pass it.
+    Gone,
+    /// The change's Calendar was removed mid-run: the claim was released
+    /// and nothing was sent. Its Pending changes went with it, so nothing
+    /// is blocked either.
+    Abandoned,
+    /// Another push holds the change: wait behind it, like a backoff.
+    Busy,
+    /// Not tried yet: still backing off from an earlier failure. Nothing
+    /// later on its resource may pass it.
+    BackingOff,
+    /// The Calendar was disabled mid-run: this change and the rest are
+    /// held until it is re-enabled (ADR 0010).
+    Held,
+    /// The Conflict could not be marked at the revision the push produced
+    /// (the change moved on since): it settles nothing, but later intents
+    /// on its resource still wait behind it.
+    Superseded,
 }
 
 /// Maps a write's failure to what the push does with it. Fatal kinds
@@ -1771,7 +1986,7 @@ fn classify(err: SyncError) -> Result<OutcomeKind, SyncError> {
 }
 
 /// [`classify`], settled at the revision the failed push was working at.
-fn settle(err: SyncError, revision: u32) -> Result<Outcome, SyncError> {
+fn settle_failure(err: SyncError, revision: u32) -> Result<Outcome, SyncError> {
     Ok(Outcome::at(classify(err)?, revision))
 }
 
