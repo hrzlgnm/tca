@@ -2829,6 +2829,14 @@
     if (!choice) return openEntry({ ...entry, ...span }, 'update', grid ?? null, entry)
     const lock = lockFor(wallClock(span.start, zone).day)
     if (lock) return say(`Entries before ${lock} are locked by the edit lock`)
+    // The same Absence rule as a drop (#513 review): a move or resize never
+    // lands on a blocking Absence, except one the entry already overlaps.
+    const landsOn = blockingAbsence(absences, span.start, span.end, zone)
+    const alreadyOn = blockingAbsence(absences, entry.start, entry.end, zone)
+    if (landsOn && landsOn.id !== alreadyOn?.id)
+      return sayError(
+        `Cannot move work onto ${absenceSpanText(landsOn)}: ${absenceTypeLabel(landsOn.absenceType)}`,
+      )
     const id = entry.id
     if (!pendingExpected.has(id)) pendingExpected.set(id, timeEntrySnapshot(entry))
     dropping.add(id)
@@ -4326,7 +4334,9 @@
                         &nbsp;·&nbsp;<span role="img" aria-label="Billable">💶</span>{/if}
                     </span>
                   {/if}
-                  <span class="grip" aria-hidden="true"></span>
+                  {#if entry && !lock && !projected && !entryReason(entry)}
+                    <span class="grip" aria-hidden="true"></span>
+                  {/if}
                 </button>
               {/each}
             </div>

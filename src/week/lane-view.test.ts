@@ -15,6 +15,7 @@ import type {
 import {
   aCalendar,
   aDetail,
+  anAbsence,
   anOccurrence,
   aTimeEntry,
   fakeCore,
@@ -1271,4 +1272,20 @@ test('a day move keeps the wall clock across a DST change (#513 review)', async 
     start: '2026-03-30T08:00:00Z',
     end: '2026-03-30T09:00:00Z',
   })
+})
+
+test('a keyboard move onto a blocking Absence is refused and writes nothing (#513 review)', async () => {
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    absences: [anAbsence({ startDate: '2026-12-15', endDate: '2026-12-15' })],
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  run.focus()
+  await fireEvent.keyDown(run, { key: 'ArrowRight', altKey: true })
+
+  expect(await screen.findByText(/Cannot move work onto/)).toBeTruthy()
+  expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
 })
