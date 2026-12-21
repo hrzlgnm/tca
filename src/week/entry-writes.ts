@@ -1,3 +1,6 @@
+// Copyright 2026 hrzlgnm
+// SPDX-License-Identifier: MIT
+
 // The lane's Time entries and the writes Clockodo is still processing
 // (#221): a booking is drawn as a temporary entry under its operation's own
 // negative key, a deletion hides the entry. Both settle by identity, exactly
