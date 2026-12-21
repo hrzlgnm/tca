@@ -172,6 +172,17 @@ fn one_claim_never_yields_more_than_the_list_can_show() {
 }
 
 #[test]
+fn a_quote_inside_an_identifier_is_not_flagged() {
+    // `_` joins identifiers like a letter: `is` in `notes_is_missing` is not
+    // a word of its own.
+    let (endpoint, _, _server) = serve("{\"wrong\": \"is\", \"replacement\": \"was\"}");
+    assert_eq!(
+        spell::check(&spell::Config::new(endpoint, "m"), "notes_is_missing"),
+        Some(Vec::new())
+    );
+}
+
+#[test]
 fn spans_count_characters_not_bytes() {
     // "Grüße Weld": ü and ß are multi-byte, so byte offsets would miss.
     let (endpoint, _, _server) = serve("{\"wrong\": \"Weld\", \"replacement\": \"Welt\"}");

@@ -13,7 +13,7 @@
 //! quoted text is resolved against the submitted text here, so the spans the
 //! UI receives are exact whatever the model counted.
 
-use std::{sync::mpsc, thread, time::Duration};
+use std::{collections::HashSet, sync::mpsc, thread, time::Duration};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -166,6 +166,9 @@ fn flatten(value: Value) -> Vec<Value> {
 /// Keeps only claims that are structurally valid suggestions for `text`.
 fn validate(values: Vec<Value>, text: &str) -> Vec<SpellingSuggestion> {
     let characters: Vec<char> = text.chars().collect();
+    // A model repeats itself: expanding each distinct claim once is enough,
+    // and its duplicates would only be dropped as overlaps later.
+    let mut claims: HashSet<(String, String)> = HashSet::new();
     let mut found: Vec<SpellingSuggestion> = values
         .into_iter()
         .filter_map(|value| serde_json::from_value::<Raw>(value).ok())
@@ -174,6 +177,7 @@ fn validate(values: Vec<Value>, text: &str) -> Vec<SpellingSuggestion> {
         .filter(|raw| !raw.replacement.trim().is_empty())
         .filter(|raw| raw.replacement.chars().count() <= 100)
         .filter(|raw| !raw.replacement.chars().any(char::is_control))
+        .filter(|raw| claims.insert((raw.wrong.clone(), raw.replacement.clone())))
         .flat_map(|raw| {
             let replacement = raw.replacement;
             occurrences(&characters, &raw.wrong)
@@ -228,10 +232,11 @@ fn occurrences(characters: &[char], wrong: &str) -> Vec<(usize, usize)> {
 }
 
 /// Whether a character belongs to a word for the boundary check above: a
-/// letter or digit, or a combining mark, which `is_alphanumeric` does not
-/// cover, so a decomposed accent stays part of the word it modifies.
+/// letter or digit, a combining mark, which `is_alphanumeric` does not cover,
+/// so a decomposed accent stays part of the word it modifies, or `_`, which
+/// joins identifiers as a letter does.
 fn is_word(character: char) -> bool {
-    character.is_alphanumeric() || is_combining_mark(character)
+    character.is_alphanumeric() || character == '_' || is_combining_mark(character)
 }
 
 /// The Combining Diacritical Marks blocks, where decomposed accents live.
