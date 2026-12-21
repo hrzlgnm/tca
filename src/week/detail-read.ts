@@ -1,3 +1,4 @@
+import { createSubscribers } from './subscribers'
 import type { OccurrenceDetail, OccurrenceId } from '../api'
 
 /** Why the newest detail read failed, and whether it was the read an open
@@ -53,12 +54,14 @@ export function createDetailReader(deps: {
   let state: DetailSnapshot = { session: 0, id: null, detail: null, zone: null, failure: null }
   let reads = 0
   let applied = 0
-  let requests = 0
-  const listeners = new Set<(snapshot: DetailSnapshot) => void>()
+  /** Bumped by every open and reservation: a lookup a newer one overtook
+   * stops instead of replacing it. */
+  let openRequests = 0
+  const subscribers = createSubscribers<DetailSnapshot>()
 
   const change = (next: Partial<DetailSnapshot>) => {
     state = { ...state, ...next }
-    for (const listener of listeners) listener(state)
+    subscribers.notify(state)
   }
 
   async function read(zone: string, during: DetailFailure['during']) {
@@ -78,22 +81,19 @@ export function createDetailReader(deps: {
 
   return {
     open(id, zone) {
-      requests++
+      openRequests++
       change({ session: state.session + 1, id, detail: null, zone: null, failure: null })
       return read(zone, 'open')
     },
     refresh: (zone) => read(zone, 'refresh'),
     reserve() {
-      const mine = ++requests
-      return () => mine === requests
+      const mine = ++openRequests
+      return () => mine === openRequests
     },
     close() {
       change({ session: state.session + 1, id: null, detail: null, zone: null, failure: null })
     },
     snapshot: () => state,
-    onChange(listener) {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    },
+    onChange: subscribers.onChange,
   }
 }

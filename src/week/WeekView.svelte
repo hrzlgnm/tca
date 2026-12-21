@@ -1908,11 +1908,17 @@
     const current = editing
     if (!current?.occurrence) return
     if (failure) {
-      // A deleted Invitation takes its Reply with it, and closes quietly
-      // after a Reply's refresh. With no detail at all the popover would be
-      // empty, so a failure there closes and reports too. A transient error
+      // With no detail at all the popover would be empty: a failed open
+      // closes it and reports. After a Reply's refresh, a deleted
+      // Invitation takes its Reply with it and closes quietly; a failure
+      // there with no detail closes and reports too. A transient error
       // keeps the detail already shown.
-      if (failure.during === 'refresh' && apiError(failure.error).kind === 'notFound') {
+      if (failure.during === 'open') {
+        if (current.detail === null) {
+          editing = null
+          fail(failure.error)
+        }
+      } else if (apiError(failure.error).kind === 'notFound') {
         closePopover()
       } else if (current.detail === null) {
         closePopover()
@@ -1958,9 +1964,8 @@
     }
     anchorOf = cardElement(occurrence)
     saveError = null
-    const reading = detailReader.open(occurrence.id, zone)
     editing = { occurrence, detail: null, draft }
-    return reading
+    return detailReader.open(occurrence.id, zone)
   }
 
   /** Why no new Event can be made: nothing shown is writable, nothing is
@@ -3432,7 +3437,7 @@
     )
     if (!target) {
       try {
-        target = (await getOccurrence(id)).occurrence
+        target = (await getOccurrence(id, zone)).occurrence
       } catch {
         return
       }
