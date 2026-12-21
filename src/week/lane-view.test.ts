@@ -1378,3 +1378,17 @@ test('hiding the weekend clears the status of a focused weekend part (#516 revie
   await fireEvent.keyDown(window, { key: 'W', shiftKey: true })
   await waitFor(() => expect(screen.queryByText(/read-only/)).toBeNull())
 })
+
+test('closing a Time entry editor gives the keyboard back to the entry', async () => {
+  serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  await fireEvent.click(run)
+  await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  // A click selected it (WebKit does not focus buttons) and closing the
+  // editor hands the keyboard back.
+  await waitFor(() => expect(document.activeElement?.getAttribute('data-key')).toBe('lane:1'))
+})

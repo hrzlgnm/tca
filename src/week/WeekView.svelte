@@ -1787,7 +1787,22 @@
     tracking = null
     choiceCache.invalidate()
     say(bookedText(result.entry, 'Updated'))
-    reload()
+    void reload().then(() => focusEntry(result.entry.id))
+  }
+
+  /** Hands the keyboard back to an entry's run button, once drawn. */
+  const focusEntry = (id: number) =>
+    tick().then(() =>
+      document.querySelector<HTMLElement>(`[data-key="${LANE_PREFIX}${id}"]`)?.focus(),
+    )
+
+  /** Closes the entry editor: the entry that opened it takes the focus
+   * back, so the keyboard keeps working on it (WebKit does not focus a
+   * button on click). */
+  function closeTracking() {
+    const target = tracking?.target
+    tracking = null
+    if (target?.kind === 'entry') void focusEntry(target.entry.id)
   }
 
   /** Hides an entry at once while Clockodo deletes it (#221). */
@@ -4358,6 +4373,9 @@
                       suppressLaneClick = false
                       return
                     }
+                    // A click selects the entry: WebKit does not focus a
+                    // button on click, and the keyboard gestures need it.
+                    event.currentTarget.focus()
                     if (entry) openEntry(entry, 'update', event.currentTarget)
                   }}
                 >
@@ -4595,7 +4613,7 @@
         ondeleting={deleting}
         ondeleted={deleted}
         onfailed={pendingFailed}
-        onclose={() => (tracking = null)}
+        onclose={closeTracking}
       />
     {/key}
   {/if}
