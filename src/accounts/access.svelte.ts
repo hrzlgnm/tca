@@ -92,6 +92,9 @@ export function createAccountAccess(refresh: () => Promise<void>) {
       })
     },
     remove(account: Account) {
+      // One run per Account: a second removal, or one during a re-login,
+      // would race it for the row.
+      if (pending.running(account.id)) return
       if (account.unsyncedChanges > 0) {
         const ok = window.confirm(
           `${account.unsyncedChanges} changes in ${account.emailAddress} are not synced yet and will be lost. Remove it anyway?`,
