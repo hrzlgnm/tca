@@ -118,7 +118,7 @@
   cursor: not-allowed;
 }
 /* None is a word, not a dot: the same 24px height, its own width. */
-:where(.accounts) .swatches button.none {
+:where(.accounts) .swatches button.none[type='button'] {
   flex: 0 0 auto;
   width: auto;
   padding: 0 8px;
