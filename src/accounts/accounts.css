@@ -104,6 +104,13 @@
   opacity: 0.5;
   cursor: default;
 }
+/* A row action whose run is in flight: it stays focusable but looks
+   unavailable, like the setup screen's disabled buttons (0.75 keeps it
+   AA, ADR 0014). `.row` outranks the setup screen's `.config button`. */
+:where(.accounts) .row button[aria-disabled='true'] {
+  opacity: 0.75;
+  cursor: not-allowed;
+}
 /* None is a word, not a dot: the same 24px height, its own width. */
 :where(.accounts) .swatches button.none {
   flex: 0 0 auto;
