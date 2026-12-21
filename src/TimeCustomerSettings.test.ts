@@ -1,11 +1,13 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
-import { emit } from '@tauri-apps/api/event'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, expect, test } from 'vitest'
+import { fakeCore, type FakeCore } from './testing/fake-core'
 import TimeCustomerSettings from './TimeCustomerSettings.svelte'
+
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
 
 const acmeColor = {
   customerId: 1,
@@ -45,52 +47,45 @@ const pickersFor = (customerId: number, customer: string) => ({
 afterEach(async () => {
   cleanup()
   await new Promise((resolve) => setTimeout(resolve))
-  clearMocks()
+  core?.close()
+  core = undefined
 })
 
 test('settings show current names, stale saved values and an accessible hide-from-picker control', async () => {
-  const calls: [string, Record<string, unknown>][] = []
   let hiddenFromPickerState = true
-  mockIPC(
-    (cmd, args) => {
-      calls.push([cmd, args as Record<string, unknown>])
-      switch (cmd) {
-        case 'get_customer_booking_preferences':
-          return [
-            {
-              customerId: 1,
-              customer: 'Old Acme name',
-              projectDefaultSet: true,
-              projectId: 10,
-              project: 'Old project name',
-              serviceId: 99,
-              service: 'Archived service',
-              hiddenFromPicker: hiddenFromPickerState,
-            },
-          ]
-        case 'get_clockodo_pickers':
-          return {
-            customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
-            projects: [
-              {
-                id: 10,
-                customerId: 1,
-                name: 'Website',
-                billableDefault: true,
-                serviceAssignments: [],
-              },
-            ],
-            subprojects: [],
-            services: [{ id: 5, name: 'Meetings' }],
-          }
-        case 'set_customer_hidden_from_picker':
-          hiddenFromPickerState = (args as { hiddenFromPicker: boolean }).hiddenFromPicker
-          return null
-      }
-      throw new Error(`unexpected command ${cmd}`)
+  core = fakeCore({
+    get_customer_booking_preferences: () => [
+      {
+        customerId: 1,
+        customer: 'Old Acme name',
+        projectDefaultSet: true,
+        projectId: 10,
+        project: 'Old project name',
+        serviceId: 99,
+        service: 'Archived service',
+        hiddenFromPicker: hiddenFromPickerState,
+      },
+    ],
+    get_clockodo_pickers: {
+      customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+      projects: [
+        {
+          id: 10,
+          customerId: 1,
+          name: 'Website',
+          billableDefault: true,
+          serviceAssignments: [],
+        },
+      ],
+      subprojects: [],
+      services: [{ id: 5, name: 'Meetings' }],
     },
-    { shouldMockEvents: true },
-  )
+    set_customer_hidden_from_picker: (args: Record<string, unknown>) => {
+      hiddenFromPickerState = (args as { hiddenFromPicker: boolean }).hiddenFromPicker
+      return null
+    },
+  })
+  const calls = core.calls()
 
   render(TimeCustomerSettings, colorProps)
   expect(await screen.findByText('Acme')).toBeTruthy()
@@ -119,35 +114,28 @@ test('settings show current names, stale saved values and an accessible hide-fro
 })
 
 test('stale defaults can be cleared when current Clockodo picker data is unavailable', async () => {
-  const calls: string[] = []
   let projectDefaultSet = true
-  mockIPC(
-    (cmd) => {
-      calls.push(cmd)
-      switch (cmd) {
-        case 'get_customer_booking_preferences':
-          return [
-            {
-              customerId: 7,
-              customer: 'Former customer',
-              projectDefaultSet,
-              projectId: projectDefaultSet ? 88 : null,
-              project: projectDefaultSet ? 'Archived project' : null,
-              serviceId: null,
-              service: null,
-              hiddenFromPicker: false,
-            },
-          ]
-        case 'get_clockodo_pickers':
-          throw { kind: 'network', message: 'Clockodo is offline' }
-        case 'clear_customer_booking_project_default':
-          projectDefaultSet = false
-          return null
-      }
-      throw new Error(`unexpected command ${cmd}`)
+  core = fakeCore({
+    get_customer_booking_preferences: () => [
+      {
+        customerId: 7,
+        customer: 'Former customer',
+        projectDefaultSet,
+        projectId: projectDefaultSet ? 88 : null,
+        project: projectDefaultSet ? 'Archived project' : null,
+        serviceId: null,
+        service: null,
+        hiddenFromPicker: false,
+      },
+    ],
+    get_clockodo_pickers: () => {
+      throw { kind: 'network', message: 'Clockodo is offline' }
     },
-    { shouldMockEvents: true },
-  )
+    clear_customer_booking_project_default: () => {
+      projectDefaultSet = false
+      return null
+    },
+  })
 
   render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
   expect(await screen.findByText(/Clockodo is offline/)).toBeTruthy()
@@ -158,40 +146,34 @@ test('stale defaults can be cleared when current Clockodo picker data is unavail
   await waitFor(() => expect(clear.disabled).toBe(false))
   await fireEvent.click(clear)
 
-  await waitFor(() => expect(calls).toContain('clear_customer_booking_project_default'))
+  await waitFor(() =>
+    expect(core!.calls().map(([cmd]) => cmd)).toContain('clear_customer_booking_project_default'),
+  )
 })
 
 test('customers missing from the current bookable list are not customizable', async () => {
-  mockIPC(
-    (cmd) => {
-      switch (cmd) {
-        case 'get_customer_booking_preferences':
-          return [
-            {
-              customerId: 7,
-              customer: 'Former customer',
-              projectDefaultSet: true,
-              projectId: 88,
-              project: 'Old project',
-              serviceId: null,
-              service: null,
-              hiddenFromPicker: false,
-            },
-          ]
-        case 'get_clockodo_pickers':
-          return {
-            customers: [
-              { id: 8, name: 'Current customer', billableDefault: true, serviceAssignments: [] },
-            ],
-            projects: [],
-            subprojects: [],
-            services: [],
-          }
-      }
-      throw new Error(`unexpected command ${cmd}`)
+  core = fakeCore({
+    get_customer_booking_preferences: [
+      {
+        customerId: 7,
+        customer: 'Former customer',
+        projectDefaultSet: true,
+        projectId: 88,
+        project: 'Old project',
+        serviceId: null,
+        service: null,
+        hiddenFromPicker: false,
+      },
+    ],
+    get_clockodo_pickers: {
+      customers: [
+        { id: 8, name: 'Current customer', billableDefault: true, serviceAssignments: [] },
+      ],
+      projects: [],
+      subprojects: [],
+      services: [],
     },
-    { shouldMockEvents: true },
-  )
+  })
 
   render(TimeCustomerSettings, {
     ...colorProps,
@@ -216,56 +198,50 @@ test('customers missing from the current bookable list are not customizable', as
 })
 
 test('rejected preference changes restore their controls', async () => {
-  mockIPC(
-    (cmd) => {
-      switch (cmd) {
-        case 'get_customer_booking_preferences':
-          return [
-            {
-              customerId: 1,
-              customer: 'Acme',
-              projectDefaultSet: true,
-              projectId: 10,
-              project: 'Website',
-              serviceId: 5,
-              service: 'Meetings',
-              hiddenFromPicker: false,
-            },
-          ]
-        case 'get_clockodo_pickers':
-          return {
-            customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
-            projects: [
-              {
-                id: 10,
-                customerId: 1,
-                name: 'Website',
-                billableDefault: true,
-                serviceAssignments: [],
-              },
-              {
-                id: 11,
-                customerId: 1,
-                name: 'Support',
-                billableDefault: true,
-                serviceAssignments: [],
-              },
-            ],
-            subprojects: [],
-            services: [
-              { id: 5, name: 'Meetings' },
-              { id: 6, name: 'Development' },
-            ],
-          }
-        case 'set_customer_booking_project_default':
-        case 'set_customer_booking_service_default':
-        case 'set_customer_hidden_from_picker':
-          throw { kind: 'validation', message: 'Preference rejected' }
-      }
-      throw new Error(`unexpected command ${cmd}`)
+  const rejected = () => {
+    throw { kind: 'validation', message: 'Preference rejected' }
+  }
+  core = fakeCore({
+    get_customer_booking_preferences: [
+      {
+        customerId: 1,
+        customer: 'Acme',
+        projectDefaultSet: true,
+        projectId: 10,
+        project: 'Website',
+        serviceId: 5,
+        service: 'Meetings',
+        hiddenFromPicker: false,
+      },
+    ],
+    get_clockodo_pickers: {
+      customers: [{ id: 1, name: 'Acme', billableDefault: true, serviceAssignments: [] }],
+      projects: [
+        {
+          id: 10,
+          customerId: 1,
+          name: 'Website',
+          billableDefault: true,
+          serviceAssignments: [],
+        },
+        {
+          id: 11,
+          customerId: 1,
+          name: 'Support',
+          billableDefault: true,
+          serviceAssignments: [],
+        },
+      ],
+      subprojects: [],
+      services: [
+        { id: 5, name: 'Meetings' },
+        { id: 6, name: 'Development' },
+      ],
     },
-    { shouldMockEvents: true },
-  )
+    set_customer_booking_project_default: rejected,
+    set_customer_booking_service_default: rejected,
+    set_customer_hidden_from_picker: rejected,
+  })
 
   render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
 
@@ -292,28 +268,21 @@ test('rejected preference changes restore their controls', async () => {
 })
 
 test('saved booking preferences show before the Clockodo pickers arrive', async () => {
-  const calls: string[] = []
   let resolvePreferences!: (value: unknown) => void
   let resolvePickers!: (value: unknown) => void
   const pendingPreferences = new Promise((resolve) => (resolvePreferences = resolve))
   const pendingPickers = new Promise((resolve) => (resolvePickers = resolve))
-  mockIPC(
-    (cmd) => {
-      calls.push(cmd)
-      switch (cmd) {
-        case 'get_customer_booking_preferences':
-          return pendingPreferences
-        case 'get_clockodo_pickers':
-          return pendingPickers
-      }
-      throw new Error(`unexpected command ${cmd}`)
-    },
-    { shouldMockEvents: true },
-  )
+  core = fakeCore({
+    get_customer_booking_preferences: () => pendingPreferences,
+    get_clockodo_pickers: () => pendingPickers,
+  })
 
   render(TimeCustomerSettings, { ...colorProps, customerColors: [acmeColor] })
   await waitFor(() =>
-    expect(calls).toEqual(['get_customer_booking_preferences', 'get_clockodo_pickers']),
+    expect(core!.calls().map(([cmd]) => cmd)).toEqual([
+      'get_customer_booking_preferences',
+      'get_clockodo_pickers',
+    ]),
   )
   expect(screen.getByRole('status').textContent).toContain('Loading customer choices')
 
@@ -377,18 +346,10 @@ test('the pending picker status does not stack on another loading status', async
   let resolvePickers!: (value: unknown) => void
   const pendingPreferences = new Promise((resolve) => (resolvePreferences = resolve))
   const pendingPickers = new Promise((resolve) => (resolvePickers = resolve))
-  mockIPC(
-    (cmd) => {
-      switch (cmd) {
-        case 'get_customer_booking_preferences':
-          return pendingPreferences
-        case 'get_clockodo_pickers':
-          return pendingPickers
-      }
-      throw new Error(`unexpected command ${cmd}`)
-    },
-    { shouldMockEvents: true },
-  )
+  core = fakeCore({
+    get_customer_booking_preferences: () => pendingPreferences,
+    get_clockodo_pickers: () => pendingPickers,
+  })
 
   render(TimeCustomerSettings, { ...colorProps, colorsLoading: true, customerColors: [] })
   resolvePreferences([])
@@ -398,25 +359,19 @@ test('the pending picker status does not stack on another loading status', async
 })
 
 test('a failed preference read does not prevent the Clockodo customer list from showing', async () => {
-  mockIPC(
-    (cmd) => {
-      switch (cmd) {
-        case 'get_customer_booking_preferences':
-          throw { kind: 'internal', message: 'Local store unavailable' }
-        case 'get_clockodo_pickers':
-          return {
-            customers: [
-              { id: 8, name: 'Current customer', billableDefault: true, serviceAssignments: [] },
-            ],
-            projects: [],
-            subprojects: [],
-            services: [],
-          }
-      }
-      throw new Error(`unexpected command ${cmd}`)
+  core = fakeCore({
+    get_customer_booking_preferences: () => {
+      throw { kind: 'internal', message: 'Local store unavailable' }
     },
-    { shouldMockEvents: true },
-  )
+    get_clockodo_pickers: {
+      customers: [
+        { id: 8, name: 'Current customer', billableDefault: true, serviceAssignments: [] },
+      ],
+      projects: [],
+      subprojects: [],
+      services: [],
+    },
+  })
 
   render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
 
@@ -429,22 +384,15 @@ test('a failed preference read does not prevent the Clockodo customer list from 
 test('a slower earlier refresh does not overwrite a newer answer', async () => {
   const preferenceResolvers: Array<(value: unknown) => void> = []
   const pickerResolvers: Array<(value: unknown) => void> = []
-  mockIPC(
-    (cmd) => {
-      switch (cmd) {
-        case 'get_customer_booking_preferences':
-          return new Promise((resolve) => preferenceResolvers.push(resolve))
-        case 'get_clockodo_pickers':
-          return new Promise((resolve) => pickerResolvers.push(resolve))
-      }
-      throw new Error(`unexpected command ${cmd}`)
-    },
-    { shouldMockEvents: true },
-  )
+  core = fakeCore({
+    get_customer_booking_preferences: () =>
+      new Promise((resolve) => preferenceResolvers.push(resolve)),
+    get_clockodo_pickers: () => new Promise((resolve) => pickerResolvers.push(resolve)),
+  })
 
   render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
   await waitFor(() => expect(preferenceResolvers).toHaveLength(1))
-  await emit('clockodoChanged', null)
+  await core!.emit('clockodoChanged', null)
   await waitFor(() => expect(preferenceResolvers).toHaveLength(2))
 
   preferenceResolvers[1]([preferenceFor('New customer', 2)])
@@ -462,18 +410,11 @@ test('a slower earlier refresh does not overwrite a newer answer', async () => {
 test('clockodoChanged discards the previous login before the new reads settle', async () => {
   const preferenceResolvers: Array<(value: unknown) => void> = []
   const pickerResolvers: Array<(value: unknown) => void> = []
-  mockIPC(
-    (cmd) => {
-      switch (cmd) {
-        case 'get_customer_booking_preferences':
-          return new Promise((resolve) => preferenceResolvers.push(resolve))
-        case 'get_clockodo_pickers':
-          return new Promise((resolve) => pickerResolvers.push(resolve))
-      }
-      throw new Error(`unexpected command ${cmd}`)
-    },
-    { shouldMockEvents: true },
-  )
+  core = fakeCore({
+    get_customer_booking_preferences: () =>
+      new Promise((resolve) => preferenceResolvers.push(resolve)),
+    get_clockodo_pickers: () => new Promise((resolve) => pickerResolvers.push(resolve)),
+  })
 
   render(TimeCustomerSettings, { ...colorProps, customerColors: [] })
   await waitFor(() => expect(preferenceResolvers).toHaveLength(1))
@@ -481,7 +422,7 @@ test('clockodoChanged discards the previous login before the new reads settle', 
   pickerResolvers[0](pickersFor(1, 'Old customer'))
   expect(await screen.findByText('Old customer')).toBeTruthy()
 
-  await emit('clockodoChanged', null)
+  await core!.emit('clockodoChanged', null)
   await waitFor(() => expect(preferenceResolvers).toHaveLength(2))
   expect(screen.queryByText('Old customer')).toBeNull()
 

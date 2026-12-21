@@ -1,42 +1,25 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
-import { emit } from '@tauri-apps/api/event'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, expect, test } from 'vitest'
 import type { TimeCustomerColorView } from './api'
+import { fakeCore, type FakeCore, type FakeOverrides } from './testing/fake-core'
 import TimeTracker from './TimeTracker.svelte'
 
-type Args = Record<string, unknown>
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
 
-function serve(handlers: Record<string, (args: Args) => unknown>) {
-  const calls: [string, Args][] = []
-  const defaults: Record<string, (args: Args) => unknown> = {
-    get_customer_booking_preferences: () => [],
-    get_clockodo_pickers: () => ({
-      customers: [],
-      projects: [],
-      subprojects: [],
-      services: [],
-    }),
-  }
-  mockIPC(
-    (cmd, args) => {
-      calls.push([cmd, args as Args])
-      const handler = handlers[cmd] ?? defaults[cmd]
-      if (!handler) throw new Error(`unexpected command ${cmd}`)
-      return handler(args as Args)
-    },
-    { shouldMockEvents: true },
-  )
-  return calls
+function serve(handlers: FakeOverrides) {
+  core = fakeCore(handlers)
+  return core.calls()
 }
 
 afterEach(async () => {
   cleanup()
   await new Promise((resolve) => setTimeout(resolve))
-  clearMocks()
+  core?.close()
+  core = undefined
 })
 
 const field = (name: RegExp) => screen.getByLabelText(name) as HTMLInputElement
@@ -113,7 +96,7 @@ test('disconnecting returns to the connect form, and clockodoChanged refreshes i
   expect(await screen.findByLabelText(/clockodo email/i)).toBeTruthy()
 
   current = { ...ada, needsLogin: true }
-  await emit('clockodoChanged', null)
+  await core!.emit('clockodoChanged', null)
   expect(await screen.findByText('Needs login')).toBeTruthy()
 })
 
@@ -164,11 +147,11 @@ test('a later status lookup that fails shows its error until one succeeds', asyn
   await screen.findByText(/Ada Lovelace/)
 
   fail = true
-  await emit('clockodoChanged', null)
+  await core!.emit('clockodoChanged', null)
   expect((await screen.findByRole('alert')).textContent).toContain('could not be read')
 
   fail = false
-  await emit('clockodoChanged', null)
+  await core!.emit('clockodoChanged', null)
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
   expect(screen.getByText(/Ada Lovelace/)).toBeTruthy()
 })
@@ -200,7 +183,7 @@ test('a login change drops old customer controls even if the new color read fail
   render(TimeTracker)
   await screen.findByRole('button', { name: 'Magenta for Acme' })
   current = bob
-  await emit('clockodoChanged', null)
+  await core!.emit('clockodoChanged', null)
 
   await screen.findByText('Clockodo · Bob')
   expect(screen.queryByRole('button', { name: 'Magenta for Acme' })).toBeNull()
@@ -209,7 +192,7 @@ test('a login change drops old customer controls even if the new color read fail
   expect(screen.queryByRole('button', { name: 'Magenta for Acme' })).toBeNull()
 
   fail = false
-  await emit('clockodoChanged', null)
+  await core!.emit('clockodoChanged', null)
   expect(await screen.findByRole('button', { name: 'Magenta for Bob customer' })).toBeTruthy()
 })
 
@@ -227,7 +210,7 @@ test('customer controls stay disabled when the connected login cannot be verifie
   render(TimeTracker)
   const button = await screen.findByRole('button', { name: 'Magenta for Acme' })
   fail = true
-  await emit('timeEntriesChanged', null)
+  await core!.emit('timeEntriesChanged', null)
   await waitFor(() => expect(button.matches(':disabled')).toBe(true))
   rejectStatus({ kind: 'internal', message: 'Status read failed' })
   expect((await screen.findByRole('alert')).textContent).toContain('Status read failed')
@@ -351,7 +334,13 @@ test('the customer color control shows the active source and applies a local ove
     get_clockodo_status: () => ada,
     get_clockodo_pickers: () => pickerFor(1, 'Acme'),
     get_time_customer_colors: () => colors,
-    set_time_customer_color: ({ customerId, colorCode }) => {
+    set_time_customer_color: ({
+      customerId,
+      colorCode,
+    }: {
+      customerId: number
+      colorCode: number | null
+    }) => {
       const overrideColor = typeof colorCode === 'number' ? colorCode : null
       colors = [
         {
@@ -412,7 +401,7 @@ test('a Time-entry refresh updates the customer colors in open settings', async 
   expect(await screen.findByText('Current: Clockodo · Light green')).toBeTruthy()
 
   color = 5
-  await emit('timeEntriesChanged', null)
+  await core!.emit('timeEntriesChanged', null)
 
   expect(await screen.findByText('Current: Clockodo · Sky')).toBeTruthy()
 })

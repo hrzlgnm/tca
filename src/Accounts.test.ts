@@ -1,43 +1,29 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
-import { emit } from '@tauri-apps/api/event'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import Accounts from './Accounts.svelte'
 import type { CalendarView } from './api'
+import { aCalendar, fakeCore, type FakeCore, type FakeOverrides } from './testing/fake-core'
 
 type Args = Record<string, unknown>
 
-function serve(handlers: Record<string, (args: Args) => unknown>) {
-  const calls: [string, Args][] = []
-  // Most tests predate the Calendar rows: default to no Calendars unless
-  // a test serves its own.
-  const all: typeof handlers = {
-    list_calendars: () => [],
-    get_category_colors: () => [],
-    list_known_categories: () => [],
-    ...handlers,
-  }
-  mockIPC(
-    (cmd, args) => {
-      calls.push([cmd, args as Args])
-      const handler = all[cmd]
-      if (!handler) throw new Error(`unexpected command ${cmd}`)
-      return handler(args as Args)
-    },
-    { shouldMockEvents: true },
-  )
-  return calls
+/** The fake serving the current test, closed after it. */
+let core: FakeCore | undefined
+
+function serve(handlers: FakeOverrides) {
+  core = fakeCore(handlers)
+  return core.calls()
 }
 
 afterEach(async () => {
   // Unmount first, and let the view stop listening through the mocked
-  // IPC, before clearMocks deletes the event internals it needs.
+  // IPC, before the fake closes and deletes the event internals it needs.
   cleanup()
   await new Promise((resolve) => setTimeout(resolve))
-  clearMocks()
+  core?.close()
+  core = undefined
   vi.restoreAllMocks()
 })
 
@@ -80,7 +66,7 @@ test('a calendarChanged event refreshes the list, surfacing a background needs-l
   // run end announces calendarChanged, and the open view must show the
   // re-login form without a remount.
   needsLogin = true
-  await emit('calendarChanged', { calendarIds: [] })
+  await core!.emit('calendarChanged', { calendarIds: [] })
   expect(await screen.findByLabelText(/new password for/i)).toBeTruthy()
 })
 
@@ -90,7 +76,7 @@ test('sync activity snapshots do not reload Accounts settings', async () => {
   const reads = () => calls.filter(([cmd]) => cmd === 'list_accounts').length
   await vi.waitFor(() => expect(reads()).toBe(1))
 
-  await emit('syncStatusChanged', {
+  await core!.emit('syncStatusChanged', {
     active: true,
     calendarIds: [1],
     timeTracking: false,
@@ -148,7 +134,7 @@ test('an email fills the user name, the URL is shown, then the password adds the
 test('when discovery fails the Advanced URL field opens and says what failed', async () => {
   serve({
     list_accounts: () => [],
-    preview_account_setup: (args) => {
+    preview_account_setup: (args: Args) => {
       if ((args.form as Args).advancedUrl)
         return { url: 'https://posteo.de:8443/', via: 'advanced' }
       throw {
@@ -444,24 +430,8 @@ test('ticking Advanced shows the server URL field and Continue tries only that U
   expect(field(/server url/i).value).toBe('https://dav.example.org/')
 })
 
-const calendarRow = (over: Partial<CalendarView> = {}): CalendarView => ({
-  id: 1,
-  accountId: 7,
-  name: 'Work',
-  serverName: 'Work',
-  displayNameOverride: null,
-  defaultReminder: null,
-  calendarReminderTimed: null,
-  calendarReminderAllDay: null,
-  sourceRemindersSilenced: false,
-  gone: false,
-  disabled: false,
-  readOnly: false,
-  color: '#6e56cf',
-  hidden: false,
-  isDefault: false,
-  ...over,
-})
+const calendarRow = (over: Partial<CalendarView> = {}): CalendarView =>
+  aCalendar({ accountId: 7, ...over })
 
 const oneAccount = {
   id: 7,
@@ -487,7 +457,7 @@ test('a Calendar row shows badges, the differing server name, and toggles Disabl
   const calls = serve({
     list_accounts: () => [oneAccount],
     list_calendars: () => calendars,
-    set_calendar_disabled: (args) => {
+    set_calendar_disabled: (args: Args) => {
       calendars = calendars.map((c) =>
         c.id === (args as Args).calendarId
           ? { ...c, disabled: (args as Args).disabled as boolean }
@@ -588,7 +558,7 @@ test('saving a Display name sends it for that Calendar; blank clears it server-s
   const calls = serve({
     list_accounts: () => [oneAccount],
     list_calendars: () => calendars,
-    set_calendar_display_name: (args) => {
+    set_calendar_display_name: (args: Args) => {
       const { calendarId, displayName } = args as Args
       calendars = calendars.map((c) =>
         c.id === calendarId
@@ -621,7 +591,7 @@ test('a Default Reminder saves for its Calendar and Clear sends none', async () 
   const calls = serve({
     list_accounts: () => [oneAccount],
     list_calendars: () => calendars,
-    set_calendar_default_reminder: (args) => {
+    set_calendar_default_reminder: (args: Args) => {
       const { calendarId, defaultReminder } = args as Args
       calendars = calendars.map((calendar) =>
         calendar.id === calendarId
@@ -716,7 +686,7 @@ test('typing that starts while Clear is pending is kept', async () => {
   serve({
     list_accounts: () => [oneAccount],
     list_calendars: () => calendars,
-    set_calendar_default_reminder: async (args) => {
+    set_calendar_default_reminder: async (args: Args) => {
       await gate
       calendars = calendars.map((calendar) =>
         calendar.id === 1
@@ -743,7 +713,7 @@ test('a refused save restores the value an overlapping save stored', async () =>
   serve({
     list_accounts: () => [oneAccount],
     list_calendars: () => calendars,
-    set_calendar_default_reminder: async (args) => {
+    set_calendar_default_reminder: async (args: Args) => {
       const value = (args as Args).defaultReminder as number | null
       if (value === 999999) {
         throw { kind: 'validation', message: 'too far from the start', tried: [] }
@@ -781,7 +751,7 @@ test('the default Calendar radio reflects the list and choosing another replaces
   const calls = serve({
     list_accounts: () => [oneAccount, { ...oneAccount, id: 8, emailAddress: 'Home' }],
     list_calendars: () => calendars,
-    set_calendar_default: (args) => {
+    set_calendar_default: (args: Args) => {
       calendars = calendars.map((c) => ({ ...c, isDefault: c.id === (args as Args).calendarId }))
       return null
     },
@@ -866,7 +836,7 @@ test('picking a Calendar colour saves it at once and leaves other Calendars alon
   const calls = serve({
     list_accounts: () => [oneAccount],
     list_calendars: () => calendars,
-    set_calendar_color: (args) => {
+    set_calendar_color: (args: Args) => {
       const { calendarId, color } = args as Args
       calendars = calendars.map((c) => (c.id === calendarId ? { ...c, color: color as string } : c))
       return null
@@ -946,7 +916,7 @@ test('a Calendar keeps its swatches disabled while its colour save is in flight'
   const calls = serve({
     list_accounts: () => [oneAccount],
     list_calendars: () => [calendarRow({ color })],
-    set_calendar_color: (args) => {
+    set_calendar_color: (args: Args) => {
       color = (args as Args).color as string
       return new Promise((resolve) => (settle = resolve))
     },
@@ -1040,7 +1010,7 @@ test('a custom Calendar colour is active when it is not a preset, and saves on c
   const calls = serve({
     list_accounts: () => [oneAccount],
     list_calendars: () => calendars,
-    set_calendar_color: (args) => {
+    set_calendar_color: (args: Args) => {
       const { calendarId, color } = args as Args
       calendars = calendars.map((c) => (c.id === calendarId ? { ...c, color: color as string } : c))
       return null
@@ -1166,7 +1136,7 @@ test('a Category swatch saves at once, and None clears it', async () => {
     list_accounts: () => [oneAccount],
     get_category_colors: () => colors,
     list_known_categories: () => ['Work'],
-    set_category_color: (args) => {
+    set_category_color: (args: Args) => {
       const { name, color } = args as { name: string; color: string | null }
       colors = color === null ? colors.filter((one) => one.name !== name) : [{ name, color }]
       return null
@@ -1209,7 +1179,7 @@ test('a custom Category colour saves on commit, releases None, and None clears i
     list_accounts: () => [oneAccount],
     get_category_colors: () => colors,
     list_known_categories: () => ['Work'],
-    set_category_color: (args) => {
+    set_category_color: (args: Args) => {
       const { name, color } = args as { name: string; color: string | null }
       colors = color === null ? [] : [{ name, color }]
       return null
@@ -1627,7 +1597,7 @@ test('Calendar Reminder choices and Off are sent', async () => {
   const calls = serve({
     list_accounts: () => [oneAccount],
     list_calendars: () => calendars,
-    set_calendar_reminder: (args) => {
+    set_calendar_reminder: (args: Args) => {
       const { calendarId, timed, allDay, silenced } = args as Args
       calendars = calendars.map((calendar) =>
         calendar.id === calendarId
