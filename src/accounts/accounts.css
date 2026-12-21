@@ -70,8 +70,10 @@
   gap: 0.125rem;
   align-items: center;
 }
-/* A 24px target around a 16px dot, as the customer colour options do. */
-:where(.accounts) .swatches button {
+/* A 24px target around a 16px dot, as the customer colour options do.
+   `[type='button']` outranks the setup screen's `.config button`, whose
+   border, radius and 32px height would otherwise box every dot. */
+:where(.accounts) .swatches button[type='button'] {
   flex: 0 0 24px;
   width: 24px;
   height: 24px;
