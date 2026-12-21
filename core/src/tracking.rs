@@ -763,6 +763,20 @@ fn spans_days(since: i64, until: i64, zone: &str) -> bool {
     day_in(since, zone) != day_in(until.saturating_sub(1), zone)
 }
 
+/// The core-side half of the single-day invariant (#126), the one check
+/// edits and deletes share: a span touching more than one day in the
+/// Display zone is refused. Booking is not checked here: the week view
+/// alone decides what may be booked, so an Event's overnight span books
+/// as it always has (#406).
+fn ensure_single_day(since: i64, until: i64, zone: &str) -> Result<(), ApiError> {
+    if spans_days(since, until, zone) {
+        return Err(ApiError::validation(
+            "a Time entry cannot span more than a day",
+        ));
+    }
+    Ok(())
+}
+
 /// Whether a `YYYY-MM-DD` day falls before the edit lock, when known.
 fn before_lock(day: &str, lock: Option<&str>) -> bool {
     lock.is_some_and(|lock| day < lock)
@@ -786,11 +800,7 @@ fn locked_out(store: &Mutex<Store>, at: Timestamp, zone: &str) -> Result<(), Api
 /// the same reasons read-only, but the invariant must not depend on
 /// the popover.
 fn editable(entry: &StoredTimeEntry, edit_lock: Option<&str>, zone: &str) -> Result<(), ApiError> {
-    if spans_days(entry.since, entry.until, zone) {
-        return Err(ApiError::validation(
-            "multi-day Time entries cannot be edited or deleted in tca",
-        ));
-    }
+    ensure_single_day(entry.since, entry.until, zone)?;
     if before_lock(&day_in(entry.since, zone), edit_lock) {
         return Err(ApiError::validation(format!(
             "this entry is before the edit lock ({})",
@@ -824,11 +834,7 @@ pub fn update_time_entry(
     let (since, until) = span_of(&edit.start, &edit.end)?;
     // The single-day invariant binds the new span, not only the entry
     // being edited: an edit never creates a multi-day entry (#126).
-    if spans_days(since.as_second(), until.as_second(), &edit.zone) {
-        return Err(ApiError::validation(
-            "a Time entry cannot span more than a day",
-        ));
-    }
+    ensure_single_day(since.as_second(), until.as_second(), &edit.zone)?;
     let current = cached(store, edit.entry_id)?
         .ok_or_else(|| ApiError::validation("this Time entry is not in the lane"))?;
     let edit_lock = lock(store).edit_lock()?;
@@ -1328,4 +1334,64 @@ fn named(choice: &Choice, pickers: &Pickers) -> Result<StoredMapping, ApiError> 
         service: service.name.clone(),
         billable: choice.billable,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str) -> i64 {
+        text.parse::<Timestamp>().unwrap().as_second()
+    }
+
+    /// An end exactly at midnight closes the day before (#126 review).
+    #[test]
+    fn an_end_at_midnight_is_single_day() {
+        assert!(
+            ensure_single_day(
+                at("2026-12-14T23:00:00Z"),
+                at("2026-12-15T00:00:00Z"),
+                "UTC"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_span_past_midnight_is_multi_day() {
+        assert!(
+            ensure_single_day(
+                at("2026-12-14T23:30:00Z"),
+                at("2026-12-15T00:30:00Z"),
+                "UTC"
+            )
+            .is_err()
+        );
+    }
+
+    /// 2026-10-25 in Berlin lasts 25 hours (clocks fall back): 24 hours from
+    /// local midnight still end on the same day, though the old duration
+    /// check refused them.
+    #[test]
+    fn twenty_four_hours_on_a_twenty_five_hour_day_is_single_day() {
+        let since = at("2026-10-24T22:00:00Z"); // 00:00 CEST
+        let until = since + 24 * 3_600; // 23:00 CET, still Oct 25
+        assert!(ensure_single_day(since, until, "Europe/Berlin").is_ok());
+    }
+
+    /// 2026-03-29 in Berlin lasts 23 hours (clocks spring forward): a span
+    /// over its midnight is multi-day, however short, though the old
+    /// duration check let it through.
+    #[test]
+    fn a_span_over_midnight_on_a_twenty_three_hour_day_is_multi_day() {
+        // 23:00 CEST on Mar 29 to 00:30 CEST on Mar 30: 90 minutes.
+        assert!(
+            ensure_single_day(
+                at("2026-03-29T21:00:00Z"),
+                at("2026-03-29T22:30:00Z"),
+                "Europe/Berlin"
+            )
+            .is_err()
+        );
+    }
 }
