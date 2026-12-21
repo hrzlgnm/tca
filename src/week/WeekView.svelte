@@ -781,6 +781,9 @@
    * Time entries view draws no Event to keep selected. */
   function leaveView(next: WeekViewMode) {
     cancelGestures()
+    // WebKit does not fire blur when the focused button is removed, so the
+    // status would outlive its entry: clear the selection with the view.
+    focusedId = null
     // An entry editor still waiting on a drop belongs to the view left.
     entryOpenings += 1
     if (next === 'calendar') {

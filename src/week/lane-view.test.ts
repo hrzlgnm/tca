@@ -64,6 +64,9 @@ interface Served {
   calendarsGate?: Promise<void>
   /** Rejects the range read, as a store error does. */
   rangeError?: unknown
+  /** What the fake stores for an edit, when it differs from its answer: a
+   * test can then prove an assertion came from the reload. */
+  storedSpan?: { start: string; end: string }
   absences?: AbsenceView[]
 }
 
@@ -119,8 +122,10 @@ function serve(served: Served) {
       }
       const target =
         laneEntries.find((one) => one.id === edit.entryId) ?? aTimeEntry({ id: edit.entryId })
-      Object.assign(target, { start: edit.start, end: edit.end, text: edit.text })
-      return { entry: { ...target } }
+      const stored = served.storedSpan ?? { start: edit.start, end: edit.end }
+      Object.assign(target, { ...stored, text: edit.text })
+      // The answer is the requested span; the store may hold another one.
+      return { entry: { ...target, start: edit.start, end: edit.end } }
     },
   })
   return core.calls()
@@ -1305,7 +1310,14 @@ test('a focused Time entry shows its keys in the status line (#508)', async () =
 })
 
 test('the status line follows a keyboard move (#516 review)', async () => {
-  serve({ tracker: ada, entries: [mockups] })
+  // The tracker stores a span other than the one it answers with: the
+  // optimistic and result patches show 08:15–09:15, so only the reload
+  // can produce 08:30–09:30.
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    storedSpan: { start: '2026-12-14T08:30:00Z', end: '2026-12-14T09:30:00Z' },
+  })
   render(WeekView, { zone: 'UTC' })
 
   const run = await screen.findByRole('button', { name: /Acme · Website/ })
@@ -1313,5 +1325,17 @@ test('the status line follows a keyboard move (#516 review)', async () => {
   expect(await screen.findByText('08:00–09:00')).toBeTruthy()
   await fireEvent.keyDown(run, { key: 'ArrowDown', altKey: true })
   // Derived from the reloaded entries, not the object captured at focus.
-  expect(await screen.findByText('08:15–09:15')).toBeTruthy()
+  expect(await screen.findByText('08:30–09:30')).toBeTruthy()
+})
+
+test('switching views clears the entry status (#516 CodeRabbit)', async () => {
+  serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  run.focus()
+  expect(await screen.findByText('Alt ⇧ ↑↓')).toBeTruthy()
+  // WebKit fires no blur for a removed button: leaving the view clears it.
+  await fireEvent.keyDown(window, { key: 'w' })
+  await waitFor(() => expect(screen.queryByText('Alt ⇧ ↑↓')).toBeNull())
 })
