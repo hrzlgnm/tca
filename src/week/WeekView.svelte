@@ -153,6 +153,7 @@
     type TrackTarget,
   } from './track'
   import { createDetailReader } from './detail-read'
+  import { createEntryWrites } from './entry-writes'
   import TrackDialog from './TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
   import { keyPress, settingsChord } from '../keys'
@@ -364,54 +365,18 @@
     importQueue = [...importQueue, entry]
   }
   let occurrences = $state<OccurrenceView[]>([])
-  let timeEntries = $state<TimeEntryView[]>([])
   /** The signed-in login's Absences (#128), read with the lane. */
   let absences = $state<AbsenceView[]>([])
-  // Time-entry writes Clockodo is still processing (#221): a booking is drawn
-  // as a temporary entry under its operation's own negative id, a deletion
-  // hides the entry. Both settle by identity, exactly once.
-  let projectedEntries = $state<TimeEntryView[]>([])
-  /** Entry ids the lane already held when each booking was projected (#241
-   * review): an entry from before is not that booking's confirmation, so an
-   * allowed overlapping booking keeps its own projection visible. */
-  let projectionKnown = $state<Map<number, ReadonlySet<number>>>(new Map())
-  let deletingEntries = $state<ReadonlySet<number>>(new Set())
-  /** Entry ids this view has settled by their own booking's answer (#241
-   * review): another operation's landing is not this one's confirmation. */
-  let settledEntryIds = $state<ReadonlySet<number>>(new Set())
-  let operationKey = 0
-  /** Projections a range read has not already confirmed (#221): Clockodo's
-   * range is authoritative, so a booking it already lists is drawn once, as
-   * the real entry. A range can only be matched to a projection by its exact
-   * booked span and choice; the answer still settles it by operation key. An
-   * entry another operation landed, or one being deleted, never confirms
-   * this one (#241 review). */
-  const pendingProjections = $derived(
-    projectedEntries.filter((projection) => {
-      const known = projectionKnown.get(projection.id)
-      return !timeEntries.some(
-        (entry) =>
-          !known?.has(entry.id) &&
-          !settledEntryIds.has(entry.id) &&
-          !deletingEntries.has(entry.id) &&
-          entry.start === projection.start &&
-          entry.end === projection.end &&
-          entry.customerId === projection.customerId &&
-          entry.projectId === projection.projectId &&
-          entry.subprojectId === projection.subprojectId &&
-          entry.serviceId === projection.serviceId,
-      )
-    }),
-  )
-  /** Confirmed entries still in the lane: no pending projection, no entry
-   * whose deletion has started. The tracked marker reads only these. */
-  const confirmedEntries = $derived(timeEntries.filter((entry) => !deletingEntries.has(entry.id)))
-  const shownTimeEntries = $derived([...confirmedEntries, ...pendingProjections])
-  /** Entries for offers and advisories (#241 review): a deletion still in
-   * flight keeps covering its span, so replacement work is offered only
-   * from confirmed absence. */
-  const advisoryEntries = $derived([...timeEntries, ...pendingProjections])
-  const projectedIds = $derived(new Set(pendingProjections.map((one) => one.id)))
+  /** The lane's Time entries and the writes Clockodo is still processing
+   * (#221), mirrored from the module that owns their settling. */
+  const entryWrites = createEntryWrites({ bookTracking })
+  let lane = $state.raw(entryWrites.snapshot())
+  entryWrites.onChange((snapshot) => (lane = snapshot))
+  const timeEntries = $derived(lane.entries)
+  const confirmedEntries = $derived(lane.confirmed)
+  const shownTimeEntries = $derived(lane.shown)
+  const advisoryEntries = $derived(lane.advisory)
+  const projectedIds = $derived(lane.projectedIds)
   /** The Clockodo Time tracker, `null` when none is connected. */
   let tracker = $state<TimeTrackerStatus | null>(null)
   /** The tracking dialog's choice lists for this login (#243): a
@@ -642,7 +607,7 @@
   /** Paints a week's data: the core's answer, live or preloaded. */
   function paint(range: RangeView) {
     occurrences = range.occurrences
-    timeEntries = range.timeEntries ?? []
+    entryWrites.load(range.timeEntries ?? [])
     absences = range.absences ?? []
     refreshOpen(range.occurrences)
     error = null
@@ -1039,6 +1004,7 @@
   /** Event creates the core is still applying (#221): each owns its
    * preview, so a completing create clears only what it owns (#241 review). */
   let pendingCreates = $state<{ key: number; card: OccurrenceView }[]>([])
+  let createKey = 0
   const ghosts = $derived<OccurrenceView[]>([
     ...pendingCreates.map((one) => one.card),
     ...(ghost ? [ghostCard(ghost)] : []),
@@ -1671,33 +1637,12 @@
     }
   }
 
-  /** Projects a booking Clockodo is still processing: drawn at once under
-   * the operation's own id (negative, never a Clockodo id), replaced by the
-   * answer through `settle`. */
-  function project(fields: RequestedEntry): number {
-    const key = --operationKey
-    projectedEntries = [...projectedEntries, { ...fields, id: key, clipped: false }]
-    projectionKnown = new Map(projectionKnown).set(key, new Set(timeEntries.map((one) => one.id)))
-    return key
-  }
-
-  /** Drops a projection by its operation key, exactly once. */
-  function settle(key: number | null) {
-    if (key === null) return
-    projectedEntries = projectedEntries.filter((one) => one.id !== key)
-    const next = new Map(projectionKnown)
-    next.delete(key)
-    projectionKnown = next
-  }
-
   function booked(result: Booked, key: number | null) {
-    settle(key)
+    // This answer, and only it, confirms the entry it named (#241 review).
+    entryWrites.booked(result.entry, key)
     tracking = null
     // The lists and last-used choice may have moved with this booking.
     choiceCache.invalidate()
-    timeEntries = [...timeEntries.filter((entry) => entry.id !== result.entry.id), result.entry]
-    // This answer, and only it, confirms the entry it named (#241 review).
-    settledEntryIds = new Set(settledEntryIds).add(result.entry.id)
     say(bookedText(result.entry))
     // The reload below is newer than any pull begun before this answer, so
     // it reconciles from Clockodo instead of undoing it.
@@ -1846,17 +1791,9 @@
       void focusEntry(target.entry.id, anchor, closing)
   }
 
-  /** Hides an entry at once while Clockodo deletes it (#221). */
-  function deleting(entryId: number) {
-    deletingEntries = new Set(deletingEntries).add(entryId)
-  }
-
   /** The deletion landed: settle it for good (#221). */
   function deleted(entryId: number) {
-    const next = new Set(deletingEntries)
-    next.delete(entryId)
-    deletingEntries = next
-    timeEntries = timeEntries.filter((entry) => entry.id !== entryId)
+    entryWrites.deleted(entryId)
     tracking = null
     choiceCache.invalidate()
     say('Deleted the Time entry')
@@ -1868,12 +1805,7 @@
    * the authority (Clockodo), which may still have landed it (#221). Only
    * the failed operation is settled; another in flight keeps its display. */
   function pendingFailed(failed: PendingFailure) {
-    if (failed?.kind === 'booking') settle(failed.key)
-    else if (failed?.kind === 'deletion') {
-      const next = new Set(deletingEntries)
-      next.delete(failed.entryId)
-      deletingEntries = next
-    }
+    entryWrites.failed(failed)
     void resync()
   }
 
@@ -2065,7 +1997,7 @@
           : wall.slice(0, 16)
       }
       const timed = typeof start === 'object' && typeof end === 'object'
-      const mine = --operationKey
+      const mine = --createKey
       pendingCreates = [
         ...pendingCreates,
         {
@@ -2770,12 +2702,11 @@
         span.start,
         span.end,
       )
-    let projectedKey: number | null = null
     try {
       if (copy) {
         // The copy is drawn while Clockodo books it, then settled by the
         // answer (#221).
-        projectedKey = project({
+        const fields: RequestedEntry = {
           start: span.start,
           end: span.end,
           customer: entry.customer,
@@ -2787,8 +2718,8 @@
           projectId: choice.projectId,
           subprojectId: choice.subprojectId,
           serviceId: choice.serviceId,
-        })
-        const result = await bookTracking({
+        }
+        const result = await entryWrites.copy(fields, {
           category: null,
           choice,
           start: span.start,
@@ -2796,9 +2727,6 @@
           text: entry.text ?? '',
           zone,
         })
-        settle(projectedKey)
-        timeEntries = [...timeEntries.filter((one) => one.id !== result.entry.id), result.entry]
-        settledEntryIds = new Set(settledEntryIds).add(result.entry.id)
         // The copy is already in the lane: it must not overlap itself.
         const note = overlapNote(result.entry.id)
         say(bookedText(result.entry) + (note ? ` · ${note}` : ''))
@@ -2806,12 +2734,11 @@
         const result = await updateTimeEntry({ ...prior, start: span.start, end: span.end })
         // Patch the lane from the returned entry at once: the reload
         // below may lag, and a queued drop re-reads from here (#126 review).
-        timeEntries = timeEntries.map((one) => (one.id === result.entry.id ? result.entry : one))
+        entryWrites.put(result.entry)
         const note = overlapNote(entry.id)
         say(bookedText(result.entry, 'Updated') + (note ? ` · ${note}` : ''))
       }
     } catch (err) {
-      settle(projectedKey)
       fail(err)
       // The drop may have landed without an answer: resync from
       // Clockodo before reloading, or the stale cache shows again.
@@ -2890,7 +2817,7 @@
     const id = entry.id
     if (!pendingExpected.has(id)) pendingExpected.set(id, timeEntrySnapshot(entry))
     dropping.add(id)
-    timeEntries = timeEntries.map((one) => (one.id === id ? { ...one, ...span } : one))
+    entryWrites.patch(id, span)
     entryDrops = entryDrops
       .then(async () => {
         const expected = pendingExpected.get(id) ?? timeEntrySnapshot(entry)
@@ -2904,7 +2831,7 @@
           zone,
         })
         pendingExpected.set(id, timeEntrySnapshot(result.entry))
-        timeEntries = timeEntries.map((one) => (one.id === id ? result.entry : one))
+        entryWrites.put(result.entry)
         say(bookedText(result.entry, 'Updated'))
         await reload()
         pendingExpected.delete(id)
@@ -3084,7 +3011,7 @@
         const event = { ...draft, calendarId, ...(reminders.length ? { reminders } : {}) }
         // The draft's preview becomes a create's own, held until the core
         // answers (#221, #241 review).
-        const mine = --operationKey
+        const mine = --createKey
         pendingCreates = [
           ...pendingCreates,
           {
@@ -4564,7 +4491,7 @@
       {zone}
       onbooked={(absence) => absenceBooked(absence, opening)}
       onremoved={(entryId) => {
-        timeEntries = timeEntries.filter((entry) => entry.id !== entryId)
+        entryWrites.remove(entryId)
         reload()
       }}
       onfailed={() => void resync()}
@@ -4611,10 +4538,10 @@
         {absences}
         {zone}
         choices={choiceCache}
-        onpending={project}
+        onpending={entryWrites.project}
         onbooked={booked}
         onedited={(result) => edited(result, opening)}
-        ondeleting={deleting}
+        ondeleting={entryWrites.deleting}
         ondeleted={deleted}
         onfailed={pendingFailed}
         onclose={closeTracking}
