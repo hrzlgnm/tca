@@ -1399,7 +1399,7 @@ test('closing a Time entry editor gives the keyboard back to the entry', async (
   await waitFor(() => expect(document.activeElement?.getAttribute('data-key')).toBe('lane:1'))
 })
 
-test('a save dismissed outside does not steal focus after another editor opened (#517 review)', async () => {
+test('a save dismissed outside does not steal focus after its editor was reopened (#517 review)', async () => {
   let releaseUpdate!: () => void
   const calls = serve({
     tracker: ada,
@@ -1416,12 +1416,14 @@ test('a save dismissed outside does not steal focus after another editor opened 
   await fireEvent.pointerDown(document.body)
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
-  // B opens before A's answer arrives: it must not clear A's dismissal.
-  const b = screen.getByRole('button', { name: /Review/ })
-  b.click()
+  // A is reopened before its first answer arrives: the older save must not
+  // return focus, nor close the newer editor.
+  a.click()
   await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
   releaseUpdate()
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
   await new Promise((resolve) => setTimeout(resolve))
   expect(document.activeElement).not.toBe(a)
+  // The reopened editor is still the open one: the old answer left it be.
+  expect(screen.getByRole('dialog', { name: 'Edit a Time entry in Clockodo' })).toBeTruthy()
 })
