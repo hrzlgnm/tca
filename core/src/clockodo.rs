@@ -1108,8 +1108,14 @@ impl Connection<'_> {
     pub(crate) fn is_current(&self, store: &Store) -> Result<bool, TrackerError> {
         Ok(
             *lock(&self.tracker.connection_generation) == self.generation
-                && store.time_tracker()?.map(|now| now.user_id) == Some(self.user_id),
+                && self.is_same_login(store)?,
         )
+    }
+
+    /// Whether the connected login is still the user this token was taken
+    /// for, whatever its generation.
+    pub(crate) fn is_same_login(&self, store: &Store) -> Result<bool, TrackerError> {
+        Ok(store.time_tracker()?.map(|now| now.user_id) == Some(self.user_id))
     }
 
     /// Runs `work` holding the tracker's one-at-a-time lock: a refresh,

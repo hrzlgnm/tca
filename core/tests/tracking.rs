@@ -417,7 +417,10 @@ fn a_hidden_customer_still_books() {
 #[test]
 fn a_preference_save_cannot_commit_after_reconnecting_as_the_same_login() {
     let server = Http::serve_with(|exchange| match exchange.index() {
-        0 | 2 => Some(Reply::json(ME)),
+        0 => Some(Reply::json(ME)),
+        // The reconnect stores fresher metadata for the same user: only
+        // the generation changed, which is a save error, not a login one.
+        2 => Some(Reply::json(ME_LOCKED)),
         1 => {
             exchange.hold();
             Some(Reply::json(CUSTOMERS))
