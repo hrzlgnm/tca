@@ -957,10 +957,15 @@ impl ReminderSource {
         let calendars = store.all_calendars()?;
         let actions = store.reminder_actions()?;
         // The projection is a cache: if indexing it fails, the canonical
-        // expansion below is still a correct answer and must run.
-        let projected = store
-            .reminder_projection(from, to, &display)
-            .unwrap_or(None);
+        // expansion below is still a correct answer and must run. The error
+        // is said out loud rather than collapsed into a cold projection.
+        let projected = match store.reminder_projection(from, to, &display) {
+            Ok(projected) => projected,
+            Err(err) => {
+                eprintln!("tca: Reminder projection unreadable, expanding instead: {err}");
+                None
+            }
+        };
         let events = match &projected {
             Some(firings) => {
                 let enabled: HashSet<i64> = calendars
