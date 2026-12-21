@@ -1375,6 +1375,7 @@ impl EventResource {
         });
 
         let moz_ack = moz_lastack(&self.to_bytes());
+        let all_day = self.is_all_day();
         // Reminders follow the grid's visibility: an Override the Primary's
         // current rule no longer generates is hidden from the calendar (see
         // `placed`), so it fires no Reminder either rather than notify for an
@@ -1399,7 +1400,7 @@ impl EventResource {
                 (window.start.as_second()..window.end.as_second()).contains(&firing.instant)
             })
             .filter_map(|firing| {
-                let reminder = reminder_of(&firing, &summaries, moz_ack)?;
+                let reminder = reminder_of(&firing, &summaries, moz_ack, all_day)?;
                 let wall = walled.as_ref().and_then(|walled| {
                     self.occurrence_is_wall(firing.over).then(|| {
                         walled
@@ -1519,11 +1520,14 @@ impl FiringKey {
 
 /// One alarm firing as a Reminder, filtered as the app has always filtered:
 /// repetitions past the first, non-display actions and acknowledged alarms
-/// produce none.
+/// produce none. `all_day` is whether the Series starts on a DATE, which
+/// decides how its Occurrences are named: a timed one at midnight is still
+/// a date-time.
 fn reminder_of(
     firing: &IcalAlarmFiring,
     summaries: &Summaries,
     moz_ack: Option<i64>,
+    all_day: bool,
 ) -> Option<Reminder> {
     if firing.repeat != 0 {
         return None;
@@ -1540,7 +1544,7 @@ fn reminder_of(
         return None;
     }
     let recurrence_id = firing.occurrence.map(|occurrence| {
-        if occurrence.hour == 0 && occurrence.minute == 0 && occurrence.second == 0 {
+        if all_day {
             format!(
                 "{:04}{:02}{:02}",
                 occurrence.year, occurrence.month, occurrence.day
