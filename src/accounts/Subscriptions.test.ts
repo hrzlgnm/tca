@@ -5,7 +5,7 @@ import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { expect, test, vi } from 'vitest'
 import Accounts from '../Accounts.svelte'
 import type { CalendarView } from '../api'
-import { oneAccount, useFakeCore } from './testing'
+import { useFakeCore } from './testing'
 
 const { serve } = useFakeCore()
 
