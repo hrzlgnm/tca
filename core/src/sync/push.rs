@@ -1615,7 +1615,7 @@ pub(super) enum Outcome {
     RetryLater,
     /// No verdict either, but the reason is known: the fetched copy
     /// carried no ETag, so no safe `If-Match` write exists. Counted
-    /// apart in [`PushReport::no_validator`] so callers can say why.
+    /// apart in [`super::PushReport::no_validator`] so callers can say why.
     NoValidator,
     /// The user discarded this change while its push was in flight:
     /// nothing more is sent for it, this round or any other.
