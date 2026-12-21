@@ -1086,6 +1086,16 @@ test('c and e wait for the picker lists (#507)', async () => {
   await screen.findByRole('button', { name: /^Change/ })
 })
 
+test('c and e work with Caps Lock on (#512 review)', async () => {
+  serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await screen.findByRole('button', { name: /^Change/ })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'C' })
+  expect(await screen.findByRole('textbox', { name: 'Search customer' })).toBeTruthy()
+})
+
 test('Change… keeps its name and is badged c (#507)', async () => {
   serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
   render(WeekView, { zone: 'UTC' })

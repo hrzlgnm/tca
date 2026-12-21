@@ -1093,9 +1093,11 @@
     if (event.key === 'Enter' && target.tagName === 'BUTTON') return
     // The popover's own keys (#507): `c` changes the Customer, `e` edits the
     // fields. Never while typing in a field, with a modifier held, before the
-    // lists are there, or on a read-only entry.
+    // lists are there, or on a read-only entry. Lowercased, so Caps Lock does
+    // not eat them.
+    const shortcut = event.key.toLowerCase()
     if (
-      (event.key === 'c' || event.key === 'e') &&
+      (shortcut === 'c' || shortcut === 'e') &&
       !typing &&
       !event.ctrlKey &&
       !event.metaKey &&
@@ -1104,7 +1106,7 @@
       !(entryTarget?.reason && entryTarget.apply === 'update')
     ) {
       event.preventDefault()
-      if (event.key === 'c') change()
+      if (shortcut === 'c') change()
       else editFields()
       return
     }
