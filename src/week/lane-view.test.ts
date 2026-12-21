@@ -77,6 +77,8 @@ interface Served {
   /** Runs as each update arrives, before the check: another client may
    * change the stored entries there. */
   beforeUpdate?: (entries: TimeEntryView[]) => void
+  /** Holds each Clockodo refresh until resolved. */
+  refreshGate?: Promise<void>
   absences?: AbsenceView[]
 }
 
@@ -122,6 +124,7 @@ function serve(served: Served) {
       const found = (served.occurrences ?? []).find((one) => one.id.uid === id.uid)
       return aDetail(found!, { originalZone: null })
     },
+    refresh_time_entries: () => (served.refreshGate ? served.refreshGate.then(() => null) : null),
     get_clockodo_pickers: pickers,
     get_clockodo_booking_pickers: pickers,
     // The edited entry is stored back, as Clockodo would: a reload after
@@ -1333,6 +1336,62 @@ test('a lost keyboard write reports once, drops the presses queued behind it and
   expect(screen.getAllByText(/changed since it was loaded/)).toHaveLength(1)
   // The press behind the lost write never went out.
   expect(calls.filter(([cmd]) => cmd === 'update_time_entry')).toHaveLength(1)
+})
+
+test('a press while a lost keyboard write resyncs is refused, not sent from the stale span (#518 review)', async () => {
+  let refreshed!: () => void
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups],
+    refreshGate: new Promise<void>((resolve) => (refreshed = resolve)),
+    beforeUpdate: (entries) => {
+      if (entries[0].start !== mockups.start) return
+      Object.assign(entries[0], { start: '2026-12-14T10:00:00Z', end: '2026-12-14T11:00:00Z' })
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const card = () => screen.getByRole('button', { name: /Acme · Website/ })
+  await screen.findByRole('button', { name: /Acme · Website/ })
+  await fireEvent.keyDown(card(), { key: 'ArrowDown', altKey: true })
+  expect(await screen.findByText(/changed since it was loaded/)).toBeTruthy()
+  await waitFor(() => expect(refreshes(calls)).not.toHaveLength(0))
+
+  // The lane still draws the lost 08:15 while Clockodo is re-read.
+  await fireEvent.keyDown(card(), { key: 'ArrowDown', altKey: true })
+  expect(await screen.findByText('This Time entry is reloading from Clockodo')).toBeTruthy()
+  refreshed()
+  await waitFor(() => expect(timing(card())).toBe('10:00 · 1h'))
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(calls.filter(([cmd]) => cmd === 'update_time_entry')).toHaveLength(1)
+})
+
+test('a drag cannot start between the queued keyboard writes of one entry (#518 review)', async () => {
+  const gates: Array<() => void> = []
+  const updateGates = [0, 1].map(() => new Promise<void>((resolve) => gates.push(resolve)))
+  const calls = serve({ tracker: ada, entries: [mockups], updateGates })
+  render(WeekView, { zone: 'UTC' })
+
+  const card = () => screen.getByRole('button', { name: /Acme · Website/ })
+  await screen.findByRole('button', { name: /Acme · Website/ })
+  await fireEvent.keyDown(card(), { key: 'ArrowDown', altKey: true })
+  await fireEvent.keyDown(card(), { key: 'ArrowDown', altKey: true })
+  gates[0]()
+  await waitFor(() => expect(calls.filter(([cmd]) => cmd === 'update_time_entry')).toHaveLength(2))
+
+  // The first write landed, the second is still out: no drag reads the
+  // drawn span as what Clockodo holds.
+  const grid = document.querySelector<HTMLElement>('.grid')!
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, 700, 24 * 60)
+  const column = columns(weekDays('2026-12-16'), '2026-12-16')[0]
+  const x = ((column.left + column.width * 0.82) / 100) * 700
+  await fireEvent.pointerDown(card(), { clientX: x, clientY: 8.75 * 60, button: 0, pointerId: 1 })
+  await fireEvent.pointerMove(card(), { clientX: x, clientY: 10 * 60, pointerId: 1 })
+  expect(screen.queryByTestId('entry-preview')).toBeNull()
+  await fireEvent.pointerUp(card(), { clientX: x, clientY: 10 * 60, pointerId: 1 })
+  gates[1]()
+  await waitFor(() => expect(screen.getByText(/Updated/)).toBeTruthy())
+  expect(calls.filter(([cmd]) => cmd === 'update_time_entry')).toHaveLength(2)
 })
 
 test('a keyboard move may end at the closing midnight (#508, #513 review)', async () => {
