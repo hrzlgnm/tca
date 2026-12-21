@@ -132,7 +132,7 @@ pub enum DeleteConfirmation {
     Uncertain(Url),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CalendarChange {
     Added,
@@ -142,7 +142,7 @@ pub enum CalendarChange {
     Failed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CalendarChangeView {
     pub calendar_id: i64,
@@ -151,7 +151,7 @@ pub struct CalendarChangeView {
     pub message: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSyncReport {
     pub account: i64,

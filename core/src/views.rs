@@ -380,7 +380,7 @@ pub(crate) fn calendar_view(calendar: StoredCalendar) -> CalendarView {
             .clone()
             .map(|subscription| SubscriptionView {
                 url: subscription.url,
-                kind: subscription.kind.as_str(),
+                kind: subscription.kind,
                 last_refresh: subscription.last_refresh.map(|at| at.to_string()),
                 last_error: subscription.last_error,
             }),

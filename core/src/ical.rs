@@ -342,7 +342,7 @@ pub enum Edit {
 /// absent property is `Public`; a value tca does not know is
 /// `Confidential`, the non-public catch-all, rather than being assumed
 /// public.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(specta::Type, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EventClass {
     #[default]
@@ -377,7 +377,7 @@ impl EventClass {
 
 /// A simple repeat rule, as the popover edits it. The core writes it as an
 /// `RRULE`; the UI never spells one itself.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Recurrence {
     pub freq: RecurrenceFrequency,
@@ -396,7 +396,7 @@ fn one() -> u32 {
 }
 
 /// Why a repeat rule can't be written: which part of the rule is wrong.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecurrenceProblem {
     Interval,
     Weekdays,
@@ -458,7 +458,7 @@ impl Recurrence {
 }
 
 /// How often a [`Recurrence`] repeats.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RecurrenceFrequency {
     Daily,
@@ -479,7 +479,7 @@ impl RecurrenceFrequency {
 }
 
 /// When a [`Recurrence`] stops.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum RecurrenceEnd {
     Never,
@@ -494,7 +494,7 @@ pub enum RecurrenceEnd {
 
 /// A repeat rule change: set one (replacing any rule, extra dates and
 /// exclusions), or remove them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum RecurrenceChange {
     Set { rule: Recurrence },
@@ -502,7 +502,7 @@ pub enum RecurrenceChange {
 }
 
 /// How an Event repeats, as the popover reads it back.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecurrenceView {
     /// Which of the three shapes the repeat takes.
@@ -518,7 +518,7 @@ pub struct RecurrenceView {
 }
 
 /// The three shapes a repeat reads as.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RecurrenceKind {
     /// Nothing repeats.
@@ -530,7 +530,7 @@ pub enum RecurrenceKind {
 }
 
 /// The days a weekly save with no weekday list resolves to, per Edit scope.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectiveWeekdays {
     /// Scope "all": the rule's named weekdays, else the Primary start's day.

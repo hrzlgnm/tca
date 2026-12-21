@@ -6,6 +6,7 @@
 
 mod accounts;
 mod autostart;
+mod bindings;
 mod calendar;
 mod identity;
 mod import;
@@ -44,6 +45,8 @@ fn open_store(app: &tauri::App) -> Result<Mutex<Store>, String> {
 fn main() {
     // An autostart launch starts in the tray, not with a window in front.
     let hidden = tray::starts_hidden(std::env::args());
+    let bindings = bindings::builder();
+    let invoke_handler = bindings.invoke_handler();
     tauri::Builder::default()
         // Managed before any plugin runs: the single-instance callback can
         // queue an .ics file during setup, before the app's own setup code.
@@ -72,6 +75,8 @@ fn main() {
                 .build(),
         )
         .setup(move |app| {
+            // Before anything can emit: typed events resolve their names here.
+            bindings.mount_events(app)?;
             // A store that can't be opened (no data folder, corrupt, or from
             // a newer tca) is reported in the window rather than aborting.
             let store = open_store(app);
@@ -137,78 +142,7 @@ fn main() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![
-            accounts::preview_account_setup,
-            accounts::add_account,
-            accounts::list_accounts,
-            accounts::log_in_again,
-            accounts::remove_account,
-            subscriptions::preview_subscription,
-            subscriptions::add_subscription,
-            subscriptions::remove_subscription,
-            subscriptions::refresh_subscription,
-            calendar::list_calendars,
-            calendar::set_calendar_color,
-            calendar::get_category_colors,
-            calendar::list_known_categories,
-            calendar::set_category_color,
-            calendar::set_calendar_hidden,
-            calendar::set_calendar_default,
-            calendar::set_calendar_default_reminder,
-            calendar::set_calendar_reminder,
-            calendar::set_calendar_disabled,
-            calendar::set_calendar_display_name,
-            calendar::remove_calendar,
-            calendar::get_range,
-            calendar::get_occurrence,
-            calendar::create_event,
-            calendar::update_event,
-            calendar::reply_event,
-            calendar::retry_reply,
-            calendar::delete_event,
-            calendar::list_pending_changes,
-            calendar::discard_pending_change,
-            calendar::retry_pending_change,
-            calendar::get_sync_status,
-            sync::sync_now,
-            sync::sync_activity,
-            sync::sync_outcomes,
-            sync::acknowledge_sync_outcome,
-            time_tracker::get_clockodo_status,
-            time_tracker::connect_clockodo,
-            time_tracker::disconnect_clockodo,
-            time_tracker::refresh_time_entries,
-            time_tracker::get_clockodo_pickers,
-            time_tracker::get_clockodo_booking_pickers,
-            time_tracker::get_customer_booking_preferences,
-            time_tracker::set_customer_booking_project_default,
-            time_tracker::clear_customer_booking_project_default,
-            time_tracker::set_customer_booking_service_default,
-            time_tracker::clear_customer_booking_service_default,
-            time_tracker::set_customer_hidden_from_picker,
-            time_tracker::get_time_customer_colors,
-            time_tracker::set_time_customer_color,
-            time_tracker::get_tracking_suggestion,
-            time_tracker::get_last_used_choice,
-            time_tracker::book_tracking,
-            time_tracker::update_time_entry,
-            time_tracker::delete_time_entry,
-            time_tracker::book_absence,
-            reminders::get_due_reminders,
-            reminders::startup_reminders_ready,
-            reminders::snooze_reminder,
-            reminders::summary_reminders,
-            reminders::recent_reminders,
-            reminders::dismiss_reminder,
-            spell::check_spelling,
-            spell::spell_model_enabled,
-            spell::import_known_words,
-            autostart::get_autostart,
-            autostart::set_autostart,
-            import::preview_ics_import,
-            import::import_ics,
-            import::take_opened_ics,
-        ])
+        .invoke_handler(invoke_handler)
         .build(tauri::generate_context!())
         .expect("error while building tca")
         .run(|app, event| match event {

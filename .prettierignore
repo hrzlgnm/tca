@@ -8,6 +8,8 @@ docs/
 research/
 .github/
 .claude/
+# Generated from Rust by tauri-specta; its own formatter decides the layout.
+src/bindings.ts
 pnpm-lock.yaml
 *.md
 *.yaml

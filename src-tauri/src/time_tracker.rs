@@ -10,10 +10,11 @@
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
+use tauri::{AppHandle, State, async_runtime::spawn_blocking};
+use tauri_specta::Event;
 use tca_core::{
     clockodo::{Pickers, Refresh, TrackerError},
-    contract::{self, AbsenceView, ApiError, ErrorKind, TimeCustomerColorView, events},
+    contract::{self, AbsenceView, ApiError, ErrorKind, TimeCustomerColorView},
     mutex::lock,
     store::StoredTimeTracker,
     tracking::{
@@ -22,10 +23,14 @@ use tca_core::{
     },
 };
 
-use crate::{accounts::Accounts, sync::SharedSync};
+use crate::{
+    accounts::Accounts,
+    bindings::events::{ClockodoChangedEvent, TimeEntriesChangedEvent},
+    sync::SharedSync,
+};
 
 /// The connected Time tracker as the UI sees it; never its API key.
-#[derive(Serialize)]
+#[derive(specta::Type, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimeTrackerStatus {
     email: String,
@@ -103,10 +108,10 @@ fn warm_up(app: AppHandle, accounts: Arc<Accounts>, reconcile_edit_lock: bool) {
                 // silent; only a real change or a refused key is announced.
                 match accounts.tracker.refresh_edit_lock(store) {
                     Ok(Refresh::Changed) => {
-                        let _ = app.emit(events::CLOCKODO_CHANGED, ());
+                        let _ = ClockodoChangedEvent.emit(&app);
                     }
                     Ok(Refresh::LoggedOut) => {
-                        let _ = app.emit(events::CLOCKODO_CHANGED, ());
+                        let _ = ClockodoChangedEvent.emit(&app);
                         // A refused key fails the picker fetch too: ask once.
                         return;
                     }
@@ -119,7 +124,7 @@ fn warm_up(app: AppHandle, accounts: Arc<Accounts>, reconcile_edit_lock: bool) {
             match accounts.tracker.prefetch_pickers(store) {
                 Ok(()) => {}
                 Err(TrackerError::NeedsLogin) => {
-                    let _ = app.emit(events::CLOCKODO_CHANGED, ());
+                    let _ = ClockodoChangedEvent.emit(&app);
                 }
                 Err(err) => eprintln!(
                     "tca: Clockodo picker warm-up unavailable; dialogs will fetch on open: {err}"
@@ -142,7 +147,7 @@ pub async fn connect_clockodo(
         Ok(a.tracker.connect(a.store()?, &email, &api_key)?)
     })
     .await?;
-    let _ = app.emit(events::CLOCKODO_CHANGED, ());
+    let _ = ClockodoChangedEvent.emit(&app);
     warm_picker_cache(app, Arc::clone(&accounts));
     Ok(connected.into())
 }
@@ -150,7 +155,7 @@ pub async fn connect_clockodo(
 #[tauri::command]
 pub async fn disconnect_clockodo(app: AppHandle, accounts: Shared<'_>) -> Result<(), ApiError> {
     blocking(&accounts, |a| Ok(a.tracker.disconnect(a.store()?)?)).await?;
-    let _ = app.emit(events::CLOCKODO_CHANGED, ());
+    let _ = ClockodoChangedEvent.emit(&app);
     Ok(())
 }
 
@@ -195,11 +200,11 @@ pub async fn refresh_time_entries(
     .await?;
     match refreshed {
         Refresh::Changed => {
-            let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+            let _ = TimeEntriesChangedEvent.emit(&app);
         }
         Refresh::LoggedOut => {
-            let _ = app.emit(events::CLOCKODO_CHANGED, ());
-            let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+            let _ = ClockodoChangedEvent.emit(&app);
+            let _ = TimeEntriesChangedEvent.emit(&app);
         }
         Refresh::Skipped | Refresh::Unchanged => {}
     }
@@ -221,7 +226,7 @@ async fn tracking<T: Send + 'static>(
     if let Err(err) = &result
         && err.kind == ErrorKind::NeedsLogin
     {
-        let _ = app.emit(events::CLOCKODO_CHANGED, ());
+        let _ = ClockodoChangedEvent.emit(app);
     }
     result
 }
@@ -355,7 +360,7 @@ pub async fn set_time_customer_color(
         contract::set_time_customer_color(&lock(a.store()?), customer_id, color_code)
     })
     .await?;
-    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    let _ = TimeEntriesChangedEvent.emit(&app);
     Ok(())
 }
 
@@ -404,10 +409,10 @@ pub async fn book_tracking(
     // the cache: the lane must hear about it even though booking did
     // not succeed (#126 review).
     if matches!(&booked, Err(err) if err.kind == ErrorKind::BookingUncertain) {
-        let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+        let _ = TimeEntriesChangedEvent.emit(&app);
     }
     let booked = booked?;
-    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    let _ = TimeEntriesChangedEvent.emit(&app);
     Ok(booked)
 }
 
@@ -425,7 +430,7 @@ pub async fn update_time_entry(
     })
     .await;
     // A stale refusal may reconcile the cache before returning an error.
-    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    let _ = TimeEntriesChangedEvent.emit(&app);
     edited
 }
 
@@ -447,10 +452,10 @@ pub async fn book_absence(
     // the cache: the lane must hear about it even though booking did
     // not succeed, as with Time entries.
     if matches!(&booked, Err(err) if err.kind == ErrorKind::BookingUncertain) {
-        let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+        let _ = TimeEntriesChangedEvent.emit(&app);
     }
     let booked = booked?;
-    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    let _ = TimeEntriesChangedEvent.emit(&app);
     Ok(booked)
 }
 
@@ -467,6 +472,6 @@ pub async fn delete_time_entry(
         tracking::delete_time_entry(&a.tracker, a.store()?, entry_id, &zone)
     })
     .await?;
-    let _ = app.emit(events::TIME_ENTRIES_CHANGED, ());
+    let _ = TimeEntriesChangedEvent.emit(&app);
     Ok(())
 }

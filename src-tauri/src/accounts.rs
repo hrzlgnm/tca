@@ -33,7 +33,7 @@ impl Accounts {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(specta::Type, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Form {
     address: String,
@@ -51,14 +51,14 @@ impl From<Form> for SetupForm {
     }
 }
 
-#[derive(Serialize)]
+#[derive(specta::Type, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
     url: String,
     via: &'static str,
 }
 
-#[derive(Serialize)]
+#[derive(specta::Type, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Added {
     id: i64,
@@ -66,7 +66,7 @@ pub struct Added {
     calendars: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(specta::Type, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
     id: i64,

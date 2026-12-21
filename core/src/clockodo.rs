@@ -431,11 +431,30 @@ impl Api {
     fn pickers(&self, login: Login<'_>) -> Result<Pickers, TrackerError> {
         const ACTIVE: (&str, &str) = ("filter[active]", "true");
         const OPEN: (&str, &str) = ("filter[completed]", "false");
+        fn listed<R, T: From<R>>(rows: Vec<R>) -> Vec<T> {
+            rows.into_iter().map(T::from).collect()
+        }
         Ok(Pickers {
-            customers: self.list("v3/customers", &[ACTIVE], login)?,
-            projects: self.list("v4/projects", &[ACTIVE, OPEN], login)?,
-            subprojects: self.list("v3/subprojects", &[ACTIVE, OPEN], login)?,
-            services: self.list("v4/services", &[ACTIVE], login)?,
+            customers: listed::<RawPickCustomer, PickCustomer>(self.list(
+                "v3/customers",
+                &[ACTIVE],
+                login,
+            )?),
+            projects: listed::<RawPickProject, PickProject>(self.list(
+                "v4/projects",
+                &[ACTIVE, OPEN],
+                login,
+            )?),
+            subprojects: listed::<RawPickSubproject, PickSubproject>(self.list(
+                "v3/subprojects",
+                &[ACTIVE, OPEN],
+                login,
+            )?),
+            services: listed::<RawPickService, PickService>(self.list(
+                "v4/services",
+                &[ACTIVE],
+                login,
+            )?),
         })
     }
 
@@ -685,7 +704,7 @@ struct ErrorDetail {
 /// What the tracking picker offers: the user's active customers, projects,
 /// subprojects and services. Read from Clockodo's field names, handed to
 /// the UI in camelCase.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pickers {
     pub customers: Vec<PickCustomer>,
@@ -694,48 +713,128 @@ pub struct Pickers {
     pub services: Vec<PickService>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all(serialize = "camelCase"))]
+/// One picker row as the UI gets it. Serialization only: Clockodo's reply is
+/// read by the raw types below, so the IPC shape never inherits their names.
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PickCustomer {
     pub id: i64,
     pub name: String,
-    #[serde(default, deserialize_with = "flag")]
     pub billable_default: bool,
     /// The services allowed here; empty allows every service (#17).
-    #[serde(default)]
     pub service_assignments: Vec<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all(serialize = "camelCase"))]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PickProject {
     pub id: i64,
-    #[serde(rename(deserialize = "customers_id"))]
     pub customer_id: i64,
     pub name: String,
-    #[serde(default, deserialize_with = "flag")]
     pub billable_default: bool,
-    #[serde(default)]
     pub service_assignments: Vec<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all(serialize = "camelCase"))]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PickSubproject {
     pub id: i64,
-    #[serde(rename(deserialize = "projects_id"))]
     pub project_id: i64,
     pub name: String,
-    #[serde(default, deserialize_with = "flag")]
     pub billable_default: bool,
-    #[serde(default)]
     pub service_assignments: Vec<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PickService {
     pub id: i64,
     pub name: String,
+}
+
+/// Clockodo's own customer row, as its list endpoint sends it.
+#[derive(Deserialize)]
+struct RawPickCustomer {
+    id: i64,
+    name: String,
+    #[serde(default, deserialize_with = "flag")]
+    billable_default: bool,
+    #[serde(default)]
+    service_assignments: Vec<i64>,
+}
+
+#[derive(Deserialize)]
+struct RawPickProject {
+    id: i64,
+    #[serde(rename = "customers_id")]
+    customer_id: i64,
+    name: String,
+    #[serde(default, deserialize_with = "flag")]
+    billable_default: bool,
+    #[serde(default)]
+    service_assignments: Vec<i64>,
+}
+
+#[derive(Deserialize)]
+struct RawPickSubproject {
+    id: i64,
+    #[serde(rename = "projects_id")]
+    project_id: i64,
+    name: String,
+    #[serde(default, deserialize_with = "flag")]
+    billable_default: bool,
+    #[serde(default)]
+    service_assignments: Vec<i64>,
+}
+
+#[derive(Deserialize)]
+struct RawPickService {
+    id: i64,
+    name: String,
+}
+
+impl From<RawPickCustomer> for PickCustomer {
+    fn from(raw: RawPickCustomer) -> Self {
+        Self {
+            id: raw.id,
+            name: raw.name,
+            billable_default: raw.billable_default,
+            service_assignments: raw.service_assignments,
+        }
+    }
+}
+
+impl From<RawPickProject> for PickProject {
+    fn from(raw: RawPickProject) -> Self {
+        Self {
+            id: raw.id,
+            customer_id: raw.customer_id,
+            name: raw.name,
+            billable_default: raw.billable_default,
+            service_assignments: raw.service_assignments,
+        }
+    }
+}
+
+impl From<RawPickSubproject> for PickSubproject {
+    fn from(raw: RawPickSubproject) -> Self {
+        Self {
+            id: raw.id,
+            project_id: raw.project_id,
+            name: raw.name,
+            billable_default: raw.billable_default,
+            service_assignments: raw.service_assignments,
+        }
+    }
+}
+
+impl From<RawPickService> for PickService {
+    fn from(raw: RawPickService) -> Self {
+        Self {
+            id: raw.id,
+            name: raw.name,
+        }
+    }
 }
 
 /// A billable default as `true`/`false` or `1`/`0`: the spec says boolean,

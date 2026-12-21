@@ -39,26 +39,8 @@ use crate::{
 /// The longest range [`get_range`] answers, in days: a leap year.
 const MAX_RANGE_DAYS: i32 = 366;
 
-/// The named events the core emits. Each carries scope only; the UI
-/// re-pulls what it shows after it.
-pub mod events {
-    pub const CALENDAR_CHANGED: &str = "calendarChanged";
-    pub const SYNC_STATUS_CHANGED: &str = "syncStatusChanged";
-    pub const SYNC_OUTCOME: &str = "syncOutcome";
-    pub const PENDING_CHANGED: &str = "pendingChanged";
-    pub const TIME_ENTRIES_CHANGED: &str = "timeEntriesChanged";
-    pub const CLOCKODO_CHANGED: &str = "clockodoChanged";
-    pub const REMINDER_FIRED: &str = "reminderFired";
-    pub const STARTUP_REMINDERS_READY: &str = "startupRemindersReady";
-    pub const OPEN_OCCURRENCE: &str = "openOccurrence";
-    /// A summary notification was tapped: its id, to ask for its Reminders.
-    pub const OPEN_REMINDERS: &str = "openReminders";
-    pub const DISPLAY_ZONE_CHANGED: &str = "displayZoneChanged";
-    pub const ICS_OPENED: &str = "icsOpened";
-}
-
 /// `calendarChanged`'s payload: the Calendars whose Occurrences changed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CalendarChanged {
     pub calendar_ids: Vec<i64>,
@@ -67,7 +49,7 @@ pub struct CalendarChanged {
 /// `syncStatusChanged`'s payload and `sync_activity`'s answer: the live
 /// Sync activity snapshot, so the UI can show which sources are working and
 /// how far the known Calendar work plan has come.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncActivity {
     /// Whether any Account worker is running, Account-level phases included.
@@ -84,7 +66,7 @@ pub struct SyncActivity {
 }
 
 /// `syncOutcome`'s payload: Calendar lifecycle changes and failures from one Account sync.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncOutcome {
     /// Opaque, unique per emission within a session: the live event and the
@@ -95,7 +77,7 @@ pub struct SyncOutcome {
 
 /// What every failed command answers with: a kind to branch on, a message
 /// to show, and the flat optional specifics a consumer may act on.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiError {
     pub kind: ErrorKind,
@@ -111,7 +93,7 @@ pub struct ApiError {
 
 /// The closed set of error kinds (ADR 0007, ADR 0022). `internal` covers a
 /// store or runtime failure nothing the user did caused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorKind {
     Validation,
@@ -128,7 +110,7 @@ pub enum ErrorKind {
 
 /// The form field a validation refusal is about: only the fields the repeat
 /// form marks today.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorField {
     Interval,
@@ -197,7 +179,7 @@ impl From<StoreError> for ApiError {
 /// Addresses one Occurrence: its Calendar, its Event's UID, and its
 /// identity within a Series (`null` for a one-off Event, or for the whole
 /// Event where a result says so).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OccurrenceId {
     pub calendar_id: i64,
@@ -206,7 +188,7 @@ pub struct OccurrenceId {
 }
 
 /// Which Occurrences of a Series an edit reaches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Scope {
     ThisOne,
@@ -216,7 +198,7 @@ pub enum Scope {
 
 /// A point in time as the UI gets it: a timed value, or a plain date for
 /// an All-day Event.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Moment {
     Timed(ZonedTime),
@@ -226,7 +208,7 @@ pub enum Moment {
 
 /// A timed value: the wall clock it was written on, that clock's zone
 /// (`null` for Floating time) and the instant.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZonedTime {
     /// `YYYY-MM-DDTHH:MM:SS` on the Event's own clock.
@@ -237,7 +219,7 @@ pub struct ZonedTime {
 }
 
 /// A timed endpoint edit: a wall-clock string, or an exact zoned instant.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TimeEdit {
     Wall(String),
@@ -257,7 +239,7 @@ impl From<String> for TimeEdit {
 }
 
 /// One Occurrence as the week view shows it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OccurrenceView {
     pub id: OccurrenceId,
@@ -366,7 +348,7 @@ impl OneCopyEach {
 }
 
 /// One desktop Reminder due in a wall-clock planning window.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReminderView {
     pub calendar_id: i64,
@@ -382,7 +364,7 @@ pub struct ReminderView {
 
 /// [`get_range`]'s question. Dates are in the Display zone; both ends are
 /// included.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RangeQuery {
     pub from_date: String,
@@ -396,7 +378,7 @@ pub struct RangeQuery {
 
 /// A Time entry in the lane, read-only: a span of work in the Time
 /// tracker, clipped to the range asked for.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimeEntryView {
     pub id: i64,
@@ -423,7 +405,7 @@ pub struct TimeEntryView {
 }
 
 /// One known customer's Clockodo and tca-local color settings.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimeCustomerColorView {
     pub customer_id: i64,
@@ -434,7 +416,7 @@ pub struct TimeCustomerColorView {
 }
 
 /// An un-clipped snapshot the UI opened before editing a Time entry.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimeEntrySnapshot {
     pub id: i64,
@@ -455,7 +437,7 @@ pub struct TimeEntrySnapshot {
 /// A spelling suggestion from the optional local model (ADR 0009): the
 /// span it replaces, as character indices into the submitted text, and the
 /// replacement. Structural validity is the contract; correctness is not.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpellingSuggestion {
     pub start: usize,
@@ -465,7 +447,7 @@ pub struct SpellingSuggestion {
 
 /// An Absence's approval status in the Time tracker (#128), as the
 /// tracker assigned it: tca never sends one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AbsenceStatus {
     Enquired,
@@ -492,7 +474,7 @@ impl AbsenceStatus {
 /// end — the start date for a single-day Absence. `absenceType` is
 /// Clockodo's fixed enum (1 holiday from quota … 3 reduction of
 /// overtime, the hour-based type … 15 sick day with benefit).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AbsenceView {
     pub id: i64,
@@ -534,7 +516,7 @@ pub(crate) fn absence_view(absence: StoredAbsence) -> AbsenceView {
 }
 
 /// [`get_range`]'s answer.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RangeView {
     pub occurrences: Vec<OccurrenceView>,
@@ -548,7 +530,7 @@ pub struct RangeView {
 }
 
 /// An organizer, as the popover shows them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonView {
     pub email: String,
@@ -556,7 +538,7 @@ pub struct PersonView {
 }
 
 /// An attendee, as the popover shows them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttendeeView {
     pub email: String,
@@ -566,7 +548,7 @@ pub struct AttendeeView {
     pub is_me: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Partstat {
     NeedsAction,
@@ -578,7 +560,7 @@ pub enum Partstat {
 }
 
 /// Where the user's most recent Reply stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ReplyState {
     Pending,
@@ -587,7 +569,7 @@ pub enum ReplyState {
 }
 
 /// [`get_occurrence`]'s answer: everything the popover shows.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OccurrenceDetail {
     pub occurrence: OccurrenceView,
@@ -616,7 +598,7 @@ pub struct OccurrenceDetail {
 }
 
 /// One Reminder in an Occurrence's plan.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlannedReminder {
     /// Minutes before the start, or relative to an All-day Occurrence's
@@ -628,7 +610,7 @@ pub struct PlannedReminder {
 
 /// What a core-applied mutation did. The change is queued; the push
 /// follows asynchronously.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MutationResult {
     /// The addressed Occurrence(s) as they now are.
@@ -640,7 +622,7 @@ pub struct MutationResult {
 
 /// [`preview_ics_import`]'s answer: what an `.ics` file holds, before
 /// anything is written.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPreview {
     pub events: Vec<ImportPreviewEvent>,
@@ -648,7 +630,7 @@ pub struct ImportPreview {
 }
 
 /// One importable Event in a preview.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPreviewEvent {
     pub uid: String,
@@ -664,7 +646,7 @@ pub struct ImportPreviewEvent {
 }
 
 /// Something a file held that an import leaves out, and why.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportSkipped {
     pub summary: Option<String>,
@@ -672,7 +654,7 @@ pub struct ImportSkipped {
 }
 
 /// [`import_ics`]'s answer: what landed as Pending Creates and what did not.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportReport {
     pub imported: Vec<ImportedEvent>,
@@ -680,7 +662,7 @@ pub struct ImportReport {
 }
 
 /// One Event an import queued.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedEvent {
     pub uid: String,
@@ -689,7 +671,7 @@ pub struct ImportedEvent {
 }
 
 /// A Calendar, as the UI lists it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CalendarView {
     pub id: i64,
@@ -729,13 +711,13 @@ pub struct CalendarView {
 }
 
 /// The Subscription a Calendar belongs to, as Accounts shows it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionView {
     /// The normalized URL: the Subscription's identity.
     pub url: String,
     /// `feed` or `caldav`.
-    pub kind: &'static str,
+    pub kind: crate::store::SubscriptionKind,
     /// When a refresh last succeeded (RFC 3339), if ever.
     pub last_refresh: Option<String>,
     /// Why the last refresh failed; `null` after a success. Names the
@@ -744,7 +726,7 @@ pub struct SubscriptionView {
 }
 
 /// One Category's local display colour, as Accounts lists it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CategoryColorView {
     pub name: String,
@@ -752,7 +734,7 @@ pub struct CategoryColorView {
 }
 
 /// A Pending change, as the status list shows it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingChangeView {
     pub change_id: i64,
@@ -766,7 +748,7 @@ pub struct PendingChangeView {
     pub attempts: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountStatus {
     pub account_id: i64,
@@ -778,7 +760,7 @@ pub struct AccountStatus {
 }
 
 /// Where sync stands, overall and per Account.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {
     pub pending: u32,
@@ -2057,7 +2039,7 @@ pub fn get_occurrence(
 /// The fields the popover (or a move) sets. Times are wall clock in the
 /// Display zone, `YYYY-MM-DDTHH:MM`, or exact zoned endpoint objects;
 /// `null` leaves a field as it is.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(specta::Type, Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventFields {
     /// Another Calendar (same Account): move the whole Event there.
@@ -2087,7 +2069,7 @@ pub struct EventFields {
 }
 
 /// [`create_event`]'s question: a timed Event in one Calendar.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(specta::Type, Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewEvent {
     pub calendar_id: i64,

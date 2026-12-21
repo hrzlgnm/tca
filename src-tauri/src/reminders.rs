@@ -11,8 +11,9 @@ use std::{
 };
 
 use jiff::Timestamp;
-use tauri::{Emitter, Manager, State};
+use tauri::{Manager, State};
 use tauri_plugin_notification::{Action, ActionPerformed, ActionType, NotificationExt};
+use tauri_specta::Event;
 use tca_core::{
     contract::{self, ApiError, ErrorKind, OccurrenceId, ReminderView},
     mutex::lock,
@@ -20,7 +21,13 @@ use tca_core::{
     store::Store,
 };
 
-use crate::accounts::Accounts;
+use crate::{
+    accounts::Accounts,
+    bindings::events::{
+        CopyMeetingEvent, JoinMeetingEvent, OpenOccurrenceEvent, OpenRemindersEvent,
+        StartupRemindersReadyEvent,
+    },
+};
 
 pub struct ReminderRuntime {
     /// The Reminder each single notification showed, for its actions.
@@ -300,7 +307,7 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
                         let _ = window.set_focus();
                     }
                     // Scope only (ADR 0007): the view asks for the list.
-                    let _ = action_app.emit(contract::events::OPEN_REMINDERS, notification.id());
+                    let _ = OpenRemindersEvent(notification.id()).emit(&action_app);
                 }
                 return;
             }
@@ -310,12 +317,12 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
             match action.action_id() {
                 "join" => {
                     if let Some(url) = identity.meeting_url.as_deref() {
-                        let _ = action_app.emit("joinMeeting", url);
+                        let _ = JoinMeetingEvent(url.to_owned()).emit(&action_app);
                     }
                 }
                 "copy" => {
                     if let Some(url) = identity.meeting_url.as_deref() {
-                        let _ = action_app.emit("copyMeeting", url);
+                        let _ = CopyMeetingEvent(url.to_owned()).emit(&action_app);
                     }
                 }
                 "tap" => {
@@ -329,7 +336,7 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
                         let _ = window.show();
                         let _ = window.set_focus();
                     }
-                    let _ = action_app.emit("openOccurrence", id);
+                    let _ = OpenOccurrenceEvent(id).emit(&action_app);
                 }
                 "snooze" => {
                     if let Ok(store) = action_accounts.store.as_ref() {
@@ -389,7 +396,7 @@ pub fn start(app: tauri::AppHandle, accounts: Arc<Accounts>) -> Result<(), Strin
         // plan never traps the app on the loading screen. The flag first,
         // then the event, so a listener that reacts by querying reads it.
         tick_runtime.mark_ready();
-        let _ = tick_app.emit(contract::events::STARTUP_REMINDERS_READY, ());
+        let _ = StartupRemindersReadyEvent.emit(&tick_app);
         loop {
             std::thread::sleep(sleep_for(Timestamp::now(), next_trigger, REFRESH));
             next_trigger = tick(
