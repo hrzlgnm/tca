@@ -747,10 +747,13 @@ impl Sync {
                     report.deferred += 1;
                     blocked.extend(hrefs);
                 }
-                OutcomeKind::ReadOnlyCalendar => {
-                    report.reverted += revert_calendar(store, calendar.id)?;
+                OutcomeKind::Reverted(reverted) => {
+                    report.reverted += reverted;
                     break;
                 }
+                // Never escapes `push`: a read-only Calendar is reverted
+                // there before its claim is released.
+                OutcomeKind::ReadOnlyCalendar => break,
                 OutcomeKind::Held => break,
             }
         }

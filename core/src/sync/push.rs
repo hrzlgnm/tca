@@ -28,7 +28,7 @@ use crate::{
 
 use super::{
     Credentials, DeleteConfirmation, PutConfirmation, Resource, Sync, SyncError, backoff,
-    calendar_exists, calendar_url, lock_unless_dormant, resource_url,
+    calendar_exists, calendar_url, lock_unless_dormant, resource_url, revert_calendar,
 };
 
 /// A push's claim on one Pending change. Dropped once `settled` (its
@@ -151,6 +151,16 @@ impl Sync {
                     .is_ok();
                 return Err(err);
             }
+        };
+        // A read-only Calendar reverts every Pending change of it; the
+        // claim is released only once that revert is recorded, so its
+        // failure leaves the claim in place for the retry.
+        let outcome = match outcome.kind {
+            OutcomeKind::ReadOnlyCalendar => Outcome::at(
+                OutcomeKind::Reverted(revert_calendar(store, calendar.id)?),
+                outcome.revision,
+            ),
+            kind => Outcome::at(kind, outcome.revision),
         };
         claim.settled = true;
         Ok(outcome)
@@ -1928,6 +1938,9 @@ pub(super) enum OutcomeKind {
     /// The server forbade the write: the Calendar is read-only, so every
     /// Pending change of it reverts to the server copy.
     ReadOnlyCalendar,
+    /// The read-only Calendar was reverted to the server copy: `reverted`
+    /// Pending changes in all, kept as the dismissible notice.
+    Reverted(u32),
     /// The claim found nothing to send: the change was removed or settled
     /// since the run read it. Nothing later on its resource may pass it.
     Gone,
