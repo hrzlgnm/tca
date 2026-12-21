@@ -11,7 +11,7 @@
     connectClockodo,
     CoreEvent,
     disconnectClockodo,
-    failure,
+    apiError,
     getTimeCustomerColors,
     getClockodoStatus,
     onCoreEvent,
@@ -57,7 +57,7 @@
       statusError = ''
       customerColors = colors
     } catch (err) {
-      if (current === reads) statusError = failure(err).message
+      if (current === reads) statusError = apiError(err).message
     } finally {
       if (current === reads) colorsLoading = false
     }
@@ -84,7 +84,7 @@
       await step()
       await refresh()
     } catch (err) {
-      error = failure(err).message
+      error = apiError(err).message
     } finally {
       busy = false
     }

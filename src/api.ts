@@ -33,13 +33,6 @@ export interface Account {
   unsyncedChanges: number
 }
 
-/** What a failed command rejects with. */
-export interface Failure {
-  kind: string
-  message: string
-  tried: string[]
-}
-
 export const previewAccountSetup = (form: SetupForm) =>
   invoke<Preview>('preview_account_setup', { form })
 /** `url` is the one the preview showed: add logs in there, never elsewhere. */
@@ -273,15 +266,6 @@ export interface AbsenceBooking {
 /** Books one Absence; `timeEntriesChanged` follows. */
 export const bookAbsence = (booking: AbsenceBooking) =>
   invoke<AbsenceView>('book_absence', { booking })
-
-/** A rejected command's Failure, or one made from whatever else was thrown. */
-export function failure(err: unknown): Failure {
-  if (err && typeof err === 'object' && 'kind' in err && 'message' in err) {
-    const { kind, message, tried } = err as Failure
-    return { kind, message, tried: tried ?? [] }
-  }
-  return { kind: 'internal', message: String(err), tried: [] }
-}
 
 // ── Calendar contract (ADR 0007) ─────────────────────────────────────────
 // Mirrors `tca_core::contract`. The core applies every mutation; events
@@ -585,23 +569,38 @@ export type ErrorKind =
   | 'readOnly'
   | 'needsLogin'
   | 'network'
+  | 'doubleBooking'
   | 'staleMapping'
   | 'alreadySynced'
   | 'bookingUncertain'
   | 'internal'
 
-/** What a failed calendar command rejects with. */
+/** The form field a validation refusal is about, as the core marks it. */
+export type ErrorField = 'interval' | 'weekdays' | 'count' | 'until'
+
+const ERROR_FIELDS: readonly ErrorField[] = ['interval', 'weekdays', 'count', 'until']
+
+/** What a failed command rejects with: one closed union for every command. */
 export interface ApiError {
   kind: ErrorKind
   message: string
+  /** The form field a validation refusal is about, when it names one. */
+  field?: ErrorField
+  /** What discovery tried before giving up: its presence opens Advanced. */
+  tried?: string[]
 }
 
-/** A rejected calendar command's ApiError, or one made from whatever else
- * was thrown. */
+/** A rejected command's ApiError, or one made from whatever else was
+ * thrown. The kind is passed through as the core sent it (it owns the
+ * vocabulary); a field outside the enum is dropped, and the optional
+ * specifics only survive when present. */
 export function apiError(err: unknown): ApiError {
   if (err && typeof err === 'object' && 'kind' in err && 'message' in err) {
-    const { kind, message } = err as ApiError
-    return { kind, message }
+    const { kind, message, field, tried } = err as Record<string, unknown>
+    const error: ApiError = { kind: kind as ErrorKind, message: String(message) }
+    if (ERROR_FIELDS.includes(field as ErrorField)) error.field = field as ErrorField
+    if (Array.isArray(tried)) error.tried = tried.map(String)
+    return error
   }
   return { kind: 'internal', message: String(err) }
 }

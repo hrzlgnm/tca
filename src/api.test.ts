@@ -130,6 +130,14 @@ test('a rejected mutation reads as its kind and message', async () => {
     message: 'offline',
   })
   expect(apiError(new Error('boom'))).toEqual({ kind: 'internal', message: 'Error: boom' })
+  expect(
+    apiError({ kind: 'validation', message: 'bad', field: 'weekdays', tried: ['https://a'] }),
+  ).toEqual({ kind: 'validation', message: 'bad', field: 'weekdays', tried: ['https://a'] })
+  // An unknown field is dropped; the kind passes through as the core sent it.
+  expect(apiError({ kind: 'readOnly', message: 'no', field: 'nope' })).toEqual({
+    kind: 'readOnly',
+    message: 'no',
+  })
 })
 
 test('the spelling check sends only the text, and takes the model answer as is', async () => {
