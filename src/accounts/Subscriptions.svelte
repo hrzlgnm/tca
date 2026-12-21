@@ -66,12 +66,16 @@
       await refresh()
     })
 
-  const retry = (calendar: CalendarView) =>
-    pending.runFor(calendar.id, async () => {
+  // One run per Subscription: a second Retry or Remove would race it.
+  const retry = (calendar: CalendarView) => {
+    if (pending.running(calendar.id)) return
+    return pending.runFor(calendar.id, async () => {
       await refreshSubscription(calendar.id)
     })
+  }
 
   async function unsubscribe(calendar: CalendarView) {
+    if (pending.running(calendar.id)) return
     const ok = window.confirm(
       `Remove ${calendar.name}? Its Events go; booked Time entries stay in Clockodo.`,
     )
