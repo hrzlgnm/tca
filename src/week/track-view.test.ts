@@ -992,7 +992,8 @@ test('Backspace in the Description never steps the dialog back (#510)', async ()
   await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
   const description = await screen.findByRole('textbox', { name: 'Description' })
-  await fireEvent.keyDown(description, { key: 'Backspace' })
+  // The default is not prevented: the textarea's own deletion runs.
+  expect(await fireEvent.keyDown(description, { key: 'Backspace' })).toBe(true)
   // Still on the fields step: the textarea kept the key.
   expect(screen.getByRole('textbox', { name: 'Description' })).toBe(description)
   expect(screen.getByRole('button', { name: /^Save/ })).toBeTruthy()
