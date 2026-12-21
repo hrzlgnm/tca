@@ -2789,7 +2789,8 @@
     const reason = entryReason(entry)
     if (reason) return say(reason)
     let placed: { start: string; end: string } | null
-    if (event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+    const resizing = event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+    if (resizing) {
       placed = resizeEntry(entry, event.key === 'ArrowUp' ? -SNAP : SNAP, zone)
     } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       // A day move lands on the next drawn day, never a hidden one.
@@ -2801,11 +2802,22 @@
         if (!isWeekendDay(weekRule, day)) break
       }
       if (!weekendDrawn && isWeekendDay(weekRule, day)) return say('Show the weekend first')
-      placed = moveEntry(entry, Math.round((Date.parse(day) - Date.parse(from)) / 60_000), zone)
+      // Elapsed minutes between the two midnights: 23 or 25 hours across a
+      // DST change, so the wall clock stays put (#513 review).
+      const delta =
+        (Date.parse(zonedInstant(`${day}T00:00`, zone)) -
+          Date.parse(zonedInstant(`${from}T00:00`, zone))) /
+        60_000
+      placed = moveEntry(entry, Math.round(delta), zone)
     } else {
       placed = moveEntry(entry, event.key === 'ArrowUp' ? -SNAP : SNAP, zone)
     }
-    if (!placed) return say('A Time entry stays on its day: that would cross midnight')
+    if (!placed)
+      return say(
+        resizing
+          ? 'The Time entry keeps at least 15 minutes'
+          : 'A Time entry stays on its day: that would cross midnight',
+      )
     writeEntrySpan(entry, placed)
   }
 
@@ -2846,8 +2858,13 @@
       })
       .finally(() => {
         dropping.delete(id)
-        // Repeated presses keep the keyboard: focus the entry's button again.
-        document.querySelector<HTMLElement>(`[data-key="${LANE_PREFIX}${id}"]`)?.focus()
+        // Repeated presses keep the keyboard, but never yank focus back from
+        // where the user moved it meanwhile (#513 review).
+        const active = document.activeElement as HTMLElement | null
+        const stillHere =
+          !active || active === document.body || active.dataset?.key === `${LANE_PREFIX}${id}`
+        if (stillHere)
+          document.querySelector<HTMLElement>(`[data-key="${LANE_PREFIX}${id}"]`)?.focus()
       })
   }
 
@@ -4278,6 +4295,8 @@
                     .filter(Boolean)
                     .join(', ')}, {clockText(part.startLabel)}–{clockText(part.endLabel)}{lock
                     ? `, locked by the edit lock (editable from ${lock})`
+                    : ''}{entry && !lock && !projected && !entryReason(entry)
+                    ? ', Alt+arrows move, Alt+Shift+↑/↓ resize'
                     : ''}"
                   title={projected
                     ? 'Booking in Clockodo…'
