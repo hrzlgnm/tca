@@ -864,16 +864,6 @@
     stepAt = next
   }
 
-  /** Moves to the editable fields, the stepper's confirm step, and focuses
-   * the Description: the `e` key's whole job (#507). Only with a complete
-   * choice: the forward chips are disabled otherwise, and Book would be
-   * enabled but do nothing (#512 review). */
-  function editFields() {
-    if (!pickers || !choice) return
-    jump(steps.length)
-    focusConfirmField()
-  }
-
   function jump(to: number) {
     query = ''
     // Navigation is intent too: a later answer keeps this step.
@@ -1098,13 +1088,11 @@
     // Enter on a focused button is that button's click (Delete, Close,
     // Change…), never a silent Book/Save underneath it (#126 review).
     if (event.key === 'Enter' && target.tagName === 'BUTTON') return
-    // The popover's own keys (#507): `c` changes the Customer, `e` edits the
-    // fields. Never while typing in a field, with a modifier held, before the
-    // lists are there, or on a read-only entry. Lowercased, so Caps Lock does
-    // not eat them.
-    const shortcut = event.key.toLowerCase()
+    // The popover's own key (#519): `c` changes the Customer. Never while
+    // typing in a field, with a modifier held, before the lists are there,
+    // or on a read-only entry. Lowercased, so Caps Lock does not eat it.
     if (
-      (shortcut === 'c' || shortcut === 'e') &&
+      event.key.toLowerCase() === 'c' &&
       !typing &&
       !event.ctrlKey &&
       !event.metaKey &&
@@ -1113,12 +1101,10 @@
       !(entryTarget?.reason && entryTarget.apply === 'update')
     ) {
       event.preventDefault()
-      if (shortcut === 'c') {
-        change()
-        // The search field may already be mounted from another step: its
-        // focus attachment does not run again, so focus it here (#512 review).
-        void tick().then(() => searchInput?.focus())
-      } else editFields()
+      change()
+      // The search field may already be mounted from another step: its
+      // focus attachment does not run again, so focus it here (#512 review).
+      void tick().then(() => searchInput?.focus())
       return
     }
     if (confirmOnly) {
@@ -1277,9 +1263,7 @@
           {times ? `${clock(times.start)}–${clock(times.end)}` : ''} · {duration(
             length,
           )}{#if billable}
-            &nbsp;·&nbsp;<span role="img" aria-label="Billable">
-              💶
-            </span>{/if}{entryTarget?.apply === 'update' ? ` · ${text}` : ''}
+            &nbsp;·&nbsp;<span role="img" aria-label="Billable"> 💶 </span>{/if}
         </p>
         {#if !pickers || listsFailed}
           {@render whenFields()}
@@ -1288,9 +1272,9 @@
         {#if !listsFailed}<p class="muted" role="status">Asking Clockodo…</p>{/if}
         {@render whenFields()}
       {/if}
-      {#if entryTarget?.apply !== 'update'}
-        {@render descriptionField()}
-      {/if}
+      <!-- An entry being edited opens on its text, editable at once (#519):
+           the description's own focus attachment claims the opening focus. -->
+      {@render descriptionField()}
       {#if !pickers && !listsFailed && names.customer && names.service}
         <p class="muted" role="status">Waiting for Clockodo’s choices before booking…</p>
       {/if}
