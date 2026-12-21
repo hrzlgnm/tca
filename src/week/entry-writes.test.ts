@@ -113,6 +113,36 @@ describe('entry writes', () => {
       // Same span and choice, but entry 7 is the other booking's.
       expect(ids(writes.snapshot().shown)).toEqual([7, mine])
     })
+
+    it('lets one range entry confirm only one of two identical bookings', () => {
+      const writes = createEntryWrites(fakeCore())
+      writes.project(requested())
+      writes.project(requested())
+      writes.load([entry({ id: 7 })])
+      const { shown, projectedIds } = writes.snapshot()
+      expect(projectedIds.size).toBe(1)
+      expect(ids(shown)).toEqual([7, ...projectedIds])
+    })
+
+    it('lets two range entries confirm both identical bookings', () => {
+      const writes = createEntryWrites(fakeCore())
+      writes.project(requested())
+      writes.project(requested())
+      writes.load([entry({ id: 7 }), entry({ id: 8 })])
+      expect(ids(writes.snapshot().shown)).toEqual([7, 8])
+      expect(writes.snapshot().projectedIds.size).toBe(0)
+    })
+
+    it('lets an entry confirm only a booking that did not know of it', () => {
+      const writes = createEntryWrites(fakeCore())
+      writes.project(requested())
+      writes.load([entry({ id: 7 })])
+      // Entry 7 can confirm only the older booking: the newer knew of it.
+      writes.project(requested())
+      writes.load([entry({ id: 8 }), entry({ id: 7 })])
+      expect(ids(writes.snapshot().shown)).toEqual([8, 7])
+      expect(writes.snapshot().projectedIds.size).toBe(0)
+    })
   })
 
   describe('overlap race', () => {

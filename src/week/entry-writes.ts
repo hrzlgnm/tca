@@ -80,12 +80,18 @@ export function createEntryWrites(deps: {
    * so a booking it already lists is drawn once, as the real entry. A range
    * entry matches a projection only by its exact span and choice; the answer
    * still settles it by key. An entry another operation landed, or one being
-   * deleted, never confirms this one (#241 review). */
+   * deleted, never confirms this one (#241 review). Each entry confirms at
+   * most one projection (#524), so two identical bookings stay two until
+   * both are listed. The newest projections pick first: they knew of the
+   * most entries, so they have the fewest that may confirm them. */
   function derive(): EntryWritesSnapshot {
-    const pending = projections.filter((projection) => {
+    const claimedEntryIds = new Set<number>()
+    const confirmedProjectionIds = new Set<number>()
+    for (const projection of [...projections].reverse()) {
       const before = known.get(projection.id)
-      return !entries.some(
+      const match = entries.find(
         (entry) =>
+          !claimedEntryIds.has(entry.id) &&
           !before?.has(entry.id) &&
           !settled.has(entry.id) &&
           !deletions.has(entry.id) &&
@@ -96,7 +102,12 @@ export function createEntryWrites(deps: {
           entry.subprojectId === projection.subprojectId &&
           entry.serviceId === projection.serviceId,
       )
-    })
+      if (match) {
+        claimedEntryIds.add(match.id)
+        confirmedProjectionIds.add(projection.id)
+      }
+    }
+    const pending = projections.filter((projection) => !confirmedProjectionIds.has(projection.id))
     const confirmed = entries.filter((entry) => !deletions.has(entry.id))
     return {
       entries,
