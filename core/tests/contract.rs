@@ -6593,6 +6593,30 @@ fn recent(f: &Fixture) -> Vec<contract::ReminderView> {
 }
 
 #[test]
+fn a_utc_series_reminder_opens_its_occurrence() {
+    // A notification opens its Occurrence by the Reminder's own identity,
+    // which must be the one the week view names it by.
+    let f = fixture();
+    let start = from_now(120);
+    record(
+        &f,
+        "/dav/calendars/me/work/utc-series.ics",
+        &daily_series("utc-series@tca", start, "", ""),
+    );
+    let second = minutes(start, 24 * 60);
+    let shown = around(&f, minutes(second, -10), "UTC");
+    assert_eq!(shown.len(), 1);
+    let named = shown[0].recurrence_id.clone();
+    assert_eq!(named.as_deref(), Some(ical_instant(second).as_str()));
+    let opened = contract::get_occurrence(
+        &f.store,
+        &id(f.cal, "utc-series@tca", named.as_deref()),
+        "UTC",
+    );
+    assert!(opened.is_ok(), "{opened:?}");
+}
+
+#[test]
 fn a_cancelled_series_reminds_only_through_an_override_of_its_own() {
     let f = fixture();
     let start = from_now(120);
