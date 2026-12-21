@@ -190,4 +190,17 @@ describe('createDetailReader', () => {
     reader.open(idOf('a'), 'UTC')
     expect(second()).toBe(false)
   })
+
+  it('lets a listener’s error out instead of reporting a failed read', async () => {
+    const core = fakeCore()
+    const reader = createDetailReader(core)
+    const opened = reader.open(idOf('a'), 'UTC')
+    reader.onChange((snapshot) => {
+      if (snapshot.detail) throw new Error('listener')
+    })
+    const refused = expect(opened).rejects.toThrow('listener')
+    await core.reads[0].answer(detailOf('a'))
+    await refused
+    expect(reader.snapshot()).toMatchObject({ detail: detailOf('a'), failure: null })
+  })
 })

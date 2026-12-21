@@ -71,15 +71,18 @@ export function createDetailReader(deps: {
     const { session, id } = state
     if (!id) return
     const token = ++reads
+    let detail: OccurrenceDetail
     try {
-      const detail = await deps.getOccurrence(id, zone)
-      if (session !== state.session || token <= applied) return
-      applied = token
-      change({ detail, zone, failure: null })
+      detail = await deps.getOccurrence(id, zone)
     } catch (error) {
       if (session !== state.session || token !== reads) return
       change({ failure: { error, during } })
+      return
     }
+    // Outside the try: a listener's error is its own, not a failed read.
+    if (session !== state.session || token <= applied) return
+    applied = token
+    change({ detail, zone, failure: null })
   }
 
   return {
