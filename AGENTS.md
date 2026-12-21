@@ -59,6 +59,11 @@ instead of basing a PR on another branch by hand.
   force-push the layers one by one. A warning that local `main` could not be
   updated is expected, because `main` is checked out in the primary
   checkout; sync rebases onto `origin/main` instead.
+* **Make sure the push landed.** `gh stack sync` can report success without
+  pushing a branch's newest commit, leaving the remote head behind the local
+  one. `gh stack push` pushes every branch of the stack; after either, compare
+  `git ls-remote origin refs/heads/<branch>` with `git rev-parse <branch>` for
+  each branch, and push the stack again if any head is behind.
 
 ## UI controls
 
