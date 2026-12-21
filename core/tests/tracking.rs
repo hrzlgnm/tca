@@ -1064,7 +1064,7 @@ fn a_multi_day_entry_cannot_be_edited_or_deleted() {
     let (kind, message) =
         error_of(tracking::update_time_entry(&f.tracker, &f.store, &edit).unwrap_err());
     assert_eq!(kind, ErrorKind::Validation);
-    assert!(message.contains("multi-day"), "{message}");
+    assert!(message.contains("cannot span more than a day"), "{message}");
     let (kind, _) =
         error_of(tracking::delete_time_entry(&f.tracker, &f.store, 901, "UTC").unwrap_err());
     assert_eq!(kind, ErrorKind::Validation);
