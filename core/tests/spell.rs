@@ -73,6 +73,7 @@ fn only_structurally_valid_claims_survive() {
         "{\"wrong\": \"Haus\", \"replacement\": \"Haus\"}",
         "{\"wrong\": \"gross\", \"replacement\": \"groß\"}",
         "{\"wrong\": \"Haus is\", \"replacement\": \"overlaps\"}",
+        "{\"wrong\": \"is\", \"replacement\": \"sind\"}",
         "not json at all",
         "{\"wrong\": \"\", \"replacement\": \"empty\"}",
         "{\"wrong\": \"is\", \"replacement\": \"\"}",
@@ -143,6 +144,31 @@ fn every_token_aligned_occurrence_is_flagged() {
             },
         ]
     );
+}
+
+#[test]
+fn a_quote_inside_a_decomposed_word_is_not_flagged() {
+    // U+0301 combines with the `e` before it: the second word is one token,
+    // so correcting the first must not leave the second's accent behind.
+    let (endpoint, _, _server) = serve("{\"wrong\": \"cafe\", \"replacement\": \"café\"}");
+    let suggestions = spell::check(&spell::Config::new(endpoint, "m"), "cafe cafe\u{301}").unwrap();
+    assert_eq!(
+        suggestions,
+        vec![SpellingSuggestion {
+            start: 0,
+            end: 4,
+            replacement: "café".into(),
+        }]
+    );
+}
+
+#[test]
+fn one_claim_never_yields_more_than_the_list_can_show() {
+    // Far more matches than the answer holds: exactly the cap comes back.
+    let text = "Haus ".repeat(60);
+    let (endpoint, _, _server) = serve("{\"wrong\": \"Haus\", \"replacement\": \"Hauss\"}");
+    let suggestions = spell::check(&spell::Config::new(endpoint, "m"), &text).unwrap();
+    assert_eq!(suggestions.len(), 50);
 }
 
 #[test]

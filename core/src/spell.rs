@@ -199,26 +199,49 @@ fn validate(values: Vec<Value>, text: &str) -> Vec<SpellingSuggestion> {
 
 /// Every token-aligned occurrence of `wrong` in `characters`, as character
 /// spans. Only whole tokens count: a quote that also sits inside a longer
-/// word (`is` in `this`) would corrupt that word when accepted.
+/// word (`is` in `this`) would corrupt that word when accepted. At most
+/// `MAX_SUGGESTIONS` are collected: one claim can never show more than that,
+/// so a repetitive field and a chatty answer cannot allocate work the
+/// deadline does not bound.
 fn occurrences(characters: &[char], wrong: &str) -> Vec<(usize, usize)> {
     let needle: Vec<char> = wrong.chars().collect();
+    let mut found = Vec::new();
     if needle.is_empty() || needle.len() > characters.len() {
-        return Vec::new();
+        return found;
     }
-    (0..=characters.len() - needle.len())
-        .filter(|&start| characters[start..start + needle.len()] == needle[..])
-        .map(|start| (start, start + needle.len()))
-        .filter(|&(start, end)| {
-            let left = !is_word(characters[start]) || start == 0 || !is_word(characters[start - 1]);
-            let right = !is_word(characters[end - 1])
-                || end == characters.len()
-                || !is_word(characters[end]);
-            left && right
-        })
-        .collect()
+    for start in 0..=characters.len() - needle.len() {
+        if found.len() == MAX_SUGGESTIONS {
+            break;
+        }
+        if characters[start..start + needle.len()] != needle[..] {
+            continue;
+        }
+        let end = start + needle.len();
+        let left = !is_word(characters[start]) || start == 0 || !is_word(characters[start - 1]);
+        let right =
+            !is_word(characters[end - 1]) || end == characters.len() || !is_word(characters[end]);
+        if left && right {
+            found.push((start, end));
+        }
+    }
+    found
 }
 
-/// Whether a character belongs to a word for the boundary check above.
+/// Whether a character belongs to a word for the boundary check above: a
+/// letter or digit, or a combining mark, which `is_alphanumeric` does not
+/// cover, so a decomposed accent stays part of the word it modifies.
 fn is_word(character: char) -> bool {
-    character.is_alphanumeric()
+    character.is_alphanumeric() || is_combining_mark(character)
+}
+
+/// The Combining Diacritical Marks blocks, where decomposed accents live.
+fn is_combining_mark(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
 }
