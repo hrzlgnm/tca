@@ -64,6 +64,8 @@ interface Served {
   calendarsGate?: Promise<void>
   /** Rejects the range read, as a store error does. */
   rangeError?: unknown
+  /** Holds the update answer until resolved. */
+  updateGate?: Promise<void>
   /** What the fake stores for an edit, when it differs from its answer: a
    * test can then prove an assertion came from the reload. */
   storedSpan?: { start: string; end: string }
@@ -116,7 +118,8 @@ function serve(served: Served) {
     get_clockodo_booking_pickers: pickers,
     // The edited entry is stored back, as Clockodo would: a reload after
     // the write serves it, and a queued second press reads its result (#508).
-    update_time_entry: (args: Args) => {
+    update_time_entry: async (args: Args) => {
+      if (served.updateGate) await served.updateGate
       const { edit } = args as {
         edit: { entryId: number; start: string; end: string; text: string }
       }
@@ -1394,4 +1397,31 @@ test('closing a Time entry editor gives the keyboard back to the entry', async (
   // A click selected it (WebKit does not focus buttons) and closing the
   // editor hands the keyboard back.
   await waitFor(() => expect(document.activeElement?.getAttribute('data-key')).toBe('lane:1'))
+})
+
+test('a save dismissed outside does not steal focus after another editor opened (#517 review)', async () => {
+  let releaseUpdate!: () => void
+  const calls = serve({
+    tracker: ada,
+    entries: [mockups, review],
+    updateGate: new Promise<void>((resolve) => (releaseUpdate = resolve)),
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  // A opens, saves, and is dismissed by an outside press while saving.
+  const a = await screen.findByRole('button', { name: /Mockups/ })
+  a.click()
+  await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Save/ }))
+  await fireEvent.pointerDown(document.body)
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  // B opens before A's answer arrives: it must not clear A's dismissal.
+  const b = screen.getByRole('button', { name: /Review/ })
+  b.click()
+  await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
+  releaseUpdate()
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(document.activeElement).not.toBe(a)
 })

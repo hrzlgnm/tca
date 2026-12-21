@@ -1776,7 +1776,7 @@
       entry = apply === 'update' ? settled : entry
       prior = settled
     }
-    entryDismissedOutside = false
+    dismissedOutside.delete(entry.id)
     tracking = {
       target: { kind: 'entry', entry, prior, apply, reason: entryReason(entry) },
       anchor,
@@ -1789,17 +1789,18 @@
     choiceCache.invalidate()
     say(bookedText(result.entry, 'Updated'))
     // An editor dismissed outside while saving keeps the dismissal: its
-    // late answer returns no focus (#517 review).
-    const returnFocus = !entryDismissedOutside
-    entryDismissedOutside = false
+    // late answer returns no focus, even if another editor opened since
+    // (#517 review).
+    const returnFocus = !dismissedOutside.has(result.entry.id)
+    dismissedOutside.delete(result.entry.id)
     void reload().then(() => {
       if (returnFocus) void focusEntry(result.entry.id)
     })
   }
 
-  /** An editor dismissed by an outside press: its late save returns no
-   * focus. */
-  let entryDismissedOutside = false
+  /** Entries whose editor was dismissed by an outside press: their late
+   * save returns no focus. Per entry, so a later editor does not clear it. */
+  const dismissedOutside = new Set<number>()
 
   /** Hands the keyboard back to an entry's run button, once drawn: the
    * pressed part when it survived, else the first part of that entry. */
@@ -1834,7 +1835,7 @@
     // Captured before the dialog goes: the outro keeps it mounted.
     const closing = (document.activeElement as HTMLElement | null)?.closest('.pop') ?? null
     tracking = null
-    entryDismissedOutside = cause === 'outside'
+    if (target?.kind === 'entry' && cause === 'outside') dismissedOutside.add(target.entry.id)
     if (target?.kind === 'entry' && cause !== 'outside')
       void focusEntry(target.entry.id, anchor, closing)
   }
