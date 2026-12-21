@@ -9,7 +9,7 @@
 
 use tauri::State;
 use tca_core::{
-    contract::{ApiError, SpellingSuggestion},
+    contract::{ApiError, ErrorKind, SpellingSuggestion},
     known_words, spell,
 };
 
@@ -72,13 +72,13 @@ pub fn spell_model_enabled(config: State<'_, SpellConfig>) -> bool {
 pub async fn check_spelling(
     text: String,
     config: State<'_, SpellConfig>,
-) -> Result<Option<Vec<SpellingSuggestion>>, ()> {
+) -> Result<Option<Vec<SpellingSuggestion>>, ApiError> {
     let Some(checker) = config.checker() else {
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || spell::check(&checker, &text))
         .await
-        .map_err(|_| ())
+        .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))
 }
 
 /// The words of the string array at a dotted HOCON key in an imported
