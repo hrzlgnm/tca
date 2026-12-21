@@ -255,6 +255,9 @@
   })
   let weekendAnnouncement = $state('')
   function setWeekend(shown: boolean) {
+    // Hiding can remove the focused button: keep the keyboard somewhere
+    // real, as a view switch does.
+    const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null
     weekendPreference = shown
     weekendRevealed = false
     // Hiding must not leave a card selected that no longer shows.
@@ -264,7 +267,12 @@
       touchesDays(selected, days, zone).every((day) => isWeekendDay(weekRule, day))
     )
       select(null)
+    // Nor a focused entry whose run is no longer drawn: WebKit fires no
+    // blur when the button is removed (#516 CodeRabbit).
+    if (!shown && focusedId !== null && focusedDay && isWeekendDay(weekRule, focusedDay))
+      focusedId = null
     weekendAnnouncement = shown ? 'Weekend shown' : 'Weekend hidden'
+    void keepFocus(focused)
     try {
       localStorage.setItem(WEEKEND_KEY, String(shown))
     } catch {
@@ -781,6 +789,9 @@
    * Time entries view draws no Event to keep selected. */
   function leaveView(next: WeekViewMode) {
     cancelGestures()
+    // WebKit does not fire blur when the focused button is removed, so the
+    // status would outlive its entry: clear the selection with the view.
+    focusedId = null
     // An entry editor still waiting on a drop belongs to the view left.
     entryOpenings += 1
     if (next === 'calendar') {
@@ -1257,6 +1268,15 @@
     const endDay = times.end.slice(0, 10) !== times.start.slice(0, 10) ? `${day(times.end)} ` : ''
     return `${day(times.start)} ${clock(times.start)}–${endDay}${clock(times.end)}`
   }
+  /** A Time entry's span with its day, and the end day when it differs. */
+  function entryWhen(entry: TimeEntryView): string {
+    const start = wallAt(entry.start, zone)
+    const end = wallAt(entry.end, zone)
+    const day = (wall: WallTime) =>
+      date(wall.slice(0, 10), { weekday: 'short', day: 'numeric', month: 'short' })
+    const endDay = end.slice(0, 10) !== start.slice(0, 10) ? `${day(end)} ` : ''
+    return `${day(start)} ${start.slice(11, 16)}–${endDay}${end.slice(11, 16)}`
+  }
 
   // A Series moves with Series editing (#37), All-day Events with #38.
   const calendarGone = (occurrence: OccurrenceView) =>
@@ -1292,6 +1312,18 @@
   const selected = $derived(shown.find((occurrence) => key(occurrence) === selectedKey) ?? null)
   const select = (occurrence: OccurrenceView | null) =>
     (selectedKey = occurrence ? key(occurrence) : null)
+  /** The Time entry whose run button has focus: the lane's selection, which
+   * has no other state of its own (#508). Kept as an id and derived from the
+   * entries, so a reload or week change updates it, as the Event selection
+   * is derived by key. */
+  let focusedId = $state<number | null>(null)
+  /** The day of the focused run part: an entry is cut into per-day parts
+   * sharing one id, so the part's day, not the entry's start, decides
+   * whether it is drawn (#516 review). */
+  let focusedDay = $state<IsoDate | null>(null)
+  const focusedEntry = $derived(
+    focusedId === null ? null : (timeEntries.find((one) => one.id === focusedId) ?? null),
+  )
 
   /** How long successful-action and error toasts stay visible. */
   const TOAST_MS = 9_000
@@ -4297,6 +4329,14 @@
                   data-key="{LANE_PREFIX}{part.id}"
                   aria-busy={projected}
                   disabled={projected}
+                  onfocus={() => {
+                    focusedId = entry?.id ?? null
+                    focusedDay = visibleDays[run.day] ?? null
+                  }}
+                  onblur={() => {
+                    focusedId = null
+                    focusedDay = null
+                  }}
                   style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR -
                     (nextPart ? 0 : 2)}px"
                   aria-label="{[part.text, label, run.service]
@@ -4398,7 +4438,21 @@
     </div>
   </div>
 
-  {#if selected}
+  {#if focusedEntry}
+    {@const reason = entryReason(focusedEntry)}
+    <p class="status entry" aria-live="polite">
+      <b>
+        {focusedEntry.text ||
+          [focusedEntry.customer, focusedEntry.project].filter(Boolean).join(' · ')}
+      </b>
+      <span class="when">{entryWhen(focusedEntry)}</span>
+      {#if reason}
+        <span>read-only: {reason}</span><kbd>Enter</kbd> details
+      {:else}
+        <kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length <kbd>Enter</kbd> edit
+      {/if}
+    </p>
+  {:else if selected}
     {@const when = whenText(selected)}
     <p class="status" aria-live="polite">
       <b>{selected.title}</b>
@@ -5177,6 +5231,11 @@
     font-weight: 600;
     margin-right: 4px;
   }
+  /* An entry's read-only reason is a long sentence: let it wrap. */
+  .status.entry {
+    white-space: normal;
+    text-align: left;
+  }
   .toast {
     position: fixed;
     right: 16px;
@@ -5371,6 +5430,15 @@
     left: 0;
     width: 100%;
     touch-action: none;
+  }
+  /* A focused entry is the selected one (#508): the app's accent ring,
+   * inset so neighbouring parts cannot cover it, and a lifted surface so
+   * it reads at a glance. The global button ring sits 2px outside. */
+  .run:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    background: color-mix(in srgb, var(--customer-color, var(--muted)) 30%, transparent);
+    z-index: 1;
   }
   /* Drawn at its real length, like a short Event, so it never spills
    * over the entry after it. */

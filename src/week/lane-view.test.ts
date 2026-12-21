@@ -64,6 +64,9 @@ interface Served {
   calendarsGate?: Promise<void>
   /** Rejects the range read, as a store error does. */
   rangeError?: unknown
+  /** What the fake stores for an edit, when it differs from its answer: a
+   * test can then prove an assertion came from the reload. */
+  storedSpan?: { start: string; end: string }
   absences?: AbsenceView[]
 }
 
@@ -119,8 +122,10 @@ function serve(served: Served) {
       }
       const target =
         laneEntries.find((one) => one.id === edit.entryId) ?? aTimeEntry({ id: edit.entryId })
-      Object.assign(target, { start: edit.start, end: edit.end, text: edit.text })
-      return { entry: { ...target } }
+      const stored = served.storedSpan ?? { start: edit.start, end: edit.end }
+      Object.assign(target, { ...stored, text: edit.text })
+      // The answer is the requested span; the store may hold another one.
+      return { entry: { ...target, start: edit.start, end: edit.end } }
     },
   })
   return core.calls()
@@ -1288,4 +1293,88 @@ test('a keyboard move onto a blocking Absence is refused and writes nothing (#51
 
   expect(await screen.findByText(/Cannot move work onto/)).toBeTruthy()
   expect(calls.map(([cmd]) => cmd)).not.toContain('update_time_entry')
+})
+
+test('a focused Time entry shows its keys in the status line (#508)', async () => {
+  serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  run.focus()
+  expect(await screen.findByText('Alt ←↑↓→')).toBeTruthy()
+  expect(screen.getByText('Alt ⇧ ↑↓')).toBeTruthy()
+  expect(screen.getByText('Mon 14 Dec 08:00–09:00')).toBeTruthy()
+
+  run.blur()
+  await waitFor(() => expect(screen.queryByText('Alt ⇧ ↑↓')).toBeNull())
+})
+
+test('the status line follows a keyboard move (#516 review)', async () => {
+  // The tracker stores a span other than the one it answers with: the
+  // optimistic and result patches show 08:15–09:15, so only the reload
+  // can produce 08:30–09:30.
+  serve({
+    tracker: ada,
+    entries: [mockups],
+    storedSpan: { start: '2026-12-14T08:30:00Z', end: '2026-12-14T09:30:00Z' },
+  })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  run.focus()
+  expect(await screen.findByText('Mon 14 Dec 08:00–09:00')).toBeTruthy()
+  await fireEvent.keyDown(run, { key: 'ArrowDown', altKey: true })
+  // Derived from the reloaded entries, not the object captured at focus.
+  expect(await screen.findByText('Mon 14 Dec 08:30–09:30')).toBeTruthy()
+})
+
+test('switching views clears the entry status (#516 CodeRabbit)', async () => {
+  serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  run.focus()
+  expect(await screen.findByText('Alt ⇧ ↑↓')).toBeTruthy()
+  // WebKit fires no blur for a removed button: leaving the view clears it.
+  await fireEvent.keyDown(window, { key: 'w' })
+  await waitFor(() => expect(screen.queryByText('Alt ⇧ ↑↓')).toBeNull())
+})
+
+test('hiding the weekend clears the status of a focused weekend entry (#516 CodeRabbit)', async () => {
+  // Saturday December 19th, drawn by default.
+  const saturday = aTimeEntry({
+    id: 11,
+    start: '2026-12-19T08:00:00Z',
+    end: '2026-12-19T09:00:00Z',
+  })
+  serve({ tracker: ada, entries: [saturday] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  run.focus()
+  expect(await screen.findByText('Alt ⇧ ↑↓')).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'W', shiftKey: true })
+  await waitFor(() => expect(screen.queryByText('Alt ⇧ ↑↓')).toBeNull())
+  // The removed button took the focus with it: it is handed back.
+  await waitFor(() => expect(document.activeElement?.closest('.viewswitch')).toBeTruthy())
+})
+
+test('hiding the weekend clears the status of a focused weekend part (#516 review)', async () => {
+  // Friday 23:00 to Saturday 01:00: two drawn parts share the entry's id,
+  // and the focused one is Saturday's while the entry starts on Friday.
+  const overnight = aTimeEntry({
+    id: 12,
+    start: '2026-12-18T23:00:00Z',
+    end: '2026-12-19T01:00:00Z',
+  })
+  serve({ tracker: ada, entries: [overnight] })
+  render(WeekView, { zone: 'UTC' })
+
+  const parts = await screen.findAllByRole('button', { name: /Acme · Website/ })
+  parts.at(-1)!.focus() // Saturday's part, drawn after Friday's
+  expect(await screen.findByText(/read-only/)).toBeTruthy()
+  // The status names the whole entry, both days.
+  expect(screen.getByText('Fri 18 Dec 23:00–Sat 19 Dec 01:00')).toBeTruthy()
+  await fireEvent.keyDown(window, { key: 'W', shiftKey: true })
+  await waitFor(() => expect(screen.queryByText(/read-only/)).toBeNull())
 })
