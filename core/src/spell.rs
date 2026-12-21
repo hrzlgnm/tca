@@ -6,8 +6,14 @@
 //! checking stays in the UI; this only adds context-aware suggestions when a
 //! model answers, and every failure (unconfigured, unreachable, slow,
 //! erroring, redirecting, unparsable) is simply no answer.
+//!
+//! The model quotes the text it wants replaced instead of naming character
+//! indices: a model cannot count reliably, and an end one off (inclusive
+//! instead of exclusive) silently underlined one character too few. The
+//! quoted text is resolved against the submitted text here, so the spans the
+//! UI receives are exact whatever the model counted.
 
-use std::{sync::mpsc, thread, time::Duration};
+use std::{collections::HashSet, sync::mpsc, thread, time::Duration};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -104,18 +110,18 @@ fn prompt(text: &str) -> String {
         "Correct only the spelling mistakes in the text between <<< and >>>.\n\
 Keep its language and script. Leave names, URLs, email addresses, times, \
 dates and identifiers alone. Never translate or reword.\n\
-Answer with one JSON object per line and nothing else, \
-start and end being character indices into the text:\n\
-{{\"start\": 0, \"end\": 3, \"replacement\": \"fixed\"}}\n\
+Answer with one JSON object per line and nothing else, wrong being the exact \
+text to replace, copied from the text, and replacement the corrected text:\n\
+{{\"wrong\": \"recieve\", \"replacement\": \"receive\"}}\n\
 <<<\n{text}\n>>>\n"
     )
 }
 
-/// One line of what the model claims.
+/// One line of what the model claims: the text it wants replaced, quoted
+/// from the field, and the correction.
 #[derive(Deserialize)]
 struct Raw {
-    start: usize,
-    end: usize,
+    wrong: String,
     replacement: String,
 }
 
@@ -160,20 +166,28 @@ fn flatten(value: Value) -> Vec<Value> {
 /// Keeps only claims that are structurally valid suggestions for `text`.
 fn validate(values: Vec<Value>, text: &str) -> Vec<SpellingSuggestion> {
     let characters: Vec<char> = text.chars().collect();
-    let span = |start: usize, end: usize| characters[start..end].iter().collect::<String>();
+    // A model repeats itself: expanding each distinct claim once is enough,
+    // and its duplicates would only be dropped as overlaps later.
+    let mut claims: HashSet<(String, String)> = HashSet::new();
     let mut found: Vec<SpellingSuggestion> = values
         .into_iter()
         .filter_map(|value| serde_json::from_value::<Raw>(value).ok())
-        .filter(|raw| raw.start < raw.end && raw.end <= characters.len())
+        .filter(|raw| !raw.wrong.trim().is_empty())
+        .filter(|raw| raw.wrong != raw.replacement)
         .filter(|raw| !raw.replacement.trim().is_empty())
         .filter(|raw| raw.replacement.chars().count() <= 100)
         .filter(|raw| !raw.replacement.chars().any(char::is_control))
-        .map(|raw| SpellingSuggestion {
-            start: raw.start,
-            end: raw.end,
-            replacement: raw.replacement,
+        .filter(|raw| claims.insert((raw.wrong.clone(), raw.replacement.clone())))
+        .flat_map(|raw| {
+            let replacement = raw.replacement;
+            occurrences(&characters, &raw.wrong)
+                .into_iter()
+                .map(move |(start, end)| SpellingSuggestion {
+                    start,
+                    end,
+                    replacement: replacement.clone(),
+                })
         })
-        .filter(|suggestion| suggestion.replacement != span(suggestion.start, suggestion.end))
         .collect();
     found.sort_by_key(|suggestion| (suggestion.start, suggestion.end));
     // Overlaps are ambiguous: the first claim wins, the rest are dropped.
@@ -185,4 +199,54 @@ fn validate(values: Vec<Value>, text: &str) -> Vec<SpellingSuggestion> {
     }
     kept.truncate(MAX_SUGGESTIONS);
     kept
+}
+
+/// Every token-aligned occurrence of `wrong` in `characters`, as character
+/// spans. Only whole tokens count: a quote that also sits inside a longer
+/// word (`is` in `this`) would corrupt that word when accepted. At most
+/// `MAX_SUGGESTIONS` are collected: one claim can never show more than that,
+/// so a repetitive field and a chatty answer cannot allocate work the
+/// deadline does not bound.
+fn occurrences(characters: &[char], wrong: &str) -> Vec<(usize, usize)> {
+    let needle: Vec<char> = wrong.chars().collect();
+    let mut found = Vec::new();
+    if needle.is_empty() || needle.len() > characters.len() {
+        return found;
+    }
+    for start in 0..=characters.len() - needle.len() {
+        if found.len() == MAX_SUGGESTIONS {
+            break;
+        }
+        if characters[start..start + needle.len()] != needle[..] {
+            continue;
+        }
+        let end = start + needle.len();
+        let left = !is_word(characters[start]) || start == 0 || !is_word(characters[start - 1]);
+        let right =
+            !is_word(characters[end - 1]) || end == characters.len() || !is_word(characters[end]);
+        if left && right {
+            found.push((start, end));
+        }
+    }
+    found
+}
+
+/// Whether a character belongs to a word for the boundary check above: a
+/// letter or digit, a combining mark, which `is_alphanumeric` does not cover,
+/// so a decomposed accent stays part of the word it modifies, or `_`, which
+/// joins identifiers as a letter does.
+fn is_word(character: char) -> bool {
+    character.is_alphanumeric() || character == '_' || is_combining_mark(character)
+}
+
+/// The Combining Diacritical Marks blocks, where decomposed accents live.
+fn is_combining_mark(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
 }

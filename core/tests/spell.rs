@@ -47,8 +47,7 @@ fn span(text: &str, suggestion: &SpellingSuggestion) -> String {
 
 #[test]
 fn a_well_formed_answer_becomes_validated_suggestions() {
-    let (endpoint, request, _server) =
-        serve("{\"start\": 12, \"end\": 17, \"replacement\": \"groß\"}");
+    let (endpoint, request, _server) = serve("{\"wrong\": \"gross\", \"replacement\": \"groß\"}");
     let text = "Das Haus is gross";
     let suggestions = spell::check(&spell::Config::new(endpoint, "test-model"), text).unwrap();
     assert_eq!(
@@ -69,14 +68,20 @@ fn a_well_formed_answer_becomes_validated_suggestions() {
 #[test]
 fn only_structurally_valid_claims_survive() {
     let answer = [
-        "{\"start\": 0, \"end\": 3, \"replacement\": \"Der\"}",
-        "{\"start\": 40, \"end\": 45, \"replacement\": \"past the end\"}",
-        "{\"start\": 4, \"end\": 8, \"replacement\": \"Haus\"}",
-        "{\"start\": 12, \"end\": 17, \"replacement\": \"groß\"}",
-        "{\"start\": 15, \"end\": 20, \"replacement\": \"overlaps\"}",
+        "{\"wrong\": \"Das\", \"replacement\": \"Der\"}",
+        "{\"wrong\": \"nowhere in the text\", \"replacement\": \"past the end\"}",
+        "{\"wrong\": \"Haus\", \"replacement\": \"Haus\"}",
+        "{\"wrong\": \"gross\", \"replacement\": \"groß\"}",
+        "{\"wrong\": \"Haus is\", \"replacement\": \"overlaps\"}",
+        "{\"wrong\": \"is\", \"replacement\": \"sind\"}",
         "not json at all",
-        "{\"start\": 6, \"end\": 2, \"replacement\": \"backwards\"}",
-        "{\"start\": 9, \"end\": 11, \"replacement\": \"\"}",
+        "{\"wrong\": \"\", \"replacement\": \"empty\"}",
+        "{\"wrong\": \"is\", \"replacement\": \"\"}",
+        "{\"wrong\": \"Haus\", \"replacement\": \"\\u0000\"}",
+        &format!(
+            "{{\"wrong\": \"Haus\", \"replacement\": \"{}\"}}",
+            "x".repeat(101)
+        ),
     ]
     .join("\n");
     let (endpoint, _, _server) = serve(&answer);
@@ -91,6 +96,11 @@ fn only_structurally_valid_claims_survive() {
                 replacement: "Der".into(),
             },
             SpellingSuggestion {
+                start: 4,
+                end: 11,
+                replacement: "overlaps".into(),
+            },
+            SpellingSuggestion {
                 start: 12,
                 end: 17,
                 replacement: "groß".into(),
@@ -100,9 +110,82 @@ fn only_structurally_valid_claims_survive() {
 }
 
 #[test]
+fn a_quote_inside_a_longer_word_is_not_flagged() {
+    // "is" is a word of its own, but also letters of "This": only the whole
+    // token is a mistake, so only it is flagged.
+    let (endpoint, _, _server) = serve("{\"wrong\": \"is\", \"replacement\": \"was\"}");
+    let suggestions = spell::check(&spell::Config::new(endpoint, "m"), "This is fine").unwrap();
+    assert_eq!(
+        suggestions,
+        vec![SpellingSuggestion {
+            start: 5,
+            end: 7,
+            replacement: "was".into(),
+        }]
+    );
+}
+
+#[test]
+fn every_token_aligned_occurrence_is_flagged() {
+    let (endpoint, _, _server) = serve("{\"wrong\": \"Haus\", \"replacement\": \"Hauss\"}");
+    let suggestions = spell::check(&spell::Config::new(endpoint, "m"), "Haus, Haus").unwrap();
+    assert_eq!(
+        suggestions,
+        vec![
+            SpellingSuggestion {
+                start: 0,
+                end: 4,
+                replacement: "Hauss".into(),
+            },
+            SpellingSuggestion {
+                start: 6,
+                end: 10,
+                replacement: "Hauss".into(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_quote_inside_a_decomposed_word_is_not_flagged() {
+    // U+0301 combines with the `e` before it: the second word is one token,
+    // so correcting the first must not leave the second's accent behind.
+    let (endpoint, _, _server) = serve("{\"wrong\": \"cafe\", \"replacement\": \"café\"}");
+    let suggestions = spell::check(&spell::Config::new(endpoint, "m"), "cafe cafe\u{301}").unwrap();
+    assert_eq!(
+        suggestions,
+        vec![SpellingSuggestion {
+            start: 0,
+            end: 4,
+            replacement: "café".into(),
+        }]
+    );
+}
+
+#[test]
+fn one_claim_never_yields_more_than_the_list_can_show() {
+    // Far more matches than the answer holds: exactly the cap comes back.
+    let text = "Haus ".repeat(60);
+    let (endpoint, _, _server) = serve("{\"wrong\": \"Haus\", \"replacement\": \"Hauss\"}");
+    let suggestions = spell::check(&spell::Config::new(endpoint, "m"), &text).unwrap();
+    assert_eq!(suggestions.len(), 50);
+}
+
+#[test]
+fn a_quote_inside_an_identifier_is_not_flagged() {
+    // `_` joins identifiers like a letter: `is` in `notes_is_missing` is not
+    // a word of its own.
+    let (endpoint, _, _server) = serve("{\"wrong\": \"is\", \"replacement\": \"was\"}");
+    assert_eq!(
+        spell::check(&spell::Config::new(endpoint, "m"), "notes_is_missing"),
+        Some(Vec::new())
+    );
+}
+
+#[test]
 fn spans_count_characters_not_bytes() {
     // "Grüße Weld": ü and ß are multi-byte, so byte offsets would miss.
-    let (endpoint, _, _server) = serve("{\"start\": 6, \"end\": 10, \"replacement\": \"Welt\"}");
+    let (endpoint, _, _server) = serve("{\"wrong\": \"Weld\", \"replacement\": \"Welt\"}");
     let text = "Grüße Weld";
     let suggestions = spell::check(&spell::Config::new(endpoint, "m"), text).unwrap();
     assert_eq!(span(text, &suggestions[0]), "Weld");
@@ -110,7 +193,7 @@ fn spans_count_characters_not_bytes() {
 
 #[test]
 fn a_json_array_answer_is_read_too() {
-    let (endpoint, _, _server) = serve("[{\"start\": 0, \"end\": 3, \"replacement\": \"Der\"}]");
+    let (endpoint, _, _server) = serve("[{\"wrong\": \"Das\", \"replacement\": \"Der\"}]");
     let suggestions = spell::check(&spell::Config::new(endpoint, "m"), "Das Haus").unwrap();
     assert_eq!(suggestions.len(), 1);
     assert_eq!(suggestions[0].replacement, "Der");
