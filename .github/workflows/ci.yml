@@ -157,6 +157,14 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - if: matrix.check == 'test'
         run: cargo test --workspace --locked
+      # The TS contract is generated from Rust (ADR 0023) and committed, so a
+      # Rust DTO or command change without a regenerated file fails here.
+      - name: Bindings are not stale
+        if: matrix.check == 'test'
+        run: |
+          cp src/bindings.ts /tmp/bindings.ts
+          cargo test -p tca --bin tca export_typescript -- --ignored
+          diff -u /tmp/bindings.ts src/bindings.ts
       - name: sccache stats
         if: always()
         run: sccache --show-stats
