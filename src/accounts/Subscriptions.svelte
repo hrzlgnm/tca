@@ -105,7 +105,12 @@
   <div class="row">
     <!-- A Disabled Subscription is not refreshed, so Retry would do nothing. -->
     {#if subscription?.lastError && !calendar.disabled}
-      <button type="button" aria-label={`Retry ${calendar.name}`} onclick={() => retry(calendar)}>
+      <button
+        type="button"
+        aria-label={`Retry ${calendar.name}`}
+        aria-disabled={pending.running(calendar.id)}
+        onclick={() => retry(calendar)}
+      >
         Retry
       </button>
     {/if}
@@ -113,6 +118,7 @@
       type="button"
       class="quiet"
       aria-label={`Remove ${calendar.name}`}
+      aria-disabled={pending.running(calendar.id)}
       onclick={() => unsubscribe(calendar)}
     >
       Remove

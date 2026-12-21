@@ -204,6 +204,39 @@ test('a refresh error shows with its host and Retry queues a refresh', async () 
   expect(calls).toContainEqual(['refresh_subscription', { calendarId: 7 }])
 })
 
+test('a running Retry marks its row unavailable and ignores a second click', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  const calls = serve({
+    list_accounts: () => [],
+    list_calendars: () => [
+      subscribed({
+        subscription: {
+          url: 'https://example.org/holidays.ics',
+          kind: 'feed',
+          lastRefresh: null,
+          lastError: 'example.org could not be refreshed: the server answered 500',
+        },
+      }),
+    ],
+    refresh_subscription: async () => {
+      await gate
+      return null
+    },
+  })
+  render(Accounts)
+  const region = await screen.findByRole('region', { name: 'Subscriptions' })
+  const retry = await within(region).findByRole('button', { name: 'Retry Holidays' })
+  const remove = within(region).getByRole('button', { name: 'Remove Holidays' })
+  await fireEvent.click(retry)
+  await vi.waitFor(() => expect(retry.getAttribute('aria-disabled')).toBe('true'))
+  expect(remove.getAttribute('aria-disabled')).toBe('true')
+  await fireEvent.click(retry)
+  expect(calls.filter(([cmd]) => cmd === 'refresh_subscription')).toHaveLength(1)
+  release()
+  await vi.waitFor(() => expect(retry.getAttribute('aria-disabled')).toBe('false'))
+})
+
 test('Remove asks first, saying the Events go and booked Time entries stay', async () => {
   let calendars = [subscribed()]
   const calls = serve({
