@@ -1,20 +1,13 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
+import { fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import KnownWords from './KnownWords.svelte'
-import { fakeCore, type FakeCore } from './testing/fake-core'
-import { forgetKnownWords, rememberKnownWord } from './spell/known'
+import { forgetKnownWords, rememberKnownWord } from '../spell/known'
+import { useFakeCore, type Args } from './testing'
 
-type Args = Record<string, unknown>
-
-/** The fake serving the current test, closed after it. */
-let core: FakeCore | undefined
-
-function serve(handlers: Record<string, (args: Args) => unknown>) {
-  core = fakeCore(handlers)
-}
+const { serve } = useFakeCore()
 
 const CONFIG = 'spell { knownWords = [ "Ada", "Grace" ] }'
 
@@ -39,16 +32,13 @@ async function importWith(key: string): Promise<void> {
 }
 
 afterEach(() => {
-  cleanup()
-  core?.close()
-  core = undefined
   localStorage.clear()
   forgetKnownWords()
 })
 
 test('importing a picked file shows the count and the last import', async () => {
   serve({
-    import_known_words: ({ contents, key }) => {
+    import_known_words: ({ contents, key }: Args) => {
       expect(contents).toBe(CONFIG)
       expect(key).toBe('spell.knownWords')
       return ['Ada', 'Grace']

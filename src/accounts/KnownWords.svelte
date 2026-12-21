@@ -7,7 +7,8 @@
   // user's choosing or from Ignore; the set is local, never synced, and
   // Clear is its one bulk removal.
   import { tick } from 'svelte'
-  import { apiError, importKnownWords } from './api'
+  import { importKnownWords } from '../api'
+  import { createPending } from './pending.svelte'
   import {
     clearKnownWords,
     knownWords,
@@ -15,15 +16,14 @@
     MAX_IMPORT_BYTES,
     mergeKnownWords,
     type KnownImport,
-  } from './spell/known'
+  } from '../spell/known'
 
   let { working = $bindable(false) }: { working?: boolean } = $props()
 
   let key = $state('')
   let words = $state<string[]>(knownWords())
   let last = $state<KnownImport | null>(lastKnownImport())
-  let error = $state('')
-  let importing = $state(false)
+  const pending = createPending()
   // The selected file, not its contents: it is read only when Import is
   // pressed, so a newer selection can never submit an older document.
   let file = $state<File | null>(null)
@@ -32,58 +32,50 @@
 
   // Whoever hosts this section keeps itself open while an import runs.
   $effect(() => {
-    working = importing
+    working = pending.working
   })
 
   function pick(event: Event): void {
     file = (event.currentTarget as HTMLInputElement).files?.[0] ?? null
-    error = ''
+    pending.dismiss()
   }
 
   async function runImport(): Promise<void> {
-    if (!file || importing) return
+    if (!file || pending.busy) return
     // Snapshot the selection and key: both stay editable while the read and
     // the import run, and the provenance names what was actually sent.
     const chosen = file
     const source = { file: chosen.name, key: key.trim() }
     const hadFocus = document.activeElement === importButton
-    if (chosen.size > MAX_IMPORT_BYTES) {
-      error = 'The file is too large to import.'
-      return
-    }
-    importing = true
-    error = ''
-    try {
+    await pending.run(async () => {
+      if (chosen.size > MAX_IMPORT_BYTES) {
+        throw { kind: 'validation', message: 'The file is too large to import.' }
+      }
       let contents: string
       try {
         contents = await chosen.text()
       } catch {
-        error = 'The file could not be read.'
-        return
+        throw { kind: 'internal', message: 'The file could not be read.' }
       }
       const imported = await importKnownWords(contents, source.key)
       // Merged only after core accepted the document: a failed import
       // leaves the set exactly as it was.
       last = mergeKnownWords(imported, source)
       words = knownWords()
-    } catch (err) {
-      error = apiError(err).message
-    } finally {
-      importing = false
-      // Importing disabled the pressed button: keep keyboard users on it
-      // instead of dropping them on the page body.
-      await tick()
-      if (hadFocus && document.activeElement === document.body) importButton?.focus()
-    }
+    })
+    // Importing disabled the pressed button: keep keyboard users on it
+    // instead of dropping them on the page body.
+    await tick()
+    if (hadFocus && document.activeElement === document.body) importButton?.focus()
   }
 
   async function clear(): Promise<void> {
     // Clear is the deliberate reset, never an undo of an import in flight.
-    if (importing) return
+    if (pending.busy) return
     clearKnownWords()
     words = knownWords()
     last = null
-    error = ''
+    pending.dismiss()
     // The clicked button just became disabled: keep keyboard users on the
     // new state instead of dropping them on the page body.
     await tick()
@@ -119,8 +111,8 @@
         required
       />
     </label>
-    <button type="submit" bind:this={importButton} disabled={!file || importing}>
-      {importing ? 'Importing…' : 'Import'}
+    <button type="submit" bind:this={importButton} disabled={!file || pending.busy}>
+      {pending.busy ? 'Importing…' : 'Import'}
     </button>
   </form>
 
@@ -132,21 +124,14 @@
     {/if}
   </p>
 
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if pending.error}<p class="error" role="alert">{pending.error.message}</p>{/if}
 
-  <button type="button" onclick={clear} disabled={importing || (!words.length && !last)}>
+  <button type="button" onclick={clear} disabled={pending.busy || (!words.length && !last)}>
     Clear Known words
   </button>
 </section>
 
 <style>
-  .known-words {
-    margin-top: 1.5rem;
-  }
-  .known-words h2 {
-    margin: 0 0 0.5rem;
-    font-size: 1rem;
-  }
   .import {
     display: grid;
     gap: 0.5rem;
@@ -203,8 +188,5 @@
     outline: 2px solid var(--accent);
     outline-offset: 2px;
     border-radius: 4px;
-  }
-  .error {
-    color: var(--accent);
   }
 </style>

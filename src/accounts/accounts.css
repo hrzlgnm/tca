@@ -166,11 +166,13 @@
   cursor: default;
 }
 :where(.accounts) .categories,
-:where(.accounts) .subscriptions {
+:where(.accounts) .subscriptions,
+:where(.accounts) .known-words {
   margin-top: 1.5rem;
 }
 :where(.accounts) .subscriptions h2,
-:where(.accounts) .categories h2 {
+:where(.accounts) .categories h2,
+:where(.accounts) .known-words h2 {
   margin: 0 0 0.5rem;
   font-size: 1rem;
 }
