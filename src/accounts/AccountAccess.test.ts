@@ -354,3 +354,105 @@ test('a changed server forgets the last lookup failure', async () => {
   await fireEvent.input(address, { target: { value: 'ada@b.example' } })
   expect(screen.queryByText('no CalDAV there')).toBeNull()
 })
+
+const anAccount = (over: Record<string, unknown> = {}) => ({
+  id: 7,
+  emailAddress: 'Work',
+  url: 'https://dav.example.org/',
+  username: 'ada',
+  calendars: 1,
+  needsLogin: false,
+  unsyncedChanges: 0,
+  ...over,
+})
+
+test('focus follows the setup form through Continue and Add Account', async () => {
+  let accounts: unknown[] = []
+  serve({
+    list_accounts: () => accounts,
+    preview_account_setup: () => ({ url: 'https://dav.example.org/', via: 'wellKnown' }),
+    add_account: () => {
+      accounts = [anAccount({ id: 1, emailAddress: 'ada@example.org' })]
+      return { id: 1, url: 'https://dav.example.org/', calendars: ['Work'] }
+    },
+  })
+  render(Accounts)
+  const address = field(/add calendar via email or server/i)
+  await fireEvent.input(address, { target: { value: 'ada@example.org' } })
+  const proceed = screen.getByRole('button', { name: /continue/i })
+  proceed.focus()
+  await fireEvent.click(proceed)
+  // The found server asks for its password next.
+  await vi.waitFor(() => expect(document.activeElement).toBe(field(/app password/i)))
+
+  await fireEvent.input(field(/app password/i), { target: { value: 's3cret' } })
+  await fireEvent.click(screen.getByRole('button', { name: /add account/i }))
+  // A new Account starts over at the address.
+  await screen.findByText(/added with/i)
+  await vi.waitFor(() => expect(document.activeElement).toBe(address))
+})
+
+test('a failed Continue leaves focus on Continue', async () => {
+  serve({
+    list_accounts: () => [],
+    preview_account_setup: () => {
+      throw { kind: 'network', message: 'no server there', tried: [] }
+    },
+  })
+  render(Accounts)
+  await fireEvent.input(field(/add calendar via email or server/i), {
+    target: { value: 'ada@example.org' },
+  })
+  const proceed = screen.getByRole('button', { name: /continue/i })
+  proceed.focus()
+  await fireEvent.click(proceed)
+  await screen.findByRole('alert')
+  await vi.waitFor(() => expect(document.activeElement).toBe(proceed))
+})
+
+test('focus stays in the row after Log in: on Remove once it worked, on the password when not', async () => {
+  let needsLogin = true
+  let refuse = true
+  serve({
+    list_accounts: () => [anAccount({ needsLogin })],
+    log_in_again: () => {
+      if (refuse) throw { kind: 'needsLogin', message: 'wrong password' }
+      needsLogin = false
+      return null
+    },
+  })
+  render(Accounts)
+  const password = await screen.findByLabelText(/new password for work/i)
+  await fireEvent.input(password, { target: { value: 'nope' } })
+  const logIn = screen.getByRole('button', { name: /log in/i })
+  logIn.focus()
+  await fireEvent.click(logIn)
+  await screen.findByText('wrong password')
+  await vi.waitFor(() => expect(document.activeElement).toBe(password))
+
+  refuse = false
+  await fireEvent.click(logIn)
+  await vi.waitFor(() => expect(screen.queryByText(/needs login/i)).toBeNull())
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Remove Work' })),
+  )
+})
+
+test('removing an Account leaves focus on the setup address, not the page', async () => {
+  let accounts = [anAccount()]
+  serve({
+    list_accounts: () => accounts,
+    remove_account: () => {
+      accounts = []
+      return null
+    },
+  })
+  render(Accounts)
+  const remove = await screen.findByRole('button', { name: 'Remove Work' })
+  remove.focus()
+  await fireEvent.click(remove)
+  await vi.waitFor(() => expect(screen.queryByText('Work')).toBeNull())
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(field(/add calendar via email or server/i)),
+  )
+})

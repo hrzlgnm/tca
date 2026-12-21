@@ -1,25 +1,39 @@
 <script lang="ts">
   // The Account setup form: look the server up, then log in with an app
   // password. Locked while a lookup or add runs.
+  import { tick } from 'svelte'
   import type { AccountAccess } from './access.svelte'
 
   let { access }: { access: AccountAccess } = $props()
   const error = $derived(access.pending.error)
+  let form = $state<HTMLFormElement | null>(null)
+  let address = $state<HTMLInputElement | null>(null)
+  let password = $state<HTMLInputElement | null>(null)
+
+  async function submit() {
+    await (access.resolvedUrl ? access.add() : access.resolve())
+    // The locked fieldset dropped focus and the step may have changed:
+    // give the keyboard the next one, unless it moved on.
+    await tick()
+    const active = document.activeElement
+    if (active && active !== document.body && !form?.contains(active)) return
+    const next = error
+      ? form?.querySelector<HTMLElement>('button[type="submit"]')
+      : access.resolvedUrl
+        ? password
+        : address
+    next?.focus()
+  }
 </script>
 
-<form
-  class="setup"
-  onsubmit={(e) => {
-    e.preventDefault()
-    if (access.resolvedUrl) access.add()
-    else access.resolve()
-  }}
->
+<form class="setup" bind:this={form} onsubmit={(e) => (e.preventDefault(), submit())}>
   <!-- Locked while a request runs, so a late reply can't pair with edited fields. -->
   <fieldset disabled={access.pending.busy}>
     <label>
       Add calendar via email or server
       <input
+        id="account-address"
+        bind:this={address}
         bind:value={access.setup.address}
         oninput={() => access.onAddress()}
         autocomplete="email"
@@ -64,6 +78,7 @@
       <label>
         App password
         <input
+          bind:this={password}
           bind:value={access.setup.password}
           type="password"
           autocomplete="current-password"
