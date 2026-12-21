@@ -1376,6 +1376,7 @@ impl EventResource {
 
         let moz_ack = moz_lastack(&self.to_bytes());
         let all_day = self.names_dates();
+        let set_zone = &timeline.set().zone;
         // Reminders follow the grid's visibility: an Override the Primary's
         // current rule no longer generates is hidden from the calendar (see
         // `placed`), so it fires no Reminder either rather than notify for an
@@ -1400,7 +1401,7 @@ impl EventResource {
                 (window.start.as_second()..window.end.as_second()).contains(&firing.instant)
             })
             .filter_map(|firing| {
-                let reminder = reminder_of(&firing, &summaries, moz_ack, all_day)?;
+                let reminder = reminder_of(&firing, &summaries, moz_ack, all_day, set_zone)?;
                 let wall = walled.as_ref().and_then(|walled| {
                     self.occurrence_is_wall(firing.over).then(|| {
                         walled
@@ -1520,13 +1521,16 @@ impl FiringKey {
 
 /// One alarm firing as a Reminder, filtered as the app has always filtered:
 /// repetitions past the first, non-display actions and acknowledged alarms
-/// produce none. `all_day` is whether the Series names its Occurrences by
-/// DATE (see `names_dates`): a timed one at midnight is still a date-time.
+/// produce none. Its Occurrence is named as `placed` names it, so a
+/// Reminder opens the Occurrence it is for: by DATE when the Series names
+/// its Occurrences so (see `names_dates`; a timed one at midnight is still
+/// a date-time), with the `Z` of a UTC Series (`zone`).
 fn reminder_of(
     firing: &IcalAlarmFiring,
     summaries: &Summaries,
     moz_ack: Option<i64>,
     all_day: bool,
+    zone: &ical::recur::set::IcalRecurZone,
 ) -> Option<Reminder> {
     if firing.repeat != 0 {
         return None;
@@ -1542,24 +1546,9 @@ fn reminder_of(
     if moz_ack.is_some_and(|ack| ack >= firing.instant) {
         return None;
     }
-    let recurrence_id = firing.occurrence.map(|occurrence| {
-        if all_day {
-            format!(
-                "{:04}{:02}{:02}",
-                occurrence.year, occurrence.month, occurrence.day
-            )
-        } else {
-            format!(
-                "{:04}{:02}{:02}T{:02}{:02}{:02}",
-                occurrence.year,
-                occurrence.month,
-                occurrence.day,
-                occurrence.hour,
-                occurrence.minute,
-                occurrence.second
-            )
-        }
-    });
+    let recurrence_id = firing
+        .occurrence
+        .map(|occurrence| recurrence_text(occurrence, all_day, zone));
     Some(Reminder {
         at: timestamp(firing.instant)?,
         summary: summaries.summary(firing.over),
