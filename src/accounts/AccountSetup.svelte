@@ -20,7 +20,15 @@
     if (active && active !== document.body && !form?.contains(active)) return
     // After a failure, the field to fix: the password a server refused,
     // the Advanced URL a discovery that tried URLs opened, or the address.
-    const next = access.resolvedUrl ? password : error?.tried?.length ? advanced : address
+    // A failed add no field caused (the network, say) stays on its button.
+    const submitButton = form?.querySelector<HTMLElement>('button[type="submit"]')
+    const next = access.resolvedUrl
+      ? !error || error.kind === 'needsLogin'
+        ? password
+        : submitButton
+      : error?.tried?.length
+        ? advanced
+        : address
     next?.focus()
   }
 </script>

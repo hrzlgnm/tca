@@ -19,7 +19,7 @@
     calendarsOf: CalendarView[]
   } = $props()
   const failure = $derived(access.pending.failure(account.id))
-  let row = $state<HTMLLIElement | null>(null)
+  let loginForm = $state<HTMLFormElement | null>(null)
   let password = $state<HTMLInputElement | null>(null)
   let removeButton = $state<HTMLButtonElement | null>(null)
 
@@ -28,10 +28,11 @@
     if (!run) return
     await run
     // The locked fieldset dropped focus, and a login that worked takes
-    // the form away: keep the keyboard in the row, unless it moved on.
+    // the form away: keep the keyboard in the row, unless it moved on
+    // (to Remove or a Calendar, say) while the login ran.
     await tick()
     const active = document.activeElement
-    if (active && active !== document.body && !row?.contains(active)) return
+    if (active && active !== document.body && !loginForm?.contains(active)) return
     ;(password ?? removeButton)?.focus()
   }
 
@@ -48,7 +49,7 @@
   }
 </script>
 
-<li bind:this={row}>
+<li>
   <div class="name">{account.emailAddress}</div>
   <div class="meta">
     {account.username} · {account.url} · {account.calendars}
@@ -60,7 +61,7 @@
     {/each}
   </ul>
   {#if account.needsLogin}
-    <form class="row" onsubmit={(e) => (e.preventDefault(), reLogIn())}>
+    <form class="row" bind:this={loginForm} onsubmit={(e) => (e.preventDefault(), reLogIn())}>
       <span class="badge">Needs login</span>
       <fieldset class="row" disabled={access.pending.running(account.id)}>
         <input
