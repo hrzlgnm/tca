@@ -727,6 +727,12 @@ impl Sync {
                         }
                         return Ok(Outcome::Conflict(pending::MOVE_TARGET_TAKEN.into()));
                     }
+                    // Attributable only when the PUT's own ETag matches
+                    // the read-back's: no intervening write changed it.
+                    let verified = match (&stored.put_etag, &stored.etag) {
+                        (Some(put), Some(get)) if put == get => Some(put.as_str()),
+                        _ => None,
+                    };
                     lock(store).record_server_copy_keeping_delete(
                         target_calendar.id,
                         target_href,
@@ -734,7 +740,7 @@ impl Sync {
                         &stored.raw,
                         // The PUT's own validator settles a Delete queued
                         // on the destination while the Move was pending.
-                        stored.etag.as_deref(),
+                        verified,
                     )?;
                     match persist(
                         store,
@@ -764,9 +770,10 @@ impl Sync {
                                 target_href,
                                 stored.etag.as_deref(),
                                 &stored.raw,
-                                // The PUT's own validator settles a Delete queued
-                                // on the destination while the Move was pending.
-                                stored.etag.as_deref(),
+                                // An adopted copy's ETag is no write's
+                                // validator: it never settles a Delete
+                                // queued on the destination.
+                                None,
                             )?;
                             match persist(
                                 store,
