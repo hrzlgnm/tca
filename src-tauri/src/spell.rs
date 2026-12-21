@@ -8,9 +8,10 @@
 //! refusal as a message for the settings surface.
 
 use tauri::State;
-use tca_core::{contract::SpellingSuggestion, known_words, spell};
-
-use crate::accounts::Failure;
+use tca_core::{
+    contract::{ApiError, SpellingSuggestion},
+    known_words, spell,
+};
 
 /// The local spell-check model's settings, read once from the environment
 /// at startup: `TCA_SPELL_ENDPOINT` and `TCA_SPELL_MODEL`. Either unset
@@ -85,8 +86,8 @@ pub async fn check_spelling(
 /// never logged; a refusal is a message for the settings surface, and it
 /// changes nothing there.
 #[tauri::command]
-pub fn import_known_words(contents: String, key: String) -> Result<Vec<String>, Failure> {
-    known_words::import(&contents, &key).map_err(|err| Failure::new("validation", err.to_string()))
+pub fn import_known_words(contents: String, key: String) -> Result<Vec<String>, ApiError> {
+    known_words::import(&contents, &key).map_err(|err| ApiError::validation(err.to_string()))
 }
 
 #[cfg(test)]

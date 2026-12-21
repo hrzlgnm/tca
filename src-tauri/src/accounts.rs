@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State, async_runtime::spawn_blocking};
 use tca_core::{
-    account::{AccountSetup, SetupError, SetupForm, Via},
+    account::{AccountSetup, SetupForm, Via},
     clockodo::TimeTracker,
+    contract::{ApiError, ErrorKind},
     mutex::lock,
     store::{AccountId, Store},
 };
@@ -25,12 +26,10 @@ pub struct Accounts {
 }
 
 impl Accounts {
-    pub(crate) fn store(&self) -> Result<&Mutex<Store>, Failure> {
-        self.store.as_ref().map_err(|message| Failure {
-            kind: "store",
-            message: message.clone(),
-            tried: vec![],
-        })
+    pub(crate) fn store(&self) -> Result<&Mutex<Store>, ApiError> {
+        self.store
+            .as_ref()
+            .map_err(|message| ApiError::new(ErrorKind::Internal, message.clone()))
     }
 }
 
@@ -48,52 +47,6 @@ impl From<Form> for SetupForm {
             address: form.address,
             username: form.username,
             advanced_url: form.advanced_url,
-        }
-    }
-}
-
-/// An error as the UI sees it: a kind to branch on and a message to show.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Failure {
-    kind: &'static str,
-    pub(crate) message: String,
-    /// What discovery tried, for the Advanced field (`needsServerUrl` only).
-    tried: Vec<String>,
-}
-
-impl Failure {
-    pub(crate) fn new(kind: &'static str, message: String) -> Self {
-        Self {
-            kind,
-            message,
-            tried: vec![],
-        }
-    }
-}
-
-impl From<SetupError> for Failure {
-    fn from(err: SetupError) -> Self {
-        let message = err.to_string();
-        let (kind, tried) = match err {
-            SetupError::InvalidAddress(_) => ("invalidAddress", vec![]),
-            SetupError::Insecure(_) => ("insecure", vec![]),
-            SetupError::CredentialsInUrl => ("credentialsInUrl", vec![]),
-            SetupError::NoCalendars(_) => ("noCalendars", vec![]),
-            SetupError::NoKeyring => ("noKeyring", vec![]),
-            SetupError::NeedsServerUrl { tried } => ("needsServerUrl", tried),
-            SetupError::WrongLogin => ("wrongLogin", vec![]),
-            SetupError::NoEmailAddress => ("noEmailAddress", vec![]),
-            SetupError::AccountExists => ("accountExists", vec![]),
-            SetupError::UnknownAccount => ("unknownAccount", vec![]),
-            SetupError::Server(_) => ("server", vec![]),
-            SetupError::Keyring(_) => ("keyring", vec![]),
-            SetupError::Store(_) => ("store", vec![]),
-        };
-        Self {
-            kind,
-            message,
-            tried,
         }
     }
 }
@@ -130,20 +83,16 @@ type Shared<'a> = State<'a, Arc<Accounts>>;
 /// Runs blocking core work (HTTP, keyring, SQLite) off the async runtime.
 async fn blocking<T: Send + 'static>(
     accounts: &Shared<'_>,
-    work: impl FnOnce(&Accounts) -> Result<T, Failure> + Send + 'static,
-) -> Result<T, Failure> {
+    work: impl FnOnce(&Accounts) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
     let accounts = Arc::clone(accounts);
     spawn_blocking(move || work(&accounts))
         .await
-        .map_err(|err| Failure {
-            kind: "internal",
-            message: err.to_string(),
-            tried: vec![],
-        })?
+        .map_err(|err| ApiError::new(ErrorKind::Internal, err.to_string()))?
 }
 
 #[tauri::command]
-pub async fn preview_account_setup(accounts: Shared<'_>, form: Form) -> Result<Preview, Failure> {
+pub async fn preview_account_setup(accounts: Shared<'_>, form: Form) -> Result<Preview, ApiError> {
     blocking(&accounts, move |a| {
         let preview = a.setup.preview(&form.into())?;
         let via = match preview.via {
@@ -167,7 +116,7 @@ pub async fn add_account(
     form: Form,
     url: String,
     password: String,
-) -> Result<Added, Failure> {
+) -> Result<Added, ApiError> {
     let added = blocking(&accounts, move |a| {
         let added = a.setup.add(a.store()?, &form.into(), &url, &password)?;
         Ok(Added {
@@ -190,7 +139,7 @@ pub async fn add_account(
 }
 
 #[tauri::command]
-pub async fn list_accounts(accounts: Shared<'_>) -> Result<Vec<Account>, Failure> {
+pub async fn list_accounts(accounts: Shared<'_>) -> Result<Vec<Account>, ApiError> {
     blocking(&accounts, |a| {
         Ok(a.setup
             .accounts(a.store()?)?
@@ -215,7 +164,7 @@ pub async fn log_in_again(
     background: crate::sync::SharedSync<'_>,
     id: i64,
     password: String,
-) -> Result<(), Failure> {
+) -> Result<(), ApiError> {
     blocking(&accounts, move |a| {
         Ok(a.setup
             .log_in_again(a.store()?, AccountId::from_raw(id), &password)?)
@@ -235,7 +184,7 @@ pub async fn log_in_again(
 }
 
 #[tauri::command]
-pub async fn remove_account(app: AppHandle, accounts: Shared<'_>, id: i64) -> Result<(), Failure> {
+pub async fn remove_account(app: AppHandle, accounts: Shared<'_>, id: i64) -> Result<(), ApiError> {
     blocking(&accounts, move |a| {
         Ok(a.setup
             .remove(&mut lock(a.store()?), AccountId::from_raw(id))?)
