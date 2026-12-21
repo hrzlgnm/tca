@@ -220,6 +220,16 @@ describe('range loader', () => {
       expect(loader.snapshot()).toMatchObject({ painted: null, listed: null, loading: true })
     })
 
+    it('does not report a failure of a load begun under the previous login', async () => {
+      const core = fakeCore()
+      const loader = createRangeLoader(core)
+      const loading = loader.load(request('2026-12-14'))
+      loader.loginChanged()
+      core.lists[0].reject({ kind: 'network', message: 'offline' })
+      await loading
+      expect(loader.snapshot().failure).toBeNull()
+    })
+
     it('drops a preload begun under the previous login', async () => {
       const core = fakeCore()
       const loader = createRangeLoader(core)

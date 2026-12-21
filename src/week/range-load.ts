@@ -166,7 +166,8 @@ export function createRangeLoader(deps: {
       // successful week query.
       const next: Partial<RangeSnapshot> = {}
       if (calendars && owns()) next.listed = { calendars, retire: true }
-      if (current === loads) next.failure = { error }
+      // A failure under the previous login is not this one's to show.
+      if (owns()) next.failure = { error }
       // Only the newest read owns the indicator: an overtaken answer must
       // not clear it. Neither may a read discarded by a login change: the
       // replacement read (started by that change) owns it from then on.
