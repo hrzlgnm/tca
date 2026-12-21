@@ -1293,8 +1293,13 @@
   const select = (occurrence: OccurrenceView | null) =>
     (selectedKey = occurrence ? key(occurrence) : null)
   /** The Time entry whose run button has focus: the lane's selection, which
-   * has no other state of its own (#508). */
-  let focusedEntry = $state<TimeEntryView | null>(null)
+   * has no other state of its own (#508). Kept as an id and derived from the
+   * entries, so a reload or week change updates it, as the Event selection
+   * is derived by key. */
+  let focusedId = $state<number | null>(null)
+  const focusedEntry = $derived(
+    focusedId === null ? null : (timeEntries.find((one) => one.id === focusedId) ?? null),
+  )
 
   /** How long successful-action and error toasts stay visible. */
   const TOAST_MS = 9_000
@@ -4300,8 +4305,8 @@
                   data-key="{LANE_PREFIX}{part.id}"
                   aria-busy={projected}
                   disabled={projected}
-                  onfocus={() => (focusedEntry = entry ?? null)}
-                  onblur={() => (focusedEntry = null)}
+                  onfocus={() => (focusedId = entry?.id ?? null)}
+                  onblur={() => (focusedId = null)}
                   style="top:{(part.start - run.start) * HOUR}px; height:{targetHeight * HOUR -
                     (nextPart ? 0 : 2)}px"
                   aria-label="{[part.text, label, run.service]
@@ -4403,7 +4408,26 @@
     </div>
   </div>
 
-  {#if selected}
+  {#if focusedEntry}
+    {@const reason = entryReason(focusedEntry)}
+    <p class="status entry" aria-live="polite">
+      <b>
+        {focusedEntry.text ||
+          [focusedEntry.customer, focusedEntry.project].filter(Boolean).join(' · ')}
+      </b>
+      <span class="when">
+        {wallAt(focusedEntry.start, zone).slice(11, 16)}–{wallAt(focusedEntry.end, zone).slice(
+          11,
+          16,
+        )}
+      </span>
+      {#if reason}
+        <span>read-only: {reason}</span><kbd>Enter</kbd> details
+      {:else}
+        <kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length <kbd>Enter</kbd> edit
+      {/if}
+    </p>
+  {:else if selected}
     {@const when = whenText(selected)}
     <p class="status" aria-live="polite">
       <b>{selected.title}</b>
@@ -4421,25 +4445,6 @@
         <kbd>c</kbd> track
       {/if}
       <kbd>Esc</kbd> deselect
-    </p>
-  {:else if focusedEntry}
-    {@const reason = entryReason(focusedEntry)}
-    <p class="status" aria-live="polite">
-      <b>
-        {focusedEntry.text ||
-          [focusedEntry.customer, focusedEntry.project].filter(Boolean).join(' · ')}
-      </b>
-      <span class="when">
-        {wallAt(focusedEntry.start, zone).slice(11, 16)}–{wallAt(focusedEntry.end, zone).slice(
-          11,
-          16,
-        )}
-      </span>
-      {#if reason}
-        <span>read-only: {reason}</span><kbd>Enter</kbd> details
-      {:else}
-        <kbd>Alt ←↑↓→</kbd> move <kbd>Alt ⇧ ↑↓</kbd> length <kbd>Enter</kbd> edit
-      {/if}
     </p>
   {/if}
 
@@ -5200,6 +5205,11 @@
     color: var(--fg);
     font-weight: 600;
     margin-right: 4px;
+  }
+  /* An entry's read-only reason is a long sentence: let it wrap. */
+  .status.entry {
+    white-space: normal;
+    text-align: left;
   }
   .toast {
     position: fixed;

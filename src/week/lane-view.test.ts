@@ -1303,3 +1303,15 @@ test('a focused Time entry shows its keys in the status line (#508)', async () =
   run.blur()
   await waitFor(() => expect(screen.queryByText('Alt ⇧ ↑↓')).toBeNull())
 })
+
+test('the status line follows a keyboard move (#516 review)', async () => {
+  serve({ tracker: ada, entries: [mockups] })
+  render(WeekView, { zone: 'UTC' })
+
+  const run = await screen.findByRole('button', { name: /Acme · Website/ })
+  run.focus()
+  expect(await screen.findByText('08:00–09:00')).toBeTruthy()
+  await fireEvent.keyDown(run, { key: 'ArrowDown', altKey: true })
+  // Derived from the reloaded entries, not the object captured at focus.
+  expect(await screen.findByText('08:15–09:15')).toBeTruthy()
+})
