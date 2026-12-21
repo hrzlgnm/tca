@@ -152,6 +152,7 @@
     type RequestedEntry,
     type TrackTarget,
   } from './track'
+  import { createDetailReader } from './detail-read'
   import TrackDialog from './TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
   import { keyPress, settingsChord } from '../keys'
@@ -861,7 +862,7 @@
       if (now?.calendarDisabled) {
         // closePopover, not just `editing = null`: a detail request still
         // pending from openPopover must not reopen the popover when it
-        // lands — closing bumps the opening generation it checks.
+        // lands — closing starts a new detail-reader session, which drops it.
         closePopover()
       } else if (
         now &&
@@ -1899,21 +1900,54 @@
   const cardElement = (occurrence: OccurrenceView | null) =>
     document.querySelector(`[data-key="${CSS.escape(occurrence ? key(occurrence) : 'ghost')}"]`)
 
-  // Each opening (and close) is a new generation: a detail request
-  // answering an older one, even of the same Event, is dropped.
-  let opening = 0
-  /** Bumped by every detail read, and the token of the newest one actually
-   * applied: a slow read overtaken by a newer *applied* one is dropped, but
-   * a newer read that failed does not throw away an older success. */
-  let detailReads = 0
-  let detailReadApplied = 0
-  /** Bumped by every open request, so a pending lookup that a newer
-   * open has overtaken stops instead of replacing it. */
-  let openRequests = 0
+  /** The open popover's detail reads, and its session: every open and
+   * close starts a new one, so whatever waited across it can tell. */
+  const detailReader = createDetailReader({ getOccurrence })
+  const popoverSession = () => detailReader.snapshot().session
+  detailReader.onChange(({ detail, failure }) => {
+    const current = editing
+    if (!current?.occurrence) return
+    if (failure) {
+      // With no detail at all the popover would be empty: a failed open
+      // closes it and reports. After a Reply's refresh, a deleted
+      // Invitation takes its Reply with it and closes quietly; a failure
+      // there with no detail closes and reports too. A transient error
+      // keeps the detail already shown.
+      if (failure.during === 'open') {
+        if (current.detail === null) {
+          editing = null
+          fail(failure.error)
+        }
+      } else if (apiError(failure.error).kind === 'notFound') {
+        closePopover()
+      } else if (current.detail === null) {
+        closePopover()
+        fail(failure.error)
+      }
+    } else if (detail && detail !== current.detail) {
+      // The first detail seeds the draft; a later one never overwrites a
+      // draft the user has worked on. A reload while the read was pending
+      // may have refreshed the Occurrence (its read-only state): `current`
+      // keeps that one.
+      editing =
+        current.detail === null
+          ? {
+              ...current,
+              detail,
+              draft: {
+                ...current.draft,
+                location: detail.location ?? '',
+                description: detail.description ?? '',
+                categories: detail.occurrence.categories,
+                class: detail.occurrence.class,
+                reminders: detail.reminders,
+              },
+            }
+          : { ...current, detail }
+    }
+  })
 
-  async function openPopover(occurrence: OccurrenceView) {
-    openRequests++
-    const mine = ++opening
+  function openPopover(occurrence: OccurrenceView) {
     select(occurrence)
     const times = span(occurrence) ?? {
       start: `${occurrence.start}T00:00`,
@@ -1931,35 +1965,7 @@
     anchorOf = cardElement(occurrence)
     saveError = null
     editing = { occurrence, detail: null, draft }
-    // The initial read takes a token too: a refresh that landed meanwhile is
-    // newer, and this slower answer must not put the old detail back.
-    const read = ++detailReads
-    try {
-      const detail = await getOccurrence(occurrence.id)
-      if (read <= detailReadApplied || mine !== opening) return
-      detailReadApplied = read
-      // A reload while this was pending may have refreshed the Occurrence
-      // (its read-only state): keep that one, not the copy opened with.
-      editing = {
-        occurrence: editing?.occurrence ?? occurrence,
-        detail,
-        draft: {
-          ...draft,
-          location: detail.location ?? '',
-          description: detail.description ?? '',
-          categories: detail.occurrence.categories,
-          class: detail.occurrence.class,
-          reminders: detail.reminders,
-        },
-      }
-    } catch (err) {
-      // An older request failing must not close a newer popover, nor one a
-      // newer read already filled or is still about to: only the latest read
-      // may report its failure.
-      if (mine !== opening || read !== detailReads || read <= detailReadApplied) return
-      editing = null
-      fail(err)
-    }
+    return detailReader.open(occurrence.id, zone)
   }
 
   /** Why no new Event can be made: nothing shown is writable, nothing is
@@ -1980,7 +1986,7 @@
       return say(noWritableReason())
     }
     ghost = { title, start, end }
-    opening++
+    detailReader.close()
     saveError = null
     select(null)
     const target = chosen ? calendarId! : defaultCalendars[0].id
@@ -2005,7 +2011,7 @@
   }
 
   function closePopover() {
-    opening++
+    detailReader.close()
     editing = null
     ghost = null
     saveError = null
@@ -2088,7 +2094,7 @@
     // before the Series start, say) keeps the rule and the other draft
     // edits, and shows the reason there. A popover opened meanwhile is
     // newer and is left alone.
-    const mine = opening
+    const mine = popoverSession()
     try {
       const result = await updateEvent(id, saved.fields, saved.scope, zone)
       absorb(
@@ -2098,9 +2104,9 @@
           : saved.fields.start?.local.slice(0, 16),
       )
       say(`Saved “${title}”`)
-      if (mine === opening) closePopover()
+      if (mine === popoverSession()) closePopover()
     } catch (err) {
-      if (mine === opening) {
+      if (mine === popoverSession()) {
         saveError = apiError(err)
       } else {
         fail(err)
@@ -2110,52 +2116,9 @@
   }
 
   /** Re-reads the open popover's detail after a Reply changed its state. */
-  async function refreshDetail() {
-    const current = editing
-    if (!current?.occurrence) return
-    const mine = opening
-    const wanted = key(current.occurrence)
-    const read = ++detailReads
-    try {
-      const detail = await getOccurrence(current.occurrence.id)
-      if (
-        read <= detailReadApplied ||
-        mine !== opening ||
-        !editing?.occurrence ||
-        key(editing.occurrence) !== wanted
-      )
-        return
-      detailReadApplied = read
-      // A refresh can beat the initial read: fill the draft it would have
-      // seeded, but never overwrite a draft the user has worked on.
-      editing =
-        editing.detail === null
-          ? {
-              ...editing,
-              detail,
-              draft: {
-                ...editing.draft,
-                location: detail.location ?? '',
-                description: detail.description ?? '',
-                class: detail.occurrence.class,
-                reminders: detail.reminders,
-              },
-            }
-          : { ...editing, detail }
-    } catch (err) {
-      // Only the latest read reports: an older failure says nothing about
-      // what a newer one may still fill.
-      if (read !== detailReads || mine !== opening) return
-      // A deleted Invitation takes its Reply with it; with no detail at all
-      // the popover would be empty, so a failure there closes and reports
-      // too. A transient error keeps the detail already shown.
-      if (apiError(err).kind === 'notFound') {
-        closePopover()
-      } else if (editing?.detail === null) {
-        closePopover()
-        fail(err)
-      }
-    }
+  function refreshDetail() {
+    if (!editing?.occurrence) return
+    return detailReader.refresh(zone)
   }
 
   /** Replies and retries go out in the order they were asked: the backend's
@@ -3462,7 +3425,7 @@
    *  falls on (for this week only, unsaved), and opens its popover there:
    *  a notification's Open, or a listed Reminder's. */
   async function revealOccurrence(id: OccurrenceId) {
-    const mine = ++openRequests
+    const current = detailReader.reserve()
     // Asked to open an Occurrence: go to its week, show its weekend if
     // that is all it falls on (for this week only, unsaved), and open
     // its popover there.
@@ -3474,13 +3437,13 @@
     )
     if (!target) {
       try {
-        target = (await getOccurrence(id)).occurrence
+        target = (await getOccurrence(id, zone)).occurrence
       } catch {
         return
       }
       // A newer open (or one by hand) has taken over since the lookup
       // started: leave its popover, week and reveal alone.
-      if (mine !== openRequests) return
+      if (!current()) return
     }
     const startDay =
       typeof target.start === 'string'
@@ -3496,7 +3459,7 @@
     )
       weekendRevealed = true
     await tick()
-    if (mine !== openRequests) return
+    if (!current()) return
     void openPopover(target)
   }
 
