@@ -5,8 +5,8 @@
      anchored at its card, or without one (#126): a manual Time entry,
      pre-filled from the most recent successful booking's choice (the
      last-used choice), never a Tracking mapping. Either way, with a
-     stored choice it opens as a one-line confirm: Enter books, c
-     changes the Customer and e edits the fields. Without one, or on change, a
+     stored choice it opens as a one-line confirm with its text editable:
+     Enter books and c changes the Customer. Without one, or on change, a
      stepper walks customer → project → (subproject) → service with one
      search field; Backspace steps back and a chip jumps to its step. The
      last step edits start, end, text and billable (Alt B). When exactly one
@@ -1263,7 +1263,9 @@
           {times ? `${clock(times.start)}–${clock(times.end)}` : ''} · {duration(
             length,
           )}{#if billable}
-            &nbsp;·&nbsp;<span role="img" aria-label="Billable"> 💶 </span>{/if}
+            &nbsp;·&nbsp;<span role="img" aria-label="Billable">
+              💶
+            </span>{/if}{entryTarget?.apply === 'update' ? ` · ${text}` : ''}
         </p>
         {#if !pickers || listsFailed}
           {@render whenFields()}

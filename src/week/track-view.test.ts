@@ -994,7 +994,7 @@ test('Backspace in the Description never steps the dialog back (#510)', async ()
   const description = await screen.findByRole('textbox', { name: 'Description' })
   // The default is not prevented: the textarea's own deletion runs.
   expect(await fireEvent.keyDown(description, { key: 'Backspace' })).toBe(true)
-  // Still on the fields step: the textarea kept the key.
+  // Still in the editor: the textarea kept the key.
   expect(screen.getByRole('textbox', { name: 'Description' })).toBe(description)
   expect(screen.getByRole('button', { name: /^Save/ })).toBeTruthy()
 })
@@ -1117,7 +1117,7 @@ test('e does nothing in the stepper with an incomplete choice (#519)', async () 
   await fireEvent.keyDown(window, { key: 'b' })
   await screen.findByRole('textbox', { name: 'Search customer' })
   await fireEvent.keyDown(document.querySelector('.track')!, { key: 'e' })
-  // No choice yet: no fields step, and no enabled Book that would do nothing.
+  // No choice yet: e jumps nowhere, and Book would do nothing.
   expect(screen.queryByRole('textbox', { name: 'Description' })).toBeNull()
   expect(screen.getByRole('textbox', { name: 'Search customer' })).toBeTruthy()
 })
