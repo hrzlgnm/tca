@@ -1,6 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
+import { mdiAirplaneTakeoff, mdiEye, mdiEyeOff } from '@mdi/js'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { AbsenceView, OccurrenceView, RangeQuery, RangeView, TimeEntryView } from '../contract'
@@ -67,6 +68,11 @@ function paletteBadge(name: RegExp): string | null {
   return screen.getByRole('option', { name }).querySelector('kbd')?.textContent ?? null
 }
 
+/** The MDI path an element's icon slot draws, if any. */
+function iconPath(element: Element | null): string | null {
+  return element?.querySelector('svg.icon path')?.getAttribute('d') ?? null
+}
+
 afterEach(async () => {
   // Unmount first, and let the view stop listening through the mocked IPC.
   cleanup()
@@ -74,6 +80,7 @@ afterEach(async () => {
   core?.close()
   core = undefined
   vi.useRealTimers()
+  localStorage.removeItem('tca.showWeekend')
 })
 
 const standup = () => timed('Standup', '2026-12-14T09:00:00Z', '2026-12-14T09:15:00Z')
@@ -795,6 +802,78 @@ test('only commands with a shortcut carry a badge', async () => {
   const create = screen.getAllByRole('option')[0]
   expect(create.textContent?.trim()).toMatch(/^Create “Standup”/)
   expect(create.querySelector('kbd')).toBeNull()
+})
+
+test('every palette row carries one icon, in every list and for the Create row', async () => {
+  serve(() => [])
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: /W51/ })
+
+  const everyRow = () => screen.getAllByRole('option').every((option) => iconPath(option))
+
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(everyRow()).toBe(true)
+  const newEvent = iconPath(screen.getByRole('option', { name: /^New Event/ }))
+  await fireEvent.keyDown(window, { key: 'Escape' })
+
+  // Typed text that reads as an Event gets the same create icon as New Event.
+  await fireEvent.keyDown(window, { key: '/' })
+  await fireEvent.input(screen.getByRole('combobox', { name: 'Command' }), {
+    target: { value: 'Standup mon 09-10' },
+  })
+  const create = screen.getAllByRole('option')[0]
+  expect(create.textContent?.trim()).toMatch(/^Create “Standup”/)
+  expect(iconPath(create)).toBe(newEvent)
+  await fireEvent.keyDown(window, { key: 'Escape' })
+
+  // The second list (week starts) is not a sudden return to bare rows.
+  await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await fireEvent.click(screen.getByRole('option', { name: /Week starts on…/ }))
+  expect(everyRow()).toBe(true)
+})
+
+test('a palette icon shows its family and the action, never the current state', async () => {
+  let listed = calendars
+  serve(() => [], {
+    get_clockodo_status: () => ada,
+    list_calendars: () => listed,
+    set_calendar_hidden: ({ calendarId, hidden }: Args) => {
+      listed = listed.map((calendar) =>
+        calendar.id === calendarId ? { ...calendar, hidden: hidden as boolean } : calendar,
+      )
+      return null
+    },
+  })
+  render(WeekView, { zone: 'UTC' })
+  await screen.findByRole('button', { name: 'Time tracking' })
+
+  const icon = (name: RegExp) => iconPath(screen.getByRole('option', { name }))
+  const open = () => fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+
+  await open()
+  // The Absence row keeps its airplane among the other families.
+  expect(icon(/Book an Absence/)).toBe(mdiAirplaneTakeoff)
+  // The weekend is shown, so the action hides it: a crossed eye, not an eye.
+  expect(icon(/Hide weekend/)).toBe(mdiEyeOff)
+  // A Calendar row follows the same rule, both ways: hiding shows the
+  // crossed eye, and the row comes back as Show with a plain eye.
+  expect(icon(/Hide Calendar “Work”/)).toBe(mdiEyeOff)
+  // The icon is decoration: the row is still named by its label alone.
+  expect(
+    screen
+      .getByRole('option', { name: /Hide weekend/ })
+      .querySelector('svg')
+      ?.getAttribute('aria-hidden'),
+  ).toBe('true')
+  await fireEvent.click(screen.getByRole('option', { name: /Hide Calendar “Work”/ }))
+  await open()
+  await vi.waitFor(() => expect(icon(/Show Calendar “Work”/)).toBe(mdiEye))
+  await fireEvent.keyDown(window, { key: 'Escape' })
+
+  await open()
+  await fireEvent.click(screen.getByRole('option', { name: /Hide weekend/ }))
+  await open()
+  expect(icon(/Show weekend/)).toBe(mdiEye)
 })
 
 test('the palette names w for Next view, and w and W stay distinct', async () => {

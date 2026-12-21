@@ -113,6 +113,32 @@
   import { startingReminders } from './default-reminder'
   import { CLASS_LABEL, CLASS_SYMBOL, classMark } from './event-class'
   import { calendarEntry } from './trackable'
+  import {
+    mdiAirplaneTakeoff,
+    mdiAlarm,
+    mdiArrowLeft,
+    mdiArrowRight,
+    mdiBellOutline,
+    mdiCalendar,
+    mdiCalendarClock,
+    mdiCalendarPlus,
+    mdiCalendarWeek,
+    mdiClockOutline,
+    mdiClockPlus,
+    mdiCog,
+    mdiContentCopy,
+    mdiDelete,
+    mdiEye,
+    mdiEyeOff,
+    mdiFileImport,
+    mdiCalendarToday,
+    mdiPencil,
+    mdiPlus,
+    mdiSync,
+    mdiViewSequential,
+    mdiWeatherNight,
+    mdiWeatherSunny,
+  } from '@mdi/js'
   import ScopePrompt from './ScopePrompt.svelte'
   import ImportDialog from './ImportDialog.svelte'
   import Spinner from '../Spinner.svelte'
@@ -2922,6 +2948,7 @@
     const calendarId = draft.calendarId ?? defaultCalendars[0]?.id
     const name = calendars.find((calendar) => calendar.id === calendarId)?.name
     return {
+      icon: mdiPlus,
       label: `Create “${draft.title}”, ${date(draft.start.slice(0, 10), { weekday: 'short' })} ${draft.start.slice(11)}–${draft.end.slice(11)}${name ? ` in ${name}` : ''}`,
       run: () => {
         if (calendarId === undefined) {
@@ -3095,10 +3122,12 @@
             ? [
                 {
                   label: `Edit “${selected.title}”`,
+                  icon: mdiPencil,
                   run: () => selected && openPopover(selected),
                 },
                 {
                   label: 'Move to calendar…',
+                  icon: mdiCalendar,
                   run: () => selected && openPopover(selected),
                 },
                 ...(selected.allDay
@@ -3106,6 +3135,7 @@
                   : [
                       {
                         label: `Duplicate “${selected.title}” to tomorrow`,
+                        icon: mdiContentCopy,
                         run: () => selected && duplicateTomorrow(selected),
                       },
                     ]),
@@ -3115,6 +3145,7 @@
             ? [
                 {
                   label: `Delete “${selected.title}”`,
+                  icon: mdiDelete,
                   run: () => selected && remove(selected),
                 },
               ]
@@ -3125,6 +3156,7 @@
       ? [
           {
             label: `Track “${selected.title}” in Clockodo`,
+            icon: mdiClockOutline,
             shortcut: keyPress('c'),
             run: () => selected && track(selected),
           },
@@ -3135,23 +3167,26 @@
     calendars.length && writableCalendars.length === 0
       ? {
           label: 'New Event — no writable Calendar is available',
+          icon: mdiPlus,
           shortcut: keyPress('n'),
           disabled: true,
           run: () => say(noWritableReason()),
         }
-      : { label: 'New Event', shortcut: keyPress('n'), run: openPalette },
+      : { label: 'New Event', icon: mdiPlus, shortcut: keyPress('n'), run: openPalette },
     // Nothing to import into without a writable Calendar (#280's rule).
     {
       label: 'Import .ics…',
+      icon: mdiFileImport,
       disabled: writableCalendars.length === 0,
       run: pickIcs,
     },
-    { label: 'Go to today', shortcut: keyPress('t'), run: goToday },
-    { label: 'Next week', shortcut: keyPress('l'), run: () => go(1) },
-    { label: 'Previous week', shortcut: keyPress('h'), run: () => go(-1) },
-    { label: 'Pick a week…', shortcut: keyPress('m'), run: togglePicker },
+    { label: 'Go to today', icon: mdiCalendarToday, shortcut: keyPress('t'), run: goToday },
+    { label: 'Next week', icon: mdiArrowRight, shortcut: keyPress('l'), run: () => go(1) },
+    { label: 'Previous week', icon: mdiArrowLeft, shortcut: keyPress('h'), run: () => go(-1) },
+    { label: 'Pick a week…', icon: mdiCalendar, shortcut: keyPress('m'), run: togglePicker },
     {
       label: 'Week starts on…',
+      icon: mdiCalendar,
       // Opens the second list in the same palette; no single-key shortcut.
       stayOpen: true,
       run: () => {
@@ -3161,6 +3196,7 @@
     },
     {
       label: 'Recent Reminders…',
+      icon: mdiBellOutline,
       // Read from the store, not a notification, so a Reminder shown
       // before a restart is still reachable (#374).
       stayOpen: true,
@@ -3173,22 +3209,46 @@
     ...(tracker
       ? [
           // The cycle owns `w`; the View commands jump directly.
-          { label: 'Next view', shortcut: keyPress('w'), run: cycleView },
+          { label: 'Next view', icon: mdiViewSequential, shortcut: keyPress('w'), run: cycleView },
           // Still listed with no Calendar, so the switcher stays
           // predictable, but it would open an empty grid (#280).
-          { label: 'View: Calendar', disabled: noCalendars, run: () => setView('calendar') },
-          { label: 'View: Calendar + Time tracking', run: () => setView('combined') },
-          { label: 'View: Time tracking', run: () => setView('entries') },
+          {
+            label: 'View: Calendar',
+            icon: mdiCalendar,
+            disabled: noCalendars,
+            run: () => setView('calendar'),
+          },
+          {
+            label: 'View: Calendar + Time tracking',
+            icon: mdiCalendarClock,
+            run: () => setView('combined'),
+          },
+          { label: 'View: Time tracking', icon: mdiClockOutline, run: () => setView('entries') },
         ]
       : []),
     ...(tracker && !tracker.needsLogin
-      ? [{ label: 'New Time entry', shortcut: keyPress('b'), run: bookManualNow }]
+      ? [
+          {
+            label: 'New Time entry',
+            icon: mdiClockPlus,
+            shortcut: keyPress('b'),
+            run: bookManualNow,
+          },
+        ]
       : []),
     ...(tracker && !tracker.needsLogin && view !== 'calendar'
-      ? [{ label: 'Book an Absence in Clockodo', shortcut: keyPress('a'), run: bookAbsenceNow }]
+      ? [
+          {
+            label: 'Book an Absence in Clockodo',
+            icon: mdiAirplaneTakeoff,
+            shortcut: keyPress('a'),
+            run: bookAbsenceNow,
+          },
+        ]
       : []),
     {
       label: weekendDrawn ? 'Hide weekend' : 'Show weekend',
+      icon: weekendDrawn ? mdiEyeOff : mdiEye,
       shortcut: keyPress('W'),
       run: () => setWeekend(!weekendDrawn),
     },
@@ -3197,15 +3257,19 @@
       .filter((calendar) => !calendar.gone && !calendar.disabled)
       .map((calendar) => ({
         label: `${calendar.hidden ? 'Show' : 'Hide'} Calendar “${calendar.name}”`,
+        icon: calendar.hidden ? mdiEye : mdiEyeOff,
         run: () => toggleHidden(calendar),
       })),
     ...(calendars.some((calendar) => calendar.hidden && !calendar.gone && !calendar.disabled)
-      ? [{ label: 'Show all Calendars', run: showAll }]
+      ? [{ label: 'Show all Calendars', icon: mdiEye, run: showAll }]
       : []),
     // From the first run, Tab and Shift+Tab move between runs.
-    ...(runs.length ? [{ label: 'Go to Time tracking', run: focusRuns }] : []),
+    ...(runs.length
+      ? [{ label: 'Go to Time tracking', icon: mdiClockOutline, run: focusRuns }]
+      : []),
     {
       label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`,
+      icon: theme === 'dark' ? mdiWeatherSunny : mdiWeatherNight,
       shortcut: keyPress('d'),
       run: switchTheme,
     },
@@ -3213,6 +3277,7 @@
       ? [
           {
             label: autostart ? "Don't start tca at login" : 'Start tca at login',
+            icon: mdiCog,
             run: toggleAutostart,
           },
         ]
@@ -3223,6 +3288,7 @@
       : [
           {
             label: 'Sync now',
+            icon: mdiSync,
             // Fire-and-forget (ADR 0007): outcomes arrive as events, and the
             // syncing note is the feedback.
             run: () => void commands.syncNow(),
@@ -3232,11 +3298,13 @@
       ? [
           {
             label: 'Accounts…',
+            icon: mdiCog,
             shortcut: settingsChord,
             run: () => onaccounts?.(commandsButton ?? null),
           },
           {
             label: 'Subscribe to a public calendar…',
+            icon: mdiCalendarPlus,
             run: () => onaccounts?.(commandsButton ?? null, 'subscribe'),
           },
         ]
@@ -3245,6 +3313,7 @@
       .filter((calendar) => calendar.gone)
       .map((calendar) => ({
         label: `Remove gone Calendar: ${calendar.name}`,
+        icon: mdiDelete,
         run: async () => {
           try {
             await commands.removeCalendar(calendar.id)
@@ -3268,6 +3337,7 @@
       ] as [WeekStartChoice, string][]
     ).map(([choice, label]) => ({
       label: `${weekStart === choice ? '✓ ' : ''}${label}`,
+      icon: mdiCalendarWeek,
       run: () => setWeekStart(choice),
     })),
   )
@@ -3384,6 +3454,7 @@
     listedReminders.flatMap((reminder) => [
       {
         label: `Open “${reminder.title}”${reminderWhen(reminder)}`,
+        icon: mdiBellOutline,
         run: () =>
           void revealOccurrence({
             calendarId: reminder.calendarId,
@@ -3399,6 +3470,7 @@
         : [
             {
               label: `Snooze “${reminder.title}”${reminderWhen(reminder)}`,
+              icon: mdiAlarm,
               stayOpen: true,
               run: () => void snoozeListed(reminder),
             },
