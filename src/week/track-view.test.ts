@@ -892,7 +892,7 @@ test('b books a Time entry without an Event, pre-filled from the last-used choic
   const description = await screen.findByRole('textbox', { name: 'Description' })
   expect(document.activeElement).toBe(description)
   await fireEvent.input(description, { target: { value: 'Prepared release notes' } })
-  await fireEvent.keyDown(description, { key: 'Enter' })
+  await fireEvent.keyDown(document.querySelector('.track')!, { key: 'Enter' })
 
   await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
   const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
@@ -906,6 +906,108 @@ test('b books a Time entry without an Event, pre-filled from the last-used choic
   // No Event gained a tracked marker: there is no Event card at all, and
   // the toast still reports what Clockodo stored.
   expect(await screen.findByText(/Booked 1h/)).toBeTruthy()
+})
+
+test('the Description field is a three-row textarea (#510)', async () => {
+  serve({ tracker: ada, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  const description = await screen.findByRole('textbox', { name: 'Description' })
+  expect(description.tagName).toBe('TEXTAREA')
+  expect(description).toHaveProperty('rows', 3)
+  expect(description).toHaveProperty('placeholder', 'What did you work on?')
+})
+
+test('Enter in the Description starts a new line and books nothing (#510)', async () => {
+  const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  const description = await screen.findByRole('textbox', { name: 'Description' })
+  await fireEvent.input(description, { target: { value: 'First line' } })
+  // The default is not prevented: the textarea's own newline runs.
+  expect(await fireEvent.keyDown(description, { key: 'Enter' })).toBe(true)
+  expect(calls.map(([cmd]) => cmd)).not.toContain('book_tracking')
+})
+
+test('Book sends a multiline Description with its lines kept and its edges trimmed (#510)', async () => {
+  const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  const description = await screen.findByRole('textbox', { name: 'Description' })
+  await fireEvent.input(description, {
+    target: { value: '\n  First line\nSecond line  \n' },
+  })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({ text: 'First line\nSecond line' })
+})
+
+test('a Description of only whitespace books as no text (#510)', async () => {
+  const calls = serve({ tracker: ada, booked: manualBooked, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  const description = await screen.findByRole('textbox', { name: 'Description' })
+  await fireEvent.input(description, { target: { value: ' \n\t ' } })
+  await fireEvent.click(await screen.findByRole('button', { name: /^Book/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('book_tracking'))
+  const [, args] = calls.find(([cmd]) => cmd === 'book_tracking')!
+  expect(args.booking).toMatchObject({ text: '' })
+})
+
+test('an existing multiline entry round-trips unchanged when saved untouched (#510)', async () => {
+  const multiline = aTimeEntry({ id: 3, text: 'Line one\nLine two' })
+  const calls = serve({ tracker: ada, entries: [multiline], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  const description = await screen.findByRole('textbox', { name: 'Description' })
+  expect(description).toHaveProperty('value', 'Line one\nLine two')
+  await fireEvent.click(await screen.findByRole('button', { name: /^Save/ }))
+
+  await waitFor(() => expect(calls.map(([cmd]) => cmd)).toContain('update_time_entry'))
+  const [, edit] = calls.find(([cmd]) => cmd === 'update_time_entry')!
+  expect(edit.edit).toMatchObject({ text: 'Line one\nLine two' })
+})
+
+test('Backspace in the Description never steps the dialog back (#510)', async () => {
+  serve({ tracker: ada, entries: [mockups], pickers: entryPickers })
+  render(WeekView, { zone: 'UTC' })
+
+  await fireEvent.click(await screen.findByRole('button', { name: /Acme · Website/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: /^Change/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Acme' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'No project' }))
+  const description = await screen.findByRole('textbox', { name: 'Description' })
+  // The default is not prevented: the textarea's own deletion runs.
+  expect(await fireEvent.keyDown(description, { key: 'Backspace' })).toBe(true)
+  // Still on the fields step: the textarea kept the key.
+  expect(screen.getByRole('textbox', { name: 'Description' })).toBe(description)
+  expect(screen.getByRole('button', { name: /^Save/ })).toBeTruthy()
+})
+
+test('Escape closes the dialog from the Description textarea (#510)', async () => {
+  serve({ tracker: ada, lastUsed })
+  render(WeekView, { zone: 'UTC' })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Time entries' })).toBeTruthy())
+
+  await fireEvent.keyDown(window, { key: 'b' })
+  const description = await screen.findByRole('textbox', { name: 'Description' })
+  await fireEvent.keyDown(description, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Description' })).toBeNull())
 })
 
 test.each(['calendar', 'combined', 'entries'] as const)(
