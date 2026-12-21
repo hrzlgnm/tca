@@ -8,6 +8,7 @@
 // keep their own input markup, styling and bindings; accepting a suggestion
 // only edits the input's value and fires its normal input event.
 
+import { mdiCreation } from '@mdi/js'
 import type { Attachment } from 'svelte/attachments'
 import { commands, type SpellingSuggestion } from '../contract'
 import {
@@ -549,9 +550,17 @@ export const spellcheck: Attachment<HTMLInputElement | HTMLTextAreaElement> = (i
     button.className = 'spell-ai'
     ai = button
     updateAi()
-    const sparkle = document.createElement('span')
+    const sparkle = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    sparkle.setAttribute('viewBox', '0 0 24 24')
+    sparkle.setAttribute('width', '14')
+    sparkle.setAttribute('height', '14')
     sparkle.setAttribute('aria-hidden', 'true')
-    sparkle.textContent = '✨'
+    sparkle.setAttribute('focusable', 'false')
+    sparkle.style.verticalAlign = '-0.15em'
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    path.setAttribute('d', mdiCreation)
+    path.setAttribute('fill', 'currentColor')
+    sparkle.append(path)
     button.append(sparkle)
     // Like the menu options: keep focus in the field, so an open menu is
     // still there (and its selection kept) when the answer arrives.

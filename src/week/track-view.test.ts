@@ -3,6 +3,7 @@
 
 // Booking a Time entry from an Event (#44).
 
+import { mdiCashMultiple } from '@mdi/js'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import {
@@ -1887,7 +1888,12 @@ test('the popover marks a billable entry with a symbol and omits it otherwise (#
   const runs = await screen.findAllByRole('button', { name: /Acme · Website/ })
   await fireEvent.click(runs[0])
   const billable = await screen.findByRole('dialog', { name: 'Edit a Time entry in Clockodo' })
-  expect(within(billable).getByRole('img', { name: 'Billable' }).textContent).toBe('💶')
+  expect(
+    within(billable)
+      .getByRole('img', { name: 'Billable' })
+      .querySelector('path')
+      ?.getAttribute('d'),
+  ).toBe(mdiCashMultiple)
   expect(billable.textContent).not.toContain('not billable')
   await fireEvent.click(within(billable).getByRole('button', { name: 'Close' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())

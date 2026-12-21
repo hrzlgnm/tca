@@ -3,6 +3,7 @@
 
 // Booking and showing Absences (#128).
 
+import { mdiAirplaneTakeoff, mdiLock } from '@mdi/js'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { AbsenceView, OccurrenceView, TimeEntryView, TimeTrackerStatus } from '../contract'
@@ -276,7 +277,7 @@ test('the day header wears the airplane, and the palette still runs the Absence 
   render(WeekView, { zone: 'UTC' })
   const button = await screen.findByRole('button', { name: 'Absence starting Monday' })
   // The glyph is decoration: the accessible name still names the day.
-  expect(button.textContent?.trim()).toBe('✈️')
+  expect(button.querySelector('path')?.getAttribute('d')).toBe(mdiAirplaneTakeoff)
   await fireEvent.click(button)
   const dialog = await screen.findByRole('dialog', { name: 'Book an Absence in Clockodo' })
   await fireEvent.keyDown(dialog, { key: 'Escape' })
@@ -889,7 +890,7 @@ test('day-header Absence buttons are disabled before the edit lock (#361)', asyn
     )
     expect(button.getAttribute('title')).toContain('Locked by the edit lock (2026-12-16)')
     // The lock badge marks the refusal at a glance.
-    expect(button.textContent).toContain('🔒')
+    expect(button.querySelector('.lock-badge path')?.getAttribute('d')).toBe(mdiLock)
   }
   expect(screen.getByRole('button', { name: 'Absence starting Wednesday' })).toHaveProperty(
     'disabled',
@@ -901,8 +902,8 @@ test('day-header Absence buttons are disabled before the edit lock (#361)', asyn
       .getAttribute('aria-disabled'),
   ).not.toBe('true')
   expect(
-    screen.getByRole('button', { name: 'Absence starting Wednesday' }).textContent,
-  ).not.toContain('🔒')
+    screen.getByRole('button', { name: 'Absence starting Wednesday' }).querySelector('.lock-badge'),
+  ).toBeNull()
   expect(screen.getByRole('button', { name: 'Absence starting Sunday' })).toHaveProperty(
     'disabled',
     false,

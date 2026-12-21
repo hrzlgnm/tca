@@ -111,7 +111,7 @@
   import Popover from './Popover.svelte'
   import { parseQuick } from './quick'
   import { startingReminders } from './default-reminder'
-  import { CLASS_LABEL, CLASS_SYMBOL, classMark } from './event-class'
+  import { CLASS_LABEL, CLASS_ICON, classMark } from './event-class'
   import { calendarEntry } from './trackable'
   import {
     mdiAirplaneTakeoff,
@@ -131,6 +131,7 @@
     mdiEye,
     mdiEyeOff,
     mdiFileImport,
+    mdiLock,
     mdiCalendarToday,
     mdiPencil,
     mdiPlus,
@@ -139,6 +140,8 @@
     mdiWeatherNight,
     mdiWeatherSunny,
   } from '@mdi/js'
+  import Icon from '../Icon.svelte'
+  import Billable from './Billable.svelte'
   import ScopePrompt from './ScopePrompt.svelte'
   import ImportDialog from './ImportDialog.svelte'
   import Spinner from '../Spinner.svelte'
@@ -3811,12 +3814,8 @@
 <svelte:window {onkeydown} {onclick} />
 
 {#snippet classBadge(eventClass: EventClass)}
-  {#if CLASS_SYMBOL[eventClass]}<span
-      class="lock"
-      aria-hidden="true"
-      title={CLASS_LABEL[eventClass]}
-    >
-      {CLASS_SYMBOL[eventClass]}
+  {#if CLASS_ICON[eventClass]}<span class="lock" aria-hidden="true" title={CLASS_LABEL[eventClass]}>
+      <Icon path={CLASS_ICON[eventClass]} size={12} />
     </span>{/if}
 {/snippet}
 
@@ -3902,7 +3901,7 @@
               onclick={() => toggleHidden(calendar)}
             >
               {#if calendar.readOnly}<span aria-hidden="true" title="Read-only Calendar">
-                  👁️
+                  <Icon path={mdiEye} />
                 </span>{' '}
                 <span class="sronly">read-only </span>{/if}{calendar.name}
             </button>
@@ -4023,8 +4022,10 @@
               aria-disabled={!!lock}
               onclick={(event) => bookAbsenceFrom(column.day, event.currentTarget)}
             >
-              <span aria-hidden="true">✈️</span>
-              {#if lock}<span class="lock-badge" aria-hidden="true">🔒</span>{/if}
+              <span aria-hidden="true"><Icon path={mdiAirplaneTakeoff} /></span>
+              {#if lock}<span class="lock-badge" aria-hidden="true">
+                  <Icon path={mdiLock} size={12} />
+                </span>{/if}
             </button>
           {/if}
         </div>
@@ -4312,7 +4313,7 @@
                 >
                   <span class="t">
                     {#if lock}<span class="lock" role="img" aria-label="Locked by the edit lock">
-                        🔒
+                        <Icon path={mdiLock} />
                       </span>{/if}{heading}
                   </span>
                   {#if partHeight >= 0.5}
@@ -4320,7 +4321,7 @@
                       {clockText(part.startLabel)} · {duration(
                         part.to - part.from,
                       )}{#if run.billable}
-                        &nbsp;·&nbsp;<span role="img" aria-label="Billable">💶</span>{/if}
+                        <Billable />{/if}
                     </span>
                   {/if}
                   {#if entry && !lock && !projected && !entryReason(entry)}
@@ -4455,7 +4456,7 @@
         {/if}
         <p>
           {clockText(run.start)} – {clockText(run.endLabel)} · {duration(run.ms)}{#if run.billable}
-            &nbsp;·&nbsp;<span role="img" aria-label="Billable">💶</span>{/if}
+            <Billable />{/if}
         </p>
         {#each run.texts as text, i (i)}<p class="text">{text}</p>{/each}
       </div>
@@ -5494,8 +5495,6 @@
     position: absolute;
     top: -5px;
     right: -5px;
-    font-size: 0.8em;
-    line-height: 1;
     pointer-events: none;
   }
   /* A day a non-working Absence blocks (#128): quietly hatched, with the

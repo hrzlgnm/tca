@@ -4,6 +4,7 @@
 // Creating, viewing and editing Events in the week view (decision #12),
 // driven through the DOM against a mocked core.
 
+import { mdiLock, mdiShieldLock } from '@mdi/js'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { EventFields, MutationResult, OccurrenceDetail, OccurrenceView } from '../contract'
@@ -3620,13 +3621,15 @@ test('each class has its own mark on the card, and Public has none', async () =>
   const closedLock = confidential.querySelector('.lock')
   expect(lock?.getAttribute('title')).toBe('Private')
   expect(closedLock?.getAttribute('title')).toBe('Confidential')
-  expect(lock?.textContent).toBe('🔒')
-  expect(closedLock?.textContent).toBe('🔐')
-  expect(lock?.textContent).not.toBe(closedLock?.textContent)
+  expect(lock?.querySelector('path')?.getAttribute('d')).toBe(mdiLock)
+  expect(closedLock?.querySelector('path')?.getAttribute('d')).toBe(mdiShieldLock)
+  expect(lock?.querySelector('path')?.getAttribute('d')).not.toBe(
+    closedLock?.querySelector('path')?.getAttribute('d'),
+  )
   expect(lock?.getAttribute('aria-hidden')).toBe('true')
   expect(closedLock?.getAttribute('aria-hidden')).toBe('true')
   // The all-day bar carries the same mark as a timed card.
-  expect(allDay.querySelector('.lock')?.textContent).toBe('🔐')
+  expect(allDay.querySelector('.lock path')?.getAttribute('d')).toBe(mdiShieldLock)
   expect(plain.querySelector('.lock')).toBeNull()
 })
 
@@ -3665,7 +3668,9 @@ test('a read-only Invitation shows its class but offers no Class control', async
   render(WeekView, { zone: 'UTC' })
   await screen.findByRole('article', { name: /Standup/ })
   const popover = await openFirst('Standup')
-  expect(within(popover).getByText('🔐').getAttribute('aria-hidden')).toBe('true')
+  const mark = popover.querySelector('.class-mark svg')
+  expect(mark?.getAttribute('aria-hidden')).toBe('true')
+  expect(mark?.querySelector('path')?.getAttribute('d')).toBe(mdiShieldLock)
   expect(within(popover).getByText('Confidential')).toBeTruthy()
   expect(within(popover).queryByRole('combobox', { name: 'Class' })).toBeNull()
 })

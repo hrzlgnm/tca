@@ -1,6 +1,7 @@
 // Copyright 2026 hrzlgnm
 // SPDX-License-Identifier: MIT
 
+import { mdiCreation } from '@mdi/js'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { SpellingSuggestion } from '../contract'
 import { fakeCore, type FakeCore } from '../testing/fake-core'
@@ -233,8 +234,8 @@ test('the AI button is named in words, its sparkle decorative', async () => {
   serve()
   const input = field('recieve')
   const button = await aiReady(input)
-  const sparkle = button.querySelector('span')!
-  expect(sparkle.textContent).toBe('✨')
+  const sparkle = button.querySelector('svg')!
+  expect(sparkle.querySelector('path')?.getAttribute('d')).toBe(mdiCreation)
   expect(sparkle.getAttribute('aria-hidden')).toBe('true')
   expect(button.getAttribute('aria-label')).toBe(aiName())
   // The sighted hint says the same as the screen-reader name.

@@ -3,6 +3,7 @@
 
 // The Event class vocabulary the week view and its popover share.
 
+import { mdiLock, mdiShieldLock } from '@mdi/js'
 import type { EventClass } from '../contract'
 
 /** Every class, in the order the form offers them. */
@@ -15,11 +16,11 @@ export const CLASS_LABEL: Record<EventClass, string> = {
   confidential: 'Confidential',
 }
 
-/** The symbol each class shows on its card; none for a public Event. */
-export const CLASS_SYMBOL: Record<EventClass, string | null> = {
+/** The icon each class shows on its card; none for a public Event. */
+export const CLASS_ICON: Record<EventClass, string | null> = {
   public: null,
-  private: '🔒',
-  confidential: '🔐',
+  private: mdiLock,
+  confidential: mdiShieldLock,
 }
 
 /** The word a card marks a non-public Event with; null for a public one. */
