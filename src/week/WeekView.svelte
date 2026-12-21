@@ -154,6 +154,7 @@
   } from './track'
   import { createDetailReader } from './detail-read'
   import { createEntryWrites } from './entry-writes'
+  import { createRangeLoader } from './range-load'
   import TrackDialog from './TrackDialog.svelte'
   import { currentTheme, toggleTheme } from '../theme'
   import { keyPress, settingsChord } from '../keys'
@@ -510,15 +511,27 @@
     )
   const nowAt = $derived(wallClock(now, zone))
 
-  // Loads can finish out of order; only the newest may show.
-  let loads = 0
-  /** Bumped whenever the connection may have changed: a load begun under
-   * an older one is discarded, so it cannot restore the previous login's
-   * Absences after they were dropped. */
-  let loginEpoch = $state(0)
+  /** The shown week's range load and the month preload behind it,
+   * mirrored from the module that owns their generations. */
+  const rangeLoader = createRangeLoader({ listCalendars, getRange })
+  let weekRange = $state.raw(rangeLoader.snapshot())
+  /** Bumped whenever the connection may have changed: a write begun under
+   * an older one is not this view's to show. */
+  const loginEpoch = $derived(weekRange.loginEpoch)
   /** True while the newest read of the shown week is in flight: only a real
    * read sets it, never the month preload, the tracker refresh or sync. */
-  let weekLoading = $state(false)
+  const weekLoading = $derived(weekRange.loading)
+  rangeLoader.onChange((next) => {
+    const was = weekRange
+    weekRange = next
+    if (next.listed && next.listed !== was.listed) {
+      calendars = next.listed.calendars
+      calendarsLoaded = true
+      if (next.listed.retire) retireUnlisted(next.listed.calendars)
+    }
+    if (next.painted && next.painted !== was.painted) paint(next.painted)
+    if (next.failure && next.failure !== was.failure) error = apiError(next.failure.error).message
+  })
   // Pending until the calendarChanged listener is registered (onMount
   // resolves it once registration completes); the load effect waits on
   // this very promise — one created up front, so an effect running
@@ -530,22 +543,6 @@
     resolveCalendarReady = resolve
   })
 
-  /** A month's range answer, preloaded for the weeks around it (#278): one
-   * slot, replaced wholesale, dropped whenever the data may have changed. */
-  interface PreloadedMonth {
-    from: IsoDate
-    to: IsoDate
-    zone: string
-    range: RangeView
-  }
-  let preloadedMonth: PreloadedMonth | null = null
-  /** Bumped by every invalidation and every preload: an answer from an
-   * older one is discarded. */
-  let preloadGeneration = 0
-  function invalidatePreload() {
-    preloadedMonth = null
-    preloadGeneration += 1
-  }
   /** The last day of `day`'s month. */
   function lastDayOfMonth(day: IsoDate): IsoDate {
     const [year, month] = day.split('-').map(Number)
@@ -560,39 +557,8 @@
       to: weekDays(lastDayOfMonth(first), weekRule)[6],
     }
   }
-  /** Reads a month into the cache, after the shown week has settled. It only
-   * fills the cache, never the shown week, and its failure stays silent. */
-  async function preloadMonth(day: IsoDate) {
-    if (!calendarsLoaded) return
-    const generation = ++preloadGeneration
-    const span = monthSpan(day)
-    const epoch = loginEpoch
-    // The zone the answer is read in, kept with it: a zone change while
-    // the read is in flight must not relabel old-zone data.
-    const readZone = zone
-    try {
-      const range = await getRange({
-        fromDate: span.from,
-        toDate: span.to,
-        calendarIds: calendars.map((calendar) => calendar.id),
-        displayZone: readZone,
-        includeTimeEntries: true,
-      })
-      if (generation !== preloadGeneration || epoch !== loginEpoch) return
-      preloadedMonth = { ...span, zone: readZone, range }
-    } catch {
-      // An optimisation's failure stays silent: the week is unaffected.
-    }
-  }
-
-  /** The Occurrences a week read would hold: only those touching the week,
-   * so a cached month never widens what can be selected or acted on. */
-  function withinWeek(list: OccurrenceView[], week: IsoDate[]): OccurrenceView[] {
-    return list.filter((occurrence) => touchesDays(occurrence, week, zone).length > 0)
-  }
-
   /** Bumped by every category-colour read: an older answer is dropped, but a
-   * week switch (which bumps `loads`) does not own these reads. */
+   * week switch does not own these reads. */
   let colorReads = 0
   async function readCategoryColors() {
     const read = ++colorReads
@@ -622,71 +588,10 @@
   }
 
   async function load(explicit = false) {
-    // An explicit reload (a mutation, a failed write, a core announcement)
-    // is authoritative: the preload is dropped before reading again.
-    if (explicit) invalidatePreload()
-    const current = ++loads
-    const epoch = loginEpoch
-    const week = days
     // Display preferences are re-read on every load, cached or not: a cache
     // hit skips the range read, not the local colour read.
     void readCategoryColors()
-    // A week the preload fully covers paints at once, with no round trip.
-    const cached = preloadedMonth
-    if (cached && cached.zone === zone && cached.from <= week[0] && cached.to >= week[6]) {
-      // The cached paint supersedes any read still in flight: it is newest,
-      // so the indicator goes with it and never shows for this switch.
-      weekLoading = false
-      paint({
-        ...cached.range,
-        occurrences: withinWeek(cached.range.occurrences, week),
-        timeEntries: entriesInWeek(cached.range.timeEntries ?? [], week, zone),
-        absences: absencesInWeek(cached.range.absences ?? [], week),
-      })
-      // The paint needs no round trip, but the Calendars may have changed
-      // since the preload: read them behind it, without disturbing the week.
-      void listCalendars()
-        .then((listed) => {
-          if (current !== loads || epoch !== loginEpoch) return
-          calendars = listed
-          calendarsLoaded = true
-          retireUnlisted(listed)
-        })
-        .catch(() => {})
-      return
-    }
-    weekLoading = true
-    let listed: CalendarView[] | null = null
-    try {
-      listed = await listCalendars()
-      const range = await getRange({
-        fromDate: week[0],
-        toDate: week[6],
-        calendarIds: listed.map((calendar) => calendar.id),
-        displayZone: zone,
-        includeTimeEntries: true,
-      })
-      if (current !== loads || epoch !== loginEpoch) return
-      calendars = listed
-      calendarsLoaded = true
-      paint(range)
-      void preloadMonth(anchor)
-    } catch (err) {
-      // The Calendars still land when the range read fails: a preference
-      // saved in Accounts must reach the next new Event, not wait for a
-      // successful week query.
-      if (listed && current === loads && epoch === loginEpoch) {
-        calendars = listed
-        calendarsLoaded = true
-        retireUnlisted(listed)
-      }
-      if (current === loads) error = apiError(err).message
-    } finally {
-      // Only the newest read owns the indicator: an overtaken answer must
-      // not clear it. Neither may a read discarded by a login change: the
-      // replacement read (started by that change) owns it from then on.
-      if (current === loads && epoch === loginEpoch) weekLoading = false
-    }
+    await rangeLoader.load({ week: days, zone, month: monthSpan(anchor), explicit })
   }
   /** An authoritative reload: drops the preload, then reads the week. */
   const reload = () => load(true)
@@ -731,7 +636,7 @@
   async function resync() {
     // At once: a week switch while Clockodo is re-read must not paint the
     // pre-write rows from the cache.
-    invalidatePreload()
+    rangeLoader.invalidate()
     void readTracker()
     await refreshTimeEntries(visibleDays[0], visibleDays.at(-1)!, zone).catch(() => {})
     await reload()
@@ -881,7 +786,7 @@
     untrack(() => {
       if (current === lastZone) return
       lastZone = current
-      invalidatePreload()
+      rangeLoader.invalidate()
     })
   })
 
@@ -3694,10 +3599,9 @@
       // The rows may belong to the previous login: drop them, and ignore
       // any answer started under it (a reconnect is not always to a new
       // login, but the reload restores a kept cache either way).
-      loginEpoch += 1
       // At once, not when the reload below runs: a week switch in between
       // must not resurface the previous login's data.
-      invalidatePreload()
+      rangeLoader.loginChanged()
       absences = []
       tracking = null
       bookingAbsence = null

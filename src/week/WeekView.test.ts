@@ -901,7 +901,9 @@ test('the palette turns starting at login off, and follows the state the system 
     },
   })
   render(WeekView, { zone: 'UTC' })
-  await screen.findByRole('button', { name: /W51/ })
+  // The Calendars first: their palette rows arriving mid-click would move
+  // the row under the pointer.
+  await screen.findByRole('button', { name: /Work/ })
 
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
   // The mount-time read said it is on, so the command offers to turn it off.
